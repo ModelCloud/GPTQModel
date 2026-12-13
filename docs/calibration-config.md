@@ -159,7 +159,8 @@ flowchart TD
     S -- "yes" --> W["spill_writer(...).put(batch)<br/>one safetensors file per batch"]
     F["ForwardExecutor._output_collection<br/>replay or native-capture forward"] --> E{"spill_path set and<br/>no early-stop capture hooks"}
     E -- "no" --> L["list in memory"]
-    E -- "yes" --> W
+    E -- "yes" --> R["ForwardExecutor._store_output<br/>keep output on compute device"]
+    R --> W
     W --> Q["DiskBackedLayerOutputSequence<br/>batch i read on its recorded device"]
     Q --> N["next layer: subset forwards, replay,<br/>AWQ / Paro / G2PTQ consumers"]
     Q -- "no reference left" --> D["weakref.finalize removes its directory"]
@@ -171,10 +172,11 @@ flowchart TD
   quantized replay of Paro/G2PTQ, or two processors) never share files. A
   directory is removed when its sequence is garbage-collected, or with its
   writer when a failed pass never finishes it.
-* A batch reads back onto the device it was written from (CPU for the
-  capture, the layer device for a replay by default), so every consumer sees
-  the same tensors on the same device as without spilling. Reads re-hash the
-  batch file (xxh3-128) before handing it out.
+* A batch reads back onto its logical calibration-cache device. The replay
+  forwards its output directly to the scratch writer for the CPU copy, with
+  the restore device recorded separately. Previously a cache on another GPU
+  forced an extra peer transfer before the same CPU copy. Reads re-hash the
+  batch file (xxh3-128) before returning it to the next layer.
 * Not spilled, and kept in memory as before: per-batch kwargs, masks and
   position ids; subset forwards whose capture hooks stop each batch early
   (they produce no output); captures of concurrent module-tree branches, of
