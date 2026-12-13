@@ -344,6 +344,15 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         raise ValueError("Packed AWQ shapes do not match the bit width and scales")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("Expected packed int32 AWQ weights and zero points")
+    needs_grad = torch.is_grad_enabled() and (
+        x.requires_grad or scales.requires_grad or (bias is not None and bias.requires_grad)
+    )
+    if (
+        not x.numel() and not needs_grad and x.ndim > 0 and x.shape[-1] == rows
+        and x.is_floating_point() and x.device == qweight.device == qzeros.device == scales.device
+        and (bias is None or (bias.shape == (columns,) and bias.device == x.device))
+    ):
+        return x.new_empty((*x.shape[:-1], columns))
     if decode_dtype is None:
         decode_dtype = awq_decode_dtype(scales, bits)
     if x.device.type == "mps" and decode_dtype == torch.float64:
@@ -363,9 +372,6 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         # CUDA can split the reduction and round each partial sum in the output dtype.
         # The FP32-output operators have no autograd formula, so keep the existing
         # linear path when a caller differentiates through an operand.
-        needs_grad = torch.is_grad_enabled() and (
-            x.requires_grad or weight.requires_grad or (bias is not None and bias.requires_grad)
-        )
         if not needs_grad:
             flat = x.reshape(-1, rows)
 
