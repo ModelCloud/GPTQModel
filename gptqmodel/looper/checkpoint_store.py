@@ -395,17 +395,26 @@ class CheckpointStore:
                 "invalid CURRENT; refusing to scan unpublished generations"
             ) from exc
 
-    def _manifest(self, ref):
+    def _manifest_metadata(self, ref):
         try:
             manifest = json.loads(self.get(ref))
+            batch_size = manifest.get("calibration_batch_size")
             if (
                 manifest["version"] != self.VERSION
                 or type(manifest["cursor"]) is not int
                 or manifest["cursor"] < 0
                 or not isinstance(manifest["artifacts"], dict)
                 or not isinstance(manifest["identity"], dict)
+                or (batch_size is not None and (type(batch_size) is not int or batch_size < 1))
             ):
                 raise ValueError("invalid manifest")
+            return manifest
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise CheckpointCorrupt(f"invalid checkpoint manifest {ref}") from exc
+
+    def _manifest(self, ref):
+        manifest = self._manifest_metadata(ref)
+        try:
             self._verified_continuations[manifest["continuation"]] = (
                 self.object_path(manifest["continuation"])
             )
@@ -414,6 +423,16 @@ class CheckpointStore:
             return manifest
         except (ValueError, KeyError, TypeError) as exc:
             raise CheckpointCorrupt(f"invalid checkpoint manifest {ref}") from exc
+
+    def published_calibration_batch_size(self) -> int | None:
+        """Read preparation metadata without opening the checkpoint tensors."""
+        self._check_owner()
+        for ref in self._current():
+            try:
+                return self._manifest_metadata(ref).get("calibration_batch_size")
+            except CheckpointCorrupt:
+                continue
+        return None
 
     def load(self, identity: dict, *, identity_compat=None):
         """Load the newest complete *published* generation, or fail closed."""
@@ -472,6 +491,7 @@ class CheckpointStore:
         cursor: int,
         continuation: str,
         artifacts: dict[str, str],
+        calibration_batch_size: int | None = None,
     ):
         self._check_owner()
         # Enforce policy and identity even when callers forget to call load().
@@ -490,6 +510,10 @@ class CheckpointStore:
             "continuation": continuation,
             "artifacts": artifacts,
         }
+        if calibration_batch_size is not None:
+            if type(calibration_batch_size) is not int or calibration_batch_size < 1:
+                raise ValueError("checkpoint calibration batch size must be a positive integer")
+            manifest["calibration_batch_size"] = calibration_batch_size
         self.object_path(continuation)
         for digest in artifacts.values():
             self.object_path(digest)

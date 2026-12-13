@@ -3514,7 +3514,13 @@ class BaseQModel(nn.Module):
                 raise ValueError(f"Staged GSQ is unsupported for {self.quantize_config.method}")
 
         calibration = _materialized_calibration_config(calibration)
-        batch_size = self._calibration_batch_size(calibration)
+        batch_size = None
+        if checkpoint is not None and calibration.batch_size == AUTO_BATCH_SIZE:
+            from ..looper.gptq_checkpoint import checkpoint_calibration_batch_size
+
+            batch_size = checkpoint_calibration_batch_size(checkpoint, self)
+        if batch_size is None:
+            batch_size = self._calibration_batch_size(calibration)
         if not self.support_batch_quantize:
             log.warn("Quantize: batch_size overridden by model class definition to `disabled`")
             batch_size = 1 # but actually disabled
@@ -4662,7 +4668,10 @@ class BaseQModel(nn.Module):
 
             from ..looper.gptq_checkpoint import checkpoint_session
 
-            checkpoint_context = checkpoint_session(checkpoint, self) if checkpoint is not None else nullcontext()
+            checkpoint_context = (
+                checkpoint_session(checkpoint, self, calibration_batch_size=run_plan.batch_size)
+                if checkpoint is not None else nullcontext()
+            )
             with gc_context, checkpoint_context as extension:
                 if self.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
                     from ..nn_modules.qlinear.w4a_llama_replay import install_w4a_llama_replay

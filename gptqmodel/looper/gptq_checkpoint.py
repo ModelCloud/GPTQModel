@@ -40,7 +40,7 @@ from .checkpoint_modules import (
     packed_module_config,
     restore_packed_module,
 )
-from .checkpoint_store import CheckpointError
+from .checkpoint_store import CheckpointError, CheckpointStore
 from .checkpoint_tensor_schema import (
     bundle_tensor_schema,
     parse_tensor_schema,
@@ -256,8 +256,19 @@ def _restore_checkpoint_runtime_dynamic_rules(config, rules):
     config._runtime_dynamic_exclusions = runtime_exclusions
 
 
+def checkpoint_calibration_batch_size(config, model) -> int | None:
+    """Resolve the saved physical calibration batch before its identity is computed."""
+    if config.resume == "never":
+        return None
+    root = config.resolve_path(model.quantize_config.offload_to_disk_path)
+    if not (Path(root) / "CURRENT").exists():
+        return None
+    with CheckpointStore(replace(config, path=root)) as store:
+        return store.published_calibration_batch_size()
+
+
 @contextmanager
-def checkpoint_session(config, model):
+def checkpoint_session(config, model, *, calibration_batch_size=None):
     from .checkpoint import CheckpointExtension
 
     if threading.current_thread() is not threading.main_thread():
@@ -272,7 +283,10 @@ def checkpoint_session(config, model):
         # root. An explicit path remains independent and can be durable across
         # separately loaded model/config objects.
         config = replace(config, path=checkpoint_root)
-    with CheckpointExtension(config, QuantizationCheckpointAdapter()) as extension:
+    checkpoint_options = (
+        {} if calibration_batch_size is None else {"calibration_batch_size": calibration_batch_size}
+    )
+    with CheckpointExtension(config, QuantizationCheckpointAdapter(), **checkpoint_options) as extension:
         attempt = tempfile.mkdtemp(prefix="attempt-", dir=extension.store.root)
         # Checkpointed quantization deliberately uses the same disk-offload
         # mechanism as ordinary quantization, but each attempt gets a private
