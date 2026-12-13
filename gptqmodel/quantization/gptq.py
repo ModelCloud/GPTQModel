@@ -9,6 +9,7 @@ import contextlib
 import math
 import threading
 import time
+from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import lru_cache
@@ -1093,6 +1094,46 @@ class ReplayPackHandoff:
     pack_source_is_replay: bool
 
 
+class _NativeInputQueue:
+    """Index tagged captures by batch while retaining FIFO and untagged callers."""
+
+    def __init__(self, entries):
+        self._tagged = OrderedDict()
+        self._positions = defaultdict(deque)
+        self._untagged = deque()
+        for index, entry in enumerate(entries):
+            if isinstance(entry, tuple):
+                batch_index, tensor = entry
+                self._tagged[index] = (batch_index, tensor)
+                self._positions[batch_index].append(index)
+            else:
+                self._untagged.append((index, entry))
+
+    def take(self, batch_index, module_name):
+        if not self._tagged and not self._untagged:
+            raise RuntimeError(
+                f"Quantization: Module `{module_name}` -> no native calibration input "
+                f"remains for batch `{batch_index}`."
+            )
+
+        if self._tagged and batch_index is None:
+            _, (batch_index, _) = next(iter(self._tagged.items()))
+        positions = self._positions.get(batch_index)
+        if positions:
+            index = positions.popleft()
+            if not positions:
+                del self._positions[batch_index]
+            return self._tagged.pop(index)[1]
+        if self._untagged:
+            first_untagged, _ = self._untagged[0]
+            if not self._tagged or first_untagged < next(iter(self._tagged)):
+                return self._untagged.popleft()[1]
+        raise RuntimeError(
+            f"Quantization: Module `{module_name}` -> no native calibration input "
+            f"for batch `{batch_index}`."
+        )
+
+
 class GPTQ:
     #: Whether the capture hook must hand this task the module's forward output.
     #: GPTQ (and its GPTAQ/FOEM subclasses) accumulate only ``X^T X`` from the
@@ -1656,6 +1697,13 @@ class GPTQ:
             return inp
         pad = inp.new_zeros((self._tp_pad_cols, inp.shape[1]))
         return torch.cat((inp, pad), dim=0)
+
+    def _take_native_input(self, batch_index: Optional[int]) -> torch.Tensor:
+        """Consume the oldest native input tagged with the replay batch index."""
+
+        if isinstance(self.native_inps, list):
+            self.native_inps = _NativeInputQueue(self.native_inps)
+        return self.native_inps.take(batch_index, self.name)
 
     def add_batch(
         self,

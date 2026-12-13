@@ -276,3 +276,29 @@ def test_two_device_quantize_reduces_partials_inside_quantize(kind):
 
     assert torch.isfinite(quantized).all()
     assert tuple(quantized.shape) == (8, 16)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_reversed_native_batch_pairing_keeps_fifo_with_bounded_lookup(kind):
+    comparisons = 0
+
+    class BatchIndex(int):
+        __hash__ = int.__hash__
+
+        def __eq__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    count = 64
+    indexed = [(BatchIndex(index), torch.tensor(index)) for index in range(count)]
+    # The repeated final batch is interleaved with other captured batches.
+    indexed.insert(0, (BatchIndex(count - 1), torch.tensor(-1)))
+    task = _task(kind, _named(nn.Linear(8, 4)), indexed)
+
+    assert task._take_native_input(count - 1).item() == -1
+    for index in reversed(range(count)):
+        assert task._take_native_input(index).item() == index
+    assert comparisons <= 4 * count
+    with pytest.raises(RuntimeError, match="no native calibration input remains"):
+        task._take_native_input(0)
