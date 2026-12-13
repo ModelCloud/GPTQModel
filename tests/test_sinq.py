@@ -3253,6 +3253,56 @@ def test_asinq_step_proxy_reuses_folded_weight_storage(device, width):
     assert all(event.key != "aten::repeat_interleave" for event in profile.key_averages())
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("width", [19, 32, 43])
+def test_asinq_proxy_matches_expanded_weighted_steps(device, width):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    from gptqmodel.quantization.sinq_awq import _candidate_step_error
+
+    generator = torch.Generator().manual_seed(123)
+    weight = torch.randn((9, width), generator=generator).to(device)
+    activation = torch.linspace(0.1, 1.0, width, device=device)
+    scale = torch.linspace(0.5, 2.0, width, device=device)
+    group_size = 32
+    folded = weight.cpu().double() * scale.cpu().double()
+    steps = []
+    for group in torch.split(folded, group_size, dim=1):
+        steps.append(((group.amax(1) - group.amin(1)) / 15).unsqueeze(1).expand_as(group))
+    expanded = torch.cat(steps, dim=1)
+    expected = ((expanded / scale.cpu().double()).square() * activation.cpu().double().square()).mean() / 12
+
+    assert _candidate_step_error(weight, activation, scale, group_size, 15) == pytest.approx(
+        expected.item(), rel=1e-6,
+    )
+
+
+def test_asinq_candidate_proxy_uses_compact_group_workspace():
+    if not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    from gptqmodel.quantization.sinq_awq import _candidate_step_error
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    weight = torch.randn((1024, 4096), device=device)
+    activation = torch.linspace(0.1, 1.0, weight.shape[1], device=device)
+    scale = torch.linspace(0.5, 2.0, weight.shape[1], device=device)
+    _candidate_step_error(weight, activation, scale, 128, 15)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+    score = _candidate_step_error(weight, activation, scale, 128, 15)
+    peak = torch.cuda.max_memory_allocated(device) - before
+
+    assert 0 < score < float("inf")
+    assert peak < 3 * weight.nbytes
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        _candidate_step_error(weight, activation, scale, 128, 15)
+    assert not any(
+        event.name in ("aten::square_", "aten::mul_") and event.input_shapes[0] == list(weight.shape)
+        for event in profile.events()
+    )
+
+
 def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):
     """The proxy's top four candidates contain the full-grid winner."""
 
