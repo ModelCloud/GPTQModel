@@ -6,15 +6,14 @@ import tracemalloc
 import numpy as np
 import pytest
 
-import ttbfp
-from ttbfp import reference
+import ttbfp.reference
 
 
 @pytest.mark.parametrize("bits, signed", [(2, False), (4, False), (8, False), (8, True)])
 def test_block_major_prepack_matches_reference_without_extra_flat_storage(bits, signed):
     rows, cols = 513, 251
     x = np.random.default_rng(972).standard_normal((rows, cols), dtype=np.float32)
-    exp, flat = reference.pack(x, bits)
+    exp, flat = ttbfp.reference.pack(x, bits)
     blocks = exp.shape[1]
     expected = flat.reshape(rows, blocks, 2 * bits).transpose(1, 0, 2)
     if signed:
