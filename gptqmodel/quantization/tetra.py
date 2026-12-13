@@ -525,7 +525,7 @@ class Tetra:
         magnitude = packed_columns.abs().amax(dim=1)
         zero_rows = magnitude == 0
         unit_weights = packed_columns / torch.where(zero_rows, 1.0, magnitude).unsqueeze(1)
-        row_scales = torch.sqrt(unit_weights.square().sum(dim=1) / nblocks) * magnitude
+        row_scales = torch.sqrt(unit_weights.square_().sum(dim=1) / nblocks) * magnitude
         # Keep the existing zero-row placeholder, and floor nonzero rows only
         # at the smallest positive scale the checkpoint dtype can represent.
         limits = torch.finfo(row_scales.dtype)

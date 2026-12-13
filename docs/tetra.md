@@ -46,6 +46,14 @@ positive FP32 value. Gain fitting uses that stored scale, including for
 quiet rows in an otherwise ordinary layer. An exactly zero row uses a
 positive placeholder and encodes zero.
 
+```mermaid
+flowchart LR
+    A["Before: normalize the packed columns"] --> B["Allocate a second matrix for squared values"]
+    C["Now: normalize the packed columns"] --> D["Square the private normalization buffer"]
+    B --> E["Reduce each row's energy"]
+    D --> E
+```
+
 The encoder searches two trial scales (`1.0` and `1.14` times the
 shape-gain scale) and a short shrink grid. `search_effort` selects the grid:
 

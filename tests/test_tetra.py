@@ -317,6 +317,33 @@ def test_quantize_returns_compact_cpu_tail(width):
     assert storage_bytes == result.tail.numel() * result.tail.element_size()
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_row_scale_squares_the_owned_normalization_buffer(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9062)
+    weight = torch.randn((19, 64), generator=rng).to(device)
+    weight[0].zero_()
+    weight[1].mul_(1e-20)
+    config = TetraConfig()
+    layer = nn.Linear(64, 19, bias=False, device=device)
+    task = Tetra(layer, config)
+    task.nsamples = 64
+    hessian = torch.eye(64, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    rotation = TetraRotation(64, config.rotation_seed).to(torch.device(device))
+    packed_input = rotation.apply_rows(weight.double())[:, :48]
+    expected = (packed_input.square().sum(dim=1) / 2).sqrt().float()
+    expected[0] = 1e-12
+    torch.testing.assert_close(result.row_scales, expected.cpu(), rtol=2e-6, atol=0)
+    assert all(
+        event.key != "aten::square" or event.input_shapes[0] != [19, 48]
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
+
+
 def test_quantize_large_finite_weights_retain_their_scale():
     width = 24
     layer = nn.Linear(width, 2, bias=False)
