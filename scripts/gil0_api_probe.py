@@ -1482,7 +1482,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     triangular_next_worker = 0
 
     def gpu_triangular_solve() -> None:
-        from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular
+        from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular, try_cptc_feedback
 
         nonlocal triangular_next_worker
         if not hasattr(triangular_thread, "index"):
@@ -1510,6 +1510,16 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             output = solve_triangular(factor, rhs, upper=True)
             if not bool(torch.all(output == scale)):
                 raise AssertionError("CUDA/HIP FP64 triangular solve changed the exact dyadic result")
+
+            cholesky = torch.eye(width, dtype=torch.float64, device=device).mul_(2)
+            cholesky[rows:, :rows].fill_(2 * scale)
+            if device.index == 1:
+                cholesky = cholesky.mT.contiguous().mT
+            feedback = try_cptc_feedback(cholesky, rows)
+            expected = torch.zeros((width, width), dtype=torch.float32, device=device)
+            expected[rows:, :rows].fill_(scale)
+            if feedback is None or not torch.equal(feedback, expected):
+                raise AssertionError("Fused CPTC feedback changed the exact dyadic result")
 
     probes: Dict[str, Callable[[], Any]] = {
         "torch.cuda.is_available": torch.cuda.is_available,
