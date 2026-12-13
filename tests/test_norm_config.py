@@ -16,6 +16,7 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.gpt2 import GPT2QModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
 from gptqmodel.quantization.norm_tuning import norm_type_of, resolve_norm_params, tune_norm_params
 
 
@@ -277,6 +278,27 @@ def test_regularization_scale_matches_independent_oracle():
     # A zero-initialized bias shares the gain scale instead of its own degenerate one.
     assert entries["layer.bias"].scale == entries["layer.weight"].scale
     assert entries["offset.weight"].offset == 1.0
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")),
+])
+def test_finite_large_norm_gains_keep_a_finite_regularization_scale(device):
+    model = nn.Sequential(LlamaRMSNorm(128)).to(device)
+    weight = model[0].weight
+    with torch.no_grad():
+        weight[::2].fill_(2.0**125)
+        weight[1::2].fill_(-(2.0**124))
+    assert torch.isfinite(model(torch.ones((1, 128), device=device))).all()
+    entry, = resolve_norm_params(model, ["0"], ())
+    reference = weight.detach().double().abs().mean()
+    assert entry.scale == reference.item()
+
+    delta = weight.detach() * -0.25
+    actual = (delta / entry.scale).square().mean().item()
+    expected = (delta.double() / reference).square().mean().item()
+    assert actual == pytest.approx(expected, rel=2e-7)
 
 
 def test_layer_norm_tuning_trains_weight_and_bias():
