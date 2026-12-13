@@ -325,6 +325,12 @@ def quantize_blockfloat(
     # of its largest value. Neighbouring exponents trade that clipping against a
     # coarser step, and the winner differs per block. Pick it per block by
     # measured squared error; the grid itself is unchanged.
+    cpu = unit.device.type == "cpu"
+    precision = torch.finfo(unit.dtype)
+    # Bound FP32 rounding in the subtraction, square, and sum of up to
+    # ``block`` nonnegative residuals. Also allow for underflow per residual.
+    score_error = (block + 4) * precision.eps
+    score_underflow = block * precision.tiny
     best_unit = _round_unit(0.0)
     best_err = _error(best_unit)
     best_exp = base_exponent
@@ -344,6 +350,16 @@ def quantize_blockfloat(
         # finite; a non-finite one could only come from a non-finite input,
         # which ``_block_base_exponent`` has already rejected.
         take = usable & (err < best_err)
+        if cpu:
+            close = usable & ((err - best_err).abs() <= (err + best_err) * score_error + score_underflow)
+            if bool(close.any()):
+                # Compare close scores in FP64 starting from the original
+                # residuals. Keep the incumbent when the scores really tie.
+                rows = close.squeeze(-1)
+                target = unit[rows].double()
+                contender = (cand_unit[rows] - target).square_().sum(dim=-1)
+                incumbent = (best_unit[rows] - target).square_().sum(dim=-1)
+                take[rows] = (contender < incumbent).unsqueeze(-1)
         best_unit = torch.where(take.expand_as(best_unit), cand_unit, best_unit)
         best_exp = torch.where(take, candidate_exp, best_exp)
         best_err = torch.where(take, err, best_err)
@@ -587,7 +603,7 @@ def gptq_solve_blockfloat(
             "exponent blocks; use block_axis='out'"
         )
 
-    w = weight.detach().to(torch.float32).clone()
+    w = weight.detach().to(torch.float32, copy=True)
     if w.dim() != 2:
         raise ValueError(f"weight must be 2-D, got {tuple(w.shape)}")
     out_features, in_features = w.shape
@@ -601,7 +617,7 @@ def gptq_solve_blockfloat(
         raise ValueError(f"grid must be 'blockfloat' or 'uniform', got {grid!r}")
     use_blockfloat = grid == "blockfloat"
 
-    h = hessian.detach().to(torch.float32).clone()
+    h = hessian.detach().to(torch.float32, copy=True)
     # Damp as GPTQ does, so a rank-deficient Hessian still inverts.
     _neutralize_dead_columns(h, w)
     mean = torch.mean(torch.diag(h))
@@ -682,7 +698,7 @@ def _gptq_solve_blockfloat_out(
     matrix multiply.
     """
 
-    w = weight.detach().to(torch.float32).clone()
+    w = weight.detach().to(torch.float32, copy=True)
     if w.dim() != 2:
         raise ValueError(f"weight must be 2-D, got {tuple(w.shape)}")
     out_features, in_features = w.shape
@@ -701,7 +717,7 @@ def _gptq_solve_blockfloat_out(
 
     # float64 for the factorisation: an 8192-wide damped Hessian loses enough in
     # float32 that the Cholesky of its inverse can fail on real activations.
-    h = hessian.detach().to(torch.float64).clone()
+    h = hessian.detach().to(torch.float64, copy=True)
     _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
@@ -1320,6 +1336,9 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     if bits == 4:
         if flat.numel() % 2:
             flat = torch.nn.functional.pad(flat, (0, 1))
+        if flat.dtype == torch.uint8 and flat.device.type == "cpu":
+            # Each field already fits in a nibble, even after the high one is shifted.
+            return flat[0::2] | (flat[1::2] << 4)
         lo = flat[0::2].to(torch.int16)
         hi = flat[1::2].to(torch.int16)
         return (lo | (hi << 4)).to(torch.uint8)

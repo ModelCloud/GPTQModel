@@ -35,6 +35,7 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
+from ...utils.torch import dynamo_is_compiling
 from . import BaseQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, recover_nonfinite_cpu_linear
@@ -622,9 +623,17 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         # would truncate a float query instead of raising.
         if input_ids.dtype not in (torch.int32, torch.int64):
             return None
-        stride = self._embedding_row_stride()
-        if stride is None:
-            return None
+        out_axis = getattr(self, "block_axis", "in") == "out"
+        if out_axis:
+            if self.codes.device.type != "cpu" or input_ids.device != self.codes.device or dynamo_is_compiling():
+                return None
+            if (self.out_features * self.bits) % 8:
+                return None
+            stride = packed_code_bytes(self.out_features, self.bits)
+        else:
+            stride = self._embedding_row_stride()
+            if stride is None:
+                return None
         flat = input_ids.reshape(-1)
         if flat.numel() > self.out_features:
             return None
@@ -635,10 +644,19 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         if int(flat.min()) < 0 or int(flat.max()) >= self.out_features:
             return None
         index = flat.to(torch.int64)
-        packed = self.codes.reshape(self.out_features, stride).index_select(0, index)
-        codes = _unpack_codes(packed, self.bits, (index.numel(), self.in_features))
-        exponents = self.exponents.index_select(0, index)
-        rows = recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block)
+        if out_axis:
+            per_byte = 8 // self.bits
+            words = self.codes.reshape(self.in_features, stride).index_select(1, index // per_byte)
+            shifts = (index % per_byte).to(torch.uint8) * self.bits
+            codes = (words >> shifts) & ((1 << self.bits) - 1)
+            exponents = self.exponents.index_select(1, index // self.block)
+            # Each gathered column now has one exponent for each code.
+            rows = recompose_blockfloat(codes, exponents, bits=self.bits, block=1).T.contiguous()
+        else:
+            packed = self.codes.reshape(self.out_features, stride).index_select(0, index)
+            codes = _unpack_codes(packed, self.bits, (index.numel(), self.in_features))
+            exponents = self.exponents.index_select(0, index)
+            rows = recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block)
         return rows.reshape(*input_ids.shape, self.in_features).to(self.output_dtype)
 
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
