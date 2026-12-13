@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""CUDA/HIP Cholesky inverse parity and output-storage regressions."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
+
+
+@pytest.fixture
+def device():
+    if torch.cuda.is_available():
+        for ordinal in range(torch.cuda.device_count()):
+            device = torch.device("cuda", ordinal)
+            if supported_device(torch.empty(0, device=device)):
+                return device
+    pytest.skip("The GPU Cholesky inverse requires an RTX 4090 or Radeon AI PRO R9700")
+
+
+def _factor(device, n):
+    generator = torch.Generator(device=device).manual_seed(17)
+    samples = torch.randn(n // 2, n, dtype=torch.float64, device=device, generator=generator)
+    hessian = samples.mT @ samples + 0.02 * n * torch.eye(n, dtype=torch.float64, device=device)
+    return torch.linalg.cholesky(hessian).float()
+
+
+@pytest.fixture
+def n(request):
+    if request.param == 16 and torch.version.hip is not None:
+        pytest.skip("PyTorch is faster for 16x16 factors on the R9700")
+    return request.param
+
+
+def _assert_inverse(actual, reference):
+    assert actual.dtype == torch.float32 and actual.device == reference.device
+    assert torch.isfinite(actual).all()
+    assert torch.equal(actual, actual.mT)
+    assert (actual.double() - reference).norm() <= 1e-6 * reference.norm()
+
+
+@pytest.mark.parametrize("n", [16, 256, 768, 4096], indirect=True)
+@pytest.mark.parametrize("upper", [False, True])
+def test_cholesky_inverse_matches_float64(device, n, upper):
+    factor = _factor(device, n)
+    if upper:
+        factor = factor.mT
+    reference = torch.cholesky_inverse(factor.double(), upper=upper)
+    unused = torch.ones((n, n), device=device, dtype=torch.bool)
+    unused = unused.tril(-1) if upper else unused.triu(1)
+    factor.masked_fill_(unused, float("nan"))
+
+    assert cholesky_inverse_supported(factor, upper=upper)
+    actual = cholesky_inverse(factor, upper=upper)
+    native = torch.cholesky_inverse(factor, upper=upper)
+    assert actual.stride() == native.stride()
+    _assert_inverse(actual, reference)
+    other_layout = factor.mT.contiguous().mT if factor.is_contiguous() else factor.contiguous()
+    assert torch.equal(actual, cholesky_inverse(other_layout, upper=upper))
+    assert factor[unused].isnan().all()
+
+
+@pytest.mark.parametrize("n", [256, 768], indirect=True)
+@pytest.mark.parametrize("alias", [False, True])
+def test_out_storage_and_current_stream(device, n, alias):
+    source = _factor(device, n)
+    oracle = torch.cholesky_inverse(source.double())
+    factor = torch.empty_like(source)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(stream):
+        factor.copy_(source)
+        out = factor if alias else torch.empty_like(factor, memory_format=torch.contiguous_format)
+        version = out._version
+        actual = cholesky_inverse(factor, out=out)
+    stream.synchronize()
+
+    assert actual is out
+    assert out._version == version + 1
+    _assert_inverse(out, oracle)
+
+
+@pytest.mark.parametrize("n", [16, 256], indirect=True)
+def test_singular_factor_reports_first_zero(device, n):
+    factor = torch.eye(n, device=device)
+    factor[5, 5] = -0.0
+    factor[-1, -1] = 0.0
+    with pytest.raises(torch.linalg.LinAlgError, match="diagonal element 6 is zero"):
+        cholesky_inverse(factor)
+
+
+def test_unsupported_inputs(device):
+    factor = torch.eye(256, device=device)
+    for operand in (
+        torch.empty((0, 0), device=device),
+        factor[:-1, :-1],
+        factor.unsqueeze(0),
+        factor.double(),
+        factor[::2, ::2],
+        factor.requires_grad_(),
+    ):
+        assert not cholesky_inverse_supported(operand)
+    factor = factor.detach()
+    assert not cholesky_inverse_supported(factor, out=torch.empty(0, device=device))
+    assert not cholesky_inverse_supported(factor, out=factor.double())
+    assert not cholesky_inverse_supported(factor, out=factor.mT)
+    assert not cholesky_inverse_supported(factor, out=torch.empty_like(factor, requires_grad=True))
+    with torch.inference_mode():
+        inference = torch.empty_like(factor)
+        assert cholesky_inverse_supported(factor, out=inference)
+    assert not cholesky_inverse_supported(factor, out=inference)
+    with pytest.raises(ValueError, match="unsupported factor or output"):
+        cholesky_inverse(factor.unsqueeze(0))
