@@ -1018,10 +1018,10 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             if any(
                 isinstance(count, bool)
                 or not isinstance(count, int)
-                or count <= 0
+                or count < 0
                 for count in counts
             ):
-                raise ValueError("lazy layer-input row counts must be positive integers")
+                raise ValueError("lazy layer-input row counts must be non-negative integers")
             return counts
 
         counts: List[int] = []
