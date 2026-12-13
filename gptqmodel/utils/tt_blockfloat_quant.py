@@ -1340,10 +1340,11 @@ def _unpack_codes(packed: torch.Tensor, bits: int, shape: "tuple") -> torch.Tens
         ).reshape(-1)
         return out[: shape[0] * shape[1]].to(torch.uint8).reshape(shape)
     if bits == 4:
-        lo = (flat & 0x0F).to(torch.int16)
-        hi = ((flat >> 4) & 0x0F).to(torch.int16)
-        out = torch.stack([lo, hi], dim=1).reshape(-1)
-        return out[: shape[0] * shape[1]].to(torch.uint8).reshape(shape)
+        flat = flat.to(torch.uint8)
+        lo = flat & 0x0F
+        hi = flat >> 4
+        out = torch.stack((lo, hi), dim=1).reshape(-1)
+        return out[: shape[0] * shape[1]].reshape(shape)
     return flat[: shape[0] * shape[1]].to(torch.uint8).reshape(shape)
 
 
