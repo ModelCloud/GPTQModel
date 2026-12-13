@@ -366,3 +366,15 @@ def test_messages_rows_without_a_template_fall_back_to_the_text_column():
     qmodel = types.SimpleNamespace(tokenizer=_NoTemplate())
 
     assert _calibration_tokens_per_row(qmodel, calibration) == 40
+
+
+def test_auto_batch_measures_numpy_token_rows_in_columnar_data():
+    import numpy as np
+
+    tokens = [np.arange(17), np.arange(1300)]
+    ragged = np.empty(2, dtype=object)
+    ragged[:] = tokens
+    rectangular = np.arange(2600).reshape(2, 1300)
+    for token_ids in (ragged, rectangular):
+        calibration = CalibrationConfig(dataset={"input_ids": token_ids}, batch_size="auto")
+        assert _calibration_tokens_per_row(types.SimpleNamespace(), calibration) == 1300
