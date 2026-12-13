@@ -26,11 +26,11 @@ def cholesky_inverse_supported(
     if factor.ndim != 2 or factor.dtype not in (torch.float32, torch.float64):
         return False
     size = factor.shape[0]
-    if size <= 32:
-        # ROCm wins here for the upper part of the FP64 diagonal-tile range.
-        measured_size = size > 0 and (
-            torch.version.hip is None or (factor.dtype == torch.float64 and size >= 17)
-        )
+    if size <= 64:
+        if torch.version.hip is None:
+            measured_size = 1 <= size <= (63 if factor.dtype == torch.float32 else 64)
+        else:
+            measured_size = size >= (47 if factor.dtype == torch.float32 else 17)
     elif factor.dtype == torch.float32:
         measured_size = (128 <= size <= 1536 and size % 16 == 0) or (256 <= size <= 8192 and size % 32 == 0)
     else:
@@ -39,7 +39,7 @@ def cholesky_inverse_supported(
         measured_size
         and factor.shape[0] == factor.shape[1]
         and _matrix_storage(factor)
-        and supported_device(factor)
+        and supported_device(factor, kernel="cholesky_inverse")
         and (
             out is None or (
                 out.shape == factor.shape and out.dtype == factor.dtype and out.device == factor.device
@@ -63,7 +63,7 @@ def cholesky_inverse(
 def _unchecked_cholesky_inverse(
     factor: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    result, info = load_kernel("cholesky_inverse").cholesky_inverse(factor, upper, out)
+    result, info = load_kernel("cholesky_inverse", factor.device).cholesky_inverse(factor, upper, out)
     if out is not None:
         # Direct native writes bypass Torch's in-place version tracking.
         torch.autograd.graph.increment_version(out)

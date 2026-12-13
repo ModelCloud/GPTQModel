@@ -50,7 +50,7 @@ def _implementation(name: str):
 def try_gpu(name: str, *args, **kwargs):
     """Run a validated forward kernel or return ``None`` for Torch fallback."""
 
-    if torch.compiler.is_compiling() or not supported_device(args[0]):
+    if torch.compiler.is_compiling() or not supported_device(args[0], kernel=_MODULES.get(name)):
         return None
     if torch.autograd.forward_ad._current_level >= 0 or torch._C._are_functorch_transforms_active():
         return None

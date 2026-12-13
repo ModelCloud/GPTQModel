@@ -88,8 +88,94 @@ __global__ void invert_diagonal_tiles(
     }
 }
 
+template <typename T>
+__device__ T broadcast_pivot(T value, int lane) {
+#ifdef USE_ROCM
+    return __shfl(value, lane, 32);
+#else
+    return __shfl_sync(0xffffffff, value, lane, 32);
+#endif
+}
+
+template <typename T, int tile, bool warp_columns>
+__global__ void invert_small_factor(
+    const T* factor, T* output, int* info, int n, int row_stride, int col_stride) {
+    constexpr int lanes = 32;
+    __shared__ T lower[tile][tile + 1];
+    const int thread = threadIdx.x;
+    const int first_row = thread % lanes;
+    for (int position = thread; position < tile * tile; position += blockDim.x) {
+        const int row = position / tile;
+        const int col = position % tile;
+        if (row < n && col <= row) {
+            lower[row][col] = factor[row * row_stride + col * col_stride];
+        }
+    }
+    __syncthreads();
+    if (thread == 0) {
+        int pivot = 0;
+        for (int row = 0; row < n && pivot == 0; ++row) {
+            if (lower[row][row] == T(0)) pivot = row + 1;
+        }
+        *info = pivot;
+    }
+
+    // Transpose L^-1 into the unused upper triangle of the shared factor.
+    // Shifting by one column keeps even the diagonal disjoint from the input.
+    if constexpr (!warp_columns) {
+        if (thread < n) {
+            for (int row = thread; row < n; ++row) {
+                T value = row == thread ? T(1) : T(0);
+                for (int k = thread; k < row; ++k) {
+                    value = multiply_add(-lower[row][k], lower[thread][k + 1], value);
+                }
+                lower[thread][row + 1] = value / lower[row][row];
+            }
+        }
+    } else {
+        // A 32-lane group owns one column and broadcasts each solved pivot
+        // to later rows, whose partial sums stay in registers.
+        for (int col = thread / lanes; col < n; col += blockDim.x / lanes) {
+            T first = first_row == col ? T(1) : T(0);
+            T second = first_row + lanes == col ? T(1) : T(0);
+            for (int k = col; k < min(n, lanes); ++k) {
+                if (first_row == k) first /= lower[k][k];
+                const T value = broadcast_pivot(first, k);
+                if (first_row > k && first_row < n) first = multiply_add(-lower[first_row][k], value, first);
+                if constexpr (tile > lanes) {
+                    if (first_row + lanes < n) second = multiply_add(-lower[first_row + lanes][k], value, second);
+                }
+            }
+            if (first_row >= col && first_row < n) lower[col][first_row + 1] = first;
+            if constexpr (tile > lanes) {
+                const int row = first_row + lanes;
+                for (int k = max(col, lanes); k < n; ++k) {
+                    if (row == k) second /= lower[k][k];
+                    const T value = broadcast_pivot(second, k - lanes);
+                    if (row > k && row < n) second = multiply_add(-lower[row][k], value, second);
+                }
+                if (row >= col && row < n) lower[col][row + 1] = second;
+            }
+        }
+    }
+    __syncthreads();
+    for (int position = thread; position < tile * tile; position += blockDim.x) {
+        const int row = position / tile;
+        const int col = position % tile;
+        if (row < n && col <= row) {
+            T value = T(0);
+            for (int k = row; k < n; ++k) {
+                value = multiply_add(lower[row][k + 1], lower[col][k + 1], value);
+            }
+            output[row * n + col] = value;
+            if (row != col) output[col * n + row] = value;
+        }
+    }
+}
+
 // Merge two 32-wide diagonal inverse tiles in one launch. Each block
 // computes eight columns of -C^-1 B A^-1, staging the intermediate in shared memory.
+template <bool partial>
 __global__ void merge_diagonal_pair(
     const float* factor, float* inverse, int n, int row_stride, int col_stride) {
     constexpr int tile = diagonal_tile;
@@ -102,12 +188,13 @@ __global__ void merge_diagonal_pair(
     const int lane = threadIdx.x;
     const int top = blockIdx.y * (2 * tile);
     const int bottom = top + tile;
+    const int rows = partial ? min(tile, n - bottom) : tile;
     const int column_start = blockIdx.x * columns;
     for (int index = lane; index < tile * tile; index += threads) {
         const int row = index / tile;
         const int col = index % tile;
-        b[row][col] = factor[(bottom + row) * row_stride + (top + col) * col_stride];
-        c[row][col] = col <= row ? inverse[(bottom + row) * n + bottom + col] : 0.0f;
+        b[row][col] = row < rows ? factor[(bottom + row) * row_stride + (top + col) * col_stride] : 0.0f;
+        c[row][col] = row < rows && col <= row ? inverse[(bottom + row) * n + bottom + col] : 0.0f;
     }
     for (int index = lane; index < tile * columns; index += threads) {
         const int row = index / columns;
@@ -135,7 +222,7 @@ __global__ void merge_diagonal_pair(
         for (int k = 0; k < tile; ++k) {
             value = fmaf(c[row][k], right[k][col], value);
         }
-        inverse[(bottom + row) * n + top + column_start + col] = -value;
+        if (row < rows) inverse[(bottom + row) * n + top + column_start + col] = -value;
     }
 }
 
@@ -365,8 +452,8 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
     const c10::cuda::CUDAGuard device_guard(factor.device());
     const auto stream = at::cuda::getCurrentCUDAStream();
     const int n = factor.size(0);
-    TORCH_CHECK(n <= diagonal_tile || factor.scalar_type() == at::kFloat,
-                "orders above 32 require FP32 factors");
+    TORCH_CHECK(n <= 64 || factor.scalar_type() == at::kFloat,
+                "orders above 64 require FP32 factors");
     const int row_stride = factor.stride(upper ? 1 : 0);
     const int col_stride = factor.stride(upper ? 0 : 1);
     if (out) {
@@ -377,12 +464,29 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
     }
     const auto options = factor.options();
     auto product = out ? *out : at::empty_strided({n, n}, {1, n}, options);
-    if (n <= diagonal_tile) {
+    if (n <= 2 * diagonal_tile) {
         auto info = at::empty({}, options.dtype(at::kInt));
         AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "cholesky_inverse_small", [&] {
-            invert_diagonal_tiles<true, false, scalar_t><<<1, 128, 0, stream>>>(
-                factor.const_data_ptr<scalar_t>(), product.mutable_data_ptr<scalar_t>(),
-                info.data_ptr<int>(), n, row_stride, col_stride);
+            const auto* src = factor.const_data_ptr<scalar_t>();
+            auto* dst = product.mutable_data_ptr<scalar_t>();
+            auto* status = info.data_ptr<int>();
+#ifdef USE_ROCM
+            constexpr bool parallel_columns = true;
+            const bool use_original_small_tile = n <= 16;
+#else
+            constexpr bool parallel_columns = std::is_same_v<scalar_t, float>;
+            const bool use_original_small_tile = n <= diagonal_tile;
+#endif
+            if (use_original_small_tile) {
+                invert_diagonal_tiles<true, false, scalar_t><<<1, 128, 0, stream>>>(
+                    src, dst, status, n, row_stride, col_stride);
+            } else if (n <= 32) {
+                invert_small_factor<scalar_t, 32, parallel_columns><<<1, 1024, 0, stream>>>(
+                    src, dst, status, n, row_stride, col_stride);
+            } else {
+                invert_small_factor<scalar_t, 64, parallel_columns><<<1, parallel_columns ? 1024 : 256, 0, stream>>>(
+                    src, dst, status, n, row_stride, col_stride);
+            }
         });
         C10_CUDA_KERNEL_LAUNCH_CHECK();
         return {product, info};
@@ -391,8 +495,7 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
     const auto* source = factor.data_ptr<float>();
 
     const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
-    // At most one unpaired diagonal tile can remain after the full pairs.
-    bool compact = n >= 2 * diagonal_tile && n <= 1024 && n % (2 * diagonal_tile) <= diagonal_tile;
+    bool compact = n <= 1024;
 #ifndef USE_ROCM
     // These intermediate widths did better with separate launches on Ada.
     compact = compact && n != 320 && n != 384;
@@ -406,10 +509,11 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
         source, inverse_data, info.data_ptr<int>(), n, row_stride, col_stride);
     int first_half = diagonal_tile;
     if (compact) {
-        const dim3 merge_grid(diagonal_tile / 8, n / (2 * diagonal_tile));
-        merge_diagonal_pair<<<merge_grid, 128, 0, stream>>>(
-            source, inverse_data, n, row_stride, col_stride);
         first_half *= 2;
+        const bool partial = n % first_half > diagonal_tile;
+        const dim3 merge_grid(diagonal_tile / 8, n / first_half + partial);
+        const auto merge = partial ? merge_diagonal_pair<true> : merge_diagonal_pair<false>;
+        merge<<<merge_grid, 128, 0, stream>>>(source, inverse_data, n, row_stride, col_stride);
     }
 #ifdef USE_ROCM
     const bool narrow_tiles = n <= 1152;

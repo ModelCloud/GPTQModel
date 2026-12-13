@@ -48,7 +48,7 @@ def main():
     sizes = args.sizes
     if sizes is None:
         if dtype == torch.float64:
-            sizes = range(1, 33)
+            sizes = range(1, 65)
         else:
             sizes = [*range(256, 1025, 64), 1280, 1536, 1792, 2048, 2560, 3072, 4096, 5120, 6144, 7168, 8192]
 
