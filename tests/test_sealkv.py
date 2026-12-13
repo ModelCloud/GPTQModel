@@ -279,6 +279,23 @@ def test_batched_prefill_preserves_individual_seal_records():
     torch.testing.assert_close(layer._chunks[-1]["v"], values[..., -253:, :], rtol=0, atol=0)
 
 
+    def check_materialize():
+        for name, bits, actual in zip(("k", "v"), (4, 2), layer.materialize()):
+            expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    check_materialize()
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = blocks
+    check_materialize()
+    actual = layer.update(keys[..., :34, :], values[..., :34, :])
+    assert len(layer._chunks) == blocks + 4
+    for name, bits, dense in zip(("k", "v"), (4, 2), actual):
+        expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
+        torch.testing.assert_close(dense, expected, rtol=0, atol=0)
+    layer.reorder_cache(torch.tensor([1, 0, 1], device=keys.device))
+    check_materialize()
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (1, 8, 232), (8, 8, 232)])
 @torch.inference_mode()

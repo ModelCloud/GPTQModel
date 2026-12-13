@@ -405,7 +405,9 @@ Model layers and cache updates are outside this attention timing. Run
 to time cache append and arena staging on steps with and without sealing.
 Use `--decode-step` to time one decode step that appends to the dense tail
 without sealing a new block. Use `--prefill-seal` to time packed-cache
-construction for an initial prompt.
+construction for an initial prompt. Use `--materialize` to time reconstruction
+of a packed cache for dense attention, both after prefill and with an
+initialized packed arena.
 
 CUDA prefill groups complete 16-token blocks per `_seal` call. The group
 limit ranges from eight to 32 blocks based on the number of batch and head
