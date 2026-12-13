@@ -1085,7 +1085,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         with torch.cuda.stream(stream):
             # This order exercises diagonal, panel, and update launches.
             # A known bidiagonal factor supplies an independent oracle.
-            size = 512
+            size = 640
             eye = torch.eye(size, dtype=torch.float64, device=device)
             lower = 2 * eye + 0.25 * eye.roll(1, dims=0).tril(-1)
             matrix = lower @ lower.mT
@@ -1096,12 +1096,18 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             for source in (small_batch, medium_batch):
                 width = source.shape[-1]
                 expected = lower[:width, :width].expand_as(source)
-                actual_batch = cholesky_ex(source, check_errors=True).L
-                torch.testing.assert_close(actual_batch, expected, atol=1e-14, rtol=1e-14)
+                result = cholesky_ex(source, check_errors=cholesky_ex_supported(source, check_errors=True))
+                torch.testing.assert_close(result.L, expected, atol=1e-14, rtol=1e-14)
+                assert not result.info.any().item()
             assert cholesky_ex_supported(tiny, check_errors=True) and cholesky_ex_supported(matrix)
             actual, info = cholesky_ex(matrix)
             torch.testing.assert_close(actual, lower, atol=1e-14, rtol=1e-14)
             assert info.item() == 0
+            fp32 = matrix.float()
+            if cholesky_ex_supported(fp32, upper=True):
+                upper, status = cholesky_ex(fp32, upper=True)
+                torch.testing.assert_close(upper, lower.mT.float(), atol=0, rtol=0)
+                assert status.item() == 0
             torch.testing.assert_close(cholesky_ex(tiny, check_errors=True).L, lower[:16, :16], atol=1e-14, rtol=1e-14)
             torch.testing.assert_close(cholesky_ex(small, check_errors=True).L, lower[:22, :22].float(), atol=0, rtol=0)
         stream.synchronize()
