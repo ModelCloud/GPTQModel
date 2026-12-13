@@ -14,7 +14,7 @@ from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear, encode_cptc_pack
 from gptqmodel.quantization import METHOD
 from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.quantization.cptc_yaqa import quantize_calibrated_weight
-from gptqmodel.utils.threadx import cpu_pack_workers, cpu_parallel_map
+from gptqmodel.utils.threadx import cpu_pack_workers, cpu_parallel_map, shutdown_cpu_process_pool
 
 
 def _source(n: int, k: int, seed: int = 0) -> torch.nn.Linear:
@@ -76,6 +76,7 @@ def test_install_pack_tensors_registers_the_encoded_payload():
     layer.install_pack_tensors(result, source)
 
     buffers = _buffers(layer)
+    assert result.packed.data_ptr() == buffers["cptc_packed"].data_ptr()
     _assert_tensor_equal(result.packed, buffers["cptc_packed"], "cptc_packed")
     _assert_tensor_equal(result.table, buffers["cptc_table"], "cptc_table")
     _assert_tensor_equal(result.coeffs, buffers["cptc_coeffs"], "cptc_coeffs")
@@ -139,6 +140,15 @@ def test_parallel_pack_matches_serial_pack_in_worker_processes():
     results = [result for result, _elapsed in packed]
     for expected_result, actual_result in zip(expected, results, strict=True):
         _assert_result_equal(expected_result, actual_result)
+
+    assert results[0].packed.is_shared()
+    layer.install_pack_tensors(results[0], sources[0])
+    del packed, results, actual_result, jobs, sources
+    shutdown_cpu_process_pool(wait=True)
+
+    buffers = _buffers(layer)
+    assert all(not tensor.is_shared() for tensor in buffers.values())
+    _assert_tensor_equal(expected[0].packed, buffers["cptc_packed"], "cptc_packed")
 
 
 def test_parallel_prepack_declines_other_methods_and_short_batches(monkeypatch):

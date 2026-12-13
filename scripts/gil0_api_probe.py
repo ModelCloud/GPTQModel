@@ -109,6 +109,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         parts = comm.scatter(torch.ones(8192, device="cuda:0"), [0, 1])
         return all(bool(part.sum().item() == 8192) for part in parts)
 
+    def cptc_private_pack_storage() -> None:
+        regular = torch.arange(4096, dtype=torch.uint8)
+        shared = regular.clone().share_memory_()
+        assert not regular.is_shared() and shared.is_shared()
+        copied = shared.to("cpu", copy=shared.is_shared()).contiguous()
+        assert not copied.is_shared() and torch.equal(copied, regular)
+
     def event_roundtrip() -> bool:
         stream = torch.cuda.Stream()
         with torch.cuda.stream(stream):
@@ -1247,6 +1254,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.cuda.set_device": set_device_isolation,
         "gptqmodel_nfx.nf12.ops": nf12_ops,
         "CPTC native ops": cptc_ops,
+        "CPTC private CPU pack storage": cptc_private_pack_storage,
         "gptqmodel_nf12_hip.embedding": nf12_hip_embedding,
         "MACaQ Triton W4A4": macaq_triton_w4a4,
         "MACaQ compiled flips ROCm": macaq_compiled_flips_rocm,
