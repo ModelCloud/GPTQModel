@@ -775,7 +775,8 @@ flowchart TD
 The FP64 blocked path covers measured aligned orders through 2048 on all
 three GPUs. CUDA also qualifies measured FP32 upper factors. Checked and
 unchecked calls have separate eligibility limits where the cost of the status
-read changes the result of the performance comparison.
+read changes the result of the performance comparison. Calls with preallocated
+`out=` buffers use the PyTorch implementation.
 
 The blocked sweep ran from orders 96 through 2048 and crossed both selected
 triangles, row-major and column-major inputs, and `cholesky`, `cholesky_ex`,

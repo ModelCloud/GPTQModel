@@ -108,6 +108,17 @@ def test_cholesky_checks_status_and_returns_factor(accelerator):
         gpu.cholesky(matrix, upper=True)
 
 
+def test_cholesky_dispatch_preserves_preallocated_outputs(accelerator):
+    matrix = 4 * torch.eye(8, device=accelerator)
+    storage = torch.empty_like(matrix)
+    info = torch.empty((), dtype=torch.int32, device=accelerator)
+    assert linalg_dispatch("cholesky", matrix, out=storage) is storage
+    result = linalg_dispatch("cholesky_ex", matrix, out=(storage, info))
+    assert result.L is storage and result.info is info and info.item() == 0
+    torch.testing.assert_close(storage, matrix * 0.5, rtol=0, atol=0)
+    assert linalg_dispatch("cholesky_ex", matrix, out=None).info.item() == 0
+
+
 @pytest.mark.parametrize("n,checked", [(17, True), (22, True), (25, False), (32, False)])
 def test_extended_small_fp32_dispatch(accelerator, n, checked):
     from gptqmodel_torch.linalg._gpu_dispatch import try_gpu

@@ -63,15 +63,17 @@ def _supported(matrix: torch.Tensor, *, upper: bool, check_errors: bool) -> bool
 
 
 def cholesky_ex_supported(
-    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False
+    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False,
+    out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> bool:
     """Check the operand envelope for :func:`cholesky_ex`."""
 
-    return _supported(matrix, upper=upper, check_errors=check_errors)
+    return out is None and _supported(matrix, upper=upper, check_errors=check_errors)
 
 
 def _unchecked_cholesky_ex(
-    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False
+    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False,
+    out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     factor, info = load_kernel("cholesky", matrix.device).factor(matrix, upper)
     if check_errors:
@@ -89,13 +91,13 @@ def cholesky_ex(
     return _unchecked_cholesky_ex(matrix, upper=upper, check_errors=check_errors)
 
 
-def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
+def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None) -> bool:
     """Check the operand envelope for the checked Cholesky factorization."""
 
-    return _supported(matrix, upper=upper, check_errors=True)
+    return out is None and _supported(matrix, upper=upper, check_errors=True)
 
 
-def _unchecked_cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
+def _unchecked_cholesky(matrix: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None) -> torch.Tensor:
     factor, info = load_kernel("cholesky", matrix.device).factor(matrix, upper)
     torch._linalg_check_errors(info, "linalg.cholesky", is_matrix=matrix.ndim == 2)
     return factor
