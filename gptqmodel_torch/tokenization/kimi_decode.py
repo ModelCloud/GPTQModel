@@ -41,13 +41,17 @@ class KimiNativeDecodeMixin:
         if not kwargs and type(token_ids) in (list, tuple):
             skipped = set(self.all_special_ids) if skip_special_tokens else ()
             added = self._added_tokens_decoder
+            decoder = self.decoder
+            n_words = self.n_words
             ids = []
             for token in token_ids:
                 if type(token) is not int:
                     break
                 if token in skipped:
                     continue
-                if token in added or not 0 <= token < self.n_words:
+                if not 0 <= token < n_words:
+                    break
+                if token in added and added[token].content != decoder.get(token):
                     break
                 ids.append(token)
             else:
