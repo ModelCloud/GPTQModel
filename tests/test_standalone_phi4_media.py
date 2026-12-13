@@ -33,29 +33,43 @@ def _reference(legacy):
 
 
 def _expected_name(name, legacy):
-    if legacy:
-        return name
     if "model.embed_tokens_extend.image_embed." in name:
-        return (
-            name.replace(".global_img_feature_extensor", ".glb_GN")
-            .replace(".sub_img_feature_extensor", ".sub_GN")
-            .replace(".img_projection_up.", ".img_projection.0.")
-            .replace(".img_projection_down.", ".img_projection.2.")
+        name = (
+            name.replace(".head.self_attn.", ".head.attention.")
+            .replace(".mlp.up.", ".mlp.fc1.")
+            .replace(".mlp.down.", ".mlp.fc2.")
         )
+        if not legacy:
+            name = (
+                name.replace(".global_img_feature_extensor", ".glb_GN")
+                .replace(".sub_img_feature_extensor", ".sub_GN")
+                .replace(".img_projection_up.", ".img_projection.0.")
+                .replace(".img_projection_down.", ".img_projection.2.")
+            )
+        return name
     if "model.embed_tokens_extend.audio_embed." in name:
         for old, new in (
-            ("up_proj_for_vision_speech", "audio_projection.vision.0"),
-            ("down_proj_for_vision_speech", "audio_projection.vision.2"),
-            ("up_proj_for_speech", "audio_projection.speech.0"),
-            ("down_proj_for_speech", "audio_projection.speech.2"),
-            (".self_attn.q_proj", ".self_attn.linear_q"),
-            (".self_attn.k_proj", ".self_attn.linear_k"),
-            (".self_attn.v_proj", ".self_attn.linear_v"),
-            (".self_attn.o_proj", ".self_attn.linear_out"),
-            (".gate_up_proj", ".net.0.linear"),
-            (".down_proj", ".net.2"),
+            (".self_attn.q.", ".self_attn.linear_q."),
+            (".self_attn.k.", ".self_attn.linear_k."),
+            (".self_attn.v.", ".self_attn.linear_v."),
+            (".self_attn.out.", ".self_attn.linear_out."),
+            (".self_attn.q_proj.", ".self_attn.linear_q."),
+            (".self_attn.k_proj.", ".self_attn.linear_k."),
+            (".self_attn.v_proj.", ".self_attn.linear_v."),
+            (".self_attn.o_proj.", ".self_attn.linear_out."),
         ):
             name = name.replace(old, new)
+        if not legacy:
+            for old, new in (
+                ("up_proj_for_vision_speech", "audio_projection.vision.0"),
+                ("down_proj_for_vision_speech", "audio_projection.vision.2"),
+                ("up_proj_for_speech", "audio_projection.speech.0"),
+                ("down_proj_for_speech", "audio_projection.speech.2"),
+                (".gate_up_proj.", ".net.0.linear."),
+                (".down.", ".net.2."),
+                (".down_proj.", ".net.2."),
+            ):
+                name = name.replace(old, new)
     return name
 
 
@@ -160,3 +174,44 @@ def test_phi4_media_packed_parity(tmp_path, legacy, kind, device):
         loaded(torch.tensor([[4]], device=device), cache=out.cache, input_mode=2)
     with pytest.raises(ValueError, match="complete image groups"):
         loaded(torch.tensor([[3, 60, 4]], device=device), **img)
+
+
+def test_phi4_media_normalize_accepts_released_and_canonical_media_keys():
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+    from gptqmodel_torch.dimensions import model_dimensions
+    from gptqmodel_torch.phi4_media import StandalonePhi4Media
+
+    for legacy in (True, False):
+        reference = _reference(legacy)
+        cfg = model_dimensions(
+            dict(
+                reference.config.to_dict(),
+                quantization_config={
+                    "bits": 4,
+                    "group_size": 16,
+                    "quant_method": "awq",
+                    "format": "gemm",
+                    "checkpoint_format": "gemm",
+                },
+            )
+        )
+        with torch.device("meta"):
+            standalone = StandalonePhi4Media(cfg)
+        canonical_keys = list(reference.state_dict())
+        released_keys = [_expected_name(key, legacy) for key in canonical_keys]
+        expected_targets = set(runtime_checkpoint_key_map(standalone, released_keys).values())
+        actual_targets = set(runtime_checkpoint_key_map(standalone, canonical_keys).values())
+        assert actual_targets == expected_targets
+        if not legacy:
+            hf_native = [
+                key.replace(".self_attn.q.", ".self_attn.q_proj.")
+                .replace(".self_attn.k.", ".self_attn.k_proj.")
+                .replace(".self_attn.v.", ".self_attn.v_proj.")
+                .replace(".self_attn.out.", ".self_attn.o_proj.")
+                .replace(".feed_forward_in.down.", ".feed_forward_in.down_proj.")
+                .replace(".feed_forward_out.down.", ".feed_forward_out.down_proj.")
+                if ".audio_embed." in key
+                else key
+                for key in canonical_keys
+            ]
+            assert set(runtime_checkpoint_key_map(standalone, hf_native).values()) == expected_targets
