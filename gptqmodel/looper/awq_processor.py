@@ -22,7 +22,12 @@ import transformers
 from torch import nn
 from torch.nn import Module
 
-from gptqmodel_torch.awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes, _quantize_affine_groups
+from gptqmodel_torch.awq_quantize import (
+    _awq_affine_qparams,
+    _awq_bound_affine_codes,
+    _awq_round_affine_codes,
+    _quantize_affine_groups,
+)
 from gptqmodel_torch.awq_search import (
     ScaleSearchError,
     activation_mean,
@@ -5868,7 +5873,7 @@ class AWQProcessor(LoopProcessor):
                     minimum=minimum,
                     maximum=maximum,
                 )
-                codes = torch.clamp(torch.round(w / scales) + zeros, 0, max_int)
+                codes = _awq_round_affine_codes(w, scales, zeros, max_int)
                 if repair:
                     codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
                 if narrowing_loses_codes(input_dtype, bits, sym):
@@ -5979,15 +5984,10 @@ class AWQProcessor(LoopProcessor):
                 scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
             )
 
-            dst_view.copy_(src_view)
-            dst_view.div_(scales)
-            torch.round(dst_view, out=dst_view)
-            dst_view.add_(zeros)
-            dst_view.clamp_(0, max_int)
+            codes = _awq_round_affine_codes(src_view, scales, zeros, max_int)
             if repair:
-                dst_view.copy_(
-                    _awq_bound_affine_codes(dst_view, zeros, scales, max_int)
-                )
+                codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
+            dst_view.copy_(codes)
             dst_view.sub_(zeros)
             dst_view.mul_(scales)
         else:
