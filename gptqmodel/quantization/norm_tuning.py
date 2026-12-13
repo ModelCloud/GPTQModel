@@ -399,7 +399,7 @@ def tune_norm_params(
                 student = F.log_softmax(
                     _logits(model, input_ids.to(student_device), attention_mask.to(student_device)).float(), dim=-1
                 )
-                token_kl = (target.exp() * (target - student)).sum(-1)
+                token_kl = (target - student).mul_(target.exp()).sum(-1)
                 kl = (token_kl * mask).sum() / mask.sum().clamp_min(1.0)
                 kl.backward()
                 del target, student, token_kl
