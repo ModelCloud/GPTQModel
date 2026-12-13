@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure warm CUDA/HIP FP64 solve latency on CPTC YAQA operand views."""
+"""Measure CUDA/HIP triangular solves on quantizer operand views."""
 
 import argparse
 from statistics import median
@@ -8,7 +8,12 @@ from time import perf_counter
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular, try_cptc_feedback
+from gptqmodel.utils.triangular import solve_triangular as quantizer_solve
+from gptqmodel_torch.linalg._gpu_solve_triangular import (
+    solve_triangular,
+    solve_triangular_supported,
+    try_cptc_feedback,
+)
 from gptqmodel_torch.unit_lower_solve_cuda import triangular_solve
 
 
@@ -52,16 +57,61 @@ def _measure(calls, repetitions):
     return [(median(d), median(w)) for d, w in zip(device, wall)]
 
 
+def _sweep_matrices(repetitions):
+    widths = (1, 7, 31, 64, 127, 192, 256, 257, 384, 512, 1024, 1536, 2048, 4096, 4608, 8192, 12288, 16384)
+    print("dtype rows rhs_width layout upper unit torch_us previous_native_us dispatch_us torch_speedup")
+    torch.manual_seed(197)
+    for dtype in (torch.float32, torch.float64):
+        for rows in range(2, 33):
+            # Use a transposed slice of a larger factor, as in FitQ and Tetra.
+            storage = torch.empty((rows * 2, rows * 3), device="cuda", dtype=dtype)
+            system = storage[::2, ::3].mT
+            system.normal_(std=0.05)
+            system.diagonal().add_(1.2)
+            for width in widths:
+                upper = (rows + width) % 3 == 0
+                unit = (rows + width) % 5 == 0
+                for column_major in (False, True):
+                    shape = (width, rows) if column_major else (rows, width)
+                    rhs = torch.randn(shape, device="cuda", dtype=dtype)
+                    if column_major:
+                        rhs = rhs.mT
+                    if not solve_triangular_supported(system, rhs, upper=upper, unitriangular=unit):
+                        continue
+                    calls = (
+                        lambda: torch.linalg.solve_triangular(system, rhs, upper=upper, unitriangular=unit),
+                        lambda: triangular_solve(system, rhs, upper=upper, unit_diagonal=unit),
+                        lambda: quantizer_solve(system, rhs, upper=upper, unit_diagonal=unit),
+                    )
+                    reference = torch.linalg.solve_triangular(
+                        system.double(), rhs.double(), upper=upper, unitriangular=unit
+                    )
+                    tolerance = 1e-6 if dtype == torch.float32 else 1e-13
+                    torch.testing.assert_close(calls[-1]().double(), reference, rtol=tolerance, atol=tolerance)
+                    ((_, torch_us), (_, previous_us), (_, dispatch_us)) = _measure(calls, repetitions)
+                    print(
+                        f"{str(dtype).removeprefix('torch.')} {rows} {width} {'F' if column_major else 'C'} "
+                        f"{int(upper)} {int(unit)} {torch_us:.2f} {previous_us:.2f} {dispatch_us:.2f} "
+                        f"{torch_us / dispatch_us:.2f}x",
+                        flush=True,
+                    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interleaved", action="store_true", help="use row-major Cholesky storage")
-    parser.add_argument("--yaqa-output", action="store_true", help="measure the full YAQA solve, diagonal clearing and FP32 output")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--yaqa-output", action="store_true", help="measure the full YAQA solve, diagonal clearing and FP32 output")
+    group.add_argument("--matrix-sweep", action="store_true", help="sweep small single systems with dense RHS layouts")
     parser.add_argument("--repetitions", type=int, default=40)
     args = parser.parse_args()
     if args.repetitions <= 0:
         parser.error("--repetitions must be positive")
 
     print(torch.cuda.get_device_name(), torch.__version__)
+    if args.matrix_sweep:
+        _sweep_matrices(args.repetitions)
+        return
     labels = ["Torch", "General native", "Strided native"]
     if args.yaqa_output:
         labels.append("Fused")

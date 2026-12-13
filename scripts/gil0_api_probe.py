@@ -1521,6 +1521,15 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             if not bool(torch.all(output == scale)):
                 raise AssertionError("CUDA/HIP FP64 triangular solve changed the exact dyadic result")
 
+            dtype = torch.float32 if triangular_thread.index % 4 < 2 else torch.float64
+            order = 24
+            sliced = torch.eye(order + 4, device=device, dtype=dtype)[2:-2, 2:-2].mT
+            matrix_rhs = torch.full((257, order), scale, device=device, dtype=dtype)
+            matrix_rhs = matrix_rhs.mT if device.index == 0 else matrix_rhs.mT.contiguous()
+            matrix_output = solve_triangular(sliced, matrix_rhs)
+            if not torch.equal(matrix_output, matrix_rhs):
+                raise AssertionError("CUDA/HIP triangular solve changed the strided matrix result")
+
             cholesky = torch.eye(width, dtype=torch.float64, device=device).mul_(2)
             cholesky[rows:, :rows].fill_(2 * scale)
             if device.index == 1:
