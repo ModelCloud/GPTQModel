@@ -164,3 +164,29 @@ def test_generic_awq_packer_matches_scalar_little_endian_words(device, bits, wid
     torch.testing.assert_close(weights, original, rtol=0, atol=0)
     torch.testing.assert_close(qweight, reference_weight, rtol=0, atol=0)
     torch.testing.assert_close(qzeros, reference_zeros, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "dtype, scale, activation, oracle",
+    [
+        (torch.float16, 8192.0, 2.0**-15, 3.75),
+        (torch.bfloat16, 2.0**125, 2.0**-125, 15.0),
+    ],
+)
+def test_standalone_awq_keeps_large_decoded_weights_finite(device, dtype, scale, activation, oracle):
+    from gptqmodel_torch.awq import awq_linear, pack_awq
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    codes = torch.zeros((16, 8), dtype=torch.int32, device=device)
+    codes[0] = 15
+    zeros = torch.zeros((1, 8), dtype=torch.int32, device=device)
+    scales = torch.full((1, 8), scale, dtype=dtype, device=device)
+    qweight, qzeros = pack_awq(codes, zeros, 4)
+    x = torch.zeros((1, 16), dtype=dtype, device=device)
+    x[0, 0] = activation
+
+    expected = (x.double() @ ((codes - zeros).double() * scales.double())).to(dtype)
+    assert torch.equal(expected, torch.full_like(expected, oracle))
+    torch.testing.assert_close(awq_linear(x, qweight, qzeros, scales, bits=4, group_size=16), expected, rtol=0, atol=0)
