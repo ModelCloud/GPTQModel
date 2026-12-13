@@ -204,7 +204,7 @@ class W4ANVFP4Linear(W4AFP8Linear):
         if self._weight_both.numel() == 0:
             raise RuntimeError("NVFP4 weight cache is absent; call post_init() after loading or packing.")
         self._require_current_weights()
-        from .w4a_activation import W4AActivation, pack_activation
+        from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
         from .w4a_nvfp4_triton import nvfp4_accumulate_group, nvfp4_pack_and_swizzle
 
         encoded = isinstance(x, W4AActivation)
@@ -222,7 +222,7 @@ class W4ANVFP4Linear(W4AFP8Linear):
                 rotated = self._apply_rotation_to_input(x.decode(torch.float32))
                 x = pack_activation(
                     rotated, "w4a_nvfp4",
-                    global_scale=(self.activation_global_scale
+                    global_scale=(_CalibratedNVFP4Scale(self.activation_global_scale)
                                   if x.recipe in {"nvidia_headroom", "least_squares_headroom"}
                                   else None),
                     model_dtype=x.model_dtype, recipe=x.recipe

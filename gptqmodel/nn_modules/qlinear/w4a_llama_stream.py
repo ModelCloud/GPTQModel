@@ -15,7 +15,7 @@ import torch
 
 from gptqmodel_torch.attention_keys import resolve_projection_name
 
-from .w4a_activation import W4AActivation, pack_activation
+from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
 from .w4a_boundary import (
     NVFP4BoundaryQuantizer,
     layer_mlp_policy,
@@ -68,7 +68,7 @@ def _headroom_scale(recipe: str | None, consumer=None):
     scale = getattr(consumer, "activation_global_scale", None)
     if scale is None:
         raise RuntimeError("An NVFP4 headroom boundary is missing its calibrated global scale.")
-    return scale
+    return _CalibratedNVFP4Scale(scale)
 
 
 def _as_stream(x: torch.Tensor | W4AActivation, mode: str, recipe: str | None, owner=None) -> W4AActivation:
