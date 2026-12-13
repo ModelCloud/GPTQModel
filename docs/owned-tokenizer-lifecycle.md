@@ -210,3 +210,29 @@ flowchart TD
     C --> F["Apply sequence options"]
     E --> F
 ```
+
+
+## Native BioGPT and XLM decoding
+
+For standard BioGPT and XLM providers, sufficiently long ID lists can use
+TokeNicer to reconstruct the checkpoint’s token spellings. GPT-QModel
+applies the complete-string end-of-word rule and the existing BioGPT Moses
+detokenizer afterward. The reference path handles short lists, unknown IDs,
+custom added-token mappings, and callers who access the mutable decoder map.
+
+```mermaid
+flowchart TD
+    A["Decode token IDs"] --> B{"Native and eligible decoder state?"}
+    B -->|Yes| C["Filter special IDs when requested"]
+    B -->|No| D["Reference token lookup"]
+    C --> E["TokeNicer reconstructs token spellings"]
+    E -->|Unknown ID| D
+    E -->|Success| F["Apply provider end-of-word and detokenization rules"]
+    D --> F
+```
+
+| Operation | Earlier provider | With native decoding |
+| --- | --- | --- |
+| Eligible ID-to-spelling reconstruction | Python token lookup | TokeNicer native decoder |
+| Mutable vocabulary and custom added-token mappings | Existing provider | Existing provider |
+| Word boundaries and Moses detokenization | Existing provider | Existing provider |
