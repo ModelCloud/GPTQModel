@@ -163,3 +163,49 @@ def test_explicit_dream_bpe_prefers_qualified_native_loader(tmp_path, monkeypatc
     assert tokenizer.encode("ab", add_special_tokens=False) == [2]
     assert tokenizer.decode([2, 3], skip_special_tokens=True) == "ab"
     assert calls == ([vocab] if route in ("native", "unsupported") else [])
+
+
+@pytest.mark.parametrize("roberta", (False, True))
+def test_classic_bytelevel_explicit_graph_matches_reference(tmp_path, roberta):
+    from inspect import signature
+
+    import tokenicer.local_asset
+    from tokenicer.engines import EngineConfig
+    from tokenicer.engines._jit import native
+    from tokenicer.lean import _bytes_to_unicode
+    from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers, processors
+
+    from gptqmodel_torch.tokenization.local_asset import _NativeSerializedTokenizer, load_serialized
+
+    if "require_native_bpe" not in signature(tokenicer.local_asset.load_serialized).parameters:
+        pytest.skip("requires native saved BPE eligibility API")
+    if native(EngineConfig()) is None:
+        pytest.skip("requires the native tokenizer engine")
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab.update({"ab": 256, "<s>": 257, "</s>": 258, "<mask>": 259})
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    bytelevel = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    if roberta:
+        reference.pre_tokenizer = bytelevel
+        reference.post_processor = processors.RobertaProcessing(("</s>", 258), ("<s>", 257))
+        reference.add_special_tokens([AddedToken("<mask>", lstrip=True, normalized=True)])
+    else:
+        reference.pre_tokenizer = pre_tokenizers.Sequence(
+            [pre_tokenizers.Digits(individual_digits=True), bytelevel]
+        )
+        reference.add_special_tokens([AddedToken("<mask>", normalized=False)])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+
+    actual = load_serialized(path)
+    assert isinstance(actual, _NativeSerializedTokenizer)
+    for text in ("ab12", "a  <mask> b", "中文🌞", "<mask>", "ab\n <mask>12", ""):
+        for specials in (False, True):
+            ids = reference.encode(text, add_special_tokens=specials).ids
+            assert actual.encode(text, add_special_tokens=specials) == ids
+            for skip in (False, True):
+                assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(
+                    ids, skip_special_tokens=skip
+                )

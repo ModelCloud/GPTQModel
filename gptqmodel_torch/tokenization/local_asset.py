@@ -123,6 +123,63 @@ def _has_qualified_qwen_graph(graph):
     )
 
 
+def _has_qualified_classic_bytelevel_graph(graph):
+    """Recognize the explicit BART/RoBERTa and SmolLM2 graph profiles."""
+    pre = graph.get("pre_tokenizer") or {}
+    decoder = graph.get("decoder") or {}
+    processor = graph.get("post_processor") or {}
+    entries = graph.get("added_tokens", ())
+    if (
+        graph.get("version") != "1.0"
+        or not all(isinstance(node, dict) for node in (pre, decoder, processor))
+        or not isinstance(entries, (list, tuple))
+        or decoder.get("type") != "ByteLevel"
+        or any(graph.get(field) is not None for field in ("normalizer", "padding", "truncation"))
+    ):
+        return False
+
+    roberta = pre.get("type") == "ByteLevel" and processor.get("type") == "RobertaProcessing"
+    if roberta:
+        bytelevel = pre
+        if not all(
+            isinstance(processor.get(role), list)
+            and len(processor[role]) == 2
+            and isinstance(processor[role][0], str)
+            and type(processor[role][1]) is int
+            for role in ("cls", "sep")
+        ):
+            return False
+    else:
+        stages = pre.get("pretokenizers", ())
+        if (
+            pre.get("type") != "Sequence"
+            or processor.get("type") is not None
+            or not isinstance(stages, list)
+            or len(stages) != 2
+            or stages[0] != {"type": "Digits", "individual_digits": True}
+            or not isinstance(stages[1], dict)
+        ):
+            return False
+        bytelevel = stages[1]
+
+    return (
+        bytelevel.get("type") == "ByteLevel"
+        and bytelevel.get("add_prefix_space") is False
+        and bytelevel.get("use_regex", True) is True
+        and all(
+            isinstance(entry, dict)
+            and entry.get("special") is True
+            and isinstance(entry.get("content"), str)
+            and entry["content"].isascii()
+            and not entry.get("rstrip")
+            and not entry.get("single_word")
+            and (not entry.get("normalized") or roberta)
+            and (not entry.get("lstrip") or (roberta and entry["content"] == "<mask>"))
+            for entry in entries
+        )
+    )
+
+
 def load_serialized(tokenizer_file):
     """Load an explicit tokenizer.json, preferring TokeNicer's native BPE."""
     path = Path(tokenizer_file)
@@ -132,7 +189,7 @@ def load_serialized(tokenizer_file):
     graph = json.loads(content)
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")
-    if _has_qualified_qwen_graph(graph):
+    if _has_qualified_qwen_graph(graph) or _has_qualified_classic_bytelevel_graph(graph):
         from tokenicer.local_asset import load_serialized as load_tokenicer_graph
 
         if "require_native_bpe" in signature(load_tokenicer_graph).parameters:

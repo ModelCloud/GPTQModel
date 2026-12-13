@@ -268,7 +268,7 @@ input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 | BPE rank file | `tiktoken` | Supply the checkpoint's `pattern` and `special_tokens`. Pass `expected_hash` to verify the vocabulary. |
 | Qwen BPE `vocab.json` | `qwen_bpe` | Pass local `merges_file` and `tokenizer_config_file` paths. |
 
-The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. The installed TokeNicer version must expose its native BPE eligibility check and initialize both native BPE encoding and ByteLevel decoding for the graph. Other explicit graphs continue through Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
+The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. Eligible BART/RoBERTa and SmolLM2 graphs also use the native path for explicit assets. The installed TokeNicer version must expose its native BPE eligibility check and initialize both native BPE encoding and ByteLevel decoding for the graph. Other explicit graphs continue through Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
 
 
 Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `source.spm`, `target.spm` and `target_vocab.json` into the packed directory alongside the previously supported tokenizer assets. Pass the local file and its format explicitly. For raw engines, apply the checkpoint's vocabulary mapping and prompt formatting when the model requires them.
