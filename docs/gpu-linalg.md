@@ -52,3 +52,38 @@ their input dtype with autocast disabled.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
 ```
+
+## Cholesky inverse at small aligned widths
+
+For measured aligned widths from 256 through 1024, the Cholesky inverse
+kernel merges pairs of 32-row diagonal tiles in shared memory. It then
+combines the per-tile singularity status during the final symmetric Gram
+launch. The RTX 4090 uses the separate merger at widths 320 and 384,
+where the previous path benchmarked faster.
+
+| Stage | Separate path | Fused small-width path |
+| --- | --- | --- |
+| Pivot status | Initialize a scalar, then update it atomically while inverting diagonal tiles | Each tile writes its status and the Gram launch selects the first nonzero pivot |
+| First merge | Two tile-product launches stage an intermediate in global memory | One launch stages the intermediate in shared memory |
+
+```mermaid
+flowchart TD
+    A["cholesky_inverse validates factor and output"] --> B{"Measured aligned small width?"}
+    B -- yes --> C["Invert diagonal tiles and write per-tile status"]
+    C --> D["merge_diagonal_pair"]
+    B -- no --> E["Invert diagonal tiles with scalar status"]
+    D --> F["Complete remaining inverse levels"]
+    E --> F
+    F --> G["Form Gram and reduce status on the fused path"]
+```
+
+The A/B sweep covered 24 aligned widths from 256 through 8192, each with
+upper and lower factors and a preallocated output. Across the fused cases,
+the median improvement over the previous native implementation was 1.02×
+on RTX 4090 and 1.03× on R9700. Maximum normalized error across the sweep
+was below `3.5e-7` against a FP64 PyTorch reference.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major --upper
+```
