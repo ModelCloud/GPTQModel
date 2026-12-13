@@ -24,18 +24,18 @@ def test_qwen3_vl_moe_module_tree_expands_all_experts():
     simple_names = {name for block in simple for name in block}
 
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.experts.2.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.up",
+        "mlp.experts.2.down",
     } <= simple_names
     full_names = {
         name for block in Qwen3_VL_MoeQModel.full_layer_modules(config) for name in block
     }
-    assert "mlp.gate:!" in full_names
+    assert "mlp.router:!" in full_names
     assert Qwen3_VL_MoeQModel.extract_layers_node() == [
         "model.language_model.layers",
         "language_model.layers",

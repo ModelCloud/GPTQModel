@@ -40,7 +40,10 @@ def _pin_eager_torch_ssm_kernels():
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_parity"
 CASES = sorted(path.stem for path in FIXTURES.glob("*.json"))
-CHECKPOINT_TRANSLATION_FAMILIES = frozenset({"gptj", "gpt_neo", "gpt_neox"})
+CHECKPOINT_TRANSLATION_FAMILIES = frozenset({
+    "gptj", "gpt_neo", "gpt_neox",
+    "qwen3_omni_moe", "qwen3_omni_moe_thinker", "qwen3_vl_moe",
+})
 
 
 def _classes(family, module, name):
@@ -765,7 +768,7 @@ def test_qwen3_shared_router_normalization(tmp_path, family, top_k, normalize):
 
     loader = MODEL_MAP[family].loader
     model = loader.from_config(loader.load_config(tmp_path), attn_implementation="eager")
-    router = model.model.language_model.layers[0].mlp.gate
+    router = model.model.language_model.layers[0].mlp.router
     expert_logits = torch.arange(8, dtype=torch.float32)
     router.weight.zero_()
     router.weight[:, 0] = expert_logits
