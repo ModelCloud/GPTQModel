@@ -97,12 +97,43 @@ def _sweep_matrices(repetitions):
                     )
 
 
+def _sweep_feedback(repetitions):
+    torch.manual_seed(290)
+    torch.set_float32_matmul_precision("highest")
+    print("rows rhs_width trailing_width previous_us dispatch_us speedup")
+    for rows in (16, 24):
+        for width in (384, 768, 1536, 3072, 4608, 8192):
+            for trailing_width in (128, 768, 2048, 4096):
+                start = 16
+                end = start + rows
+                storage = torch.randn((end, end + trailing_width), device="cuda") * 0.035
+                factor = storage[start:end, start:end].mT
+                factor.diagonal().add_(1.5)
+                trailing = storage[start:end, end:]
+                error = torch.randn((width, rows), device="cuda").mT
+
+                def previous():
+                    return triangular_solve(factor, error).mT @ trailing
+
+                def dispatch():
+                    return quantizer_solve(factor, error).mT @ trailing
+
+                torch.testing.assert_close(dispatch(), previous(), rtol=0, atol=0)
+                (_, previous_us), (_, dispatch_us) = _measure((previous, dispatch), repetitions)
+                print(
+                    f"{rows} {width} {trailing_width} {previous_us:.2f} {dispatch_us:.2f} "
+                    f"{previous_us / dispatch_us:.2f}x",
+                    flush=True,
+                )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interleaved", action="store_true", help="use row-major Cholesky storage")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--yaqa-output", action="store_true", help="measure the full YAQA solve, diagonal clearing and FP32 output")
     group.add_argument("--matrix-sweep", action="store_true", help="sweep small single systems with dense RHS layouts")
+    group.add_argument("--feedback-sweep", action="store_true", help="sweep the quantizer solve and feedback multiply")
     parser.add_argument("--repetitions", type=int, default=40)
     args = parser.parse_args()
     if args.repetitions <= 0:
@@ -111,6 +142,9 @@ def main():
     print(torch.cuda.get_device_name(), torch.__version__)
     if args.matrix_sweep:
         _sweep_matrices(args.repetitions)
+        return
+    if args.feedback_sweep:
+        _sweep_feedback(args.repetitions)
         return
     labels = ["Torch", "General native", "Strided native"]
     if args.yaqa_output:

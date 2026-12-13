@@ -57,21 +57,24 @@ FitQ and Tetra take a small diagonal slice from a larger triangular factor
 and solve against a transposed error matrix. On RTX 4090 and R9700, the
 native left solve accepts measured FP32 and FP64 rank-2 systems with a
 strided factor and either dense RHS layout. Each thread solves a complete
-RHS column in registers. The CTA transposes a column-major RHS tile
-through shared memory for coalesced reads and writes.
+RHS column in registers. The CTA transposes a column-major RHS input tile
+through shared memory for coalesced reads. It writes a row-major solution
+so the quantizer's transpose gives the following GEMM its existing
+column-major operand layout.
 
 | Stage | Previous general solver | Direct view solver |
 | --- | --- | --- |
 | Input | Materialize contiguous operand copies when needed | Read the factor strides and the dense RHS layout |
 | Substitution | Keep solved values in shared memory | Keep solved values in registers and reuse the diagonal reciprocal |
-| Output | Write a row-major solution | Write a dense solution in the RHS layout |
+| Output | Write a row-major solution from shared memory | Store the row-major solution from the solved registers |
 
 ```mermaid
 flowchart TD
     Quantizer[Quantizer solve_triangular] --> Eligible{try_gpu accepts dtype and layouts?}
     Eligible -- yes --> View[solve_matrix loads factor and RHS views]
     View --> Columns[solve_matrix_columns solves RHS tile]
-    Columns --> Result[Return solution]
+    Columns --> Store[Write row-major solution]
+    Store --> Result[Return solution]
     Eligible -- otherwise --> General[Try the general CUDA or HIP solver]
     General -- supported --> Result
     General -- otherwise --> Fallback[Metal or Torch]
@@ -86,17 +89,24 @@ and at order 32.
 
 | Device | Timed cases | Minimum vs Torch | Median vs Torch | Median vs previous native |
 | --- | ---: | ---: | ---: | ---: |
-| RTX 4090 | 2,038 | 1.04× | 2.50× | 1.61× |
-| Radeon AI PRO R9700 | 1,728 | 1.40× | 1.88× | 1.33× |
+| RTX 4090 | 2,039 | 1.05× | 2.47× | 1.66× |
+| Radeon AI PRO R9700 | 1,728 | 1.42× | 1.93× | 1.36× |
 
 For the 16- and 24-row cases with transposed right-hand sides of width
-384 or greater, median speedup over the previous native solver was 1.85×
-on RTX 4090 and 1.49× on R9700. Solutions matched the previous solver
+384 or greater, median speedup over the previous native solver was 1.89×
+on RTX 4090 and 1.60× on R9700. Solutions matched the previous solver
 bitwise on the sweep inputs. Maximum normalized error against a
 FP64 Torch solve was below `6.9e-8` for FP32 and `2.9e-16` for FP64.
 
+A second sweep timed the FP32 solve followed by the feedback matrix
+multiply. It covered 48 combinations per GPU, using RHS widths 384–8192
+and trailing widths 128–4096. The minimum and median speedups were
+1.02× and 1.37× on RTX 4090, and 1.03× and 1.12× on R9700. Feedback
+matrices matched bitwise.
+
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --feedback-sweep --repetitions 15
 ```
 
 ## Tall and blocked QR
