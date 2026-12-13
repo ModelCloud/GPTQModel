@@ -382,6 +382,28 @@ selectable.
 | Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
 | Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script narrows an exactly representable bias the way `VPTQCudaLinear.forward` does. |
 
+CUDA linear inference preserves finite FP16 codebook sums even when they
+cannot be represented by one FP16 coefficient. The ordinary kernel still
+rounds each in-range value to the checkpoint precision. Previously both the
+packed GEMV and the native prefill reconstruction rounded every coefficient
+back to the codebook dtype before applying the activation.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Fused CUDA decode selected"}
+    B -->|yes| C["Round ordinary coefficients; keep exceptional finite FP16 sums wide"]
+    B -->|no| D{"Codebook range fits the FP16 operand"}
+    D -->|yes| E["Native dequantization and existing GEMM"]
+    D -->|no| F["Native dequantization preserves the FP32 weight and wide bias epilogue"]
+    C --> G["Round only the completed output to the activation dtype"]
+    E --> G
+    F --> G
+```
+
+The prefill range verdict follows the live checkpoint payload. Its FP32
+reconstruction exists only for the duration of the operation.
+
+
 ```mermaid
 flowchart TD
     A["GPTQModel.load(backend=BACKEND.AUTO or unset)"] --> B["select_quant_linear()<br/>METHOD.VPTQ / FORMAT.VPTQ"]
