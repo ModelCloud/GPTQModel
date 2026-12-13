@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import apply_ila_amp
@@ -799,6 +800,34 @@ def test_activation_quantizer_saturates_infinite_endpoints(device):
 
     x[0, 0] = float("nan")
     assert torch.isnan(quantize_activation(x, 4, group_size=16)).any()
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_activation_saturation_uses_owned_buffers(dtype, device):
+    x = torch.linspace(-2.0, 2.0, 32, device=device, dtype=dtype).reshape(2, 16)
+    x[0, 0] = -torch.inf
+    x[0, 1] = torch.inf
+    x[1, 0] = torch.nan
+    original = x.clone()
+
+    limit = torch.finfo(dtype).max
+    saturation_allocations = []
+
+    class RecordSaturation(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten.clamp.default and args[1:] == (-limit, limit):
+                saturation_allocations.append(args[0].shape)
+            return func(*args, **(kwargs or {}))
+
+    with RecordSaturation():
+        actual = quantize_activation(x, 4, group_size=16)
+
+    assert torch.isfinite(actual[0]).all()
+    assert torch.isnan(actual[1]).all()
+    torch.testing.assert_close(x, original, rtol=0, atol=0, equal_nan=True)
+    # FP32 conversion aliases the input, so its initial clamp must allocate.
+    assert saturation_allocations == ([x.shape] if dtype == torch.float32 else [])
 
 
 # ---------------------------------------------------------------------------
