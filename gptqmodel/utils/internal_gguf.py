@@ -161,19 +161,21 @@ _GGUF_SCALAR_TO_NP: dict[GGUFValueType, type[np.generic]] = {
 }
 
 _QWEN3_DIRECT_NAME_MAP = {
-    "model.embed_tokens": "token_embd",
+    "model.token_embedding": "token_embd",
+    "model.final_layernorm": "output_norm",
     "model.norm": "output_norm",
+    "lm_head": "output",
 }
 _QWEN3_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q_proj$"), "blk.{bid}.attn_q"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k_proj$"), "blk.{bid}.attn_k"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.v_proj$"), "blk.{bid}.attn_v"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.o_proj$"), "blk.{bid}.attn_output"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q$"), "blk.{bid}.attn_q"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k$"), "blk.{bid}.attn_k"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.v$"), "blk.{bid}.attn_v"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.out$"), "blk.{bid}.attn_output"),
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q_norm$"), "blk.{bid}.attn_q_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k_norm$"), "blk.{bid}.attn_k_norm"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate_proj$"), "blk.{bid}.ffn_gate"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up_proj$"), "blk.{bid}.ffn_up"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down_proj$"), "blk.{bid}.ffn_down"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate$"), "blk.{bid}.ffn_gate"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
     (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
 )
