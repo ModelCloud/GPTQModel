@@ -194,7 +194,7 @@ if TRITON_AVAILABLE:
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
-        invalid = ((tl.abs(acc) > 3.4028234663852886e38) | (acc != acc)) & m_mask[:, None] & n_mask[None, :]
+        invalid = ~(tl.abs(acc) <= 3.4028234663852886e38) & m_mask[:, None] & n_mask[None, :]
         if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
             acc = _nvfp4_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
@@ -215,7 +215,7 @@ if TRITON_AVAILABLE:
         n_mask = offs_n < N
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         current = tl.load(c_ptrs, mask=n_mask[None, :], other=0.0)
-        invalid = (tl.abs(current) > 3.4028234663852886e38) | (current != current)
+        invalid = ~(tl.abs(current) <= 3.4028234663852886e38)
         if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
             result = _nvfp4_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
