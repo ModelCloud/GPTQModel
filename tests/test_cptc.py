@@ -1095,6 +1095,35 @@ def test_yaqa_short_partial_trace_detects_local_cancellation_with_nonzero_remain
     torch.testing.assert_close(sketch.output.double(), expected_output, rtol=1e-6, atol=0)
 
 
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+def test_yaqa_long_weight_gradient_keeps_a_cancelled_residual(device_type):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+    width = 32
+    inputs = torch.zeros(1, width, width, device=device, dtype=torch.bfloat16)
+    gradients = torch.zeros_like(inputs)
+    inputs[0, :3, 0] = torch.tensor([2**20, 1, 2**20], device=device)
+    gradients[0, :3, 0] = torch.tensor([2**20, 1, -(2**20)], device=device)
+    # The only nonzero gradient entry is fsum(2**40, 1, -(2**40)) == 1.
+    expected = torch.zeros(width, width, device=device)
+    expected[0, 0] = math.fsum((2**40, 1, -(2**40))) ** 2
+    reference = HessianSketch(expected.clone(), expected)
+    actual = HessianSketch.empty(width, width, device)
+    actual.add(inputs, gradients)
+
+    torch.testing.assert_close(actual.input, reference.input, rtol=0, atol=0)
+    torch.testing.assert_close(actual.output, reference.output, rtol=0, atol=0)
+    weight = torch.randn(width, width, generator=torch.Generator().manual_seed(8590))
+    weight = weight.to(device=device, dtype=torch.bfloat16)
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    kwargs = {"device": device, "seed": 42, "name": "sensitivity"}
+    payload = quantize_calibrated_weight(weight, spec, actual, **kwargs)
+    expected_payload = quantize_calibrated_weight(weight, spec, reference, **kwargs)
+    for observed, canonical in zip(payload, expected_payload, strict=True):
+        torch.testing.assert_close(observed, canonical, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("shape", ((32, 64), (64, 32), (64, 64)))
 def test_yaqa_pow2_rotation_matches_portable_reference(shape):
     """The fused CPU butterfly must reproduce ``matmul_hadU`` bit for bit.
