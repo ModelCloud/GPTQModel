@@ -294,3 +294,26 @@ flowchart TD
     Chunk --> S
     S --> State["Use saved recurrent state when present<br/>Write the final state back to the cache"]
 ```
+
+## Ernie 4.5 VL MoE router scope
+
+The released text router and canonical dense MLP both use a gate key after
+name translation. The Ernie native loader scopes the text-router transpose
+to layers that register a text router. Dense gates use ordinary checkpoint
+key resolution, while text and vision router banks and score biases use the
+modality router names in the shared alias table.
+
+| Source weight | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Dense gate | Broad text-router conversion consumes the canonical gate key | Direct assignment to the dense gate |
+| Sparse text router | Converted into an unbound released name | Scoped transpose and assignment to the canonical router |
+| Sparse vision router and modality biases | Converted into unbound released names | Assign to the canonical owners |
+
+```mermaid
+flowchart TD
+    L["Ernie4_5_VLMoePreTrainedModel._load_pretrained_model"] --> O["scope_text_router_conversion reads text-router owners"]
+    O --> S["Scope the text-router transpose to those layers"]
+    S --> N["canonical_checkpoint_load_config"]
+    N --> D["Dense FFN gate assignment"]
+    N --> R["Text and vision router assignments"]
+```

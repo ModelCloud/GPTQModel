@@ -55,6 +55,15 @@ class Ernie4_5_VLMoePreTrainedModel(core.Ernie4_5_MoePreTrainedModel):
 
     config_class = Ernie4_5_VLMoeConfig
 
+    @staticmethod
+    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+        from .checkpoint import scope_text_router_conversion
+
+        load_config = scope_text_router_conversion(model, load_config)
+        return core.Ernie4_5_MoePreTrainedModel._load_pretrained_model(
+            model, state_dict, checkpoint_files, load_config, expected_keys,
+        )
+
 
 class Ernie4_5_VLMoePatchEmbed(nn.Module):
     def __init__(self, config):
