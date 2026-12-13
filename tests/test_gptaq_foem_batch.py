@@ -394,6 +394,34 @@ def test_native_correction_capture_matches_fp64_oracle(kind, device, autocast):
         assert error <= 1e-6
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("kind", ["gptaq", "foem"])
+def test_native_correction_solve_preserves_packed_grid_under_autocast(device, kind):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(8629)
+    layer = nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(8, 32, generator=generator) * 0.2)
+    replay = torch.randn(1, 96, 32, generator=generator)
+    native = replay + 0.4 * torch.randn(replay.shape, generator=generator)
+    correction = GPTAQConfig(alpha=1.0) if kind == "gptaq" else FOEMConfig(alpha=1.0, beta=0.2)
+    config = QuantizeConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False, **{kind: correction},
+    )
+
+    def solve(enabled):
+        named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native.to(device)]
+        task = _cls(kind)(named, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(replay.to(device), None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return task.quantize(blocksize=8)[:4]
+
+    for actual, expected in zip(solve(True), solve(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_zero_alpha_gptaq_skips_native_capture_and_correction():
     """``alpha == 0`` makes the native correction a no-op (#8286).
 
