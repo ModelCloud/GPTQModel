@@ -310,7 +310,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                 if (
                     x.device.type == "cuda" and nvfp4_w4a16_available(x.device)
                     and self.weight.is_contiguous() and self.weight_scale.is_contiguous()
-                    and (bias is None or (bias.device == x.device and bias.is_contiguous()))
+                    and (bias is None or bias.device == x.device)
                     and not (torch.is_grad_enabled() and x.requires_grad)
                 ):
                     nvfp4_repair_portable_range(
