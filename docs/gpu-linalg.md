@@ -594,9 +594,8 @@ PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
 
 `linalg_dispatch("eigh", matrix, UPLO=...)` uses the native Jacobi solver
 for square FP32 and FP64 matrices and one-dimensional batches of up to 64.
-On RTX 4090 the order limits are 4 for FP32 and 20 for FP64. On R9700
-the limits are 36 and 44, respectively. R9700 uses Torch for batches
-containing multiple order-1 matrices.
+The order limits depend on dtype, GPU, and batch size. R9700 uses Torch
+for batches containing multiple order-1 matrices.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
@@ -629,4 +628,55 @@ against a CPU FP64 reference.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches
+```
+
+### Fewer operations per Jacobi round
+
+The kernel assigns each pair of rotations directly to a distinct
+upper 2×2 tile and precomputes its pair indices. A round with no active
+rotation skips the matrix and eigenvector updates. The rotation order,
+pivot cutoff, FP64 arithmetic, and status check continue to apply.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Pair traversal | Visit square pair coordinates and filter one triangle | Precompute the coordinates of distinct rotation pairs |
+| Inactive round | Visit matrix and basis updates and synchronize again | Skip both updates after the block-wide activity check |
+| Largest native FP32 orders | 4 on RTX 4090 and 36 on R9700 | 6 on RTX 4090 and 44 on R9700 with at least eight matrices |
+| Largest native FP64 orders | 20 on RTX 4090 and 44 on R9700 | 22 on RTX 4090, 24 with at least 32 matrices, and 48 on R9700 |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> E{eigh_supported}
+    E -- Outside measured range --> T[torch.linalg.eigh]
+    E -- Eligible --> K[symmetric_eigh]
+    K --> A{Any active rotation in this round?}
+    A -- Yes --> R[Update distinct matrix tiles and basis]
+    R --> S[Finish round]
+    A -- No --> S
+    S -- More rounds --> A
+    S -- Converged --> F[Sort and return eigenpairs]
+    S -- Failure status --> T
+```
+
+The expanded range was swept with dense symmetric, clustered, and
+diagonal spectra, both selected triangles, and unbatched inputs and
+batches of 1, 2, 3, 7, 8, 9, 16, 17, 32 and 64.
+
+| Device | Dtype | Newly enabled cases | Median vs Torch | Minimum vs Torch |
+| --- | --- | ---: | ---: | ---: |
+| RTX 4090 | FP32 | 132 | 1.24× | 1.06× |
+| RTX 4090 | FP64 | 156 | 1.69× | 1.15× |
+| Radeon AI PRO R9700 | FP32 | 288 | 1.63× | 1.04× |
+| Radeon AI PRO R9700 | FP64 | 264 | 1.98× | 1.35× |
+
+Existing dense FP64 orders 9–20 on RTX 4090 ran 1.09× faster than the prior
+native dispatch at the median. On R9700, existing dense FP32 and FP64
+orders 22–44 ran 1.17× faster at the median. The new solver matched the
+previous kernel's eigenvalues and eigenvectors exactly in the sweeps.
+Maximum normalized reconstruction error was `9.52e-8` and maximum
+orthogonality residual was `5.96e-8`.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U
 ```

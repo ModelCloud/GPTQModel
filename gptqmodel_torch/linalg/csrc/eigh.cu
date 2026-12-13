@@ -56,6 +56,19 @@ __global__ void symmetric_eigh(
   const int padded = rows + (rows % 2);
   const int pairs = padded / 2;
   const int rounds = padded - 1;
+  constexpr int threads = Capacity * 4;
+  constexpr int max_pairs = Capacity / 2;
+  constexpr int tiles_per_lane = (max_pairs * (max_pairs - 1) / 2 + threads - 1) / threads;
+  const int tiles = pairs * (pairs - 1) / 2;
+  int left_pair[tiles_per_lane];
+  int right_pair[tiles_per_lane];
+  #pragma unroll
+  for (int slot = 0; slot < tiles_per_lane; ++slot) {
+    const int entry = lane + slot * threads;
+    const int right = static_cast<int>((1.0f + sqrtf(1.0f + 8.0f * entry)) * 0.5f);
+    left_pair[slot] = entry - right * (right - 1) / 2;
+    right_pair[slot] = right;
+  }
 
   bool invalid = false;
   for (int entry = lane; entry < padded * padded; entry += blockDim.x) {
@@ -83,6 +96,7 @@ __global__ void symmetric_eigh(
   for (int sweep = 0; sweep < kMaxSweeps; ++sweep) {
     bool rotated = false;
     for (int round = 0; round < rounds; ++round) {
+      bool active = false;
       if (lane < pairs) {
         const int left = round + lane;
         const int right = round + rounds - lane;
@@ -119,20 +133,23 @@ __global__ void symmetric_eigh(
           matrix[q * stride + q] = fma(tangent, apq, aqq);
           matrix[p * stride + q] = 0.0;
           matrix[q * stride + p] = 0.0;
-          rotated = true;
+          active = true;
         }
         rotations[lane] = j;
       }
-      __syncthreads();
+      rotated |= active;
+      if (!__syncthreads_or(active)) {
+        continue;
+      }
 
-      for (int entry = lane; entry < pairs * pairs; entry += blockDim.x) {
-        const int left = entry / pairs;
-        const int right = entry % pairs;
-        if (left >= right) {
+      // Each distinct pair of rotations owns one upper 2x2 tile.
+      #pragma unroll
+      for (int slot = 0; slot < tiles_per_lane; ++slot) {
+        if (lane + slot * threads >= tiles) {
           continue;
         }
-        const Rotation i = rotations[left];
-        const Rotation j = rotations[right];
+        const Rotation i = rotations[left_pair[slot]];
+        const Rotation j = rotations[right_pair[slot]];
         if (i.sine == 0.0 && j.sine == 0.0) {
           continue;
         }
