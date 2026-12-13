@@ -102,3 +102,28 @@ def test_packed_gptq_cpu_fused_bias_keeps_input_gradient(monkeypatch):
 
     assert x.grad is not None
     torch.testing.assert_close(x.grad, torch.full_like(x, 32), rtol=0, atol=0)
+
+
+def test_unbiased_cpu_gptq_preserves_fp16_under_bf16_autocast():
+    layer = TorchLinear(
+        bits=4, group_size=32, sym=False, desc_act=False,
+        in_features=32, out_features=32, bias=False, format=FORMAT.GPTQ_V2,
+        register_buffers=True,
+    ).eval()
+    layer.qweight.fill_(0x77777777)
+    layer.qzeros.fill_(0x66666666)
+    layer.scales.fill_(1)
+    layer.g_idx.zero_()
+    layer.post_init()
+    # One active channel multiplied by (7 - 6) * 1. BF16 would lose one bit.
+    x = torch.zeros(1, 32, dtype=torch.float16)
+    x[0, 0] = 1 + 2 ** -10
+    expected = x[:, :1].expand(1, 32)
+    with torch.inference_mode():
+        baseline = layer(x)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            actual = layer(x)
+            assert torch.is_autocast_enabled("cpu")
+
+    torch.testing.assert_close(baseline, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

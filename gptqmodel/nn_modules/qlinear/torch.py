@@ -50,6 +50,7 @@ from ._g_idx import validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
     autocast_active,
+    fp32_epilogue_context,
     linear_needs_wide_bias,
     linear_wide_bias,
     matmul_fp32_reduce,
@@ -889,7 +890,14 @@ class TorchLinear(PackableQuantLinear):
                 bias = bias.to(device=x.device)
             if bias is not None and not linear_needs_wide_bias(x, bias):
                 bias = bias.to(dtype=x.dtype)
-            out = matmul_fp32_reduce(x, weights, bias=bias).reshape(out_shape)
+            if x.device.type == "cpu":
+                # Ambient autocast can narrow a fixed-precision activation
+                # or change the output dtype even without a bias epilogue.
+                with fp32_epilogue_context(x.device.type):
+                    out = matmul_fp32_reduce(x, weights, bias=bias)
+            else:
+                out = matmul_fp32_reduce(x, weights, bias=bias)
+            out = out.reshape(out_shape)
         del weights
 
         if self.adapter:
