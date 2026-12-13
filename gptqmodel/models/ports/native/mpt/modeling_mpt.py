@@ -70,7 +70,12 @@ class MptModel(MptPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+            if self.training and self.config.embedding_fraction != 1.0:
+                frozen = inputs_embeds.detach()
+                inputs_embeds = frozen + (inputs_embeds - frozen) * self.config.embedding_fraction
+        hidden = inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0

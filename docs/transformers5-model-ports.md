@@ -157,6 +157,13 @@ flowchart LR
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
+## MPT input embedding gradients
+
+MPT previously ignored the checkpoint's input embedding gradient fraction.
+During training, the token embedding lookup now preserves its forward values
+and scales the gradient of that lookup. Inference and explicitly supplied
+embedding tensors continue through the existing path.
+
 ## CohereCompass multimodal position metadata
 
 The prefill used to read CUDA scalars for each text, image or video run.
