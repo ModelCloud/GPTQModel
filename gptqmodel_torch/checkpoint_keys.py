@@ -90,6 +90,7 @@ _FFN_CONTAINERS = {
     # Inkling-2 loop layers wrap an FFN in per-branch message gates.
     "k_message_gate",
     "mlp_message_gate",
+    "modality_projection",
     "q_message_gate",
     "v_message_gate",
     # Vision encoders stack their patch merger as a gated MLP.
