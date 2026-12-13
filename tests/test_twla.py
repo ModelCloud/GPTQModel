@@ -420,6 +420,32 @@ def test_twla_block_quantize_rounds_metadata_before_reconstruction():
     assert torch.equal(shifts, shifts.half().float())
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA scalar-read profiling")
+def test_twla_feedback_reads_diagonal_validity_in_bulk():
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(8440)
+    columns = 132
+    weight = torch.randn(8, columns, device=device, generator=generator)
+    inverse = torch.eye(columns, device=device)
+    for column, invalid in ((0, 0.0), (40, float("nan")), (128, float("inf"))):
+        inverse[column, column] = invalid
+        inverse[column, column + 1:] = 1.0
+
+    def run(factor):
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            result = twla_block_quantize(
+                weight, None, factor, group_size=64, blocksize=64, e2m_iters=2,
+            )
+        reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+        return result, reads
+
+    reference, reference_reads = run(None)
+    with_feedback, feedback_reads = run(inverse)
+    for key in reference:
+        torch.testing.assert_close(with_feedback[key], reference[key], rtol=0, atol=0)
+    assert feedback_reads <= reference_reads + 1
+
+
 def test_twla_block_quantize_rejects_metadata_underflow():
     """A nonzero scale/shift must not silently become zero in the metadata dtype.
 

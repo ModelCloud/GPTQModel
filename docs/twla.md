@@ -133,7 +133,7 @@ flowchart TD
     K -- yes --> L[keep rotated weight and S]
     H --> M{GPTQ feedback available?}
     L --> M
-    M -- yes --> N[GPTQ error feedback across blocks]
+    M -- yes --> N[Read inverse diagonal validity once and apply GPTQ error feedback across blocks]
     M -- no --> O[reuse the guard's winning E2M result]
     N --> P[pack ternary words and FP16 scales/shifts]
     O --> P
@@ -150,6 +150,16 @@ The replay step matters: calibration replay feeds a plain `F.linear` with the
 *unrotated* activation, while the deployed kernel rotates its input. The replay
 weight is therefore the inverse rotation of the packed weight. Leaving it in
 the rotated frame silently corrupts every later layer's calibration input.
+
+The inverse-factor diagonal stays fixed through TWLA's sequential GPTQ
+feedback. `twla_block_quantize` computes its validity mask before the first
+group and reads the mask in bulk. Valid columns still divide by the original
+device scalar. Zero and nonfinite diagonals still skip feedback.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| CUDA diagonal validity | Scalar host reads inside every column update | One bulk host transfer before the sequential pass |
+| Calibration-free path | The pass had no inverse-factor checks | The pass skips validity preparation when no factor is supplied |
 
 ## Checkpoint layout
 
