@@ -137,6 +137,13 @@ class _PackedBlock(dict):
         self.group = None
 
 
+def _packed_blocks(packed):
+    return (
+        _PackedBlock(zip(packed, fields), packed, index)
+        for index, fields in enumerate(zip(*(tensor.unbind(0) for tensor in packed.values())))
+    )
+
+
 class _ArenaBlock(Mapping):
     """Resolve packed field views only when a consumer reads this block."""
 
@@ -407,10 +414,7 @@ class SealKVLayer(TurboQuantLayer):
                     for name, value in tensors.items()
                 }
                 packed = self._seal(grouped)
-                chunks.extend(
-                    _PackedBlock(zip(packed, fields), packed, index)
-                    for index, fields in enumerate(zip(*(x.unbind(0) for x in packed.values())))
-                )
+                chunks.extend(_packed_blocks(packed))
         if length > sealed:
             chunks.append(
                 {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
@@ -500,15 +504,21 @@ class SealKVLayer(TurboQuantLayer):
         self._attention_workspace.clear()
         super().reset()
 
-    def _transform_arena_batch(self, transform, batch_size):
+    def _transform_packed_batch(self, transform, batch_size):
         used = self._arena_used
-        arena = {name: transform(tensor[:used], 1) for name, tensor in self._arena.items()}
+        arena = None
         chunks = [{name: transform(tensor, 0) for name, tensor in self._chunks[0].items()}]
-        chunks.extend(_ArenaBlock(arena, i) for i in range(used))
-        chunks.extend(
-            {name: transform(tensor, 0) for name, tensor in chunk.items()}
-            for chunk in self._chunks[1 + used:]
-        )
+        if self._arena is not None:
+            arena = {name: transform(tensor[:used], 1) for name, tensor in self._arena.items()}
+            chunks.extend(_ArenaBlock(arena, i) for i in range(used))
+        pending = self._chunks[1 + used:]
+        for _, records in groupby(pending, key=lambda block: id(getattr(block, "group", None))):
+            records = list(records)
+            packed = _packed_group_view(records, tuple(records[0]))
+            if packed is not None:
+                chunks.extend(_packed_blocks({name: transform(tensor, 1) for name, tensor in packed.items()}))
+            else:
+                chunks.extend({name: transform(tensor, 0) for name, tensor in record.items()} for record in records)
         if self._mu_k is not None:
             self._mu_k = transform(self._mu_k, 0)
         self._arena = arena
@@ -516,15 +526,15 @@ class SealKVLayer(TurboQuantLayer):
         self.batch_size = batch_size
 
     def reorder_cache(self, beam_idx):
-        if self._arena is None:
+        if not self.cuda_backend or not self._chunks:
             return super().reorder_cache(beam_idx)
         indices = beam_idx.to(self.device)
-        self._transform_arena_batch(lambda tensor, dim: tensor.index_select(dim, indices), indices.numel())
+        self._transform_packed_batch(lambda tensor, dim: tensor.index_select(dim, indices), indices.numel())
 
     def batch_repeat_interleave(self, repeats):
-        if self._arena is None:
+        if not self.cuda_backend or not self._chunks:
             return super().batch_repeat_interleave(repeats)
-        self._transform_arena_batch(
+        self._transform_packed_batch(
             lambda tensor, dim: tensor.repeat_interleave(repeats, dim=dim), self.batch_size * repeats,
         )
 
