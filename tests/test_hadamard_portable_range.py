@@ -72,3 +72,30 @@ def test_portable_hadamard_matches_fp64_walsh_oracle(dtype, rtol, atol):
 
     assert actual.dtype == dtype
     torch.testing.assert_close(actual, expected, rtol=rtol, atol=atol)
+
+
+def test_input_hadamard_preserves_llama_output_bias_on_reload():
+    from gptqmodel.models.module_plan import ModulePlan
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.quantization.rotation.rotation import rotate_ov_proj
+
+    config = LlamaConfig(
+        vocab_size=16, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2, attention_bias=True,
+    )
+    model = LlamaForCausalLM(config).eval()
+    layer = model.model.layers[0]
+    plan = ModulePlan.from_tree(["model", "layers", "#", {"self_attn": ("v:0:v", "out:1:o")}])
+    bias = torch.arange(16, dtype=torch.float32) / 8
+    with torch.no_grad():
+        layer.self_attn.out.bias.copy_(bias)
+        layer.self_attn.v.bias.fill_(1)
+        rotate_ov_proj(layer, 2, 8, plan, "self_attn")
+
+    restored = LlamaForCausalLM(config)
+    restored.load_state_dict(model.state_dict())
+    attention = restored.model.layers[0].self_attn
+    torch.testing.assert_close(attention.out.bias, bias, rtol=0, atol=0)
+    expected_v = torch.zeros(2, 8)
+    expected_v[:, 0] = math.sqrt(8)
+    torch.testing.assert_close(attention.v.bias.view(2, 8), expected_v)
