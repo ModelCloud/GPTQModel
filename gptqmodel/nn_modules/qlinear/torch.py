@@ -799,8 +799,8 @@ class TorchLinear(PackableQuantLinear):
         """
         return None
 
-    def _forward_eager(self, x: torch.Tensor, out_shape):
-        input_scale = self._input_channel_scale()
+    def _try_forward_fused(self, x: torch.Tensor, out_shape, input_scale):
+        """Return a fused projection result when the launch operands are eligible."""
         if self._can_use_rocm_gemv(x):
             from ..triton_utils.gptq_gemv import gptq_gemv
 
@@ -829,6 +829,16 @@ class TorchLinear(PackableQuantLinear):
                 out = self.adapter.apply(x=x, out=out)
             return out
 
+        return None
+
+    def _forward_eager(self, x: torch.Tensor, out_shape):
+        input_scale = self._input_channel_scale()
+        out = self._try_forward_fused(x, out_shape, input_scale)
+        if out is not None:
+            return out
+        return self._forward_dequantized(x, out_shape, input_scale)
+
+    def _forward_dequantized(self, x: torch.Tensor, out_shape, input_scale):
         num_itr = self.g_idx.shape[0] // x.shape[-1]
         if input_scale is not None:
             # Fold the column factor before narrowing. Either factor can be

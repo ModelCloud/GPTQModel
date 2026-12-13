@@ -22,31 +22,29 @@ split-K on is never less accurate than the old kernel.
 
 ## TritonV2 forward
 
-`TritonV2Linear.forward` now reshapes to 2-D and asks the inherited gates before
-choosing a path. The first gate is the range check: when the decoded weight does
-not fit the activation dtype, the whole-weight Triton decode is skipped and the
-parent's wide decode (#5606) produces the output. A later gate miss keeps the
-original `QuantLinearFunction` path, so 3-bit, v1 qzeros, non-contiguous input,
-autograd, training and unregistered architectures are unchanged.
+`TritonV2Linear.forward` reshapes and rotates the activation before using
+`TorchLinear._try_forward_fused`. This shared method evaluates the GEMV and
+small-M GEMM eligibility checks once against the actual launch operand. A
+fused miss uses the original Triton whole-weight decoder when its stored
+operand fits. The range-safe Torch decode handles weights that would overflow
+that decoder. Training and empty batches use the parent forward.
 
 ```mermaid
 flowchart TD
-    A["TritonV2Linear.forward"] --> B{"self.training"}
-    B -->|"yes"| C["super().forward<br/>TorchLinear"]
-    B -->|"no"| D["x2 = x.reshape(-1, K)"]
-    D --> E{"_can_use_rocm_gemv(x2)<br/>or _can_use_rocm_gemm(x2)"}
-    E -->|"yes"| F["_apply_rotation_to_input(x2)"]
-    F --> G["TorchLinear._forward_eager<br/>gptq_gemv / gptq_gemm"]
-    E -->|"no"| R{"_decoded_weight_fits(x.dtype)"}
-    R -->|"no: decoded weight<br/>outside x.dtype"| W["super().forward<br/>wide decode + linear_wide_bias"]:::fallback
-    R -->|"yes"| H["QuantLinearFunction.apply<br/>dequantize in x.dtype + matmul"]
-    G --> I["adapter then out.to(x.dtype)"]
-    H --> I
-    C --> I
-    W --> I
-
-    classDef fallback fill:#ffdddd,stroke:#cc0000,color:#660000
+    A["TritonV2Linear.forward"] --> B{"Training or empty batch?"}
+    B -->|Yes| C["TorchLinear.forward"]
+    B -->|No| D["Flatten and rotate"]
+    D --> E["TorchLinear._try_forward_fused"]
+    E -->|Eligible| G["GPTQ GEMV or small-M GEMM"]
+    E -->|Declined| R{"Decoded weight fits activation dtype?"}
+    R -->|Yes| H["QuantLinearFunction.apply"]
+    R -->|No| W["Torch range-safe decode and reduction"]
 ```
+
+| Fused call | Before | After |
+| --- | --- | --- |
+| M=1 | Outer GEMV check, then executor GEMV check | Executor GEMV check |
+| Small M | Outer GEMM check, then executor GEMM check | Executor GEMM check |
 
 ## Range-safe decode
 
