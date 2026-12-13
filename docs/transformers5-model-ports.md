@@ -186,6 +186,14 @@ SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
 SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
 separate environment for these vision ports.
 
+## MiniCPM-V 4.6 generation logits
+
+Generation gates last-token projection on the model's declared forward
+parameters. Previously MiniCPM-V 4.6 accepted `logits_to_keep` through
+keyword arguments, so generation projected every prompt token. The explicit
+parameter lets generation request one row, while a full forward retains
+all rows by default.
+
 ## Defused models in Python
 
 `gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths

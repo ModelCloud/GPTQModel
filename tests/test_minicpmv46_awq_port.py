@@ -534,3 +534,25 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
         with torch.inference_mode():
             actual = loaded.model(ids, use_cache=False).logits
         torch.testing.assert_close(actual, reference, rtol=1e-6, atol=1e-6)
+
+
+def test_native_generation_projects_only_the_last_prefill_token():
+    from gptqmodel.models.ports.native.minicpmv4_6.configuration_minicpmv4_6 import MiniCPMV4_6Config as NativeConfig
+    from gptqmodel.models.ports.native.minicpmv4_6.modeling_minicpmv4_6 import (
+        MiniCPMV4_6ForConditionalGeneration as NativeMiniCPM,
+    )
+
+    model = NativeMiniCPM(NativeConfig.from_dict(_config().to_dict())).eval()
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]])
+    emitted = []
+    hook = model.lm_head.register_forward_hook(lambda _, __, output: emitted.append(output.shape[1]))
+    try:
+        with torch.inference_mode():
+            full = model(ids, use_cache=False).logits
+            generated = model.generate(
+                ids, max_new_tokens=1, do_sample=False, output_scores=True, return_dict_in_generate=True,
+            )
+        torch.testing.assert_close(generated.scores[0], full[:, -1], atol=2e-7, rtol=1e-5)
+        assert emitted == [ids.shape[1], 1]
+    finally:
+        hook.remove()
