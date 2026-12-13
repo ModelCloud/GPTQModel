@@ -140,8 +140,6 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
         if isinstance(module, (GPTBigCodeAttention, GPTBigCodeMLP)):
             residual = module.out if isinstance(module, GPTBigCodeAttention) else module.down
             nn.init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
-        if isinstance(module, GPTBigCodeModel):
-            module.bias.copy_(torch.ones_like(module.bias).tril())
 
 
 class GPTBigCodeModel(GPTBigCodePreTrainedModel):
@@ -149,7 +147,6 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.multi_query = config.multi_query
-        self.register_buffer("bias", torch.ones(config.n_positions, config.n_positions, dtype=torch.bool).tril(), persistent=False)
         self.embed_dim = config.hidden_size
         self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
