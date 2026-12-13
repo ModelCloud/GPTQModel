@@ -42,14 +42,20 @@ class Qwen3VLMoePreTrainedModel(Qwen3MoePreTrainedModel):
 
 
 class Qwen3VLMoeTextDecoderLayer(Qwen3VLTextDecoderLayer):
-    def __init__(self, config, layer_idx):
-        super().__init__(config, layer_idx)
-        if (
+    moe_class = Qwen3MoeSparseMoeBlock
+
+    @staticmethod
+    def is_sparse_layer(config, layer_idx):
+        return (
             config.experts
             and layer_idx not in config.mlp_only_layers
             and (layer_idx + 1) % config.decoder_sparse_step == 0
-        ):
-            self.mlp = Qwen3MoeSparseMoeBlock(config)
+        )
+
+    def __init__(self, config, layer_idx):
+        super().__init__(config, layer_idx)
+        if self.is_sparse_layer(config, layer_idx):
+            self.mlp = self.moe_class(config)
 
 
 class Qwen3VLMoeTextModel(Qwen3VLTextModel, Qwen3VLMoePreTrainedModel):

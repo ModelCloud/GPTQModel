@@ -129,10 +129,7 @@ class Qwen3OmniMoeTalkerResizeMLP(nn.Module):
 
 
 class Qwen3OmniMoeTalkerDecoderLayer(Qwen3VLMoeTextDecoderLayer):
-    def __init__(self, config, layer_idx):
-        super().__init__(config, layer_idx)
-        if hasattr(self.mlp, "experts"):
-            self.mlp = HybridMoE(config)
+    moe_class = HybridMoE
 
 
 class Qwen3OmniMoeTalkerModel(Qwen3OmniMoeThinkerTextModel):
