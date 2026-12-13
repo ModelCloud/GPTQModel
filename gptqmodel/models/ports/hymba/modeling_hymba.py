@@ -441,7 +441,7 @@ class HymbaPreTrainedModel(TypedPreTrainedModel):
         # Linear/Conv1d/Embedding/RMSNorm use the generic TF5 rules; A_log and
         # D keep their constructor values (they have no generic initializer).
         super()._init_weights(module)
-        if isinstance(module, HymbaModel) and hasattr(module, "memory_tokens"):
+        if isinstance(module, HymbaModel) and module.config.memory_tokens:
             init.normal_(module.memory_tokens)
 
 
