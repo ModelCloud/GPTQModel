@@ -251,6 +251,99 @@ class WeightOnlyProcessor(LoopProcessor):
         )
         return [selected, *(cls for cls in candidates if cls is not selected)]
 
+    def _build_finalize_module(
+        self,
+        module: NamedModule,
+        model: BaseQModel,
+        active_qcfg: WeightOnlyProcessorConfig,
+        parent_key: Optional[str],
+    ):
+        """Create ``module``'s packed kernel off-model, first compatible candidate wins."""
+
+        last_error = None
+        for candidate in self._quant_linear_candidates(model, active_qcfg):
+            try:
+                with parent_module_lock(parent_key):
+                    qmodule = self.build_quant_module(
+                        module, model, candidate, qcfg=active_qcfg, init_kwargs=active_qcfg.quant_linear_init_kwargs()
+                    )
+            except NotImplementedError as error:
+                # A validated kernel can still refuse the module's concrete
+                # layout. Retry the next AUTO candidate instead of aborting.
+                last_error = error
+                continue
+            return qmodule, candidate
+        if last_error is not None:
+            raise last_error
+        raise ValueError(f"No compatible quant linear was found for module `{module.full_name}`.")
+
+    def parallel_prepack(self, tasks, model: BaseQModel) -> int:
+        """Encode CPTC direct-pack payloads in worker processes before install.
+
+        Returns the number of modules prepared. ``0`` means the caller must use
+        the serial pack path: every non-CPTC method, every non-CPU encode (so
+        CUDA/ROCm/NPU behavior is untouched) and every serial/free-threaded
+        host keep the existing code path.
+        """
+
+        if len(tasks) < 2:
+            return 0
+        from ..utils.looper_helpers import normalize_device_like
+        from ..utils.threadx import cpu_pack_workers, cpu_parallel_map
+
+        if cpu_pack_workers() <= 1:
+            return 0
+        for _named, active_qcfg, _target_device in tasks:
+            if active_qcfg.method != METHOD.CPTC or not self._uses_direct_pack(active_qcfg):
+                return 0
+            target = normalize_device_like(getattr(active_qcfg, "device", None))
+            if target is not None and target.type != "cpu":
+                # GPU encode stays on the serial path so CUDA/ROCm/NPU
+                # behavior is unchanged; workers are CPU processes.
+                return 0
+
+        jobs = []
+        prepared = []
+        try:
+            for named, active_qcfg, _target_device in tasks:
+                parent_key = named.full_name
+                qmodule, linear_cls = self._build_finalize_module(named, model, active_qcfg, parent_key)
+                if qmodule is None:
+                    return 0
+                original_layer = model.model.get_submodule(named.full_name)
+                weight = qmodule._weight_to_matrix(original_layer)
+                if weight.device.type != "cpu":
+                    # GPU encode stays in the serial path so CUDA/ROCm/NPU
+                    # behavior is unchanged; worker processes are CPU-only.
+                    return 0
+                device = weight.device if active_qcfg.device is None else active_qcfg.device
+                sketch = None
+                if self.cptc_hessian_sketches is not None:
+                    sketch = self.cptc_hessian_sketches.get(named.full_name)
+                jobs.append(qmodule.pack_job(weight, device=device, sketch=sketch))
+                prepared.append((named, qmodule, linear_cls))
+        except Exception as error:  # pragma: no cover - defensive: fall back to serial
+            log.warn.once("CPTC parallel pack setup failed (%s); using the serial pack path", error)
+            return 0
+
+        try:
+            # Bound in-flight payloads (weight + Hessian sketch per job) to one
+            # worker-sized batch instead of queueing a whole layer's worth.
+            batch = max(1, cpu_pack_workers())
+            results = []
+            for start in range(0, len(jobs), batch):
+                results.extend(cpu_parallel_map(_timed_encode_cptc_pack, jobs[start:start + batch], chunksize=1))
+        except Exception as error:  # pragma: no cover - defensive: fall back to serial
+            log.warn.once("CPTC parallel pack failed (%s); using the serial pack path", error)
+            return 0
+
+        for (named, qmodule, linear_cls), (result, elapsed) in zip(prepared, results, strict=True):
+            named.state["_cptc_prepack"] = (qmodule, linear_cls, result, elapsed)
+        if self.cptc_hessian_sketches is not None:
+            for named, _qmodule, _linear_cls in prepared:
+                self.cptc_hessian_sketches.pop(named.full_name, None)
+        return len(prepared)
+
     def submodule_finalize(
         self,
         module: NamedModule,
@@ -295,25 +388,15 @@ class WeightOnlyProcessor(LoopProcessor):
         # landed in `pack_module`, and every later forward then raised
         # `AttributeError` (issue #5089).
         create_start = time.perf_counter() if timer is not None else None
-        linear_cls = model.qlinear_kernel
-        last_error = None
-        for candidate in self._quant_linear_candidates(model, active_qcfg):
-            try:
-                with parent_module_lock(parent_key):
-                    qmodule = self.build_quant_module(
-                        module, model, candidate, qcfg=active_qcfg, init_kwargs=active_qcfg.quant_linear_init_kwargs()
-                    )
-            except NotImplementedError as error:
-                # A validated kernel can still refuse the module's concrete
-                # layout. Retry the next AUTO candidate instead of aborting.
-                last_error = error
-                continue
-            linear_cls = candidate
-            break
+        # ``parallel_prepack`` may already have built the kernel and encoded the
+        # payload in worker processes; reuse both so the encode is not repeated.
+        prepacked = module.state.pop("_cptc_prepack", None)
+        if prepacked is not None:
+            qmodule, linear_cls, pack_result, pack_elapsed = prepacked
         else:
-            if last_error is not None:
-                raise last_error
-            raise ValueError(f"No compatible quant linear was found for module `{module.full_name}`.")
+            pack_result = None
+            pack_elapsed = None
+            qmodule, linear_cls = self._build_finalize_module(module, model, active_qcfg, parent_key)
         if timer is not None and create_start is not None:
             timer.record("submodule_finalize_create", time.perf_counter() - create_start, source=module_label)
         if qmodule is None:
@@ -327,26 +410,36 @@ class WeightOnlyProcessor(LoopProcessor):
         )
 
         if self._uses_direct_pack(active_qcfg):
-            pack_start = time.perf_counter()
-            # Finalization keeps the checkpoint on CPU while CPTC encodes on
-            # the concrete device assigned to this module.
-            pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method == METHOD.CPTC else {}
-            if self.cptc_hessian_sketches is not None:
-                pack_kwargs["sketch"] = self.cptc_hessian_sketches[module.full_name]
-            with log_time_block("module.pack_original", logger=log, module_name=module_label):
-                with parent_module_lock(parent_key):
-                    qmodule = qmodules[module.full_name]
-                    qmodule.pack_original(
-                        linear=original_layer,
-                        scales=None,
-                        zeros=None,
-                        g_idx=None,
-                        smooth=active_qcfg.smooth,
-                        **pack_kwargs,
-                    )
-            if self.cptc_hessian_sketches is not None:
-                self.cptc_hessian_sketches.pop(module.full_name)
-            pack_elapsed = time.perf_counter() - pack_start
+            if pack_result is not None:
+                # The encode already ran in a worker process; only the buffer
+                # registration and module install remain on this process.
+                pack_start = time.perf_counter()
+                with log_time_block("module.install_pack_tensors", logger=log, module_name=module_label):
+                    with parent_module_lock(parent_key):
+                        qmodule = qmodules[module.full_name]
+                        qmodule.install_pack_tensors(pack_result, original_layer)
+                pack_elapsed = float(pack_elapsed or 0.0) + (time.perf_counter() - pack_start)
+            else:
+                pack_start = time.perf_counter()
+                # Finalization keeps the checkpoint on CPU while CPTC encodes on
+                # the concrete device assigned to this module.
+                pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method == METHOD.CPTC else {}
+                if self.cptc_hessian_sketches is not None:
+                    pack_kwargs["sketch"] = self.cptc_hessian_sketches[module.full_name]
+                with log_time_block("module.pack_original", logger=log, module_name=module_label):
+                    with parent_module_lock(parent_key):
+                        qmodule = qmodules[module.full_name]
+                        qmodule.pack_original(
+                            linear=original_layer,
+                            scales=None,
+                            zeros=None,
+                            g_idx=None,
+                            smooth=active_qcfg.smooth,
+                            **pack_kwargs,
+                        )
+                if self.cptc_hessian_sketches is not None:
+                    self.cptc_hessian_sketches.pop(module.full_name, None)
+                pack_elapsed = time.perf_counter() - pack_start
             if timer is not None:
                 timer.record(
                     "submodule_finalize_pack",
@@ -430,5 +523,16 @@ class WeightOnlyProcessor(LoopProcessor):
         if self.qcfg.method == METHOD.SINQ:
             return "weight_only_sinq"
         return "weight_only_rtn"
+
+
+def _timed_encode_cptc_pack(job):
+    """Worker entry point: encode one CPTC payload and report its duration."""
+
+    from ..nn_modules.qlinear.cptc import encode_cptc_pack
+
+    start = time.perf_counter()
+    result = encode_cptc_pack(job)
+    return result, time.perf_counter() - start
+
 
 __all__ = ["WeightOnlyProcessor"]

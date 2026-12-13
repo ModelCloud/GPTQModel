@@ -2007,6 +2007,15 @@ class LoopProcessor:
         pass
         #self.offload_to_disk(module=module)
 
+    def parallel_prepack(self, tasks, model: BaseQModel) -> int:
+        """Optionally encode one finalize batch's pack payloads out of process.
+
+        ``tasks`` are ``(named_module, resolved_qcfg, target_device)`` triples.
+        Returning ``0`` keeps the serial pack path.
+        """
+
+        return 0
+
     def finalize_deferred_runtime_weights(self, model: BaseQModel) -> None:
         """Publish deferred replay weights a cancelled run will not replay.
 

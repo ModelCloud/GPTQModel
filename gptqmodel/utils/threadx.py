@@ -593,6 +593,68 @@ def shutdown_cpu_process_pool(wait: bool = True) -> None:
         pool.shutdown(wait=wait)
 
 
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_THREAD: Optional[threading.Thread] = None
+
+
+def _cpu_pack_warmup_task(token: int) -> int:
+    """Warm one worker: finish the package import and load the CPTC CPU encoder.
+
+    A worker imports the package on its first job, not when the pool is built,
+    and the first CPTC encode then pays for loading (or, on a fresh cache,
+    building) the JIT extension. Both are paid once per process, so touching
+    them here keeps the first real finalize batch free of that latency.
+    """
+
+    try:
+        from .cptc_cpu import cpu_ops
+
+        cpu_ops()
+    except Exception:  # pragma: no cover - optional acceleration
+        pass
+    return token
+
+
+def prewarm_cpu_process_pool(warm_cptc_encoder: bool = False) -> bool:
+    """Build the packing pool in the background so worker startup is off the critical path.
+
+    Workers re-import the package (seconds each). Starting them while the
+    quantizer is still calibrating hides that cost instead of paying it at the
+    first finalize batch.
+
+    With ``warm_cptc_encoder`` the CPTC CPU extension is loaded once here
+    before the workers start, so they reuse the cached binary instead of racing
+    to build the same extension. Returns whether a warm-up is running.
+    """
+
+    global _PREWARM_THREAD
+    if cpu_pack_workers() <= 1:
+        return False
+    with _PREWARM_LOCK:
+        if _PREWARM_THREAD is not None and _PREWARM_THREAD.is_alive():
+            return True
+
+        def _warm() -> None:
+            try:
+                if warm_cptc_encoder:
+                    # One load (or build) in this process; the workers below
+                    # then just map the cached .so.
+                    from .cptc_cpu import cpu_ops
+
+                    cpu_ops()
+                pool = get_cpu_process_pool()
+                if pool is not None:
+                    pool.map(_cpu_pack_warmup_task, range(pool.workers), chunksize=1)
+            except Exception:  # pragma: no cover - optional acceleration
+                pass
+
+        _PREWARM_THREAD = threading.Thread(
+            target=_warm, name="gptqmodel-cpu-pack-prewarm", daemon=True
+        )
+        _PREWARM_THREAD.start()
+    return True
+
+
 atexit.register(shutdown_cpu_process_pool)
 
 

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple, Optional, Tuple
+
 import torch
 
 from ...adapter.adapter import Lora
@@ -33,6 +35,63 @@ from ...utils.torch import as_torch_device
 from . import COMPILE_LEVEL, WeightOnlyQuantLinear
 from ._checkpoint_layout import cptc_tensor_rules
 from ._numerics import linear_wide_bias
+
+
+class CPTCPackJob(NamedTuple):
+    """Picklable description of one CPTC encode (process-pool payload)."""
+
+    weight: torch.Tensor
+    spec: CPTCSpec
+    sketch: object
+    device: str
+    seed: int
+    name: str
+    codebook_format: str
+    yaqa: bool
+    storage_device: str
+
+
+class CPTCPackResult(NamedTuple):
+    """Encoded CPTC payload, independent of the owning module."""
+
+    packed: torch.Tensor
+    table: torch.Tensor
+    coeffs: torch.Tensor
+    scale: Optional[torch.Tensor]
+    signs: Tuple[torch.Tensor, ...] = ()
+
+
+def encode_cptc_pack(job: CPTCPackJob) -> CPTCPackResult:
+    """Encode one CPTC weight; the process-pool entry point.
+
+    Deliberately module-level and free of any model/module state so ``spawn``
+    workers can run it from a pickled job alone.
+    """
+
+    if job.yaqa:
+        if job.sketch is None:
+            raise ValueError("CPTC YAQA packing requires a two-sided Hessian sketch")
+        packed, table, coeffs, scale, *signs = quantize_calibrated_weight(
+            job.weight,
+            job.spec,
+            job.sketch,
+            device=job.device,
+            seed=job.seed,
+            name=job.name,
+            codebook_format=job.codebook_format,
+        )
+        return CPTCPackResult(packed, table, coeffs, scale, tuple(signs))
+    # Allocate regular checkpoint tensors so registration can reuse their
+    # storage when the caller is inside an inference-mode scope.
+    with torch.inference_mode(False):
+        packed, table, coeffs, scale = quantize_weight(
+            job.weight,
+            job.spec,
+            device=job.device,
+            storage_device=job.storage_device,
+            codebook_format=job.codebook_format,
+        )
+    return CPTCPackResult(packed, table, coeffs, scale, ())
 
 
 class CPTCLinear(WeightOnlyQuantLinear):
@@ -190,6 +249,28 @@ class CPTCLinear(WeightOnlyQuantLinear):
     def pack(self, linear, scales=None, zeros=None, g_idx=None, **kwargs):
         self.pack_original(linear, scales, zeros, g_idx, **kwargs)
 
+    def pack_job(self, weight, *, device, sketch=None) -> CPTCPackJob:
+        """Describe this module's encode so it can run in a worker process."""
+
+        weight = weight.detach()
+        if weight.is_inference():
+            # Inference tensors reject in-place updates outside inference mode,
+            # which is where the worker process runs; hand it an ordinary copy.
+            with torch.inference_mode(False):
+                weight = weight.clone()
+        target = self.runtime_device() or weight.device
+        return CPTCPackJob(
+            weight=weight,
+            spec=self.spec,
+            sketch=sketch,
+            device=str(as_torch_device(device)),
+            seed=self.yaqa_seed,
+            name=self.name or "",
+            codebook_format=self.codebook_format,
+            yaqa=self.yaqa,
+            storage_device=str(target),
+        )
+
     @torch.no_grad()
     def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, smooth=None, device=None, sketch=None):
         if any(value is not None for value in (scales, zeros, g_idx, smooth)):
@@ -197,25 +278,24 @@ class CPTCLinear(WeightOnlyQuantLinear):
         weight = self._weight_to_matrix(linear)
         if weight.shape != (self.out_features, self.in_features):
             raise ValueError(f"CPTCLinear `{self.name}` cannot pack weight shape {tuple(weight.shape)}")
-        target = self.runtime_device() or weight.device
-        if target.type == "meta":
-            target = weight.device
         device = weight.device if device is None else as_torch_device(device)
-        if self.yaqa:
-            if sketch is None:
-                raise ValueError("CPTC YAQA packing requires a two-sided Hessian sketch")
-            packed, table, coeffs, scale, *signs = quantize_calibrated_weight(
-                weight, self.spec, sketch, device=device, seed=self.yaqa_seed, name=self.name or "",
-                codebook_format=self.codebook_format,
-            )
-        else:
-            # Allocate regular checkpoint tensors so registration can reuse their storage
-            # when the caller is in inference mode.
-            with torch.inference_mode(False):
-                packed, table, coeffs, scale = quantize_weight(
-                    weight, self.spec, device=device, storage_device=target, codebook_format=self.codebook_format,
-                )
-            signs = ()
+        self.install_pack_tensors(encode_cptc_pack(self.pack_job(weight, device=device, sketch=sketch)), linear)
+
+    @torch.no_grad()
+    def install_pack_tensors(self, result: CPTCPackResult, linear) -> None:
+        """Register an already-encoded payload as this module's checkpoint buffers.
+
+        Split from :meth:`pack_original` so the encode can run in a worker
+        process (see :func:`encode_cptc_pack`) while buffer registration and
+        module installation stay in the quantizing process.
+        """
+
+        weight = getattr(linear, "weight", None)
+        source = weight.device if isinstance(weight, torch.Tensor) else torch.device("cpu")
+        target = self.runtime_device() or source
+        if target.type == "meta":
+            target = source
+        packed, table, coeffs, scale, signs = result
         # Direct-pack may be called inside the looper's inference_mode scope.
         # Keep checkpoint buffers usable by ordinary state_dict and move APIs.
         with torch.inference_mode(False):
