@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch, try_gpu
 from gptqmodel_torch.linalg._gpu_qr import qr, qr_supported
 
 
@@ -113,3 +114,34 @@ def test_qr_replays_with_changed_input(gpu_device):
         matrix.normal_()
         graph.replay()
         _check_factors(matrix, q, r, 1e-6)
+
+
+@pytest.mark.parametrize("size", [1024, 2048])
+def test_blocked_qr_gpu_dispatch(gpu_device, size):
+    generator = torch.Generator().manual_seed(91)
+    matrix = torch.randn((size, size), generator=generator, dtype=torch.float64).to(gpu_device)
+    if torch.version.hip is None:
+        assert not qr_supported(matrix)
+        assert try_gpu("qr", matrix) is None
+    else:
+        assert qr_supported(matrix)
+        assert try_gpu("qr", matrix) is not None
+    q, r = gpu_or_torch("qr", matrix)
+    _check_factors(matrix, q, r, 1e-13)
+
+
+@pytest.mark.parametrize("rank_deficient", [False, True])
+def test_blocked_qr_ill_conditioned(gpu_device, rank_deficient):
+    if torch.version.hip is None:
+        pytest.skip("blocked FP64 QR is enabled on R9700")
+    generator = torch.Generator().manual_seed(21)
+    left, _ = torch.linalg.qr(torch.randn((256, 256), generator=generator, dtype=torch.float64))
+    right, _ = torch.linalg.qr(torch.randn((256, 256), generator=generator, dtype=torch.float64))
+    singular_values = torch.logspace(0, -12, 256, dtype=torch.float64)
+    if rank_deficient:
+        singular_values[192:] = 0
+    matrix = ((left * singular_values) @ right.T).to(gpu_device)
+    original = matrix.clone()
+    assert qr_supported(matrix)
+    _check_factors(matrix, *qr(matrix), 1e-13)
+    torch.testing.assert_close(matrix, original, rtol=0, atol=0)

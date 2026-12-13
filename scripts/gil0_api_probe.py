@@ -961,6 +961,12 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             q, r = qr(matrix.to(qr_thread.index))
             q, r = q.cpu(), r.cpu()
         torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
+        if torch.version.hip is not None:
+            matrix = torch.randn((512, 512), generator=qr_thread.generator, dtype=torch.float64)
+            with torch.cuda.stream(qr_thread.stream):
+                q, r = qr(matrix.to(qr_thread.index))
+                q, r = q.cpu(), r.cpu()
+            torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
         return True
 
     def awq_fp32_dequantize() -> bool:

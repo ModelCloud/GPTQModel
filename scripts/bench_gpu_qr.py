@@ -10,7 +10,8 @@ import time
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_qr import qr, qr_supported
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch, try_gpu
+from gptqmodel_torch.linalg._gpu_qr import qr_supported
 
 
 SHAPES = (
@@ -33,6 +34,7 @@ SHAPES = (
     (256, 256),
     (8, 256, 256),
 )
+BLOCKED_SHAPES = tuple((size, size) for size in (256, 512, 768, 1024, 1536, 2048))
 
 
 def _sample(call, iterations):
@@ -53,6 +55,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=20)
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--blocked", action="store_true", help="Only benchmark blocked FP64 QR")
     args = parser.parse_args()
     if min(args.iterations, args.samples) <= 0:
         parser.error("iterations and samples must be positive")
@@ -61,11 +64,13 @@ def main():
     print(f"{torch.cuda.get_device_name()} | torch {torch.__version__}", flush=True)
     print("dtype shape torch_event_us native_event_us event_speedup torch_host_us native_host_us host_speedup")
     for dtype in (torch.float32, torch.float64):
-        for shape in SHAPES:
+        for shape in BLOCKED_SHAPES if args.blocked else SHAPES:
             matrix = torch.randn(shape, dtype=dtype, device="cuda")
             if not qr_supported(matrix):
                 continue
-            calls = (lambda: torch.linalg.qr(matrix), lambda: qr(matrix))
+            if try_gpu("qr", matrix) is None:
+                raise RuntimeError(f"Native QR unavailable for {dtype} {shape}")
+            calls = (lambda: torch.linalg.qr(matrix), lambda: gpu_or_torch("qr", matrix))
             for call in calls:
                 for _ in range(5):
                     call()
