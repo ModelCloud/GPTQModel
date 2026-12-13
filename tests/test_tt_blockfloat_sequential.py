@@ -58,7 +58,7 @@ class _ContextLayer(torch.nn.Module):
 
 
 class _ContextBackbone(torch.nn.Module):
-    def __init__(self, vocab: int = _VOCAB, hidden: int = 8, layers: int = 2):
+    def __init__(self, vocab: int = _VOCAB, hidden: int = 16, layers: int = 2):
         super().__init__()
         self.embed_tokens = torch.nn.Embedding(vocab, hidden)
         self.layers = torch.nn.ModuleList(
@@ -202,6 +202,7 @@ def test_sequential_replay_full_attention_context_unchanged():
 def test_sequential_replay_uses_each_layer_position_embeddings():
     model = _ContextModel().eval()
     native = {}
+    original_weights = [layer.proj.weight.detach().clone() for layer in model.model.layers]
 
     def _record_native(index):
         def hook(_module, _args, kwargs):
@@ -251,9 +252,13 @@ def test_sequential_replay_uses_each_layer_position_embeddings():
         for handle in handles:
             handle.remove()
 
-    assert report
     assert not torch.equal(native[0], native[1])
     for index in (0, 1):
+        original = original_weights[index].double()
+        stored = model.model.layers[index].proj.weight.detach().double()
+        expected_error = (original - stored).abs().sum() / original.abs().sum()
+        assert expected_error > 0
+        torch.testing.assert_close(report[f"{index}.proj"]["norm_l1"], expected_error.item(), rtol=1e-6, atol=0)
         assert replayed[index], f"layer {index} never replayed"
         for embeddings in replayed[index]:
             assert embeddings is not None

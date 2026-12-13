@@ -205,11 +205,10 @@ class _BlockfloatStorage(nn.Module):
         return weight.to(dtype)
 
     def set_quantized_state(self, codes: torch.Tensor, exponents: torch.Tensor) -> None:
-        """Install packed codes and exponents directly (used by the writer)."""
+        """Pack caller-owned codes and install the result with its exponents."""
 
         from ...utils.tt_blockfloat_quant import _pack_codes
 
-        codes = codes.to(torch.int64)
         expected_codes, expected_exponents = _buffer_shape(
             self.out_features, self.in_features, self.bits, self.block,
             getattr(self, "block_axis", "in"),
@@ -219,6 +218,13 @@ class _BlockfloatStorage(nn.Module):
                 f"{self.name}: exponent shape {tuple(exponents.shape)} does not "
                 f"match {tuple(expected_exponents)} (one exponent per {self.block} values)"
             )
+        if codes.dtype == torch.uint8:
+            if self.bits == 8:
+                # Byte packing can return a view. Keep the installed codes
+                # independent of the caller's tensor, as for the nibble pack.
+                codes = codes.clone(memory_format=torch.contiguous_format)
+        else:
+            codes = codes.to(torch.int64)
         packed = _pack_codes(codes, self.bits).contiguous()
         if tuple(packed.shape) != tuple(expected_codes):
             raise ValueError(

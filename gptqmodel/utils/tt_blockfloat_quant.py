@@ -247,7 +247,12 @@ def _block_base_exponent(blocks: torch.Tensor) -> torch.Tensor:
     block maximum is rejected: the storage format has no NaN or infinity.
     """
 
-    magnitude = blocks.abs().amax(dim=-1, keepdim=True)
+    if blocks.device.type == "cpu":
+        # Reduce first so the absolute-value scratch is one value per block.
+        minimum, maximum = torch.aminmax(blocks, dim=-1, keepdim=True)
+        magnitude = torch.maximum(-minimum, maximum)
+    else:
+        magnitude = blocks.abs().amax(dim=-1, keepdim=True)
     if not bool(torch.isfinite(magnitude).all()):
         raise ValueError(
             "block-float storage cannot represent a non-finite value; "
@@ -961,15 +966,11 @@ def quantize_model_blockfloat(
             if h is None:
                 continue
             layer_bits = _layer_bits(bits, key)
-            # Clone: ``detach()`` shares storage with the parameter, so copy_()
-            # below would mutate the reference and make the error metric read 0.
-            weight = module.weight.detach().clone()
             try:
-                quantized = gptq_solve_blockfloat(
-                    weight, h, bits=layer_bits, damp=damp, grid="blockfloat",
+                report[key] = _solve_module_onto_grid(
+                    module, h, bits=layer_bits, damp=damp,
                     block_axis=block_axis, act_order=act_order,
                 )
-                report[key] = _write_blockfloat_replay_weight(module, weight, quantized, layer_bits, block_axis)
             except Exception as exc:
                 log.warning(f"TTBlockFloat: skipping {key}: {exc}")
                 continue
@@ -989,24 +990,24 @@ class _StopForward(Exception):
     """Raised by the capture hook once the last decoder block's inputs are seen."""
 
 
-def _write_blockfloat_replay_weight(module, source, quantized, bits, block_axis):
+def _write_blockfloat_replay_weight(module, quantized, bits, block_axis):
     """Validate the values that replay and checkpoint packing will consume."""
     dtype = module.weight.dtype
     stored = quantized.to(dtype)
     if not bool(torch.isfinite(stored).all()) or not is_on_blockfloat_grid(stored, bits, block_axis=block_axis):
         raise ValueError(f"block-float result cannot be stored on its finite grid in {dtype}")
+    norm_l1 = relative_error(module.weight.detach(), stored)
     with torch.no_grad():
         module.weight.copy_(stored)
-    return {"norm_l1": relative_error(source, stored), "on_grid": True, "bits": bits}
+    return {"norm_l1": norm_l1, "on_grid": True, "bits": bits}
 
 
 def _solve_module_onto_grid(module, hessian, *, bits, damp, block_axis, act_order):
-    weight = module.weight.detach().clone()
     quantized = gptq_solve_blockfloat(
-        weight, hessian, bits=bits, damp=damp, grid="blockfloat",
+        module.weight.detach(), hessian, bits=bits, damp=damp, grid="blockfloat",
         block_axis=block_axis, act_order=act_order,
     )
-    return _write_blockfloat_replay_weight(module, weight, quantized, bits, block_axis)
+    return _write_blockfloat_replay_weight(module, quantized, bits, block_axis)
 
 
 def _quantize_sequential(
@@ -1194,12 +1195,12 @@ def _quantize_embedding_on_grid(
     module = model.get_submodule(name)
     if not isinstance(module, nn.Embedding):
         return {}
-    weight = module.weight.detach().clone()
+    weight = module.weight.detach()
     if block_axis == "out":
         quantized = quantize_blockfloat(weight.T.contiguous(), bits)[0].T.contiguous()
     else:
         quantized = quantize_blockfloat(weight, bits)[0]
-    report = _write_blockfloat_replay_weight(module, weight, quantized, bits, block_axis)
+    report = _write_blockfloat_replay_weight(module, quantized, bits, block_axis)
     if verbose:
         log.info(f"TTBlockFloat: {name} norm_l1={report['norm_l1']:.4f} on_grid=True")
     return {name: report}
