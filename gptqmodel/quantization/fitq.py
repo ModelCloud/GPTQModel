@@ -321,6 +321,21 @@ class FITQ(Tetra):
         *,
         owns_hessian: bool = False,
     ) -> Tuple[FITQQuantResult, float]:
+        # Keep FP32 LDLQ feedback and scale selection independent of ambient
+        # inference autocast, just as Tetra's solver does.
+        with torch.autocast(device_type=weight.device.type, enabled=False):
+            return self._quantize_weight(
+                weight, hessian, target_dtype, owns_hessian=owns_hessian,
+            )
+
+    def _quantize_weight(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        target_dtype: Optional[torch.dtype],
+        *,
+        owns_hessian: bool,
+    ) -> Tuple[FITQQuantResult, float]:
         target_dtype = self._target_dtype() if target_dtype is None else target_dtype
         qcfg = self.qcfg
         code = self.code
