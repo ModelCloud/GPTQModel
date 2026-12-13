@@ -335,7 +335,7 @@ class SealKVLayer(TurboQuantLayer):
 
     def _cuda_block_group_limit(self):
         rows_per_block = self.batch_size * self.num_heads * self.block_size
-        return max(8, min(32, 4096 // max(1, rows_per_block)))
+        return max(8, min(64, 8192 // max(1, rows_per_block)))
 
     def _extend_dense_tail(self, tail, incoming):
         old_length = tail["k"].shape[-2]

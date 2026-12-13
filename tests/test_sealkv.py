@@ -178,12 +178,12 @@ def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypa
     config = LlamaConfig(hidden_size=128, head_dim=64, num_attention_heads=2, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits, bits)).layers[0]
     rng = torch.Generator().manual_seed(8347)
-    x = torch.randn(2, 2, 921, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
-    y = torch.randn(2, 2, 921, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    x = torch.randn(2, 2, 1433, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    y = torch.randn(2, 2, 1433, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
     layer.lazy_initialization(x, y)
     assert layer.cuda_backend is not None
     seal = layer._seal
-    sink, block, sealed = 128, 16, 544
+    sink, block, sealed = 128, 16, 1056
     expected = [
         seal({"k": x[..., start:start + block, :], "v": y[..., start:start + block, :]})
         for start in range(sink, sink + sealed, block)
@@ -197,7 +197,7 @@ def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypa
 
     monkeypatch.setattr(layer, "_seal", trace)
     layer.update(x, y)
-    assert group_sizes == [32, 2]
+    assert group_sizes == [64, 2]
     assert len(layer._chunks) == len(expected) + 2
     for expected_block, observed in zip(expected, layer._chunks[1:-1], strict=True):
         for field, value in expected_block.items():
@@ -370,7 +370,7 @@ def test_batched_prefill_preserves_individual_seal_records():
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(12)
-    blocks, dim = 133, 64
+    blocks, dim = 261, 64
     length = 128 + 16 * blocks + 253
     keys, values = (
         torch.randn(2, 4, length, 2 * dim, device="cuda", dtype=torch.bfloat16)[..., ::2] for _ in range(2)
