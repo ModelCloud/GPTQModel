@@ -875,7 +875,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
         provider, native_decoder = select_owned_provider(provider, load_kwargs)
     elif model_type in {
         "llava_onevision1_5", "ovis2_5", "ovis2_6_moe", "ovis2_6_next",
-        "qwen2", "qwen2_5_vl", "qwen2_moe", "qwen3_moe", "qwen3_next",
+        "qwen2", "qwen2_5_vl", "qwen2_moe", "qwen3_5_text", "qwen3_moe", "qwen3_next",
     }:
         from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
 
