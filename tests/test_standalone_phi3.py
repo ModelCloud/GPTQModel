@@ -106,8 +106,9 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
 
 
 @pytest.mark.parametrize("fmt", ["gemm", "gptq", "gptq_v2"])
+@pytest.mark.parametrize("fused", ["gate_up_proj", "fused_gate_up"])
 @torch.inference_mode()
-def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
+def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt, fused):
     from safetensors.torch import save_file
 
     from gptqmodel_torch.checkpoint import checkpoint_tensors
@@ -141,7 +142,7 @@ def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
             merged = gate
         else:
             merged = torch.cat((gate, up), dim=1)
-        state[prefix + "gate_up_proj." + part] = merged
+        state[prefix + fused + "." + part] = merged
     legacy = tmp_path / "legacy"
     legacy.mkdir()
     metadata = json.loads((packed / "config.json").read_text())
@@ -157,7 +158,7 @@ def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
     assert hasattr(restored.model.layers[1].mlp, "gate")
     torch.testing.assert_close(restored(ids).logits, original(ids).logits)
 
-    state[prefix + "gate.qweight"] = state[prefix + "gate_up_proj.qweight"].clone()
+    state[prefix + "gate.qweight"] = state[prefix + fused + ".qweight"].clone()
     save_file(state, legacy / "model.safetensors")
     with pytest.raises(ValueError, match="Unexpected|Conflicting"):
         load_checkpoint(legacy)
