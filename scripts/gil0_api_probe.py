@@ -1064,11 +1064,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             lower = 2 * eye + 0.25 * eye.roll(1, dims=0).tril(-1)
             matrix = lower @ lower.mT
             tiny = matrix[:16, :16].contiguous()
+            small = matrix[:22, :22].float().contiguous()
             assert cholesky_ex_supported(tiny, check_errors=True) and cholesky_ex_supported(matrix)
             actual, info = cholesky_ex(matrix)
             torch.testing.assert_close(actual, lower, atol=1e-14, rtol=1e-14)
             assert info.item() == 0
             torch.testing.assert_close(cholesky_ex(tiny, check_errors=True).L, lower[:16, :16], atol=1e-14, rtol=1e-14)
+            torch.testing.assert_close(cholesky_ex(small, check_errors=True).L, lower[:22, :22].float(), atol=0, rtol=0)
         stream.synchronize()
 
     awq_tiled_thread = threading.local()
