@@ -481,6 +481,14 @@ magnitude. The default keeps the top four candidates. 2D tiling and the
 NF4/NF3 codebooks use the full grid because their fit is not the 1D uniform
 affine step the proxy models.
 
+```mermaid
+flowchart LR
+    A["Before: fold the candidate scale into the weights"] --> B["Expand the measured steps into new buffers"]
+    C["Now: fold the candidate scale into the weights"] --> D["Write each group's unfolded step into the folded buffer"]
+    B --> E["Weight the squared steps by activation magnitude"]
+    D --> E
+```
+
 Old flow:
 
 ```mermaid

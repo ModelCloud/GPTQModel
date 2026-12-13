@@ -47,6 +47,7 @@ from gptqmodel.quantization.sinq import (
 )
 from gptqmodel.quantization.sinq_awq import (
     _awq_weight_mean,
+    _candidate_step_error,
     _target_linears,
     awq_scale_candidates,
     capture_linear_inputs,
@@ -3158,6 +3159,30 @@ def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
         assert scale is None
     else:
         torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("width", (128, 137))
+def test_asinq_step_proxy_reuses_folded_weight_storage(device, width):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(8809)
+    weight = torch.randn((width, 96), generator=rng).to(device).T
+    scale = torch.rand(width, generator=rng).to(device) + 0.125
+    activation = torch.rand(width, generator=rng).to(device) + 0.125
+    group = 64
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = _candidate_step_error(weight, activation, scale, group, 15)
+
+    losses = []
+    for block, step_scale, step_activation in zip(
+        weight.double().split(group, dim=1), scale.double().split(group), activation.double().split(group), strict=True
+    ):
+        folded = block * step_scale
+        step = (folded.amax(dim=1, keepdim=True) - folded.amin(dim=1, keepdim=True)) / 15
+        losses.append((step / step_scale * step_activation).square())
+    assert actual == pytest.approx(torch.cat(losses, dim=1).mean().item() / 12, rel=1e-6)
+    assert all(event.key != "aten::repeat_interleave" for event in profile.key_averages())
 
 
 def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):

@@ -106,24 +106,21 @@ def _candidate_step_error(
     quantizer before one is chosen.
     """
 
-    folded = weight * scale.unsqueeze(0)
+    folded = torch.empty_like(weight, dtype=torch.result_type(weight, scale), memory_format=torch.contiguous_format)
+    torch.mul(weight, scale.unsqueeze(0), out=folded)
     out_features, in_features = folded.shape
     full_groups, remainder = divmod(in_features, group_size)
-    steps = []
+    full_columns = full_groups * group_size
     if full_groups:
-        blocks = folded[:, : full_groups * group_size].reshape(
-            out_features, full_groups, group_size
-        )
-        step = (blocks.amax(dim=2) - blocks.amin(dim=2)) / maxq
-        steps.append(step.repeat_interleave(group_size, dim=1))
+        blocks = folded[:, :full_columns].view(out_features, full_groups, group_size)
+        step = (blocks.amax(dim=2, keepdim=True) - blocks.amin(dim=2, keepdim=True)) / maxq
+        group_scale = scale[:full_columns].view(1, full_groups, group_size)
+        torch.div(step, group_scale, out=blocks)
     if remainder:
-        block = folded[:, full_groups * group_size :]
-        step = ((block.amax(dim=1) - block.amin(dim=1)) / maxq).unsqueeze(1)
-        steps.append(step.repeat_interleave(remainder, dim=1))
-    step = torch.cat(steps, dim=1) / scale.unsqueeze(0)
-    return float(
-        (step.square() * x_mean.square().unsqueeze(0)).mean() / 12.0
-    )
+        block = folded[:, full_columns:]
+        step = (block.amax(dim=1, keepdim=True) - block.amin(dim=1, keepdim=True)) / maxq
+        torch.div(step, scale[full_columns:], out=block)
+    return float(folded.square_().mul_(x_mean.square().unsqueeze(0)).mean() / 12.0)
 
 
 def _top_candidates(
