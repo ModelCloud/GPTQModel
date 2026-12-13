@@ -33,7 +33,7 @@ if tl is not None:
         row = tl.program_id(0).to(tl.int64)
         columns = tl.arange(0, D)
         residual = tl.load(RESIDUAL + row * D + columns)
-        rho = tl.load(RHO + row)
+        rho = tl.maximum(tl.load(RHO + row), 1e-12, propagate_nan=tl.PropagateNan.ALL)
         if tl.abs(rho) <= 3.4028234663852886e38:
             # Match Torch's existing FP32 arithmetic on ordinary rows.
             normalized = tl.div_rn(2.0 * residual, rho)
@@ -375,11 +375,21 @@ if tl is not None:
         return x
 
     @jit
-    def _rotate_rows(X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr):
+    def _rotate_rows(
+        X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr,
+        strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
+    ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
         offset = row.to(tl.int64) * D + col
-        values = tl.load(X + offset).to(tl.float32)
+        if HEADS:
+            batch = row.to(tl.int64) // (HEADS * TOKENS)
+            head = row // TOKENS % HEADS
+            token = row % TOKENS
+            source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
+        else:
+            source = offset
+        values = tl.load(X + source).to(tl.float32)
         signs = tl.load(SIGNS + col)
         if INVERSE:
             values *= signs
@@ -793,9 +803,14 @@ def center_for_sealing(rotated, mean):
 def rotate_for_sealing(rows, signs):
     width = rows.shape[-1]
     out = rows.new_empty(rows.shape, dtype=torch.float32)
+    layout = ()
+    if rows.ndim == 4 and not rows.is_contiguous():
+        layout = (rows.stride(), rows.shape[1], rows.shape[2])
+    else:
+        rows = rows.contiguous()
     with torch.cuda.device(rows.device):
         _rotate_rows[(rows.numel() // width,)](
-            rows.contiguous(), signs, out, width, width.bit_length() - 1, False,
+            rows, signs, out, width, width.bit_length() - 1, False, *layout,
         )
     return out
 
