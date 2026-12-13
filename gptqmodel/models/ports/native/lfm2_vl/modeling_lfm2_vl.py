@@ -47,6 +47,7 @@ class Lfm2VlModel(ImageTokenDecoder, Lfm2VlPreTrainedModel):
             pixel_values=pixel_values,
             spatial_shapes=spatial_shapes,
             pixel_attention_mask=pixel_attention_mask,
+            use_pooling_head=False,
             return_dict=True,
             **kwargs,
         )

@@ -237,6 +237,13 @@ flowchart LR
     A --> P
 ```
 
+## LFM2-VL patch-only vision features
+
+LFM2-VL now requests vision patch hidden states without running the
+SigLIP2 image pooling head. It constructs its own projected visual tokens
+from these patch features. Standalone SigLIP and SigLIP2 calls continue to
+use the registered pooling head as configured.
+
 ## MPT ALiBi allocation
 
 MPT previously built a position-bias table for the configured maximum
