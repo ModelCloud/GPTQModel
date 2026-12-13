@@ -144,6 +144,21 @@ def k3v3_cases(stock, *, factorial=False):
     )
 
 
+def k3v2_cases(stock, one_mad):
+    rate2 = rate_book()
+    rate3 = rate_book(bits=3)
+    mean = {"optimize_mean": True}
+    return (
+        ("K3V2", 3, 2, stock, stock, {}, {}),
+        ("K3V2_stock_mean", 3, 2, stock, stock, mean, {}),
+        ("K3V2_rate2_shared", 3, 2, rate2, rate2, {}, {}),
+        ("K3V2_rate3_shared", 3, 2, rate3, rate3, {}, {}),
+        ("K3V2_rate3_key_rate2_value", 3, 2, rate3, rate2, {}, {}),
+        ("K3V2_rate3_shared_mean", 3, 2, rate3, rate3, mean, {}),
+        ("K3V2_1mad", 3, 2, one_mad, one_mad, {}, {}),
+    )
+
+
 def make_encoder(codec, backend, batch_rows, threads):
     if backend == "torch":
         return codec._encode
@@ -181,7 +196,8 @@ def make_encoder(codec, backend, batch_rows, threads):
     generator = torch.Generator().manual_seed(73)
     example = torch.randn(64, 128, generator=generator) * 2
     _, stock = codec._codec_tables(128, 0, "cptc")
-    for table in (stock, rate_book(), rate_book(bits=3)):
+    _, one_mad = codec._codec_tables(128, 0, "1mad")
+    for table in (stock, rate_book(), rate_book(bits=3), one_mad):
         for bits in (2, 3, 4):
             torch.testing.assert_close(encode(example, bits, table), codec._encode(example, bits, table), rtol=0, atol=0)
     return encode
@@ -516,6 +532,7 @@ def main():
     variants.add_argument("--relative-mean", action="store_true", help="measure K2V2 with a weighted block mean")
     variants.add_argument("--k3v3", action="store_true", help="test whether K2V2 encoder changes transfer to K3V3")
     variants.add_argument("--k3v3-factorial", action="store_true", help="compare K3V3 table and mean changes independently")
+    variants.add_argument("--k3v2", action="store_true", help="compare shared and specialized K3V2 tables and key means")
     args = parser.parse_args()
     query_count, start = 32, 128
     end = (args.tokens - query_count - 256) // 16 * 16
@@ -634,13 +651,15 @@ def main():
             )
     calibration_free = (
         args.calibration_free or args.scaled_mean or args.budgeted_keys or args.strict_k2v2 or args.strict_centering
-        or args.block_refit or args.regularized_refit or args.relative_mean or args.k3v3 or args.k3v3_factorial
+        or args.block_refit or args.regularized_refit or args.relative_mean or args.k3v3 or args.k3v3_factorial or args.k3v2
     )
     if args.k3v3 or args.k3v3_factorial:
         cases = tuple(
             (label, kb, vb, book, book, options, {})
             for label, kb, vb, book, options in k3v3_cases(default, factorial=args.k3v3_factorial)
         )
+    if args.k3v2:
+        cases = k3v2_cases(default, one_mad)
     if args.relative_mean:
         clips = {"optimize_mean": True}
         relative = {**clips, "relative_mean": True}

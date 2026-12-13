@@ -214,6 +214,43 @@ for probe_corpus in prose code math; do
 done
 ```
 
+### K3V2 encoder choice
+
+The current runtime exposes stock CPTC and 1MAD through `SealKVConfig(key_bits=3, value_bits=2, codebook=...)`. Both preserve the same 92.25-byte sealed footprint per token and KV head at head width 128, excluding shared tables, arena slack and protected regions. The experimental encoders keep the same payload and metadata. A shared rate-3 or rate-2 table preserves the one-table encode and decode schedule. Rate-3 keys with rate-2 values require two lookup tables in the native reader. Mean-scale search changes only key centering at seal time. [Runtime configuration](../gptqmodel/utils/sealkv.py#L21), [CPTC](https://arxiv.org/abs/2611.22019)
+
+The paired test reuses the prose, code and math corpora above. The short sweep uses the first and last eligible 768-token windows per corpus and three sampled layers. The long sweep uses four KV heads at each of 32K, 64K and 128K per corpus. Attention-probability KL is identical between shared rate-3 and separate rate-3 key/rate-2 value on matched inputs, since both use exactly the same keys. Any difference in attention output between those variants is attributable to the value lookup. The comparisons are from fixed-activation replay.
+
+Median ratios to stock CPTC K3V2 in the 36 long head–length pairs. The p90 is the inclusive empirical 90th percentile of the paired output ratios. Lower is better.
+
+| K3V2 encoder | Output NMSE | p90 output NMSE | Output wins | Attention KL |
+|---|---:|---:|---:|---:|
+| Stock CPTC | 1.000 | 1.000 | — | 1.000 |
+| Stock 1MAD | 1.003 | 1.393 | 18/36 | 0.975 |
+| Stock CPTC plus key mean search | 1.024 | 1.279 | 12/36 | 1.014 |
+| Shared rate-2 table | 0.948 | 1.411 | 20/36 | 0.921 |
+| Shared rate-3 table | 0.960 | 1.200 | 21/36 | 0.798 |
+| Rate-3 keys and rate-2 values | 0.950 | 1.200 | 22/36 | 0.798 |
+| Shared rate-3 table plus key mean search | 1.011 | 1.353 | 16/36 | 0.850 |
+
+Stock CPTC is the current runtime choice. The shared rate-3 table is the first experimental native A/B because it has the best median attention KL and the lowest p90 output ratio among the experimental variants, with a single table. Its median output ratios at 32K, 64K and 128K are 1.000, 0.954 and 0.913. The same ratios for the shared rate-2 table are 0.999, 1.152 and 0.863. Separate tables lower median value NMSE from 1.035 to 0.983 of stock and median attention-output NMSE from 0.960 to 0.950, with identical median attention KL. This is a small measured output gain for a wider lookup working set. Mean search worsened the pooled long result with both the stock and rate-3 tables.
+
+Across 18 short pairs, the shared rate-3 table also had the lowest median output ratio at 0.785, with improvements in 10 pairs and a worst ratio of 5.052. Its worst long output ratio was 2.429. The relative extremes warrant checking absolute error and generation outcomes on those cases. GPU prefill, decode and sealing performance also need measurement.
+
+```sh
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --k3v2 --encoder cpu-simd --threads 3 --windows-per-prompt 2 \
+  --prompt research/k3v3-eval/prose.txt --prompt research/k3v3-eval/code.txt \
+  --prompt research/k3v3-eval/math.txt > research/sealkv_k3v2_encoder_short_complete.csv
+for probe_corpus in prose code math; do
+  for kv_probe_head in 0 2 4 7; do
+    python scripts/benchmark_sealkv_long_context.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+      --contexts 32768 65536 131072 --head "$kv_probe_head" --encoder cpu-simd --threads 5 \
+      --k3v2 --text-file "research/k3v3-eval/${probe_corpus}.txt" \
+      > "research/sealkv_k3v2_encoder_long_${probe_corpus}_head${kv_probe_head}.csv"
+  done
+done
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |

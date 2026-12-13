@@ -12,6 +12,7 @@ from benchmark_sealkv_codec import (
     MODEL,
     ROOT,
     attention_metrics,
+    k3v2_cases,
     k3v3_cases,
     load_codec,
     make_encoder,
@@ -98,6 +99,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--k3v3", action="store_true", help="test whether K2V2 encoder changes transfer to K3V3")
     modes.add_argument("--k3v3-factorial", action="store_true", help="compare K3V3 table and mean changes independently")
+    modes.add_argument("--k3v2", action="store_true", help="compare shared and specialized K3V2 tables and key means")
     corpus = parser.add_mutually_exclusive_group()
     corpus.add_argument("--corpus-ref", help="read docs at a fixed git revision for reproducibility")
     corpus.add_argument("--text-file", type=Path, help="use a UTF-8 evaluation corpus instead of repository docs")
@@ -125,17 +127,24 @@ def main():
     )
     if args.k3v3 or args.k3v3_factorial:
         cases = k3v3_cases(default, factorial=args.k3v3_factorial)
+    if args.k3v2:
+        _, one_mad = codec._codec_tables(128, 0, "1mad")
+        variants = k3v2_cases(default, one_mad)
+    else:
+        variants = tuple((label, kb, vb, book, book, key_options, {}) for label, kb, vb, book, key_options in cases)
     previous_key_variant = None
     value_cache = {}
     print("context,kv_head,mode,key_nmse,value_nmse,logit_mse,attention_kl,output_nmse", flush=True)
-    for label, key_bits, value_bits, book, key_options in cases:
-        key_variant = (key_bits, id(book), tuple(sorted(key_options.items())))
-        value_variant = (value_bits, id(book))
+    for label, key_bits, value_bits, key_book, value_book, key_options, value_options in variants:
+        key_variant = (key_bits, id(key_book), tuple(sorted(key_options.items())))
+        value_variant = (value_bits, id(value_book), tuple(sorted(value_options.items())))
         if key_variant != previous_key_variant:
-            kq = reconstruct(codec, k, key_bits, signs, book, sink, end, encoder=encoder, **key_options)
+            kq = reconstruct(codec, k, key_bits, signs, key_book, sink, end, encoder=encoder, **key_options)
             previous_key_variant = key_variant
         if value_variant not in value_cache:
-            value_cache[value_variant] = reconstruct(codec, v, value_bits, signs, book, sink, end, encoder=encoder)
+            value_cache[value_variant] = reconstruct(
+                codec, v, value_bits, signs, value_book, sink, end, encoder=encoder, **value_options,
+            )
         for length in args.contexts:
             sealed_end = (length - queries - window) // 16 * 16
             trial_k, trial_v = k[:length].clone(), v[:length].clone()
