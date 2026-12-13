@@ -129,3 +129,22 @@ OMP_WAIT_POLICY=passive OMP_NUM_THREADS=8 \
 GNU OpenMP spins after a parallel region, so idle workers inflate CPU time and
 steal issue slots from the next kernel.  It changes performance only, never
 results.
+
+## Reading bounded calibration text
+
+`scripts/tt_quantize_blockfloat.py` passes its record limit to
+`load_calibration_records`. For a JSONL source, the reader decodes lines
+one at a time and keeps only usable text. A positive limit stops the read
+when enough text records have been collected. With no limit, it reads the
+whole stream and reports malformed records as before.
+
+```mermaid
+flowchart TD
+    A["load_calibration_records opens JSONL"] --> B["Decode the next nonblank line"]
+    B --> C["_record_text extracts usable text"]
+    C --> D{"Positive row limit reached"}
+    D -- "yes" --> E["Return requested calibration prefix"]
+    D -- "no" --> F{"More input"}
+    F -- "yes" --> B
+    F -- "no" --> G["Return available text or report an empty corpus"]
+```
