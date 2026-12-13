@@ -35,9 +35,10 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
+from ...utils.torch import dynamo_is_compiling
 from . import BaseQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active
+from ._numerics import fp32_epilogue_context
 
 
 #: Values per shared exponent. The hardware format fixes this; a checkpoint
@@ -261,6 +262,38 @@ class _BlockfloatStorage(nn.Module):
 
         return self.dequantize()
 
+    def _dense_linear(
+        self, x: torch.Tensor, bias: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Decode only for this call and defer rounding until after bias."""
+        dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else x.dtype
+        weight = self.dequantize(dtype=dtype)
+        operand = x.to(dtype)
+        compute_bias = None if bias is None else bias.to(dtype)
+        with fp32_epilogue_context(x.device.type):
+            out = F.linear(operand, weight, compute_bias)
+            if x.device.type != "cpu" or x.dtype not in (torch.bfloat16, torch.float32):
+                return out
+            # BF16 and FP32 can overflow an FP32 product before cancellation.
+            # Retry only an exceptional result. Both branches preserve the
+            # complete reduction and bias through the selected compute dtype.
+            finite = torch.isfinite(out).all()
+
+            def retry(out, x, weight, bias):
+                bias = None if bias is None else bias.double()
+                return F.linear(x.double(), weight.double(), bias).to(out.dtype)
+
+            if dynamo_is_compiling():
+                return torch.cond(
+                    finite,
+                    lambda out, x, weight, bias: out.clone(),
+                    retry,
+                    (out, operand, weight, compute_bias),
+                )
+            if not bool(finite):
+                return retry(out, operand, weight, compute_bias)
+        return out
+
     def _kernel_linear(self, x: torch.Tensor, bias: Optional[torch.Tensor] = None):
         """Run the block-float GEMM on this device, or return ``None``.
 
@@ -455,27 +488,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         bias = self.bias
         out = self._kernel_linear(x, bias)
         if out is None:
-            # The dense fallback accumulates the block-float grid and the
-            # float32 bias in float32 and rounds once at the end.  Dequantising
-            # the weight to float16 first overflows the grid before the bias
-            # can cancel it, even when the final result is finite.
-            compute_dtype = (
-                torch.float32
-                if out_dtype in (torch.float16, torch.bfloat16)
-                else out_dtype
-            )
-            weight = self.dequantize(dtype=compute_dtype)
-            bias = None if bias is None else bias.to(compute_dtype)
-            # Ambient autocast would narrow these explicitly wide operands back
-            # to the activation dtype before the bias cancels the product, so
-            # the reduction must run with autocast disabled and round once.
-            if autocast_active(x.device.type):
-                with torch.autocast(device_type=x.device.type, enabled=False):
-                    out = F.linear(x.to(compute_dtype), weight, bias)
-            else:
-                out = F.linear(x.to(compute_dtype), weight, bias)
-            # Release the temporary before the activation leaves this scope.
-            del weight
+            out = self._dense_linear(x, bias)
 
         out = out.to(out_dtype)
         if self.adapter is not None:
@@ -696,27 +709,7 @@ class TTBlockfloatTiedHead(nn.Module):
         kernel = embedding._kernel_linear(hidden_states)
         if kernel is not None:
             return kernel
-        # The tied head has no bias, but its shared weight has the same range
-        # problem: the grid can exceed float16 even when the float32 dot is
-        # exactly zero.  Accumulate in float32 and round the result once.
-        out_dtype = hidden_states.dtype
-        compute_dtype = (
-            torch.float32
-            if out_dtype in (torch.float16, torch.bfloat16)
-            else out_dtype
-        )
-        weight = embedding.dequantize(dtype=compute_dtype)
-        # Ambient autocast would narrow these explicitly wide operands back to
-        # the activation dtype before the reduction, turning a cancelling
-        # float32 dot into NaN in float16 (#5796). The sibling linear fallback
-        # disables autocast for the same reason.
-        if autocast_active(hidden_states.device.type):
-            with torch.autocast(device_type=hidden_states.device.type, enabled=False):
-                out = F.linear(hidden_states.to(compute_dtype), weight)
-        else:
-            out = F.linear(hidden_states.to(compute_dtype), weight)
-        del weight
-        return out.to(out_dtype)
+        return embedding._dense_linear(hidden_states).to(hidden_states.dtype)
 
     def tie_weights(self) -> None:
         """No-op: the tie is the shared storage, not a parameter copy."""

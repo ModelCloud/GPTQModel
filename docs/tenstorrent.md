@@ -282,6 +282,23 @@ CPU, ROCm, installations without Triton, and calls that need autograd use the
 Torch out-axis path. In-axis checkpoints retain the CUDA/HIP extension path.
 Out-axis embedding lookup continues to use the Torch path.
 
+For the CPU dense fallback, the linear and tied head share
+`_BlockfloatStorage._dense_linear()`. BF16 and FP32 inputs can overflow the
+FP32 reduction even when cancellation makes the output representable.
+The fallback retries non-finite results with FP64 operands. Normal finite
+results keep the existing FP32 reduction, and the reconstructed weight stays
+local to the call.
+
+```mermaid
+flowchart LR
+    A["_dense_linear"] --> B["Decode and reduce"]
+    B --> C{"CPU BF16 or FP32 and non-finite result?"}
+    C -- no --> D["Return reduction"]
+    C -- yes --> E["Retry reduction and bias in FP64"]
+    E --> D
+```
+
+
 `TTBlockfloatEmbedding` accepts a wider `block` than the hardware format so a
 converted table can still be exercised on CPU. The native block-float kernels,
 however, bind exactly one exponent per 16 values: `check_exponents()` requires

@@ -219,3 +219,22 @@ def test_hip_kernel_adds_the_float32_bias_before_the_final_cast(case):
     assert got.dtype is x.dtype
     assert torch.isfinite(got).all()
     assert torch.equal(got, expected)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_cpu_bf16_rescale_keeps_pre_bias_product_finite(compiled):
+    grid = torch.zeros(1, 16)
+    grid[0, 0] = 2
+    x = torch.zeros(2, 16, dtype=torch.bfloat16)
+    x[0, 0] = torch.finfo(x.dtype).max
+    x[1, 0] = 1
+    bias = -x[0, :1].float()
+    layer = _packed(grid, bias).eval()
+    expected = (x.double() @ grid.double().T + bias.double()).to(x.dtype)
+    run = torch.compile(layer, backend="inductor") if compiled else layer
+    with torch.inference_mode():
+        ordinary = run(torch.ones_like(x))
+        actual = run(x)
+    assert torch.equal(ordinary, bias.to(x.dtype).expand_as(ordinary))
+    assert torch.isfinite(expected).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
