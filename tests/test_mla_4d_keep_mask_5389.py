@@ -182,7 +182,7 @@ ATTENTION = (
     "self_attn.kv_a_proj_with_mqa",
     "self_attn.q_b_proj",
     "self_attn.kv_b_proj",
-    "self_attn.o_proj",
+    "self_attn.out",
 )
 
 
