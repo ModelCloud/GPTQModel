@@ -797,6 +797,40 @@ def test_group_gate_routes_tiles_with_one_mask_reduction(device, mask):
     assert reductions == 1
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize(("tiling_mode", "group"), (("1d", 64), ("2d", 64), ("2d", 512)))
+def test_quantize_loss_folds_replay_in_bounded_panels(monkeypatch, device, tiling_mode, group):
+    from gptqmodel.quantization import sinq
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.randn((513, 129), generator=torch.Generator().manual_seed(8915)).bfloat16().to(device)
+    linear = nn.Linear(129, 513, bias=False, device=device, dtype=torch.bfloat16)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    config = SINQConfig(bits=4, group_size=group, tiling_mode=tiling_mode, offload_to_disk=False)
+    task = SINQ(linear, config)
+    original = sinq.apply_sinq_scale
+    calls = []
+
+    def record(replay, scale, rows):
+        calls.append(replay.shape[0])
+        return original(replay, scale, rows)
+
+    monkeypatch.setattr(sinq, "apply_sinq_scale", record)
+    replay, _, _, _, _, loss, _, _ = task.quantize()
+    column_scales = task.sinq_scale
+    if tiling_mode == "2d":
+        row_scales = column_scales[torch.arange(weight.shape[0], device=device) // group]
+        expected = (replay.float() * row_scales).bfloat16()
+    else:
+        expected = replay.float() * column_scales
+    error = (weight.float() - expected).abs().mean().item()
+    assert loss == f"sinq: {error:.7f}"
+    assert sum(calls) == weight.shape[0]
+    assert max(calls) <= 256
+
+
 def test_group_gate_rescues_only_inside_gated_modules():
     linear = nn.Linear(32, 8, bias=False)
     base = torch.linspace(-0.1, 0.1, 64).reshape(8, 8)
