@@ -64,3 +64,22 @@ compiles MSL at runtime and reads the same packed storage (`1536`-byte
 super-atoms, 512-byte planes, `escapes` rows of 8 int16, one `exp_base` byte).
 Upstream's Metal kernels (`csrc/metal/linear.metal`) read that layout directly,
 so the format ABI is shared even though the code is not.
+
+## Portable decoding of packed byte planes
+
+The portable decoder previously widened the packed tensor to int32 before
+separating the metadata and mantissa planes. It now keeps both planes in
+their byte representation and combines the recovered high and low bytes in
+int16. The four escape-index bytes are widened independently so their shifts
+preserve the full on-disk offset. The NF12 tensor ABI and decoded BF16 bits
+remain the same.
+
+```mermaid
+flowchart LR
+    A[Packed uint8 NF12 tile] --> B[Split byte planes]
+    B --> C[Join high and low bytes into int16]
+    B --> D[Read four-byte escape offsets]
+    C --> E[Restore escaped groups]
+    D --> E
+    E --> F[View decoded bits as BF16]
+```

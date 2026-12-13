@@ -1031,3 +1031,32 @@ def test_compiled_decode_matches_eager_with_escapes():
     )
     got = compiled(result.packed, result.escapes)
     assert torch.equal(got, eager)
+
+
+def test_nf12_cpu_keeps_packed_planes_in_byte_storage():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class RecordPackedWidening(TorchDispatchMode):
+        def __init__(self):
+            self.widenings = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            if (func is torch.ops.aten._to_copy.default and args[0].dtype == torch.uint8
+                    and kwargs.get("dtype") == torch.int32):
+                self.widenings.append(args[0].numel())
+            return func(*args, **kwargs)
+
+    rng = torch.Generator().manual_seed(19)
+    raw = torch.randint(-32768, 32768, (32, 64), dtype=torch.int16, generator=rng)
+    source = raw.view(torch.bfloat16)
+    source[0, 0] = -0.0
+    source[0, 1] = float("inf")
+    source[0, 2] = float("nan")
+    packed, escapes, base = nf12_codec.encode(source)
+    assert escapes.numel() > 0
+
+    with RecordPackedWidening() as trace:
+        result = nf12_codec.decode(packed, escapes, base)
+    assert torch.equal(result.view(torch.int16), raw)
+    assert packed.numel() not in trace.widenings

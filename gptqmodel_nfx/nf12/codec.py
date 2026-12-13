@@ -167,6 +167,11 @@ def encode(
     return packed, escapes, exp_base
 
 
+def _escape_indexes(low_bytes: torch.Tensor) -> torch.Tensor:
+    fields = low_bytes.to(torch.int64)
+    return fields[:, 0] | (fields[:, 1] << 8) | (fields[:, 2] << 16) | (fields[:, 3] << 24)
+
+
 def decode(
     packed: torch.Tensor,
     escapes: torch.Tensor,
@@ -187,7 +192,7 @@ def decode(
         raise ValueError(f"packed has {packed.numel()} bytes, expected {n * k * 3 // 2}")
     if not 0 <= exp_base <= MAX_EXP_BASE:
         raise ValueError(f"exp_base must be in [0, {MAX_EXP_BASE}], got {exp_base}")
-    super_atom = packed.reshape(-1, 3, 512).to(torch.int32)
+    super_atom = packed.reshape(-1, 3, 512)
     meta = super_atom[:, 0].reshape(-1, 32, 4, 4).permute(0, 2, 1, 3).reshape(-1, 4)
     low = (
         super_atom[:, 1:]
@@ -199,8 +204,8 @@ def decode(
     high = torch.empty_like(low)
     high[:, 0::2] = (meta & 0x87) + exp_base
     high[:, 1::2] = (((meta << 1) & 0x80) | ((meta >> 3) & 0x07)) + exp_base
-    values = (high << 8) | low
-    values = (values - ((values >> 15) << 16)).to(torch.int16)
+    # NF12 reconstructs a 16-bit bit pattern, including the sign bit.
+    values = (high.to(torch.int16) << 8) | low
 
     escaped = (meta == 0).all(1)
     if escapes.dim() != 2 or escapes.shape[1] != 8 or escapes.dtype != torch.int16:
@@ -213,25 +218,15 @@ def decode(
         # set. ``post_init()`` already validated the indices against the table,
         # so the clamp never hides a corrupt checkpoint in normal loading.
         if escapes.shape[0] > 0:
-            index = (
-                low[:, 0]
-                | (low[:, 1] << 8)
-                | (low[:, 2] << 16)
-                | (low[:, 3].to(torch.int64) << 24)
-            )
-            safe_index = index.clamp(0, escapes.shape[0] - 1).to(torch.int64)
+            index = _escape_indexes(low[:, :4])
+            safe_index = index.clamp(0, escapes.shape[0] - 1)
             replacement = escapes.to(values.device)[safe_index]
             values = torch.where(escaped.unsqueeze(1), replacement, values)
     elif bool(escaped.any()):
-        index = (
-            low[escaped, 0]
-            | (low[escaped, 1] << 8)
-            | (low[escaped, 2] << 16)
-            | (low[escaped, 3].to(torch.int64) << 24)
-        )
+        index = _escape_indexes(low[escaped, :4])
         if int(index.max()) >= escapes.shape[0]:
             raise ValueError("escape index out of range")
-        values[escaped] = escapes.to(values.device)[index.to(torch.int64)]
+        values[escaped] = escapes.to(values.device)[index]
     return from_groups(values, n, k).contiguous().view(torch.bfloat16)
 
 
