@@ -170,12 +170,12 @@ torch::Tensor solve_triangular(const torch::Tensor& factor, const torch::Tensor&
 // transposed RHS. Read both layouts directly and keep substitution in FP32
 // or FP64 registers. Store the solution row-major so the quantizer's
 // transposed result uses the same GEMM operand layout as the general solve.
-template <typename T, int Capacity, bool Upper, bool Exact>
+template <typename T, int Capacity, bool Upper, bool Exact, int Threads, bool StageRhs>
 __global__ void solve_matrix_columns(
     const T* __restrict__ factor, const T* __restrict__ rhs, T* __restrict__ output,
     int order, int width, int64_t factor_row_stride, int64_t factor_col_stride,
     int64_t rhs_row_stride, int64_t rhs_col_stride, bool column_major, bool unitriangular) {
-  constexpr int threads = 64;
+  constexpr int threads = Threads;
   const int rows = Exact ? Capacity : order;
   __shared__ T triangle[Capacity][Capacity];
   __shared__ T reciprocal[Capacity];
@@ -199,7 +199,7 @@ __global__ void solve_matrix_columns(
       triangle[row][column] = factor[row * factor_row_stride + column * factor_col_stride];
     }
   }
-  if (column_major) {
+  if (StageRhs && column_major) {
     for (int i = lane; i < threads * rows; i += threads) {
       const int column = i / rows;
       if (start + column < width) {
@@ -227,7 +227,9 @@ __global__ void solve_matrix_columns(
         const int pivot = Upper ? rows - 1 - prev : prev;
         sum = fma(triangle[row][pivot], solved[prev], sum);
       }
-      const T residual = (column_major ? tile[row][lane] : rhs[row * rhs_row_stride + column]) - sum;
+      const T value = column_major ? (StageRhs ? tile[row][lane] : rhs[column * rhs_col_stride + row])
+                                  : rhs[row * rhs_row_stride + column];
+      const T residual = value - sum;
       const T inverse = reciprocal[row];
       solved[step] = inverse != T(0) ? residual * inverse : residual / triangle[row][row];
       output[row * width + column] = solved[step];
@@ -235,20 +237,89 @@ __global__ void solve_matrix_columns(
   }
 }
 
-template <typename T, int Capacity>
+template <typename T, int Capacity, int Threads, bool StageRhs = true>
 void launch_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
                    torch::Tensor& output, bool upper, bool unitriangular, bool column_major) {
-  constexpr int threads = 64;
+  constexpr int threads = Threads;
   const int rows = rhs.size(0);
   const int width = rhs.size(1);
-  const size_t shared = column_major ? rows * (threads + 1) * sizeof(T) : 0;
+  const size_t shared = StageRhs && column_major ? rows * (threads + 1) * sizeof(T) : 0;
   const auto stream = at::cuda::getCurrentCUDAStream();
   const auto kernel = rows == Capacity
-      ? (upper ? solve_matrix_columns<T, Capacity, true, true> : solve_matrix_columns<T, Capacity, false, true>)
-      : (upper ? solve_matrix_columns<T, Capacity, true, false> : solve_matrix_columns<T, Capacity, false, false>);
+      ? (upper ? solve_matrix_columns<T, Capacity, true, true, Threads, StageRhs>
+               : solve_matrix_columns<T, Capacity, false, true, Threads, StageRhs>)
+      : (upper ? solve_matrix_columns<T, Capacity, true, false, Threads, StageRhs>
+               : solve_matrix_columns<T, Capacity, false, false, Threads, StageRhs>);
   kernel<<<(width + threads - 1) / threads, threads, shared, stream>>>(
       factor.const_data_ptr<T>(), rhs.const_data_ptr<T>(), output.mutable_data_ptr<T>(),
       rows, width, factor.stride(0), factor.stride(1), rhs.stride(0), rhs.stride(1), column_major, unitriangular);
+}
+
+template <typename T, bool Upper>
+__global__ void solve_rhs_warp(const T* factor, const T* rhs, T* output,
+                               int rows, int width, int64_t factor_row_stride, int64_t factor_col_stride,
+                               int64_t rhs_row_stride, int64_t rhs_col_stride, bool unitriangular) {
+  constexpr int lanes = 32;
+  __shared__ T coefficients[lanes][lanes + 1];
+  __shared__ T reciprocal[lanes];
+  const int lane = threadIdx.x % lanes;
+  const int column = blockIdx.x * (blockDim.x / lanes) + threadIdx.x / lanes;
+  for (int i = threadIdx.x; i < rows * lanes; i += blockDim.x) {
+    const int row = i / lanes;
+    const int k = i % lanes;
+    if (k == row) {
+      const T diagonal = unitriangular ? T(1) : factor[row * factor_row_stride + k * factor_col_stride];
+      coefficients[row][row] = diagonal;
+      const T inverse = T(1) / diagonal;
+      reciprocal[row] = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min() ? inverse : T(0);
+    } else if (k < rows && (Upper ? row < k : row > k)) {
+      coefficients[row][k] = factor[row * factor_row_stride + k * factor_col_stride];
+    }
+  }
+  __syncthreads();
+  if (column >= width) return;
+  const T value = lane < rows ? rhs[lane * rhs_row_stride + column * rhs_col_stride] : T(0);
+  // A warp owns one RHS. Each lane retains one row's dot product and
+  // broadcasts its solved value when that row becomes the pivot.
+  T sum = 0;
+  for (int step = 0; step < rows; ++step) {
+    const int k = Upper ? rows - 1 - step : step;
+    T pivot = 0;
+    if (lane == k) {
+      const T inverse = reciprocal[lane];
+      const T residual = value - sum;
+      pivot = inverse != T(0) ? residual * inverse : residual / coefficients[lane][lane];
+      output[lane * width + column] = pivot;
+    }
+#ifdef USE_ROCM
+    pivot = __shfl(pivot, k, lanes);
+#else
+    pivot = __shfl_sync(0xffffffff, pivot, k, lanes);
+#endif
+    if (lane < rows && (Upper ? lane < k : lane > k)) {
+      sum = fma(coefficients[lane][k], pivot, sum);
+    }
+  }
+}
+
+template <typename T, int Capacity>
+void launch_matrix_tiles(const torch::Tensor& factor, const torch::Tensor& rhs, torch::Tensor& output,
+                         bool upper, bool unitriangular, bool column_major) {
+  constexpr bool fp32 = std::is_same_v<T, float>;
+#ifdef USE_ROCM
+  constexpr bool hip = true;
+#else
+  constexpr bool hip = false;
+#endif
+  const auto rows = rhs.size(0);
+  const auto width = rhs.size(1);
+  if (column_major && width > 32 && (!fp32 || rows <= 20 || hip) && rows >= 4) {
+    launch_matrix<T, Capacity, 64, false>(factor, rhs, output, upper, unitriangular, column_major);
+  } else if (rows > 16 && (fp32 || hip)) {
+    launch_matrix<T, Capacity, 128>(factor, rhs, output, upper, unitriangular, column_major);
+  } else {
+    launch_matrix<T, Capacity, 64>(factor, rhs, output, upper, unitriangular, column_major);
+  }
 }
 
 torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
@@ -269,16 +340,30 @@ torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs
   const c10::cuda::CUDAGuard guard(factor.device());
   auto output = torch::empty(rhs.sizes(), rhs.options());
   AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "triangular_solve_matrix", [&] {
-    if (rows <= 8) {
-      launch_matrix<scalar_t, 8>(factor, rhs, output, upper, unitriangular, column_major);
+    constexpr bool fp32 = std::is_same_v<scalar_t, float>;
+#ifdef USE_ROCM
+    constexpr int warp_width_limit = fp32 ? 768 : 128;
+    constexpr int threads = 128;
+#else
+    constexpr int warp_width_limit = fp32 ? 768 : 256;
+    constexpr int threads = fp32 ? 128 : 64;
+#endif
+    if (rows >= 20 && width <= warp_width_limit) {
+      const int columns = threads / 32;
+      const auto kernel = upper ? solve_rhs_warp<scalar_t, true> : solve_rhs_warp<scalar_t, false>;
+      kernel<<<(width + columns - 1) / columns, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+          factor.const_data_ptr<scalar_t>(), rhs.const_data_ptr<scalar_t>(), output.mutable_data_ptr<scalar_t>(),
+          rows, width, factor.stride(0), factor.stride(1), rhs.stride(0), rhs.stride(1), unitriangular);
+    } else if (rows <= 8) {
+      launch_matrix_tiles<scalar_t, 8>(factor, rhs, output, upper, unitriangular, column_major);
     } else if (rows <= 16) {
-      launch_matrix<scalar_t, 16>(factor, rhs, output, upper, unitriangular, column_major);
+      launch_matrix_tiles<scalar_t, 16>(factor, rhs, output, upper, unitriangular, column_major);
     } else if (rows <= 24) {
-      launch_matrix<scalar_t, 24>(factor, rhs, output, upper, unitriangular, column_major);
+      launch_matrix_tiles<scalar_t, 24>(factor, rhs, output, upper, unitriangular, column_major);
     } else if (rows <= 28) {
-      launch_matrix<scalar_t, 28>(factor, rhs, output, upper, unitriangular, column_major);
+      launch_matrix_tiles<scalar_t, 28>(factor, rhs, output, upper, unitriangular, column_major);
     } else {
-      launch_matrix<scalar_t, 32>(factor, rhs, output, upper, unitriangular, column_major);
+      launch_matrix_tiles<scalar_t, 32>(factor, rhs, output, upper, unitriangular, column_major);
     }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();

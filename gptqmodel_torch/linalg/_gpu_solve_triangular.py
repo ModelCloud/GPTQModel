@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import torch
 
-from ._gpu_bridge import KernelBuildError, load_kernel, supported_device
+from ._gpu_bridge import KernelBuildError, _device_target, load_kernel, supported_device
 
 
 def solve_triangular_supported(
@@ -18,7 +18,10 @@ def solve_triangular_supported(
     left: bool = True,
 ) -> bool:
     """Whether the measured CUDA/HIP batch and layouts cover these operands."""
-    if not left or not supported_device(A) or type(B) is not torch.Tensor:
+    if not left or type(A) is not torch.Tensor or type(B) is not torch.Tensor:
+        return False
+    matrix = A.ndim == B.ndim == 2
+    if not supported_device(A, kernel="solve_triangular" if matrix else None):
         return False
     if A.layout != torch.strided or B.layout != torch.strided:
         return False
@@ -31,17 +34,18 @@ def solve_triangular_supported(
         or torch.autograd.forward_ad._current_level >= 0
     ):
         return False
-    if A.ndim == B.ndim == 2:
+    if matrix:
         rows, width = B.shape
         if A.shape != (rows, rows) or not (2 <= rows <= 32 and 1 <= width <= 16384):
             return False
         row_major = B.stride(1) == 1 or B.is_contiguous()
         if not row_major and B.stride(0) != 1:
             return False
-        if A.dtype == torch.float64 and rows > 28:
-            if torch.version.hip is None:
-                return row_major
-            return rows == 32 or width > 1
+        if A.dtype == torch.float64 and torch.version.hip is None:
+            if rows > 24 and width > 256 and _device_target(A.device) == "sm_120":
+                return False
+            if rows > 28 and not row_major:
+                return width <= 128
         return True
     if A.ndim != 3 or B.ndim != 3 or A.dtype != torch.float64:
         return False
@@ -77,7 +81,7 @@ def _unchecked_solve_triangular(
     unitriangular: bool = False,
     left: bool = True,
 ) -> torch.Tensor:
-    extension = load_kernel("solve_triangular")
+    extension = load_kernel("solve_triangular", A.device)
     solve = extension.solve_matrix if A.ndim == 2 else extension.solve_triangular
     return solve(A, B, upper, unitriangular)
 
