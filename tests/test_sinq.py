@@ -1580,6 +1580,38 @@ def test_sinq_nf_pack_recovers_exact_codes_and_forwards(codebook, bits):
     assert actual.dtype == x.dtype
 
 
+@pytest.mark.parametrize(
+    ("codebook", "bits", "out_features", "in_features"),
+    [("nf3", 3, 32, 64), ("nf4", 4, 32, 64), ("nf4", 4, 24, 40)],
+)
+def test_sinq_codebook_pack_does_not_advance_rng(codebook, bits, out_features, in_features):
+    group_size = 8
+    source = torch.nn.Linear(in_features, out_features, dtype=torch.float32)
+    with torch.no_grad():
+        source.bias.copy_(1 + torch.arange(out_features) * 2.0**-17)
+    module = SinqLinear(
+        bits=bits, group_size=group_size, desc_act=False, sym=False,
+        in_features=in_features, out_features=out_features, bias=True,
+        register_buffers=False, codebook=codebook,
+    )
+    max_code = (1 << bits) - 1
+    codes = (torch.arange(out_features * in_features).reshape(out_features, in_features) & max_code).byte()
+    scales = torch.ones(out_features, in_features // group_size)
+    zeros = torch.zeros_like(scales)
+    g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
+
+    rng = torch.random.get_rng_state()
+    module.pack(source, scales, zeros, g_idx, s_extra=torch.ones(in_features), codes=codes)
+    assert torch.equal(torch.random.get_rng_state(), rng)
+    torch.testing.assert_close(module.bias, source.bias, rtol=0, atol=0)
+
+    # Reassemble the LSB-first stream independently, including 3-bit
+    # indices that straddle packed words.
+    for packed, expected in zip(module.qweight.T.tolist(), codes.tolist(), strict=True):
+        stream = sum((word & 0xFFFFFFFF) << (i * 32) for i, word in enumerate(packed))
+        assert [(stream >> (i * bits)) & max_code for i in range(in_features)] == expected
+
+
 def test_sinq_nf4_pack_handles_non_32_aligned_widths():
     """NF4 uses the legacy packer for shapes the shared packer rejects."""
 

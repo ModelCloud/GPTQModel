@@ -100,10 +100,17 @@ def _awq_bound_affine_codes(
     return codes.clamp_(0, max_code)
 
 
+def _awq_round_affine_codes(weight, scales, zeros, max_code):
+    """Round the stored-grid quotient without a low-precision intermediate."""
+    dtype = torch.promote_types(weight.dtype, torch.float32)
+    codes = weight.to(dtype=dtype, copy=True)
+    return codes.div_(scales).round_().add_(zeros).clamp_(0, max_code).to(weight.dtype)
+
+
 def _quantize_affine_groups(weight, bits, *, scaled_zero_offset=False):
     max_code = (1 << bits) - 1
     scales, zeros, repair = _awq_affine_qparams(weight, bits, scaled_zero_offset=scaled_zero_offset)
-    codes = (torch.round(weight / scales) + zeros).clamp_(0, max_code)
+    codes = _awq_round_affine_codes(weight, scales, zeros, max_code)
     if repair:
         codes = _awq_bound_affine_codes(codes, zeros, scales, max_code)
     return codes, scales, zeros

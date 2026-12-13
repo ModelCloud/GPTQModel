@@ -270,3 +270,38 @@ def test_standalone_rtn_checkpoint_matches_processor_grid(dtype, bits):
     torch.testing.assert_close(packed["scales"], scales.T, rtol=0, atol=0)
     decoded = dequantize_gemm(**packed, bits=bits, group_size=-1).T
     torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_awq_affine_codes_use_the_stored_grid_before_rounding(device):
+    from gptqmodel_torch.awq import reverse_awq_order, unpack_awq
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    weight = torch.tensor(
+        [[0.0, 0.125, 0.1259765625, 0.126953125, 0.1796875]], device=device,
+        dtype=torch.bfloat16,
+    ).expand(8, -1).contiguous()
+    center = weight.new_tensor(7.5)
+    below = torch.nextafter(center, weight.new_tensor(0))
+    above = torch.nextafter(center, weight.new_tensor(15))
+    weight[4:] = torch.stack((weight.new_tensor(0), below, center, above, weight.new_tensor(15)))
+    packed = quantize_awq_weight(weight, group_size=-1)
+    codes, zeros = unpack_awq(packed["qweight"], packed["qzeros"], 4, weight.shape[0])
+    codes, zeros = reverse_awq_order(codes, zeros, 4)
+    scales = packed["scales"].T
+    expected = (weight.double() / scales.double()).round().clamp(0, 15)
+    assert not any(zeros.flatten().tolist())
+    assert expected[0].tolist() == [0, 10, 11, 11, 15]
+    assert expected[4].tolist() == [0, 7, 8, 8, 15]
+    torch.testing.assert_close(codes.T, expected.to(codes.dtype), rtol=0, atol=0)
+
+    processor = _stub(4)
+    staged, stage_scale, _ = processor.pseudo_quantize_tensor(weight, sym=False, group_size=-1)
+    simulated = torch.empty_like(weight)
+    processor._pseudo_quantize_tensor_into(weight, simulated, sym=False, group_size=-1)
+    expected_decode = (expected * scales.double()).to(weight.dtype)
+    torch.testing.assert_close(stage_scale, scales, rtol=0, atol=0)
+    torch.testing.assert_close(staged, expected_decode, rtol=0, atol=0)
+    torch.testing.assert_close(simulated, expected_decode, rtol=0, atol=0)

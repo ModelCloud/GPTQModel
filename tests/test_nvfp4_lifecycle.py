@@ -181,6 +181,47 @@ def test_nvfp4_shared_hessian_outlives_leader_without_duplicate_storage(device):
     assert loss > 0
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("adopt", (False, True))
+def test_nvfp4_resumes_capture_after_materializing_hessian(device, adopt):
+    from gptqmodel.quantization.nvfp4 import NVFP4Task
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
+    generator = torch.Generator().manual_seed(8470)
+    activations = torch.randint(-4, 5, (43, 32), generator=generator).to(device, dtype=torch.float32)
+    source = torch.nn.Linear(32, 8, device=device, dtype=torch.bfloat16)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(8, 32, generator=generator))
+    original = NVFP4Task(source)
+    original.add_batch(activations[:23])
+    snapshot = original.materialize_hessian()
+    resumed = NVFP4Task(source) if adopt else original
+    if adopt:
+        resumed.adopt_hessian_from(original)
+
+    resumed.add_batch(activations[23:])
+    first_batch = activations[:23].double()
+    all_batches = activations.double()
+    expected = (all_batches.T @ all_batches).float()
+    assert resumed.nsamples == len(activations)
+    torch.testing.assert_close(resumed.materialize_hessian(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(snapshot, (first_batch.T @ first_batch).float(), rtol=0, atol=0)
+    if adopt:
+        assert original.materialize_hessian().data_ptr() == snapshot.data_ptr()
+
+    continuous = NVFP4Task(source)
+    continuous.add_batch(activations[:23])
+    continuous.add_batch(activations[23:])
+    result, _, loss = resumed.quantize()
+    reference, _, reference_loss = continuous.quantize()
+    assert loss == reference_loss
+    assert torch.equal(result.packed, reference.packed)
+    assert torch.equal(result.scale_codes, reference.scale_codes)
+    assert torch.equal(result.global_scale, reference.global_scale)
+
+
 @pytest.mark.parametrize(
     ("device", "dynamic", "factors"),
     [
