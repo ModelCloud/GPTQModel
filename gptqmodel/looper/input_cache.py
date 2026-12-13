@@ -9,9 +9,10 @@ import shutil
 import tempfile
 import threading
 import weakref
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional
 
 import torch
 
@@ -20,21 +21,27 @@ from ..utils.safe import safetensors_save_file as save_safetensors_file
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
 
-class CapturedAttentionMasks(list):
+class CapturedAttentionMasks(Sequence):
     """Decoder masks with compact per-batch keep masks from the same capture."""
 
     def __init__(self):
-        super().__init__()
-        self.keep_masks = []
+        self._entries = []
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [attention_mask for attention_mask, _ in self._entries[index]]
+        return self._entries[index][0]
 
     def capture(self, attention_mask, keep_mask):
-        self.append(attention_mask)
-        self.keep_masks.append(keep_mask)
+        self._entries.append((attention_mask, keep_mask))
 
     @staticmethod
     def keep_for_batch(masks, batch_index):
         if isinstance(masks, CapturedAttentionMasks):
-            return masks.keep_masks[batch_index]
+            return masks._entries[batch_index][1]
         return None
 
 
@@ -50,7 +57,7 @@ class InputCache:
     # by the rotary embeddings); replay then omits the kwarg so the layer
     # takes the same default it took during capture (#6355).
     position_ids: List[Optional[torch.Tensor]]
-    attention_masks: List[torch.Tensor]
+    attention_masks: Sequence[torch.Tensor]
     src_inputs: Optional[List[List[torch.Tensor]]] = None
     # Concurrent module-tree branches are replayed independently.  The first
     # layer of each branch maps to the cache captured by that branch's own
