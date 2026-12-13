@@ -222,9 +222,10 @@ def encode(rows, bits, book):
     payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
     if not rows.numel():
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
-    # Limit backtrace workspace to 16 MiB at the largest supported geometry.
-    batch = min(256, len(flat))
-    back = rows.new_empty((batch, width, 1 << (10 - bits)), dtype=torch.uint8)
+    # Batch more rows when the trellis is smaller and keep scratch within 16 MiB.
+    states = 1 << (10 - bits)
+    batch = min(len(flat), 256 if bits == 2 else 1024, (16 << 20) // (width * states))
+    back = rows.new_empty((batch, width, states), dtype=torch.uint8)
     # The 2-bit trellis has 256 predecessor states. Two warps give those
     # states more registers, while the smaller trellises fit in one warp.
     warps = 2 if bits == 2 else 1
