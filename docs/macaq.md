@@ -238,22 +238,23 @@ at `2**0`. Scaled by `2**-80` it selected `-81` instead of the FP64 optimum
 `-82`; scaled by `2**80` it selected `79` instead of `78`, with a normalized
 SSE of `0.447` instead of `0.000739` both times.
 
-The screen now scores in a normalized domain: it divides every candidate's
-residual by one per-block power of two derived from the block peak before
-squaring, so the score no longer follows the block's absolute magnitude. The
-Hessian diagonal is used as stored — its scale is already one common positive
-factor, so renormalizing it cannot move the argmin. Taking that factor from
-the block maximum would be actively wrong: it flushes a small entry next to a
-large one, and when the large entry's residual is exactly zero the block would
-be decided by the flushed entry's rounded-away error.
+The screen divides each candidate's residual by a common block power of two
+derived from the weight peak. The Hessian diagonal keeps its stored values.
+The previous FP32 weighted reduction could still overflow for a large finite
+diagonal. `screen_block_exponents` now checks the curvature bound once and
+uses FP64 scoring when a weighted sum could exceed FP32. This keeps a small
+curvature term alongside a dominant entry with zero residual.
 
 ```mermaid
 flowchart TD
     W["weight block<br/>[out, groups, 32]"] --> E1["frexp(amax) - 3<br/>residual exponent"]
     E1 --> R["residual = ldexp(w - deq, -e1)<br/>exact power-of-two scaling"]
-    H["hessian diagonal block<br/>used as stored"] --> S["sum(residual * residual * H_jj)"]
+    H["Hessian diagonal"] --> K{"Bounded weighted sum fits FP32?"}
+    K -- yes --> S["FP32: sum(residual * residual * H_jj)"]
+    K -- no --> Wide["FP64 weighted sum"]
     R --> S
     S --> C["strict less-than<br/>first offset wins ties"]
+    Wide --> C
     C --> O["frozen exponent, packed codes and scale bytes"]
     style E1 fill:#d1e7dd,stroke:#0f5132,color:#0f5132
 ```
