@@ -269,8 +269,8 @@ AFTER   layer-0 hidden, attention mask and position embeddings equal HF exactly
 
 ## Lifetime of staged source inputs
 
-Before the capture stage calls a device mover, it creates a local mapping
-and copies any list containers that a model-specific mover can update. The
+Before layered or full looped capture calls a device mover, it creates a
+local mapping and copies any list containers that a model-specific mover can update. The
 original prepared input keeps its source tensors on their original devices.
 Previously, moving the entries in place kept every image or video batch on
 the GPU until the processor released the entire calibration dataset.

@@ -754,6 +754,14 @@ def clone_module_for_devices(
     return clones
 
 
+def copy_capture_example(example):
+    """Give device movers mutable containers without copying source tensors."""
+    return {
+        key: value.copy() if isinstance(value, list) else value
+        for key, value in example.items()
+    }
+
+
 def normalize_replay_keep_mask(attention_mask, layer_input):
     if attention_mask is None:
         return None
