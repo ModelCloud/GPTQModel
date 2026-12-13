@@ -329,6 +329,8 @@ def test_hf_dataset_without_an_attention_mask_column_is_unchanged():
 def test_plain_row_list_uses_binary_float_convention_across_samples():
     columns = {"input_ids": [[10, 11], [90, 91]], "attention_mask": [[1.0, 1.0], [0.0, 0.0]]}
     rows = [dict(zip(columns, values)) for values in zip(*columns.values())]
+    rows.append({"input_ids": [20, 21]})
     prepared = prepare_calibration_dataset(_qmodel(), rows, calibration_data_min_length=0)
 
-    assert [batch["input_ids"].tolist() for batch in prepared] == [[[10, 11]]]
+    assert [batch["input_ids"].tolist() for batch in prepared] == [[[10, 11]], [[20, 21]]]
+    assert rows[1]["attention_mask"] == [0.0, 0.0]

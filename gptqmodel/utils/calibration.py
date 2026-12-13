@@ -324,22 +324,20 @@ def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
     that attends everything (#5134, #5506). Pinning the column to ``int64``
     keeps the per-row normalizer on the 0/1 branch.
 
-    Anything that is not a uniform list of mappings with an ``attention_mask``
-    is returned unchanged, and so is a column without a 0/1 sentinel.
+    Rows without an explicit attention mask do not affect the convention.
+    Collections without a binary 0/1 sentinel are returned unchanged.
     """
 
     masks: List[Any] = []
     for row in rows:
-        if not isinstance(row, Mapping) or "attention_mask" not in row:
-            return rows
-        masks.append(row["attention_mask"])
+        masks.append(row.get("attention_mask") if isinstance(row, Mapping) else None)
     if not _columnar_attention_mask_is_binary(masks):
         return rows
     pinned = []
     for row, mask in zip(rows, masks):
-        updated = dict(row)
-        updated["attention_mask"] = None if mask is None else torch.as_tensor(mask).to(torch.int64)
-        pinned.append(updated)
+        pinned.append(
+            row if mask is None else {**row, "attention_mask": torch.as_tensor(mask).to(torch.int64)}
+        )
     return pinned
 
 
