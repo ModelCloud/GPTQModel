@@ -26,7 +26,7 @@ from ._fused_train_state import (
     fused_autograd_needs_dense,
     refinalize_fused_state_after_apply,
 )
-from ._numerics import matmul_fp32_reduce
+from ._numerics import cpu_matmul_preserve_dtype, matmul_fp32_reduce
 from .torch_aten_kernel import TorchAtenLinear
 from .torch_cpu_avx512 import _avx512_launch_bias, _fake_gemm_int4_qzero_group_scaled, unpack_hf_int4
 
@@ -444,7 +444,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 # applied before the single output cast.
                 out = matmul_fp32_reduce(x_flat, weight, self.bias).reshape(out_shape)
             else:
-                out = torch.matmul(x_flat, weight).reshape(out_shape)
+                out = cpu_matmul_preserve_dtype(x_flat, weight).reshape(out_shape)
         if self.adapter:
             out = self.adapter.apply(x=x, out=out)
 

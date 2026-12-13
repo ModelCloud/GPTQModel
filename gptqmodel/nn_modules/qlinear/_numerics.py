@@ -94,6 +94,15 @@ def fp32_epilogue_context(device_type: str):
     return torch.autocast(device_type=device_type, enabled=False)
 
 
+def cpu_matmul_preserve_dtype(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Honor the kernel's explicit CPU activation dtype under autocast."""
+
+    if x.device.type == "cpu":
+        with fp32_epilogue_context("cpu"):
+            return torch.matmul(x, weight)
+    return torch.matmul(x, weight)
+
+
 def tensor_device_context(tensor: torch.Tensor):
     """Enter ``tensor``'s CUDA device for an op that launches on the current one.
 

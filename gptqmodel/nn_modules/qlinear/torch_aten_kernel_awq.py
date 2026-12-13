@@ -33,6 +33,7 @@ from ._fused_train_state import (
     restore_fused_train_state,
 )
 from ._numerics import (
+    cpu_matmul_preserve_dtype,
     linear_wide_bias,
     matmul_fp32_reduce,
     needs_wide_bias_epilogue,
@@ -502,7 +503,7 @@ class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 if self.bias is not None:
                     out = matmul_fp32_reduce(x, weight, self.bias).reshape(out_shape)
                 else:
-                    out = torch.matmul(x, weight).reshape(out_shape)
+                    out = cpu_matmul_preserve_dtype(x, weight).reshape(out_shape)
             else:
                 # Wide decode: promote the activation for this call, accumulate
                 # in FP32, add the stored bias there, and round once at output.
@@ -520,7 +521,7 @@ class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 if self.bias is not None:
                     out = matmul_fp32_reduce(x, weight, self.bias)
                 else:
-                    out = torch.matmul(x, weight)
+                    out = cpu_matmul_preserve_dtype(x, weight)
             else:
                 # Wide decode: promote the activation for this call, accumulate
                 # in FP32, add the stored bias there, and round once at output.
