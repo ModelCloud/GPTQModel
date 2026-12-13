@@ -63,7 +63,7 @@ def _fused_expert_params(model):
 def _defused_expert_linears(model):
     linears = []
     for module in model.modules():
-        for child_name in ("gate_proj", "up_proj", "down_proj"):
+        for child_name in ("gate", "up", "down"):
             child = getattr(module, child_name, None)
             if isinstance(child, torch.nn.Linear):
                 linears.append(child)

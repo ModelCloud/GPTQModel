@@ -183,6 +183,39 @@ def test_exact_directions_on_every_supported_shell(device):
     torch.testing.assert_close(actual, targets, atol=1e-6, rtol=0)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_quiet_column_fit_ignores_zero_output_rows(device):
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.llvq_codec import llvq_column_scales
+
+    rng = torch.Generator().manual_seed(603)
+    live = torch.randn((8, 64), generator=rng).to(device) * 0.02
+    live[:, 7] *= 0.02
+    padded = torch.cat((live, torch.zeros((16, 64), device=device)))
+    torch.testing.assert_close(
+        llvq_column_scales(torch.zeros_like(padded)), torch.ones(64, device=device), rtol=0, atol=0
+    )
+    hessian = torch.eye(64, device=device)
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("fast"))
+
+    def quantize(weight):
+        task = LLVQ(torch.nn.Linear(64, weight.shape[0], bias=False, device=device), config)
+        task.nsamples = 64
+        return task.quantize_weight(weight, hessian, target_dtype=torch.float32)[0]
+
+    ordinary, appended = quantize(live), quantize(padded)
+    assert ordinary.rotation_signs[7].abs() < 0.1
+    torch.testing.assert_close(appended.rotation_signs, ordinary.rotation_signs, rtol=0, atol=0)
+    torch.testing.assert_close(appended.codes[:8], ordinary.codes, rtol=0, atol=0)
+    torch.testing.assert_close(appended.row_scales[:8], ordinary.row_scales, rtol=0, atol=0)
+    torch.testing.assert_close(appended.gain_centroids, ordinary.gain_centroids, rtol=0, atol=0)
+    probes = torch.zeros((3, 64), device=device, dtype=torch.float64)
+    probes[:, 7] = torch.tensor([1000, -500, 1500], device=device)
+    expected = probes @ ordinary.quantized_weight.double().T
+    actual = probes @ appended.quantized_weight[:8].double().T
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
+
+
 def test_sparse_input_column_survives_rotation_pack_and_reload():
     from gptqmodel.looper.llvq_processor import LLVQ
     from gptqmodel.quantization.tetra import Tetra
@@ -275,3 +308,22 @@ def test_all_shells_config_round_trip():
     restored = QuantizeConfig.from_quant_config(payload)
     assert type(restored) is LLVQConfig
     assert restored.codebook_search == config.codebook_search
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_quiet_input_reference_excludes_zero_column_magnitudes(device):
+    from gptqmodel.looper.llvq_processor import LLVQ
+
+    rng = torch.Generator().manual_seed(603)
+    weight = torch.randn((8, 64), generator=rng).to(device) * 0.02
+    weight[:, 7] *= 0.02
+    weight[:, 32:] = 0
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("fast"))
+    task = LLVQ(torch.nn.Linear(64, 8, bias=False, device=device), config)
+    task.nsamples = 64
+    result, _ = task.quantize_weight(weight, torch.eye(64, device=device), target_dtype=torch.float32)
+    probes = torch.zeros((3, 64), device=device, dtype=torch.float64)
+    probes[:, 7] = torch.tensor([1000, -500, 1500], device=device)
+    err = probes @ (result.quantized_weight.double() - weight.double()).T
+    assert err.square().sum().item() < 2
+    assert result.rotation_signs[7].abs() == 0.03125

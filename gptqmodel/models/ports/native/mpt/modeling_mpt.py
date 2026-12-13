@@ -26,6 +26,21 @@ from ..causal_lm_forward import TransformerCausalLMForward
 from .configuration_mpt import MptConfig
 
 
+def _mpt_causal_mask(config, hidden, attention_mask, cache, position_ids, prefix_mask):
+    prefix_blocks = None
+    if config.attn_config.prefix_lm:
+        if prefix_mask is None:
+            if attention_mask is None or attention_mask.ndim != 4:
+                raise ValueError("prefix_mask is required when MPT prefix_lm is enabled.")
+        else:
+            if prefix_mask.ndim != 2 or prefix_mask.size(0) != hidden.size(0):
+                raise ValueError("prefix_mask must have shape (batch_size, sequence_length).")
+            prefix_blocks = torch.where(prefix_mask.to(device=hidden.device, dtype=torch.bool), 0, -1)
+    return create_causal_mask(
+        config, hidden, attention_mask, cache, position_ids, block_sequence_ids=prefix_blocks,
+    )
+
+
 class MptBlock(_MptBlock, GradientCheckpointingLayer):
     pass
 
@@ -70,12 +85,20 @@ class MptModel(MptPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+            if self.training and self.config.embedding_fraction != 1.0:
+                frozen = inputs_embeds.detach()
+                inputs_embeds = frozen + (inputs_embeds - frozen) * self.config.embedding_fraction
+        hidden = inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
+        if self.config.attn_config.prefix_lm:
+            prefix_mask = kwargs.pop("prefix_mask", None)
+            attention_mask = _mpt_causal_mask(self.config, hidden, attention_mask, cache, position_ids, prefix_mask)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
         bias = build_mpt_alibi_tensor(
@@ -113,12 +136,48 @@ class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationM
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}
 
+    def _project_logits(self, hidden_states):
+        logits = super()._project_logits(hidden_states)
+        return logits if self.logit_scale in (None, 1.0) else logits * self.logit_scale
+
     def __init__(self, config):
         super().__init__(config)
         self.transformer = MptModel(config)
         self.vocab_size = config.vocab
+        scale = config.logit_scale
+        if scale == "inv_sqrt_d_model":
+            scale = config.d_model**-0.5
+        elif isinstance(scale, str):
+            raise ValueError(f"Unsupported MPT logit_scale {scale!r}.")
+        self.logit_scale = scale
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+
+    def prepare_inputs_for_generation(
+        self, input_ids, next_sequence_length=None, cache=None, attention_mask=None,
+        inputs_embeds=None, is_first_iteration=False, prefix_mask=None, **kwargs,
+    ):
+        if (
+            self.config.attn_config.prefix_lm and cache is not None and cache.is_compileable
+            and (attention_mask is None or attention_mask.ndim == 2)
+        ):
+            prompt = inputs_embeds if inputs_embeds is not None and is_first_iteration else input_ids
+            query_length = next_sequence_length if next_sequence_length is not None else prompt.size(1)
+            positions = kwargs.get("position_ids")
+            if positions is not None:
+                positions = positions[..., -query_length:]
+            mask_inputs = torch.empty((prompt.size(0), query_length, 0), dtype=self.dtype, device=prompt.device)
+            attention_mask = _mpt_causal_mask(self.config, mask_inputs, attention_mask, cache, positions, prefix_mask)
+        return super().prepare_inputs_for_generation(
+            input_ids,
+            next_sequence_length=next_sequence_length,
+            cache=cache,
+            attention_mask=attention_mask,
+            inputs_embeds=inputs_embeds,
+            is_first_iteration=is_first_iteration,
+            prefix_mask=prefix_mask,
+            **kwargs,
+        )
 
 
 class MptForSequenceClassification(GenericForSequenceClassification, MptPreTrainedModel):

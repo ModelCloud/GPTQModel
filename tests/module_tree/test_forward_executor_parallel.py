@@ -12,6 +12,7 @@ data-parallel executors must keep positional slots.
 import copy
 import gc
 import weakref
+from asyncio import CancelledError
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -332,20 +333,21 @@ class _DeferredPool:
     submit_serial = submit
 
 
-def test_parallel_forward_drains_every_submitted_worker_before_raising():
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt, SystemExit, GeneratorExit, CancelledError])
+def test_parallel_forward_drains_every_submitted_worker_before_raising(error_type):
     drained = []
 
     def worker(module, processor, batch_index, *args, **kwargs):
         del module, processor, args, kwargs
         if batch_index == 0:
-            raise RuntimeError("worker failed")
+            raise error_type("worker failed")
         drained.append(batch_index)
         return batch_index, None, None
 
     pool = _DeferredPool()
     executor = ForwardExecutor(_StubLooper(4))
 
-    with pytest.raises(RuntimeError, match="worker failed"):
+    with pytest.raises(error_type, match="worker failed"):
         executor.run_parallel(
             module=torch.nn.Identity(),
             processor=_Processor(),

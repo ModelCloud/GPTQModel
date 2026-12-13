@@ -18,7 +18,7 @@ from gptqmodel.quantization import FORMAT, AWQConfig
 from gptqmodel.utils.importer import build_kernel_support_maps
 
 
-QPROJ = "model.layers.0.self_attn.q_proj"
+QPROJ = "model.layers.0.self_attn.q"
 BIAS = -257
 
 
@@ -105,6 +105,8 @@ def test_bf16_load_and_resave_keep_fp32_awq_bias(tmp_path):
     build_kernel_support_maps()
     checkpoint = tmp_path / "checkpoint"
     _build_awq_checkpoint(checkpoint)
+    seeded_bias = load_file(checkpoint / "model.safetensors")[QPROJ + ".bias"]
+    torch.testing.assert_close(seeded_bias, torch.full((64,), BIAS, dtype=torch.float32))
     loaded = _load_bf16(checkpoint)
     _assert_fp32_bias_and_bf16_output(loaded)
 

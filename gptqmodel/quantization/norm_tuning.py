@@ -141,7 +141,8 @@ def _probe_gain_offset(module: nn.Module, name: str) -> float:
     if eps is None:
         eps = torch.finfo(weight.dtype).eps
     unit = unit * torch.rsqrt(unit.square().mean(dim=axes, keepdim=True) + eps)
-    errors = {0.0: 0.0, 1.0: 0.0}
+    finite_checks = [torch.isfinite(unit).all()]
+    offset_errors = {0.0: [], 1.0: []}
     with torch.no_grad():
         try:
             candidate = copy.deepcopy(module).eval()
@@ -166,11 +167,18 @@ def _probe_gain_offset(module: nn.Module, name: str) -> float:
                     f"Norm tuning: `{name}` ({cls.__name__}) returned shape {tuple(output.shape)} for a "
                     f"{tuple(probe.shape)} gain probe."
                 )
-            if not bool(torch.isfinite(output).all()) or not bool(torch.isfinite(unit).all()):
-                raise ValueError(f"Norm tuning: `{name}` ({cls.__name__}) produced non-finite gain probe values.")
-            for offset in errors:
-                errors[offset] = max(errors[offset], (output.float() - (gain + offset) * unit).abs().max().item())
+            finite_checks.append(torch.isfinite(output).all())
+            for offset, errors in offset_errors.items():
+                errors.append((output.float() - (gain + offset) * unit).abs().max())
 
+    # Copy all scalar measurements together before deciding on the host.
+    (
+        finite_unit, finite_low, finite_high,
+        plain_low, plain_high, shifted_low, shifted_high,
+    ) = torch.stack([*finite_checks, *offset_errors[0.0], *offset_errors[1.0]]).tolist()
+    if not (finite_unit and finite_low and finite_high):
+        raise ValueError(f"Norm tuning: `{name}` ({cls.__name__}) produced non-finite gain probe values.")
+    errors = {0.0: max(plain_low, plain_high), 1.0: max(shifted_low, shifted_high)}
     matches = [offset for offset, error in errors.items() if error <= _PROBE_TOLERANCE]
     if len(matches) != 1:
         raise ValueError(
@@ -239,14 +247,20 @@ def resolve_norm_params(
         offset = _probe_gain_offset(module, name)
         # The regularization scale is the mean absolute effective gain, so
         # `1 + weight` norms are not pinned by a near-zero stored gain.
-        gain_scale = (weight.detach().float() + offset).abs().mean().clamp_min(1e-6)
-        resolved.append(NormParam(module=name, kind="weight", param=weight, offset=offset, scale=float(gain_scale)))
+        gains = (weight.detach().float() + offset).abs()
+        gain_scale = float(gains.mean().clamp_min(1e-6))
+        if gain_scale == float("inf"):
+            # A power-of-two bound on the count keeps the FP32 sum finite.
+            # Use the ordinary reduction whenever it can represent the sum.
+            divisor = 2.0 ** (gains.numel() - 1).bit_length()
+            gain_scale = float((gains / divisor).mean() * divisor)
+        resolved.append(NormParam(module=name, kind="weight", param=weight, offset=offset, scale=gain_scale))
 
         if isinstance(bias, nn.Parameter):
             # A zero-initialized bias has no scale of its own; share the gain's
             # scale so the pull toward the checkpoint value stays meaningful.
             resolved.append(
-                NormParam(module=name, kind="bias", param=bias, offset=0.0, scale=float(gain_scale))
+                NormParam(module=name, kind="bias", param=bias, offset=0.0, scale=gain_scale)
             )
         resolved_names.add(name)
     if not resolved:

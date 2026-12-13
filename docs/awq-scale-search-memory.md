@@ -155,6 +155,24 @@ the processor fallback *under* the override.
 * Precedence is `dynamic` override > processor fallback > config fallback, for
   GPTQ, MACaQ, QQQ and VPTQ.
 
+## Partial clip tiles
+
+`AWQProcessor._compute_best_clip` allocates its search workspace at the full
+tile geometry. A partial final tile reinterprets contiguous prefixes at its
+actual row count. The previous tail branch allocated a second workspace.
+A row slice across multiple candidates would leave gaps between candidates
+and break the quantizer's write-through reshape.
+
+```mermaid
+flowchart LR
+    A["Allocate one full clip workspace"] --> B{"Full output tile?"}
+    B -- "Yes" --> C["Use the workspace at full shape"]
+    B -- "No" --> D["Reinterpret contiguous prefixes"]
+    C --> E["Clamp, quantize, and score"]
+    D --> E
+```
+
+
 ## Validation
 
 Regression tests:

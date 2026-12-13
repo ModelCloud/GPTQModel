@@ -93,7 +93,7 @@ class DeepStackReplayMixin:
 
         updated_output = deepstack_process(
             primary_output,
-            visual_pos_masks,
+            visual_pos_masks.to(device=primary_output.device),
             deepstack_visual_embeds[layer_index],
         )
         primary_output.copy_(updated_output)

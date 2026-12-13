@@ -1181,3 +1181,22 @@ nonblocking move. A staging dictionary may be reused between sequential calls
 and should be owned by one worker. The workaround applies only to transfers
 routed through these helpers. Direct third-party CUDA calls and implicit
 scalar reads have their own transfer behavior.
+
+## Serial replay placement
+
+`ForwardExecutor.run_single` stages the decoder at the first batch that
+needs computation. The same layer and target device serve subsequent
+batches of that pass. A pass whose caller manages model placement leaves it
+in place. Previously the executor acquired the rehome lock and scanned every
+tensor for every batch, even after the layer was resident.
+
+```mermaid
+flowchart TD
+    S["ForwardExecutor.run_single"] --> B["Find the next nonempty, uncommitted batch"]
+    B --> P{"Placement already resolved for this pass?"}
+    P -- "no" --> R["rehome_module_to_device and remember placement"]
+    P -- "yes" --> F["Forward current batch"]
+    R --> F
+    F -- "batches remain" --> B
+    F -- "pass complete" --> O["Finish replay output"]
+```

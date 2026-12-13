@@ -107,24 +107,37 @@ class _BlockfloatStorage(nn.Module):
     """Codes plus exponents, with a dense view computed only when needed."""
 
     def _init_storage(
-        self, out_features: int, in_features: int, bits: int, block: int, block_axis: str = "in"
+        self, out_features: int, in_features: int, bits: int, block: int,
+        block_axis: str = "in", checkpoint_payload: Optional[dict] = None,
     ):
         codes_shape, exponents_shape = _buffer_shape(
             out_features, in_features, bits, block, block_axis
         )
         self.block_axis = block_axis
-        # Sized up front, not lazily: a plain ``load_state_dict`` rejects a
-        # size-0 buffer, and sizing from the geometry is what makes the
-        # checkpoint loadable without any bespoke reader.
-        self.register_buffer("codes", torch.zeros(codes_shape, dtype=torch.uint8))
-        self.register_buffer(
-            "code_shape",
-            # The stored matrix's shape: ``[out, in]`` for ``block_axis="in"``,
-            # ``[in, out]`` for ``"out"``.
-            torch.tensor(list(stored_shape(out_features, in_features, block_axis)), dtype=torch.int64),
-        )
-        self.register_buffer(
-            "exponents", torch.zeros(exponents_shape, dtype=torch.int8)
+        checkpoint_payload = checkpoint_payload or {}
+
+        def register_storage(name, shape, dtype, default=None):
+            source = checkpoint_payload.get(name)
+            if (
+                isinstance(source, torch.Tensor)
+                and source.shape == shape
+                and source.dtype == dtype
+                and source.device.type == "cpu"
+                and source.is_contiguous()
+            ):
+                self.register_buffer(name, source)
+                return
+            # Legacy payloads still go through load_state_dict's usual
+            # shape checks and dtype conversion.
+            initial = torch.zeros(shape, dtype=dtype) if default is None else torch.tensor(default, dtype=dtype)
+            self.register_buffer(name, initial)
+
+        register_storage("codes", codes_shape, torch.uint8)
+        register_storage("exponents", exponents_shape, torch.int8)
+        # The stored matrix is [out, in] for input-axis blocks and
+        # [in, out] for output-axis blocks.
+        register_storage(
+            "code_shape", (2,), torch.int64, stored_shape(out_features, in_features, block_axis)
         )
         # ``_kernel_linear`` reads the cuBLAS execution policy off this storage
         # owner. A ``BaseQuantLinear`` subclass has already resolved its own
@@ -210,7 +223,11 @@ class _BlockfloatStorage(nn.Module):
 
         from ...utils.tt_blockfloat_quant import _pack_codes
 
-        codes = codes.to(torch.int64)
+        # Encoder output is already byte storage; widening it to int64 just to
+        # repack the nibbles allocated a full-size copy per install (#8979).
+        # Other dtypes keep the historical coercion.
+        if codes.dtype != torch.uint8:
+            codes = codes.to(torch.int64)
         expected_codes, expected_exponents = _buffer_shape(
             self.out_features, self.in_features, self.bits, self.block,
             getattr(self, "block_axis", "in"),
@@ -220,7 +237,12 @@ class _BlockfloatStorage(nn.Module):
                 f"{self.name}: exponent shape {tuple(exponents.shape)} does not "
                 f"match {tuple(expected_exponents)} (one exponent per {self.block} values)"
             )
-        packed = _pack_codes(codes, self.bits).contiguous()
+        packed = _pack_codes(codes, self.bits)
+        if packed.untyped_storage().data_ptr() == codes.untyped_storage().data_ptr():
+            # A one-byte format returns the input unchanged; keep the installed
+            # state independent of a caller-owned tensor.
+            packed = packed.clone()
+        packed = packed.contiguous()
         if tuple(packed.shape) != tuple(expected_codes):
             raise ValueError(
                 f"{self.name}: code shape {tuple(codes.shape)} does not match "
@@ -379,6 +401,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         pack_dtype: torch.dtype = torch.uint8,
         block_axis: str = "in",
         bias_dtype: Optional[torch.dtype] = None,
+        checkpoint_payload: Optional[dict] = None,
         **kwargs,
     ):
         if block != BLOCKFLOAT_BLOCK:
@@ -405,7 +428,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         )
         self.block = block
         self.pack_dtype = pack_dtype
-        self._init_storage(out_features, in_features, bits, block, block_axis)
+        self._init_storage(out_features, in_features, bits, block, block_axis, checkpoint_payload)
         if bias:
             # Bias is not quantized, so keep the precision of the checkpoint it
             # came from. The loader passes that dtype explicitly when the saved
@@ -503,6 +526,7 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         name: str = None,
         dtype: Optional[torch.dtype] = None,
         block_axis: str = "in",
+        checkpoint_payload: Optional[dict] = None,
     ):
         super().__init__()
         self.name = name or type(self).__name__
@@ -528,7 +552,7 @@ class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
         self.bits = bits
         self.block = block
         self.pack_dtype = torch.uint8
-        self._init_storage(num_embeddings, embedding_dim, bits, block, block_axis)
+        self._init_storage(num_embeddings, embedding_dim, bits, block, block_axis, checkpoint_payload)
 
     @property
     def output_dtype(self) -> torch.dtype:
@@ -730,6 +754,7 @@ def swap_blockfloat_modules(
     quantized_prefixes: Optional[list] = None,
     block_axis: str = "in",
     bias_dtypes: Optional[dict] = None,
+    checkpoint_state: Optional[dict] = None,
 ) -> dict:
     """Replace quantized modules on an already-built model with block-float ones.
 
@@ -742,6 +767,8 @@ def swap_blockfloat_modules(
     in. A checkpoint may keep a float32 bias alongside bfloat16 weights, and
     sizing the fresh bias buffer at the weight dtype would narrow it during
     ``load_state_dict`` (issue #5650). The activation dtype is unaffected.
+    When supplied, ``checkpoint_state`` lets compatible packed storage
+    become the fresh module's backing buffers.
     """
 
     bits_per_layer = dict(bits_per_layer or {})
@@ -760,6 +787,12 @@ def swap_blockfloat_modules(
             continue
         bits = int(bits_per_layer.get(prefix, default_bits))
         parent_name, _, attr = prefix.rpartition(".")
+        checkpoint_payload = None
+        if checkpoint_state is not None:
+            checkpoint_payload = {
+                name: checkpoint_state.get(f"{prefix}.{name}")
+                for name in ("codes", "exponents", "code_shape")
+            }
 
         if isinstance(module, nn.Embedding):
             replacement = TTBlockfloatEmbedding(
@@ -772,6 +805,7 @@ def swap_blockfloat_modules(
                 # not upcast the rest of the forward to float32.
                 dtype=module.weight.dtype,
                 block_axis=block_axis,
+                checkpoint_payload=checkpoint_payload,
             )
         elif isinstance(module, nn.Linear):
             replacement = TTBlockfloatLinear(
@@ -788,6 +822,7 @@ def swap_blockfloat_modules(
                 block=block,
                 block_axis=block_axis,
                 bias_dtype=bias_dtypes.get(prefix),
+                checkpoint_payload=checkpoint_payload,
             )
         else:
             continue

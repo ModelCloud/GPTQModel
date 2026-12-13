@@ -1440,10 +1440,10 @@ class _GGMLBridge:
             0,
             x.numel() * x.element_size(),
         )
+        # The synchronous compute API waits on the backend before returning.
         status = self._ggml_base.ggml_backend_graph_compute(backend, plan.graph)
         if status != 0:
             raise RuntimeError(f"{kernel_name} GGML graph compute failed with status={status}.")
-        self._ggml_base.ggml_backend_synchronize(backend)
 
         output = torch.empty((plan.rows, plan.out_features), dtype=plan.output_dtype, device=x.device)
         expected_nbytes = output.numel() * output.element_size()
@@ -1663,6 +1663,17 @@ def _ggml_native_output_needs_exact_epilogue(
     return device_type == "cuda" or native_dtype in (torch.float16, torch.bfloat16)
 
 
+def _ggml_exact_bias_product(
+    module: GGUFTorchLinear, x_flat: torch.Tensor, bias: torch.Tensor,
+) -> torch.Tensor:
+    """Form the full biased product in FP32 and round once on return."""
+    with torch.autocast(device_type=x_flat.device.type, enabled=False):
+        weight = module.dequantize_weight(device=x_flat.device, dtype=torch.float32)
+        output = x_flat.float() @ weight
+        output = output + bias.to(device=x_flat.device, dtype=torch.float32)
+    return output.to(x_flat.dtype)
+
+
 def _finish_ggml_output(
     module: GGUFTorchLinear, x_flat: torch.Tensor, output: torch.Tensor
 ) -> torch.Tensor:
@@ -1690,12 +1701,7 @@ def _finish_ggml_output(
         # GGML CUDA can also return an FP32 tensor whose product has already
         # overflowed or lost precision, including inf for a finite result.
         # Recompute these biased cases before rounding to the input dtype.
-        with torch.autocast(device_type=x_flat.device.type, enabled=False):
-            weight = module.dequantize_weight(device=x_flat.device, dtype=torch.float32)
-            output = x_flat.float() @ weight
-            output = output + bias.to(device=x_flat.device, dtype=torch.float32)
-            del weight
-        return output.to(x_flat.dtype)
+        return _ggml_exact_bias_product(module, x_flat, bias)
 
     if output.device != x_flat.device:
         output = output.to(device=x_flat.device)
@@ -2196,6 +2202,21 @@ class GGUFCudaKernel(GGUFTorchLinear):
                 "Load GGUF models on CUDA or use BACKEND.GGUF_CPP_CPU or BACKEND.GGUF_TORCH for CPU inference."
             )
 
+        if self.bias is not None:
+            # Keep the canonical shared packed storage, without constructing
+            # a CUDA plan for a native product that the epilogue cannot use.
+            self._cuda_weight(x_flat)
+            output = _ggml_exact_bias_product(self, x_flat, self.bias)
+        else:
+            output = _finish_ggml_output(self, x_flat, self._forward_native(x_flat))
+
+        if self.adapter:
+            output = self.adapter.apply(x=x_flat, out=output)
+
+        return output.reshape(original_shape)
+
+
+    def _forward_native(self, x_flat: torch.Tensor) -> torch.Tensor:
         device_index = 0 if x_flat.device.index is None else x_flat.device.index
         # ggml-cuda keeps cuBLAS handles and memory pools in process-global
         # state shared by every device, so weight/plan cache mutation and the
@@ -2235,12 +2256,7 @@ class GGUFCudaKernel(GGUFTorchLinear):
                 cached=cached_plan is not None,
             )
             self._ggml_cuda_plan_generation = current_generation
-        output = _finish_ggml_output(self, x_flat, output)
-
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return output
 
 
 __all__ = ["GGUFCppKernel", "GGUFCudaKernel"]

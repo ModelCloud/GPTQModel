@@ -4,6 +4,7 @@
 
 #include <torch/extension.h>
 #include <limits>
+#include <optional>
 #include "nfx_format.h"
 
 namespace {
@@ -23,14 +24,17 @@ void check_weight(const torch::Tensor& packed, const torch::Tensor& escapes,
               "escapes must be a contiguous [E, 8] integer table on the packed device");
 }
 
-void check_linear(const torch::Tensor& x, const torch::Tensor& packed, const torch::Tensor& bias,
-                  torch::ScalarType dtype) {
+void check_linear(const torch::Tensor& x, const torch::Tensor& packed,
+                  const std::optional<torch::Tensor>& bias, torch::ScalarType dtype) {
   TORCH_CHECK(x.is_cuda() && x.device() == packed.device() && x.is_contiguous() &&
               x.scalar_type() == dtype && x.dim() == 2, "invalid x dtype, shape, strides or device");
   TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0, "x is misaligned");
-  TORCH_CHECK(packed.dim() == 2 && bias.device() == x.device() && bias.is_contiguous() &&
-              bias.scalar_type() == dtype && bias.dim() == 1 && bias.size(0) == packed.size(0),
-              "invalid bias dtype, shape, strides or device");
+  TORCH_CHECK(packed.dim() == 2, "packed must be a matrix");
+  if (bias) {
+    TORCH_CHECK(bias->device() == x.device() && bias->is_contiguous() &&
+                bias->scalar_type() == dtype && bias->dim() == 1 && bias->size(0) == packed.size(0),
+                "invalid bias dtype, shape, strides or device");
+  }
 }
 
 int checked_blocks(int64_t blocks) {

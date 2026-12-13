@@ -5,33 +5,26 @@ Tenstorrent's block-float tensor formats on ordinary CPUs, so models and
 kernels that use them can be tested on non-Tenstorrent hardware. See
 [`gptqmodel_ext/ttbfp/README.md`](../gptqmodel_ext/ttbfp/README.md).
 
-## Packed checkpoint embeddings
+## Indexed packed payload loading
 
-`TTBlockfloatEmbedding.forward` gathers packed values before decoding a narrow
-CPU lookup. An input-axis checkpoint stores each token in one packed row. An
-output-axis checkpoint stores the transposed table, so each token selects a
-column with a bit offset and a shared exponent. The output-axis gather decodes
-those columns and transposes the result into token order.
+The standard index selects the TT checkpoint owners. Each shard is opened
+once for the planned names. Fresh modules use the archive storage directly
+when a packed tensor has the expected shape, dtype, contiguity and device.
+Legacy storage that needs a conversion retains the usual copy path.
+
+| Load stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Resolve indexed payloads | Obtain all shard tensors before selecting keys | Check headers and obtain indexed keys |
+| Install exact packed tensors | Allocate and copy into separate CPU buffers | Use compatible checkpoint storage directly |
+| Load a legacy packed dtype | Convert to the native buffer dtype | Convert to the native buffer dtype |
 
 ```mermaid
 flowchart TD
-    A["TTBlockfloatEmbedding.forward"] --> B{"Lookup can gather packed values?"}
-    B -->|"Valid CPU output-axis lookup, byte-aligned"| C["Gather packed columns and exponents"]
-    B -->|"Valid input-axis lookup, byte-aligned"| D["Gather packed rows and exponents"]
-    B -->|"Invalid index, unaligned storage, or wide query"| E["dequantize then F.embedding"]
-    C --> F["recompose_blockfloat"]
-    D --> F
-    F --> G["Embedding output dtype and shape"]
+    I["Read the authoritative shard index"] --> R["Open only index-selected tensor ranges"]
+    R --> M{"Packed shape, dtype and device match?"}
+    M -->|Yes| A["Bind the checkpoint tensor as fresh storage"]
+    M -->|No| C["Use the standard validated copy and conversion"]
 ```
-
-| CPU workload | Previous path | Current path |
-| --- | --- | --- |
-| Output-axis lookup with few tokens | Decode the vocabulary, then gather | Gather packed columns, then decode |
-| Input-axis lookup with few tokens | Gather packed rows, then decode | Gather packed rows, then decode |
-| Unaligned storage or more lookups than vocabulary rows | Decode the vocabulary, then gather | Decode the vocabulary, then gather |
-
-The compiled output-axis fallback keeps its whole-table decode. The eager
-gather keeps the dense lookup's error behavior for invalid indices.
 
 ## Dtype naming
 
@@ -96,6 +89,29 @@ flowchart TD
 The tile shape only decides which B blocks share an A broadcast; it never
 changes the `k` order, so every branch above is bitwise equal.
 
+## Dense checkpoint state during export
+
+TT export stores the native model's persistent dense tensors alongside the
+packed owners. A temporary FP32 grid check does not change the dtype of a
+weight that stays dense.
+
+| Exported value | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Persistent native buffer | Omitted from dense enumeration | Write the exact checkpoint-owned buffer |
+| Off-grid BF16 or FP16 weight | Store the FP32 grid-check tensor | Write the original dense tensor |
+| Nonpersistent rotary buffer | Omit | Omit |
+
+```mermaid
+flowchart TD
+    M["Inspect checkpoint owners"] --> P["Retain packed owners"]
+    M --> D["Enumerate persistent dense state"]
+    D --> G{"Weight on the block-float grid?"}
+    G -->|Yes| P
+    G -->|No| K["Retain native dtype and bytes"]
+    P --> W["Write the safetensors checkpoint"]
+    K --> W
+```
+
 ## Layouts
 
 | Layout | Exponent index | Datum index | Use |
@@ -158,6 +174,34 @@ flowchart LR
     C --> D[Consume reconstructed grid]
 ```
 
+## Packed checkpoint embeddings
+
+`TTBlockfloatEmbedding.forward` gathers packed values before decoding a narrow
+CPU lookup. An input-axis checkpoint stores each token in one packed row. An
+output-axis checkpoint stores the transposed table, so each token selects a
+column with a bit offset and a shared exponent. The output-axis gather decodes
+those columns and transposes the result into token order.
+
+```mermaid
+flowchart TD
+    A["TTBlockfloatEmbedding.forward"] --> B{"Lookup can gather packed values?"}
+    B -->|"Valid CPU output-axis lookup, byte-aligned"| C["Gather packed columns and exponents"]
+    B -->|"Valid input-axis lookup, byte-aligned"| D["Gather packed rows and exponents"]
+    B -->|"Invalid index, unaligned storage, or wide query"| E["dequantize then F.embedding"]
+    C --> F["recompose_blockfloat"]
+    D --> F
+    F --> G["Embedding output dtype and shape"]
+```
+
+| CPU workload | Previous path | Current path |
+| --- | --- | --- |
+| Output-axis lookup with few tokens | Decode the vocabulary, then gather | Gather packed columns, then decode |
+| Input-axis lookup with few tokens | Gather packed rows, then decode | Gather packed rows, then decode |
+| Unaligned storage or more lookups than vocabulary rows | Decode the vocabulary, then gather | Decode the vocabulary, then gather |
+
+The compiled output-axis fallback keeps its whole-table decode. The eager
+gather keeps the dense lookup's error behavior for invalid indices.
+
 ## Build and test
 
 ```bash
@@ -212,4 +256,26 @@ flowchart LR
     D --> E[Store Gram and owning view]
     C --> F[Accumulate layer Hessian]
     E --> F
+```
+
+## Packed checkpoint reload
+
+The CPU loader builds a meta shell before installing the packed owners. It
+reconstructs init-only buffers such as rotary frequencies using their native
+constructor and allocates CPU storage for the checkpoint-owned dense slots that
+survive replacement. Architectures that require real tensors during
+construction retain their dense construction fallback.
+
+| Reload stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Construct registered decoder linears | Allocate and initialize dense CPU weights | Create meta placeholders |
+| Restore packed linears and embedding | Replace existing dense tensors | Replace meta placeholders |
+| Load dense parameters and buffers | Fill already allocated CPU slots | Allocate and fill the surviving slots |
+
+```mermaid
+flowchart TD
+    C["Read packed archive and native configuration"] --> M["Construct the meta shell and restore init-only buffers"]
+    M --> P["Install packed CPU owners"]
+    P --> D["Allocate remaining dense checkpoint slots and preserve ties"]
+    D --> L["Load exact packed state and copy dense values in the requested dtype"]
 ```

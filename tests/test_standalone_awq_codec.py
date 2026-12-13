@@ -87,6 +87,53 @@ def test_dense_weight_quantization_and_packed_reload_without_transformers(tmp_pa
         subprocess.run([sys.executable, "-c", imports + stage, str(tmp_path)], check=True)
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+@pytest.mark.parametrize("shape", [(0, 32), (3, 0, 32)])
+def test_standalone_awq_empty_inference_does_not_decode_weights(device, shape):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel_torch.awq import awq_linear
+
+    class DenseAllocations(TorchDispatchMode):
+        decoded = False
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.empty.memory_format and tuple(args[0]) == (32, 16):
+                self.decoded = True
+            return func(*args, **(kwargs or {}))
+
+    x = torch.empty(shape, dtype=torch.bfloat16, device=device)
+    qweight = torch.full((32, 2), 0x33333333, dtype=torch.int32, device=device)
+    qzeros = torch.zeros((1, 2), dtype=torch.int32, device=device)
+    scales = torch.full((1, 16), 0.125, dtype=torch.bfloat16, device=device)
+    bias = torch.arange(16, dtype=torch.float32, device=device)
+    with torch.inference_mode(), DenseAllocations() as allocations:
+        empty = awq_linear(x, qweight, qzeros, scales, bits=4, group_size=32, bias=bias)
+    assert empty.shape == (*x.shape[:-1], 16)
+    assert empty.device == x.device and empty.dtype == x.dtype
+    assert not allocations.decoded
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_standalone_awq_empty_result_keeps_requested_gradients(device):
+    from gptqmodel_torch.awq import awq_linear
+
+    x = torch.empty((0, 32), dtype=torch.float16, device=device, requires_grad=True)
+    qweight = torch.full((32, 2), 0x33333333, dtype=torch.int32, device=device)
+    qzeros = torch.zeros((1, 2), dtype=torch.int32, device=device)
+    scales = torch.full((1, 16), 0.125, dtype=torch.float16, device=device, requires_grad=True)
+    bias = torch.ones(16, dtype=torch.float32, device=device, requires_grad=True)
+
+    awq_linear(x, qweight, qzeros, scales, bits=4, group_size=32, bias=bias).sum().backward()
+
+    assert x.grad is not None and x.grad.shape == x.shape
+    torch.testing.assert_close(scales.grad, torch.zeros_like(scales), rtol=0, atol=0)
+    torch.testing.assert_close(bias.grad, torch.zeros_like(bias), rtol=0, atol=0)
+
+
 def test_standalone_quantization_rejects_invalid_inputs():
     import pytest
     import torch
@@ -107,6 +154,38 @@ def test_standalone_quantization_rejects_invalid_inputs():
     weight[1, 2] = float("nan")
     with pytest.raises(ValueError, match="finite"):
         quantize_awq_weight(weight, group_size=4)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_classic_awq_pack_does_not_gather_full_code_matrix(device):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel_torch.awq import AWQ_ORDER, pack_awq_columns
+
+    class GatherSizes(TorchDispatchMode):
+        largest = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.index.Tensor:
+                self.largest = max(self.largest, args[0].numel())
+            return func(*args, **(kwargs or {}))
+
+    values = torch.arange(33 * 27, dtype=torch.int32, device=device).reshape(27, 33).T - 121
+    with GatherSizes() as gathers:
+        actual = pack_awq_columns(values, 4, order=AWQ_ORDER)
+
+    expected = [
+        [
+            sum((int(row[start + lane]) & 15) << (4 * slot) for slot, lane in enumerate(AWQ_ORDER))
+            for start in range(0, 24, 8)
+        ]
+        for row in values.cpu().tolist()
+    ]
+    assert torch.equal(actual.cpu(), torch.tensor(expected, dtype=torch.int64).int())
+    assert gathers.largest < values.shape[0] * 24
 
 
 def test_standalone_awq_cuda_rounds_once_after_reduction():
