@@ -149,6 +149,38 @@ def test_nvfp4_rejects_desc_act():
         QuantizeConfig(method="nvfp4", bits=4, group_size=16, desc_act=True)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda", "two_cuda"))
+def test_nvfp4_shared_hessian_outlives_leader_without_duplicate_storage(device):
+    from gptqmodel.quantization.nvfp4 import NVFP4Task
+
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    if device == "two_cuda" and torch.cuda.device_count() < 2:
+        pytest.skip("requires two CUDA devices")
+    source = torch.device("cuda:0" if device == "two_cuda" else device)
+    target = torch.device("cuda:1" if device == "two_cuda" else device)
+    leader = NVFP4Task(torch.nn.Linear(32, 2, device=source))
+    followers = [NVFP4Task(torch.nn.Linear(32, 2, device=target)) for _ in range(2)]
+    activations = torch.eye(32, device=source)
+    activations[0, 1] = 0.25
+    expected = (activations.double().T @ activations.double()).float().to(target)
+    leader.add_batch(activations)
+    for follower in followers:
+        follower.adopt_hessian_from(leader)
+    original = leader.materialize_hessian()
+    leader.free()
+
+    first, second = (follower.materialize_hessian() for follower in followers)
+    assert first.data_ptr() == second.data_ptr()
+    if device != "two_cuda":
+        assert first.data_ptr() == original.data_ptr()
+    torch.testing.assert_close(first, expected, atol=0, rtol=0)
+    followers[0].free()
+    result, _, loss = followers[1].quantize()
+    assert result.packed.shape == (2, 16)
+    assert loss > 0
+
+
 @pytest.mark.parametrize(
     ("device", "dynamic", "factors"),
     [

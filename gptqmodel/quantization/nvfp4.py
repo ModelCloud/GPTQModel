@@ -823,9 +823,11 @@ class NVFP4Task:
         self._device_partials: dict = {}
         self._device_counts: dict = {}
         self._shared_hessian_cache: SharedHessianFactorCache | None = None
+        self._captured_hessian: tuple[torch.Tensor, SharedHessianFactorCache] | None = None
 
     def free(self) -> None:
         self._shared_hessian_cache = None
+        self._captured_hessian = None
         self.hessian = None
         self._device_partials.clear()
         self._device_counts.clear()
@@ -849,6 +851,7 @@ class NVFP4Task:
 
         with self.lock:
             self._shared_hessian_cache = None
+            self._captured_hessian = None
             self.fwd_counter += 1
             partial = self._device_partials.get(device)
             if partial is None:
@@ -866,6 +869,10 @@ class NVFP4Task:
         if target_device is None:
             target_device = self.dev
         target_device = torch.device(target_device)
+        if self._captured_hessian is not None:
+            source, copies = self._captured_hessian
+            (snapshot,) = copies.get_or_compute((target_device,), lambda: (source.to(target_device),))
+            return snapshot
         if not self._device_partials:
             if self.hessian is not None:
                 return self.hessian.to(target_device, dtype=torch.float32)
@@ -885,7 +892,7 @@ class NVFP4Task:
         return self.hessian
 
     def adopt_hessian_from(self, leader: "NVFP4Task") -> None:
-        """Replace this task's Hessian with a private copy of ``leader``'s."""
+        """Share the completed cohort covariance, with one copy per device."""
 
         if leader is self:
             return
@@ -894,17 +901,23 @@ class NVFP4Task:
                 f"NVFP4: cannot share Hessian from `{leader.name}` ({leader.columns} columns) "
                 f"with `{self.name}` ({self.columns} columns)."
             )
-        source = leader.materialize_hessian(self.dev)
+        from .gptq import SharedHessianFactorCache
+
         with leader.lock:
+            captured = leader._captured_hessian
+            if captured is None:
+                source = leader.materialize_hessian(leader.dev)
+                captured = source, SharedHessianFactorCache(0, leader.name)
+                leader._captured_hessian = captured
             nsamples = leader.nsamples
             fwd_counter = leader.fwd_counter
-            copy = source.detach().to(self.dev, dtype=torch.float32, copy=True)
         with self.lock:
             self._shared_hessian_cache = None
-            self.hessian = copy
+            self._captured_hessian = captured
+            self._device_partials.clear()
+            self.hessian = self.materialize_hessian(self.dev)
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
-            self._device_partials.clear()
             self._device_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
