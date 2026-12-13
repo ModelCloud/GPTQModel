@@ -385,6 +385,14 @@ and identical again to the checkpoint saved before the worker path existed.
 the layer-wide batching and the fallback decisions;
 `tests/test_threadx_cpu_pack_pool.py` pins the pool and thread-budget policy.
 
+The win grows with depth, because each layer contributes a full batch while
+calibration is paid once per layer either way. On a 4-layer, 8-expert fixture
+(same hidden 2048, `moe_intermediate_size` 768, CPU) the same comparison is
+56.099 s serial versus 22.191 s with the layer-wide batch, 2.53x, with 583 of
+583 state-dict tensors identical. `tests/test_cptc_layer_prepack.py` pins the
+end-to-end equality on a two-layer fixture by quantizing once serially and
+once with four workers, then comparing every published tensor.
+
 ## Encoder dispatch
 
 For a CPU trellis with carry bits, the quantizer can load the
