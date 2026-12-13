@@ -19,7 +19,10 @@ Packed layout (verified against ``bitsandbytes.functional.quantize_4bit`` and
 odd element in the low nibble. ``absmax`` is indexed by
 ``(n * K + k) // block_size``. When ``compress_statistics`` is set the stored
 ``absmax`` is itself blockwise quantized; it is expanded to FP32 once (a scale
-tensor, never a dequantized weight).
+tensor, never a dequantized weight). The Triton path gathers the nested
+code and block scale, multiplies them, and adds the offset in one launch.
+The Torch path performs the same steps with temporary indices and gathered
+scales.
 
 Measured on an AMD Radeon AI PRO R9700 (gfx1201, wave32, HIP 7.16.26385,
 torch 2.16.0.dev20261025+rocm10.1, bitsandbytes 0.50.2, FP16, median of 50
@@ -243,6 +246,20 @@ def _bnb_4bit_dequant_kernel(
     tl.store(out_ptr + cols[:, None] * K + ks[None, :], (cw * am).to(out_ptr.dtype.element_ty), valid)
 
 
+@triton_jit
+def _bnb_expand_absmax_kernel(
+    absmax_ptr, codes_ptr, nested_ptr, offset_ptr, out_ptr, size,
+    NESTED_BLOCK_SIZE: tl.constexpr, BLOCK: tl.constexpr,
+):
+    indices = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = indices < size
+    code = tl.load(absmax_ptr + indices, mask, other=0).to(tl.int32)
+    value = tl.load(codes_ptr + code, mask, other=0.0)
+    nested = tl.load(nested_ptr + indices // NESTED_BLOCK_SIZE, mask, other=0.0)
+    offset = tl.load(offset_ptr)
+    tl.store(out_ptr + indices, value * nested + offset, mask)
+
+
 def _absmax_fp32(quant_state) -> torch.Tensor:
     """Return a flat FP32 absmax vector for ``quant_state``.
 
@@ -262,8 +279,27 @@ def _absmax_fp32(quant_state) -> torch.Tensor:
     code = state2.code.to(torch.float32)
     nested = state2.absmax.to(torch.float32).reshape(-1)
     blocksize = int(state2.blocksize)
+    offset = quant_state.offset
+    if (
+        absmax.is_cuda and absmax.is_contiguous() and absmax.numel() > 0
+        and code.is_contiguous() and code.ndim == 1 and code.numel() >= 256
+        and nested.is_contiguous() and blocksize > 0
+        and nested.numel() >= triton.cdiv(absmax.numel(), blocksize)
+        and isinstance(offset, torch.Tensor) and offset.ndim == 0 and offset.dtype == torch.float32
+        and offset.device == code.device == nested.device == absmax.device
+    ):
+        size = absmax.numel()
+        out = torch.empty(size, dtype=torch.float32, device=absmax.device)
+        block = 256
+        with torch.cuda.device(absmax.device):
+            _bnb_expand_absmax_kernel[(triton.cdiv(size, block),)](
+                absmax, code, nested, offset, out, size, blocksize, block,
+                enable_fp_fusion=False,
+            )
+        return out
+
     idx = torch.arange(absmax.numel(), device=absmax.device)
-    return code[absmax.reshape(-1).long()] * nested[idx // blocksize] + quant_state.offset
+    return code[absmax.reshape(-1).long()] * nested[idx // blocksize] + offset
 
 
 def _codebook(quant_state, device) -> torch.Tensor:
