@@ -908,10 +908,10 @@ class ForwardExecutor:
                         try:
                             resolved.append(fut.result())
                         except BaseException as exc:
-                            # Drain every already-submitted worker before
-                            # propagating the first failure; leaving futures
-                            # running would let a failed layer keep mutating
-                            # replicas while the next layer stages.
+                            # Drain all submitted workers before propagating any
+                            # failure, including KeyboardInterrupt and SystemExit.
+                            # Pending workers may still use replicas that the
+                            # caller is about to release.
                             if worker_error is None:
                                 worker_error = exc
                     if worker_error is not None:
@@ -965,7 +965,7 @@ class ForwardExecutor:
                     try:
                         ctx.__exit__(None, None, None)
                     except Exception:
-                        pass
+                        self.log.debug("Error closing a MoE replay context during replica cleanup", exc_info=True)
                 moe_contexts.clear()
                 # Break each discarded replica's self-bound instance methods before
                 # dropping it: the cycle otherwise keeps the replica and its device

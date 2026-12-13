@@ -64,4 +64,5 @@ def test_aborted_layer_replay_cleans_its_spill_with_live_traceback(tmp_path, mon
     assert failure.value.__traceback__ is not None
     assert bool(parallel_calls) == data_parallel
     assert len(replay_roots) == 1
-    assert not replay_roots.pop().exists()
+    replay_root = next(iter(replay_roots))
+    assert not replay_root.exists()
