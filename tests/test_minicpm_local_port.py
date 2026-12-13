@@ -84,7 +84,7 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
     The cache contains ROTATED keys; unlike InternLM1 it does not re-rotate history.
     """
     batch, length = ids.shape
-    h = F.embedding(ids, weights["model.embed_tokens.weight"]) * c.scale_emb
+    h = F.embedding(ids, weights["model.token_embedding.weight"]) * c.scale_emb
     dim = c.hidden_size // c.num_attention_heads
     new_cache = []
 
@@ -121,7 +121,7 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
         return torch.cat((left * cos - right * sin, right * cos + left * sin), dim=-1).to(x.dtype)
 
     def mlp(x, prefix, expert=False):
-        a, b, d = ("w1", "w3", "w2") if expert else ("gate_proj", "up_proj", "down_proj")
+        a, b, d = ("w1", "w3", "w2") if expert else ("gate", "up", "down")
         return linear(F.silu(linear(x, prefix + a)) * linear(x, prefix + b), prefix + d)
 
     for index in range(c.num_hidden_layers):
@@ -129,8 +129,8 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
         normalized = norm(h, p + "input_layernorm.weight")
         q, k, v = [linear(normalized, p + "self_attn." + name, c.pretraining_tp > 1).reshape(
             batch, length, heads, dim).transpose(1, 2)
-            for name, heads in (("q_proj", c.num_attention_heads), ("k_proj", c.num_key_value_heads),
-                                ("v_proj", c.num_key_value_heads))]
+            for name, heads in (("q", c.num_attention_heads), ("k", c.num_key_value_heads),
+                                ("v", c.num_key_value_heads))]
         old_length = 0 if past is None else past[index][0].shape[-2]
         q, k = rotary(q, old_length + length), rotary(k, old_length + length)
         if past is not None:
@@ -148,7 +148,7 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
             out = F.scaled_dot_product_attention(q, k[:, mapping], v[:, mapping], attn_mask=allowed)
         else:
             out = torch.matmul(scores.softmax(-1, dtype=torch.float32).to(q.dtype), v[:, mapping])
-        attention = linear(out.transpose(1, 2).reshape(batch, length, -1), p + "self_attn.o_proj", c.pretraining_tp > 1)
+        attention = linear(out.transpose(1, 2).reshape(batch, length, -1), p + "self_attn.out", c.pretraining_tp > 1)
         h = h + attention * (c.scale_depth * c.num_hidden_layers ** -0.5)
         normalized = norm(h, p + "post_attention_layernorm.weight")
         if c.num_experts:
@@ -456,8 +456,8 @@ def test_minicpm_stored_head_dim_reaches_attention_projections():
     with torch.device("meta"):
         model = MiniCPMForCausalLM(config)
     attention = model.model.layers[0].self_attn
-    assert attention.q_proj.out_features == config.num_attention_heads * config.head_dim
-    assert attention.k_proj.out_features == config.num_key_value_heads * config.head_dim
+    assert attention.q.out_features == config.num_attention_heads * config.head_dim
+    assert attention.k.out_features == config.num_key_value_heads * config.head_dim
     with pytest.raises(ValueError, match="head_dim"):
         _config(head_dim=4)
 
@@ -527,7 +527,7 @@ def test_tied_checkpoint_public_load_and_save_keep_one_exact_owner(tmp_path, moe
             for asset in (tmp_path / "source").glob("*token*.json"):
                 shutil.copyfile(asset, destination / asset.name)
         loaded = GPTQModel.load(str(destination), device="cpu", dtype=dtype, attn_implementation="eager")
-        assert loaded.model.lm_head.weight is loaded.model.model.embed_tokens.weight
+        assert loaded.model.lm_head.weight is loaded.model.model.token_embedding.weight
         for name, value in loaded.model.state_dict().items():
             torch.testing.assert_close(value, source.state_dict()[name], atol=0, rtol=0)
         with torch.no_grad():
@@ -609,13 +609,13 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
     )
     expected_linears = 4 + (9 if moe else 3)
     assert sum(isinstance(m, AwqTorchLinear) for m in model.model.modules()) == expected_linears
-    # Scale search ran for every branch (GQA kv=2 leaves v_proj -> o_proj out).
-    attention = [("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"))]
+    # Scale search ran for every branch (GQA kv=2 leaves v -> out).
+    attention = [("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))]
     if moe:
         mlp = [("post_attention_layernorm", tuple(f"mlp.experts.{i}.{n}" for i in range(3) for n in ("w1", "w3")))]
         mlp += [(f"mlp.experts.{i}.w3", (f"mlp.experts.{i}.w2",)) for i in range(3)]
     else:
-        mlp = [("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")), ("mlp.up_proj", ("mlp.down_proj",))]
+        mlp = [("post_attention_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))]
     assert applied == attention + mlp
     state = {name: value.clone() for name, value in model.model.state_dict().items()}
     assert sum(name.endswith(".qweight") for name in state) == expected_linears
@@ -627,7 +627,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
         router = "model.layers.0.mlp.gate.weight"
         torch.testing.assert_close((state[router] * state[norm]).float(), (dense[router] * dense[norm]).float(),
                                    atol=2e-3, rtol=2e-3)
-    for name in ("model.norm.weight", "model.embed_tokens.weight", "lm_head.weight"):
+    for name in ("model.norm.weight", "model.token_embedding.weight", "lm_head.weight"):
         torch.testing.assert_close(state[name], dense[name], atol=0, rtol=0)
     with torch.no_grad():
         expected = model.model(ids).logits

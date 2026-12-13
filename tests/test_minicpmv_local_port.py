@@ -367,15 +367,16 @@ def test_independent_vision_equations_and_patch_positions(implementation, versio
     ids = torch.tensor([[0, 0, 1, 2, 2, 3], [0, 1, 2, 3, 0, 0]])
     x += tower.embeddings.position_embedding.weight.double()[ids]
     for layer in tower.encoder.layers:
-        normalized = _norm(x, layer.layer_norm1)
+        normalized = _norm(x, layer.input_layernorm)
         q, k, v = [_linear(normalized, getattr(layer.self_attn, name)).reshape(2, 6, 4, 8).transpose(1, 2)
-                   for name in ["q_proj", "k_proj", "v_proj"]]
+                   for name in ["q", "k", "v"]]
         scores = (q @ k.transpose(-1, -2)) / 8 ** 0.5
         scores.masked_fill_(~mask[:, None], -torch.inf)
         attn = (scores.softmax(-1) @ v).transpose(1, 2).reshape(2, 6, 32)
-        x = x + _linear(attn, layer.self_attn.out_proj)
-        x = x + _linear(F.gelu(_linear(_norm(x, layer.layer_norm2), layer.mlp.fc1), approximate="tanh"), layer.mlp.fc2)
-    expected = _norm(x, tower.post_layernorm)
+        x = x + _linear(attn, layer.self_attn.out)
+        x = x + _linear(F.gelu(_linear(_norm(x, layer.post_attention_layernorm), layer.mlp.up), approximate="tanh"),
+                        layer.mlp.down)
+    expected = _norm(x, tower.post_attention_layernorm)
     with torch.inference_mode():
         actual = tower(pixels, mask, sizes).last_hidden_state
     torch.testing.assert_close(actual.double(), expected, atol=2e-6, rtol=3e-5)
@@ -391,7 +392,7 @@ def test_independent_original_minicpm_mup_decoder(version, kv):
     ids = torch.tensor([[1, 10, 11, 12, 13]])
     llm = model.llm
     config = llm.config
-    x = llm.model.embed_tokens.weight[ids].double() * config.scale_emb
+    x = llm.model.token_embedding.weight[ids].double() * config.scale_emb
     def rms(item, module):
         return item * (item.square().mean(-1, keepdim=True) + module.variance_epsilon).rsqrt() * module.weight.double()
     freq = 10000 ** (-torch.arange(0, 32, 2, dtype=torch.float64) / 32)
@@ -403,18 +404,18 @@ def test_independent_original_minicpm_mup_decoder(version, kv):
     for layer in llm.model.layers:
         normed = rms(x, layer.input_layernorm)
         attn = layer.self_attn
-        q = _linear(normed, attn.q_proj).reshape(1, 5, 4, 32).transpose(1, 2)
-        k = _linear(normed, attn.k_proj).reshape(1, 5, kv, 32).transpose(1, 2)
-        v = _linear(normed, attn.v_proj).reshape(1, 5, kv, 32).transpose(1, 2)
+        q = _linear(normed, attn.q).reshape(1, 5, 4, 32).transpose(1, 2)
+        k = _linear(normed, attn.k).reshape(1, 5, kv, 32).transpose(1, 2)
+        v = _linear(normed, attn.v).reshape(1, 5, kv, 32).transpose(1, 2)
         q, k = rotate(q), rotate(k).repeat_interleave(4 // kv, 1)
         v = v.repeat_interleave(4 // kv, 1)
         scores = (q @ k.transpose(-1, -2)) / 32 ** 0.5
         scores.masked_fill_(torch.ones(5, 5, dtype=torch.bool).triu(1), -torch.inf)
         out = (scores.softmax(-1) @ v).transpose(1, 2).reshape(1, 5, 128)
-        x = x + _linear(out, attn.o_proj) * (config.scale_depth / config.num_hidden_layers ** 0.5)
+        x = x + _linear(out, attn.out) * (config.scale_depth / config.num_hidden_layers ** 0.5)
         normed = rms(x, layer.post_attention_layernorm)
         mlp = layer.mlp
-        out = _linear(F.silu(_linear(normed, mlp.gate_proj)) * _linear(normed, mlp.up_proj), mlp.down_proj)
+        out = _linear(F.silu(_linear(normed, mlp.gate)) * _linear(normed, mlp.up), mlp.down)
         x = x + out * (config.scale_depth / config.num_hidden_layers ** 0.5)
     expected = _linear(rms(x, llm.model.norm) / (config.hidden_size / config.dim_model_base), llm.lm_head)
     with torch.inference_mode():
@@ -501,14 +502,14 @@ def test_awq_scale_folds_are_neutral_on_every_llm_variant(version, kv):
         return model(input_ids=ids).logits
 
     expected = {
-        ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-        ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-        ("mlp.up_proj", ("mlp.down_proj",)),
+        ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("mlp.up", ("mlp.down",)),
     }
     if kv == 4:
-        # o_proj reads the value width only without grouped KV heads.
-        expected.add(("self_attn.v_proj", ("self_attn.o_proj",)))
+        # The output projection reads the value width only without grouped KV heads.
+        expected.add(("self_attn.v", ("self_attn.out",)))
     for layer in model.llm.model.layers:
         checked = assert_awq_folds_neutral(MiniCPMVQModel, model, layer, forward)
-        # o_proj never joins the input-norm group (it reads the attention output).
+        # `out` never joins the input-norm group (it reads the attention output).
         assert {(source, tuple(targets)) for source, targets, _consumers in checked} == expected

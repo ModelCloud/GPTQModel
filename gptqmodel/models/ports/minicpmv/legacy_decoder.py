@@ -37,7 +37,7 @@ class MiniCPMModel(LlamaModel):
 
     def forward(self, input_ids=None, inputs_embeds=None, **kwargs):
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids) * self.config.scale_emb
+            inputs_embeds = self.token_embedding(input_ids) * self.config.scale_emb
         return super().forward(input_ids=None, inputs_embeds=inputs_embeds, **kwargs)
 
 
