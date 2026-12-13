@@ -275,3 +275,32 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 `CheckpointTranslator` (runtime name -> checkpoint source, HF v5 conversion
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
+
+## Canonical names after native checkpoint conversion
+
+Native model loads match the instantiated parameter tree after the framework's
+checkpoint conversions. Structural prefix renames can expose names such as
+`model.norm_f.weight` from a checkpoint's `backbone.norm_f.weight`. Expert
+converters can emit names such as `feed_forward.experts.gate_up_proj` from
+separate weights. GPT-QModel resolves these destinations against the
+instantiated model. A direct parameter bank remains a single parameter
+through this name translation.
+
+| Mapping stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Prefix and container renames | Match input names directly against the runtime tree before conversion | Match structural rename results against the runtime tree |
+| Expert bank fusion | Use the framework's target spelling | Reuse the original pack operation with a canonical target when the runtime owns it |
+| Existing canonical slot | Load the matching name | Load the matching name |
+| No matching destination | The load report identifies missing and unexpected keys | The load report identifies missing and unexpected keys |
+
+```mermaid
+flowchart TD
+    L["NativePreTrainedModel._load_pretrained_model"] --> C["canonical_checkpoint_load_config"]
+    C --> S["Apply structural renamings to the checkpoint inventory"]
+    C --> T["_canonical_converter_targets resolves expert bank destinations"]
+    S --> M["native_checkpoint_key_mapping checks the runtime tree"]
+    T --> M
+    M --> V["Framework loader executes tensor assignments and conversions"]
+    V -->|No matching destination| R["Load report"]
+    V -->|Match| W["Canonical parameters"]
+```
