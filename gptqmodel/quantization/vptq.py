@@ -1148,7 +1148,7 @@ class VPTQ:
         # Invert and re-factor in place. `cholesky_inverse` allocates its own
         # output, so reusing the factor buffer avoids one more `n x n`
         # temporary; the alias is bitwise identical to the out-of-place call.
-        torch.cholesky_inverse(cholesky, out=cholesky)
+        gpu_or_torch("cholesky_inverse", cholesky, out=cholesky)
         return cholesky_upper(cholesky, out=cholesky)
 
     @torch.no_grad()

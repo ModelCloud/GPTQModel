@@ -43,6 +43,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Probes that must only run once, on the main thread (process-global state).
 SINGLE_SHOT = {
+    "CUDA/HIP Cholesky inverse out",
     "torch.cuda.CUDAGraph + torch.cuda.graph",
     # Mutates libtorch's process-global num_threads and then checks a fresh
     # caller thread; concurrent probe invocations would observe each other's
@@ -58,6 +59,13 @@ def _gpu_count() -> int:
         return int(torch.cuda.device_count()) if torch.cuda.is_available() else 0
     except Exception:
         return 0
+
+
+def _cholesky_inverse_devices(torch: Any) -> list:
+    from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+    devices = [torch.device("cuda", index) for index in range(_gpu_count())]
+    return [device for device in devices if supported_device(torch.empty(0, device=device))]
 
 
 def build_probes() -> Dict[str, Callable[[], Any]]:
@@ -629,6 +637,31 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             else:
                 raise AssertionError("inference tensor unexpectedly exposed a version")
         return True
+
+    def cholesky_inverse_out() -> None:
+        from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
+
+        devices = _cholesky_inverse_devices(torch)
+        barrier = threading.Barrier(THREADS)
+
+        def worker(rank: int) -> None:
+            device = devices[rank % len(devices)]
+            torch.cuda.set_device(device)
+            stream = torch.cuda.Stream(device=device)
+            barrier.wait(timeout=30)
+            with torch.cuda.stream(stream):
+                for iteration in range(ITERS):
+                    scale = float(2 ** (rank % 2 + iteration))
+                    factor = torch.eye(256, device=device) * scale
+                    assert not cholesky_inverse_supported(factor, out=factor.mT)
+                    out = factor if iteration % 2 else torch.empty_like(factor)
+                    version = out._version
+                    assert cholesky_inverse(factor, out=out) is out
+                    assert out._version == version + 1
+                    assert torch.equal(out, torch.eye(256, device=device) / (scale * scale))
+
+        with ThreadPoolExecutor(max_workers=THREADS) as pool:
+            list(pool.map(worker, range(THREADS)))
 
     def embedding_row_gather() -> bool:
         # Quantized embeddings decode a lookup with per-token gathers on the
@@ -1366,6 +1399,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "MACaQ compiled flips ROCm": macaq_compiled_flips_rocm,
         "gptqmodel_nfx.nf12.gate": nf12_gate,
         "Tensor cache revision metadata": tensor_cache_revision,
+        "CUDA/HIP Cholesky inverse out": cholesky_inverse_out,
         "Tensor.index_select row gather": embedding_row_gather,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "Native GPU eigh": native_gpu_eigh,
@@ -1518,6 +1552,9 @@ def run_child(name: str) -> int:
     if _requires_two_gpus(name) and _gpu_count() < 2:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 2 GPUs"}))
         return 0
+    if name == "CUDA/HIP Cholesky inverse out" and len(_cholesky_inverse_devices(torch)) < 2:
+        print(json.dumps({"status": "SKIP", "detail": "needs two supported RTX 4090 or R9700 GPUs"}))
+        return 0
     if name in _REQUIRES_GPU_PROBES and _gpu_count() < 1:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 1 GPU"}))
         return 0
@@ -1533,6 +1570,7 @@ def run_child(name: str) -> int:
     if name in {
         "ADMM-Q eigensolve and rank update",
         "Native GPU eigh",
+        "CUDA/HIP Cholesky inverse out",
         "VPTQ deterministic segment sum",
         "CUDA/HIP FP64 triangular solve",
     } and getattr(
