@@ -65,3 +65,14 @@ class KimiNativeDecodeMixin:
             clean_up_tokenization_spaces=clean_up_tokenization_spaces,
             **kwargs,
         )
+
+    def _encode_with_transformers_options(self, text, allow_special_tokens, options):
+        # Passing IDs lets Transformers apply padding, truncation and sequence
+        # preparation without interpreting literal marker strings again.
+        if not allow_special_tokens:
+            if type(text) is str:
+                text = self.encode(text, allow_special_tokens=False)
+            pair = options.get("text_pair")
+            if type(pair) is str:
+                options["text_pair"] = self.encode(pair, allow_special_tokens=False)
+        return super().encode(text, **options)

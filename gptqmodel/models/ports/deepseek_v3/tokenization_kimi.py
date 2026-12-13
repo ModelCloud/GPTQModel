@@ -83,7 +83,7 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
 
     def encode(self, text: str, allow_special_tokens: bool = True, **kwargs) -> list[int]:  # pyright: ignore[reportIncompatibleMethodOverride]
         if kwargs:
-            return super().encode(text, **kwargs)
+            return self._encode_with_transformers_options(text, allow_special_tokens, kwargs)
         assert type(text) is str
         tokens = []
         for segment in self.pre_tokenizer_process(text):
