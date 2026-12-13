@@ -40,6 +40,7 @@ class PhiMoEGPTQForCausalLM(BaseQModel):
     fusable = FusableConfig("phimoe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     dynamic_expert_index = "num_local_experts"
+    published_moe_router_name = "router"
     pre_lm_head_norm_module = "model.norm"
 
     # PhiMoE stores experts as fused 3-D tensors; Defuser expands them into

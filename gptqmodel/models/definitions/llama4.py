@@ -31,6 +31,7 @@ class Llama4QModel(BaseQModel):
     pre_lm_head_norm_module = "language_model.model.norm"
 
     dynamic_expert_index = "num_local_experts"
+    published_moe_router_name = "router"
 
     # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()

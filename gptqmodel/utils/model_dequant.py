@@ -119,6 +119,9 @@ def write_json(path: Path, payload: dict) -> None:
 
 
 _RESUME_MANIFEST_VERSION = 1
+# Bump whenever dense export key mappings change so resume=True rebuilds
+# shards produced under an earlier vocabulary (#8125, #8135, #8137, #8148).
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v2"
 
 
 def _resume_identity(
@@ -145,6 +148,7 @@ def _resume_identity(
         "source": {"path": str(model_path.expanduser().resolve()), "shards": shards},
         "layout": list(files),
         "target_dtype": str(target_dtype).split(".")[-1],
+        "export_key_vocabulary": _DENSE_EXPORT_KEY_VOCABULARY,
     }
 
 
@@ -2844,26 +2848,31 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
     from gptqmodel_torch.llama import decoder_class
 
     hook: Optional[Callable[[str], str]] = None
+    qmodel_cls = None
     if isinstance(config, dict) and config.get("model_type"):
         try:
-            cls = decoder_class(config)
-        except (ValueError, ImportError, KeyError, TypeError):
-            cls = None
-        if cls is not None:
-            raw_hook = inspect.getattr_static(cls, "checkpoint_export_key", None)
-            if isinstance(raw_hook, staticmethod):
-                hook = raw_hook.__func__
+            from ..models.auto import MODEL_MAP_CASEFOLD
+
+            qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+        except Exception:
+            qmodel_cls = None
+        if qmodel_cls is not None:
+            raw_export_hook = inspect.getattr_static(qmodel_cls, "dense_export_key", None)
+            if isinstance(raw_export_hook, (classmethod, staticmethod)):
+                hook = getattr(qmodel_cls, "dense_export_key")
         if hook is None:
             try:
-                from ..models.auto import MODEL_MAP_CASEFOLD
-
-                qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
-            except Exception:
-                qmodel_cls = None
-            if qmodel_cls is not None:
-                raw_save_hook = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
-                if isinstance(raw_save_hook, (classmethod, staticmethod)):
-                    hook = getattr(qmodel_cls, "checkpoint_key_for_save")
+                cls = decoder_class(config)
+            except (ValueError, ImportError, KeyError, TypeError):
+                cls = None
+            if cls is not None:
+                raw_hook = inspect.getattr_static(cls, "checkpoint_export_key", None)
+                if isinstance(raw_hook, staticmethod):
+                    hook = raw_hook.__func__
+        if hook is None and qmodel_cls is not None:
+            raw_save_hook = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
+            if isinstance(raw_save_hook, (classmethod, staticmethod)):
+                hook = getattr(qmodel_cls, "checkpoint_key_for_save")
 
     def _default_key(name: str) -> str:
         return default_checkpoint_leaf(default_checkpoint_attention_key(name))
@@ -2893,14 +2902,23 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
 
         base = _family_key
 
+    published_router = (
+        getattr(qmodel_cls, "published_moe_router_name", "gate")
+        if qmodel_cls is not None
+        else "gate"
+    )
+
     def _export_key(name: str) -> str:
         exported = base(name)
-        # A MoE router is published under the released ``gate`` spelling
-        # (``mlp.router.weight`` -> ``mlp.gate.weight``). ``default_checkpoint_leaf``
-        # deliberately leaves ``router`` alone, so map it once here. Families whose
-        # hook already rewrote the name have no ``router`` segment left.
-        candidates = moe_router_checkpoint_candidates(exported)
-        return candidates[0] if candidates else exported
+        # Most MoE families publish routers under ``gate`` (``mlp.router.weight``
+        # -> ``mlp.gate.weight``). Families whose published HF schema keeps native
+        # ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) declare
+        # ``published_moe_router_name = "router"`` and keep ``router`` verbatim.
+        if published_router != "router":
+            candidates = moe_router_checkpoint_candidates(exported)
+            if candidates:
+                return candidates[0]
+        return exported
 
     return _export_key
 
@@ -3045,7 +3063,6 @@ def dequantize_model(
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
     resume_identity = _resume_identity(model_path, files, target_dtype)
-    resume_identity["export_key_vocabulary"] = "published"
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"

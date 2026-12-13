@@ -1972,6 +1972,11 @@ class BaseQModel(nn.Module):
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
     HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
 
+    # Published HF checkpoint segment name for canonical MoE ``router`` modules.
+    # Most families publish ``gate``; families whose stock HF schema keeps
+    # native ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) set ``"router"``.
+    published_moe_router_name: str = "gate"
+
     ATTENTION_MASKS_DTYPE = torch.bool # default to bool
 
     ATTENTION_MASKS_REQUIRED_FOR_INPUT: bool = False
