@@ -43,6 +43,7 @@ class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.embedding_dropout = nn.Dropout(config.emb_pdrop)
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False
@@ -102,6 +103,7 @@ class MptModel(MptPreTrainedModel):
                     blocked = blocked | ~mask
                     mask = hidden.new_zeros(blocked.shape)
                 mask = mask.masked_fill(blocked, minimum)
+        hidden = self.embedding_dropout(hidden)
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)

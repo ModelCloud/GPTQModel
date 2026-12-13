@@ -435,6 +435,14 @@ flowchart TD
     Sequential --> State
 ```
 
+## MPT training dropout
+
+MPT's attention probability dropout now accepts a fractional checkpoint
+value. The decoder applies the separate embedding dropout after input
+embedding lookup and the residual probability to both projected residual
+branches. Attention probability dropout stays inside the attention
+reduction. All three modules use the normal training/evaluation state.
+
 ## CohereCompass generation from an image prefix
 
 A text continuation of an existing multimodal cache previously used text
