@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
 
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
@@ -845,7 +846,7 @@ def recover_damped_hessian_factor(
 
             # ``cholesky_ex`` reports a non positive-definite input through
             # ``info`` instead of raising, so failed probes stay cheap.
-            H2, info = torch.linalg.cholesky_ex(H, check_errors=False)
+            H2, info = gpu_or_torch("cholesky_ex", H, check_errors=False)
             info_value = int(info.item())
             if info_value != 0:
                 last_error = f"torch.linalg.cholesky_ex info={info_value}"
