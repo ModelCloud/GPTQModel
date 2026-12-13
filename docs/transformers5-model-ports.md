@@ -305,6 +305,13 @@ SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
 SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
 separate environment for these vision ports.
 
+## MPT decoder projection bias
+
+Native MPT now allocates decoder projection biases when the checkpoint
+config enables them. Dense loading and quantization use the same four
+projection leaves. Standalone MPT continues to declare its existing
+bias-free layout requirement.
+
 ## MiniCPM-V 4.6 generation logits
 
 Generation gates last-token projection on the model's declared forward
