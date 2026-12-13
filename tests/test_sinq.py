@@ -4018,3 +4018,37 @@ def test_sinq_awq_calibrates_the_dynamic_weight_grid():
         return float((rows @ (effective - weight).T).square().mean())
 
     assert mse(selected) < mse(None)
+
+
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_group_gate_diagnostics_reuse_fit_chunk_count(device, tiling_mode, monkeypatch):
+    from gptqmodel.quantization import sinq as sinq_module
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    class CountIntegerReads(TorchDispatchMode):
+        count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten._local_scalar_dense.default and args[0].dtype == torch.int64:
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    module = nn.Linear(32, 16, bias=False, device=device)
+    generator = torch.Generator().manual_seed(9114)
+    weight = torch.randn(module.weight.shape, generator=generator).to(device)
+    weight[0, 8] = 80.0
+    config = SINQConfig(bits=4, group_size=8, tiling_mode=tiling_mode, gate_scope="group",
+                        sinkhorn_iters=2, kurtosis_threshold=5.0)
+    task = SINQ(module, config)
+    expected = task._quantize_tensor(weight, weight.dtype, kurtosis=100.0, apply_sinkhorn=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(sinq_module, "_SINKHORN_CHUNK_ELEMENTS", 128)
+        with CountIntegerReads() as reads:
+            actual = task._quantize_tensor(weight, weight.dtype, kurtosis=100.0, apply_sinkhorn=False)
+
+    assert reads.count == 4
+    assert actual.applied_tiles == expected.applied_tiles == actual.total_tiles - 1
+    for name in ("replay", "scale", "zero", "g_idx", "sinq_scale"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)

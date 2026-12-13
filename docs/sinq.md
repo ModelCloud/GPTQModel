@@ -314,6 +314,20 @@ flowchart LR
     E --> F["Route all, none, or two nonempty partitions"]
 ```
 
+The 1D and 2D layouts share `_fit_tile_batch`. The helper reads the
+selected tile count once when a chunk uses a tensor gate. `_fit_tiles` uses
+that count for the all-on, all-off or mixed path, and the outer layout uses
+the same value for telemetry. Previously the telemetry summed the CUDA
+mask again after fitting each chunk.
+
+```mermaid
+flowchart LR
+    A["1D or 2D tile batch"] --> B["_fit_tile_batch determines gate and count"]
+    B --> C["_fit_tiles reuses count to choose fit"]
+    B --> D["Layout aggregates selected tile totals"]
+    C --> E["Replay and stored parameters"]
+```
+
 ### 5. Inference dispatch
 
 `SinqLinear.forward` routes the 1D uniform affine path through the shared
