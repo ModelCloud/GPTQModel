@@ -32,6 +32,17 @@ def test_sealkv_mlx_encode_matches_torch(bits, width, codebook):
     np.testing.assert_array_equal(np.array(actual), expected.numpy())
 
 
+@pytest.mark.parametrize("bits,codebook", [(2, "cptc-rate2"), (3, "cptc-rate3")])
+def test_sealkv_mlx_encode_fuses_row_normalization(bits, codebook):
+    _, book = _codec_tables(128, 0, codebook)
+    generator = torch.Generator().manual_seed(64)
+    rows = torch.randn(51, 128, generator=generator)
+    rho = rows.std(dim=-1, correction=0, keepdim=True).clamp_min(1e-12)
+    expected = _encode(2 * rows / rho, bits, book)
+    actual = encode(mx.array(rows.numpy()), bits, mx.array(book.numpy()), rho=mx.array(rho.numpy()))
+    np.testing.assert_array_equal(np.array(actual), expected.numpy())
+
+
 @pytest.mark.parametrize(
     "bits,width,dtype",
     [(bits, width, torch.float32) for width in (8, 32, 64) for bits in (2, 3, 4)]

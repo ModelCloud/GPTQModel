@@ -380,6 +380,36 @@ python scripts/benchmark_sealkv_mlx.py --packed-span-blocks 32 \
   --output research/sealkv_mlx_replay_simd_32.csv
 ```
 
+### Fused prefill preparation on Metal
+
+The inverse rotation reads the input dtype directly and writes signed FP32
+rows. A block-centering kernel writes the packed mean, BF16 mean step and
+FP32 residual together. The Viterbi encoder loads the residual and applies
+its row normalization in threadgroup memory. The trellis, codebook and
+packed record format stay the same.
+
+Median milliseconds per layer for batch-1 cache construction on Apple M6,
+relative to merged commit `88360cc`. The long-context rows use three timed
+runs per configuration. They time cache construction during prefill and
+exclude the model forward and attention.
+
+| Tokens encoded | K2V2 rate-2 before → after | K3V2 rate-3 before → after |
+|---|---:|---:|
+| 64 | 0.721 → 0.589 | 0.612 → 0.557 |
+| 32K | 231.518 → 203.102 | 210.763 → 185.784 |
+| 64K | 461.478 → 408.941 | 420.051 → 373.118 |
+| 128K | 927.578 → 819.248 | 844.374 → 747.736 |
+
+Single-token decode medians stayed within 2.4% of the baseline in this run.
+CUDA and full-model prefill were outside this benchmark.
+All packed fields matched the earlier path on a seeded 32K input for BF16
+K2V2 and K3V2 and for the FP16 K4V4 control.
+
+```sh
+python scripts/benchmark_sealkv_mlx.py --decode-repeats 5 --long-prefill-repeats 3 \
+  --output research/sealkv_mlx_prefill_fused_center.csv
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
