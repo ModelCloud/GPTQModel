@@ -324,6 +324,34 @@ def test_schur_scores_stay_finite_at_large_weight_magnitudes(magnitude):
     )
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_rtn_fallback_skips_hessian_allocation_and_factorization(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    layer = torch.nn.Linear(32, 4, bias=False, device=device)
+    values = torch.arange(128, dtype=torch.float32, device=device).reshape(4, 32)
+    with torch.no_grad():
+        layer.weight.copy_((values - 63.5) * 0.035)
+    baseline = gptq_nvfp4_quantize(layer.weight, torch.eye(32, device=device), selector="max")
+    expected_error = (baseline.weight - layer.weight).double().square().sum()
+    expected_energy = layer.weight.detach().double().square().sum()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("known RTN fallback must neither materialize nor factor a Hessian")
+
+    monkeypatch.setattr(NVFP4Task, "materialize_hessian", forbidden)
+    monkeypatch.setattr("gptqmodel.quantization.nvfp4._damped_inverse_factor", forbidden)
+    config = NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False)
+    task = NVFP4Task(layer, config)
+    actual, _, loss = task.quantize()
+    assert actual.stats is None
+    assert torch.equal(actual.weight, baseline.weight)
+    assert torch.equal(actual.packed, baseline.packed)
+    assert torch.equal(actual.scale_codes, baseline.scale_codes)
+    assert torch.equal(actual.global_scale, baseline.global_scale)
+    assert loss == pytest.approx(float(expected_error / expected_energy), rel=1e-12)
+
+
 def test_finite_rounding_path_matches_the_public_rounding():
     values = torch.linspace(-8.0, 8.0, 200001)
     values = torch.cat(

@@ -751,6 +751,22 @@ def gptq_nvfp4_quantize(
     )
 
 
+
+def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
+    """Max-scaled independent rounding for a projection without calibration."""
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    scales = max_scale_per_block(weight, global_scale)
+    blocks = weight.reshape(*scales.shape, NVFP4_BLOCK)
+    units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
+    return NVFP4QuantResult(
+        weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
+        packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
+        scale_codes=encode_e4m3_codes(scales, global_scale),
+        global_scale=global_scale.detach(),
+        stats=None,
+    )
+
+
 class NVFP4Task:
     """Hessian capture and NVFP4 solve for one ``nn.Linear`` module.
 
@@ -907,21 +923,10 @@ class NVFP4Task:
 
         started = time.time()
         weight = self._layer_weight().to(self.dev)
-        hessian = self.materialize_hessian(self.dev)
-
-        usable = bool(torch.isfinite(hessian).all()) and bool(
-            hessian.diagonal().abs().sum() != 0
-        )
         fallback_requested = should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
         )
-        if not usable and not fallback_requested:
-            raise ValueError(
-                f"NVFP4: Hessian for `{self.name}` has no usable calibration signal; "
-                "increase calibration data or set a `fallback` threshold."
-            )
-        fallback_used = fallback_requested or not usable
-        if fallback_used:
+        if fallback_requested:
             strategy = resolve_fallback_strategy(self.fallback)
             log.warning(
                 "NVFP4: Module `%s` -> using `%s` fallback quantization "
@@ -930,22 +935,31 @@ class NVFP4Task:
                 strategy.value,
                 self.nsamples,
             )
-            hessian = torch.eye(self.columns, dtype=torch.float32, device=self.dev)
+            result = _quantize_rtn(weight)
+            error = float((result.weight - weight).double().square().sum().item())
+            energy = float(weight.double().square().sum().item())
+        else:
+            hessian = self.materialize_hessian(self.dev)
+            if not bool(torch.isfinite(hessian).all()) or not bool(hessian.diagonal().abs().sum() != 0):
+                raise ValueError(
+                    f"NVFP4: Hessian for `{self.name}` has no usable calibration signal; "
+                    "increase calibration data or set a `fallback` threshold."
+                )
 
-        result = gptq_nvfp4_quantize(
-            weight,
-            hessian,
-            selector="max" if fallback_used else str(self.qcfg.scale_selector),
-            half_window=self.qcfg.half_window,
-            iterations=int(self.qcfg.iterations),
-            damp_percent=float(self.qcfg.damp_percent),
-            _factor_cache=None if fallback_used else self._shared_hessian_cache,
-        )
-
-        delta = (result.weight - weight).to(torch.float64)
-        metric = hessian.to(torch.float64)
-        error = float((delta @ metric * delta).sum().item())
-        energy = float((weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum().item())
+            result = gptq_nvfp4_quantize(
+                weight,
+                hessian,
+                selector=str(self.qcfg.scale_selector),
+                half_window=self.qcfg.half_window,
+                iterations=int(self.qcfg.iterations),
+                damp_percent=float(self.qcfg.damp_percent),
+                _factor_cache=self._shared_hessian_cache,
+            )
+            delta = (result.weight - weight).double()
+            metric = hessian.double()
+            source = weight.double()
+            error = float((delta @ metric * delta).sum().item())
+            energy = float((source @ metric * source).sum().item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss
