@@ -1,15 +1,15 @@
 # CUDA and HIP linear algebra
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
-GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky inverse and rank-2
-triangular solves also have measured coverage on the RTX 5090. Each backend
-compiles the same CUDA source at first use, with HIP translation for AMD.
+GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
+inverse, and rank-2 triangular solves have measured coverage on the RTX 5090.
+Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky inverse and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 Cholesky factorization, Cholesky inverse, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -658,12 +658,12 @@ flowchart TD
     I -- Checked call --> C[torch._linalg_check_errors]
 ```
 
-RTX 4090 uses the medium path through order 44 for FP64, and through 48
-for FP32 batches of at least three matrices. R9700 uses it through order
-64 for FP64. For FP32 on R9700, it covers orders through 40 and extends
+In that revision, RTX 4090 used the medium path through order 44 for FP64 and through 48
+for FP32 batches of at least three matrices. R9700 used it through order
+64 for FP64. For FP32 on R9700, it covered orders through 40 and extended
 through 48 for batches of at least 64 matrices. The R9700 blocked solver
-also uses its fused trailing update for a wider range. For the largest
-orders, R9700 selects Torch for upper factors above 1088.
+also used its fused trailing update for a wider range, with PyTorch selected
+for upper factors above order 1088 at the time.
 
 The sweeps crossed consecutive medium orders, both selected triangles,
 unbatched row-major and column-major layouts, and batch counts up to 128.
@@ -736,6 +736,73 @@ for FP64.
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --sizes $(seq 12 32)
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 256 64 2048)
+```
+
+## Fused diagonal tiles and RTX 5090 Cholesky factorization
+
+Blocked Cholesky factors the first diagonal tile while the other blocks copy
+the selected input triangle. Each later panel solve is followed by a trailing
+update that also factors the next diagonal tile. CUDA uses a 32-lane group
+with one row per lane for that factorization. On R9700, the leading update
+block reuses its shared tile for the diagonal factorization and writes the
+result to global memory once.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| First blocked diagonal tile | Copy the input, then launch a diagonal factorization | The first copy block factors the diagonal directly from the input |
+| Following diagonal tiles on CUDA | Launch the diagonal factorization separately | The leading trailing-update block factors the diagonal with a 32-lane group |
+| Following diagonal tiles on R9700 | Write the update to global memory and reload it inside the same block | Factor the updated tile in shared memory |
+| Small FP32 matrices on RTX 5090 | PyTorch | Use register subgroups through order 32 |
+| Pivot status | Publish success or the first failing pivot | Each blocked level reads the previous pivot status and publishes its own |
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{Measured Cholesky shape on the input GPU?}
+    B -- no --> T[PyTorch Cholesky]
+    B -- yes --> L[Load the GPU-specific Cholesky extension]
+    L -- build unavailable --> T
+    L -- loaded --> C{Blocked factorization?}
+    C -- no --> D[factor_subgroup or factor_diagonal]
+    C -- yes --> E[copy_and_factor forms the first diagonal tile]
+    E --> F[solve_panel reads pivot status and solves the panel]
+    F --> G[update_trailing updates the matrix and factors the next diagonal tile]
+    G -- more panels --> F
+    G -- final tile --> H[Return factor and first failing pivot]
+    D --> H
+    H -- checked call --> I[torch._linalg_check_errors]
+```
+
+The FP64 blocked path covers measured aligned orders through 2048 on all
+three GPUs. CUDA also qualifies measured FP32 upper factors. Checked and
+unchecked calls have separate eligibility limits where the cost of the status
+read changes the result of the performance comparison. Calls with preallocated
+`out=` buffers use the PyTorch implementation.
+
+The blocked sweep ran from orders 96 through 2048 and crossed both selected
+triangles, row-major and column-major inputs, and `cholesky`, `cholesky_ex`,
+and `cholesky_ex(check_errors=True)`. Speeds are warmed wall-time medians.
+
+| Blocked FP64 | Cases | Median vs PyTorch | Median vs prior native on overlapping cases |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 456 | 1.97× | 1.09× |
+| RTX 5090 | 400 | 1.76× | Previously on PyTorch |
+| Radeon AI PRO R9700 | 528 | 2.65× | 1.54× |
+
+For FP32, 48 blocked upper cases on RTX 4090 and 120 on RTX 5090 measured
+median speedups of 1.16× and 1.19× over PyTorch. A separate RTX 5090 sweep
+of 756 FP32 calls at sampled orders through 32 measured 1.78× at the median.
+Previously native blocked factors and statuses matched bitwise. Maximum
+normalized reconstruction errors for the blocked sweep were `1.03e-7` in
+FP32 and `1.11e-15` in FP64.
+
+The full GPT-QModel FP64 Hessian recovery sequence improved 1.04× on RTX 4090,
+1.29× on RTX 5090, and 1.36× on R9700 at the median over the sampled orders
+96 through 2048, relative to the previous dispatch. The resulting factors
+changed by at most `1.4e-15` in relative Frobenius norm.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 160 32 512)
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes $(seq 576 64 2048)
 ```
 
 ## SVD and pseudoinverse with a long dimension up to 256
