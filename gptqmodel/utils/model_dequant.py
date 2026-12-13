@@ -27,6 +27,8 @@ from ..quantization.config import (
     FORMAT,
     METHOD,
     QUANT_CONFIG_FILENAME_COMPAT,
+    MacaqConfig,
+    QuantizeConfig,
     dynamic_get,
     quant_bits_width,
 )
@@ -54,15 +56,11 @@ from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 LOG = logging.getLogger(__name__)
 
 
-# GPT-QModel methods whose checkpoint layout has no dense decoder here. Their
-# `format` is a *sub-format* of the method (`mxfp4_macaq`, and plain `mxfp4`
-# for a rotation-free MACaQ checkpoint), so neither the MX/FP8 strings nor a
-# `.qweight` without `.g_idx` identifies a decoder: Paro was decoded as AWQ and
-# MACaQ as MXFP4, both dropping their rotation and reporting success on a
-# checkpoint with wrong weights (#4786).
+# Method-specific layouts without a dense decoder. Other decoder families can
+# share a format name or packed tensor name and would interpret the bytes
+# incorrectly if the method were ignored (#4786).
 _UNDECODABLE_METHODS = frozenset(
     {
-        "macaq",
         "gguf",
         "gptqmodel_gguf",
         "tetra",
@@ -833,6 +831,12 @@ def detect_format(model_path: Path, config: dict) -> str:
         # `s_channel` carry everything the kernel decodes.
         return FORMAT.QQQ.value
 
+    if method == METHOD.MACAQ.value:
+        # MACaQ stores MXFP4 weights in a rotated activation frame. The
+        # effective dense weight includes the same block-Hadamard and
+        # per-channel pre-scale the runtime applies to activations.
+        return METHOD.MACAQ.value
+
     if method == FORMAT.NF12.value or format_name == FORMAT.NF12.value:
         # NF12 is a lossless 12-bit encoding of BF16 weights; the packed
         # matrix and escape table are a complete dense decoder.
@@ -844,11 +848,8 @@ def detect_format(model_path: Path, config: dict) -> str:
         return FORMAT.PARO.value
 
     if method in _UNDECODABLE_METHODS:
-        # A GPT-QModel method owns its packed layout, and its `format` is a
-        # sub-format of that method: `mxfp4_macaq` is not an MXFP4 checkpoint,
-        # and a rotation-free MACaQ checkpoint stores `format: "mxfp4"` next to
-        # `method: "macaq"`. Report the method so the caller refuses it rather
-        # than guessing a decoder from the tensor names (#4786).
+        # Refuse a known unsupported method before considering shared formats
+        # or guessing the layout from its tensor names (#4786).
         return method
 
     if method == METHOD.NVFP4.value:
@@ -2347,6 +2348,111 @@ def _paro_dense_identity_rows(in_features: int) -> int:
     return max(1, min(int(in_features), _PARO_DENSE_IDENTITY_BYTES // row_bytes))
 
 
+@torch.no_grad()
+def convert_macaq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: MacaqConfig,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+) -> Dict[str, torch.Tensor]:
+    """Restore each packed projection to its original activation frame."""
+
+    from ..nn_modules.qlinear._checkpoint_layout import macaq_tensor_rules
+    from ..quantization.macaq import dequantize_mxfp4, restore_weight_frame
+
+    fields = ("W_packed", "W_scales", "BH", "pre_scale")
+    tensors: Dict[str, torch.Tensor] = {}
+    modules: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            prefix, _, field = key.rpartition(".")
+            if prefix and field in fields:
+                modules[prefix][field] = tensor
+            else:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    for prefix, buffers in modules.items():
+        # The shard with W_packed owns the exported weight. The bias is a
+        # dense tensor and stays in its own physical shard.
+        if "W_packed" not in buffers:
+            continue
+        packed = buffers["W_packed"]
+        if packed.ndim != 2 or not packed.numel():
+            raise ValueError(f"MACaQ module {prefix}: invalid W_packed shape {tuple(packed.shape)}.")
+        out_features, packed_columns = packed.shape
+        in_features = packed_columns * 2
+        resolved = config.resolve_module_config(prefix)
+        rotation = resolved.get("rotation", config.rotation)
+        pre_mode = resolved.get("pre_mode", config.pre_mode)
+        had_block = resolved.get("had_block", config.had_block)
+        if in_features % config.block_size or (rotation == "hadamard" and in_features % had_block):
+            raise ValueError(f"MACaQ module {prefix}: invalid input width {in_features}.")
+        buffers = _complete_module_buffers(prefix, buffers, fields, tensor_lookup)
+        compute_dtype = next(
+            (buffers[name].dtype for name in ("BH", "pre_scale") if name in buffers),
+            torch.bfloat16,
+        )
+        if compute_dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError(f"MACaQ module {prefix}: invalid transform dtype {compute_dtype}.")
+        rules = macaq_tensor_rules({
+            "in_features": in_features,
+            "out_features": out_features,
+            "compute_dtype": compute_dtype,
+            "options": {
+                "block_size": config.block_size,
+                "had_block": had_block,
+                "rotation": rotation,
+                "pre_mode": pre_mode,
+            },
+        })
+        missing = rules.keys() - buffers.keys()
+        if missing:
+            raise KeyError(f"Incomplete MACaQ buffers for module {prefix}: missing {sorted(missing)}")
+        unexpected = buffers.keys() - rules.keys()
+        if unexpected:
+            raise ValueError(f"Unexpected MACaQ buffers for module {prefix}: {sorted(unexpected)}")
+        for name, rule in rules.items():
+            tensor = buffers[name]
+            if not rule.accepts(tuple(tensor.shape), tensor.dtype):
+                raise ValueError(
+                    f"MACaQ module {prefix}: invalid {name} tensor {tuple(tensor.shape)} {tensor.dtype}."
+                )
+        scales = buffers["W_scales"]
+        if bool((scales == 255).any()):
+            raise ValueError(f"MACaQ module {prefix}: reserved E8M0 NaN code in W_scales.")
+        bh = buffers.get("BH")
+        pre_scale = buffers.get("pre_scale")
+        for name, buffer in (("BH", bh), ("pre_scale", pre_scale)):
+            if buffer is not None and not bool(torch.isfinite(buffer).all()):
+                raise ValueError(f"MACaQ module {prefix}: non-finite {name}.")
+
+        # Tile the wide decode and fold before rounding. Even a finite
+        # exported coefficient can overflow FP32 in the rotated frame.
+        # The dense destination lives on the CPU for the safetensors writer.
+        tile_rows = max(1, (1024 * 1024) // in_features)
+        weight = torch.empty(out_features, in_features, dtype=target_dtype, device="cpu")
+        for row in range(0, out_features, tile_rows):
+            row_slice = slice(row, row + tile_rows)
+            decoded = dequantize_mxfp4(
+                packed[row_slice], scales[row_slice], in_features, dtype=torch.float64,
+            )
+            restored = restore_weight_frame(decoded, bh, pre_scale, dtype=torch.float64)
+            weight[row_slice].copy_(restored)
+        tensors[prefix + ".weight"] = weight
+
+    return tensors
+
+
 def convert_paro_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -3007,17 +3113,18 @@ def dequantize_model(
         config["quantization_config"] = quant_cfg
     fmt = detect_format(model_path, config)
     vptq_shapes = read_vptq_weight_shapes(model_path) if fmt == FORMAT.VPTQ.value else None
+    macaq_config = QuantizeConfig.from_quant_config(quant_cfg) if fmt == METHOD.MACAQ.value else None
     raw_e4m3_scales = (
         str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
         == METHOD.NVFP4.value
     )
     if fmt in _UNDECODABLE_METHODS:
         raise NotImplementedError(
-            f"export(..., 'hf') does not support `{fmt}` checkpoints: they have no "
+            f"Dense dequantization does not support `{fmt}` checkpoints: they have no "
             "dense decoder, and decoding them with another layout's decoder writes "
             "wrong weights without reporting an error. Load the checkpoint with "
             "GPTQModel, or export a format that has a dense decoder (GPTQ, AWQ, "
-            "FP8, NVFP4/MXFP4, BitsAndBytes, compressed-tensors)."
+            "FP8, NVFP4/MXFP4, MACaQ, BitsAndBytes, compressed-tensors)."
         )
     # Only mutate the filesystem once the checkpoint is known to be convertible.
     output_path.mkdir(parents=True, exist_ok=resume)
@@ -3081,7 +3188,7 @@ def dequantize_model(
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
         if fmt in {
-            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq", "paro", "nf12"
+            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq", "paro", "nf12", "macaq"
         }
         else None
     )
@@ -3207,6 +3314,15 @@ def dequantize_model(
                     path,
                     target_dtype,
                     quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                )
+            elif fmt == METHOD.MACAQ.value:
+                tensors = convert_macaq_file(
+                    path,
+                    target_dtype,
+                    macaq_config,
                     open_device,
                     ignored_layers=ignored_layers,
                     tensor_lookup=tensor_lookup,
