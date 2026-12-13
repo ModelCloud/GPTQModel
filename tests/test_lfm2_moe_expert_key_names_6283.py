@@ -5,11 +5,12 @@
 
 ``LiquidAI/LFM2-8B-A1B`` stores every routed expert as
 ``...feed_forward.experts.<n>.w1/w3/w2.weight`` and vLLM's
-``Lfm2MoeForCausalLM`` reads exactly those names. The defused Transformers
-5.22 runtime keeps the experts as ``gate_proj``/``up_proj``/``down_proj``
-linears, so a writer that publishes the runtime names produces a checkpoint
-vLLM loads with uninitialized experts (issue #6283). The loader also rejected
-checkpoints that use the released names.
+``Lfm2MoeForCausalLM`` reads exactly those names. The defused runtime keeps
+the experts as canonical ``gate``/``up``/``down`` linears, so a writer that
+publishes the runtime names produces a checkpoint vLLM loads with
+uninitialized experts (issue #6283). The loader also rejected checkpoints that
+use the released names. Older GPT-QModel releases wrote
+``gate_proj``/``up_proj``/``down_proj``; those checkpoints stay loadable.
 
 These tests use a tiny random LFM2-MoE model on CPU: no 8B download and no
 vLLM needed. The vLLM-name test is skipped when vLLM is not installed.
@@ -35,13 +36,17 @@ from gptqmodel.quantization.config import FORMAT
 
 
 _EXPERT_KEY = pcre.compile(
-    r"^(?P<prefix>.*\.feed_forward\.experts\.(?P<index>\d+)\.)"
-    r"(?P<projection>gate_proj|up_proj|down_proj|w1|w2|w3)"
+    r"^(?P<prefix>.*\.(?:feed_forward|mlp)\.experts\.(?P<index>\d+)\.)"
+    r"(?P<projection>gate_proj|up_proj|down_proj|gate|up|down|w1|w2|w3)"
     r"(?P<suffix>\..*)$"
 )
 
-_TO_RELEASED = {"gate_proj": "w1", "up_proj": "w3", "down_proj": "w2"}
+_TO_RELEASED = {
+    "gate_proj": "w1", "up_proj": "w3", "down_proj": "w2",
+    "gate": "w1", "up": "w3", "down": "w2",
+}
 _TO_RUNTIME = {"w1": "gate_proj", "w3": "up_proj", "w2": "down_proj"}
+_CANONICAL = ("gate", "up", "down")
 
 
 def _tiny_config() -> Lfm2MoeConfig:
@@ -162,9 +167,9 @@ def test_definition_maps_routed_experts_both_ways():
     assert save(prefix + "gate_proj.qweight") == prefix + "w1.qweight"
     assert save(prefix + "up_proj.scales") == prefix + "w3.scales"
     assert save(prefix + "down_proj.qzeros") == prefix + "w2.qzeros"
-    assert load(prefix + "w1.qweight") == prefix + "gate_proj.qweight"
-    assert load(prefix + "w3.scales") == prefix + "up_proj.scales"
-    assert load(prefix + "w2.qzeros") == prefix + "down_proj.qzeros"
+    assert load(prefix + "w1.qweight") == prefix + "gate.qweight"
+    assert load(prefix + "w3.scales") == prefix + "up.scales"
+    assert load(prefix + "w2.qzeros") == prefix + "down.qzeros"
 
     # Both directions pass already-converted keys through, so a re-save or a
     # legacy checkpoint is not renamed twice.
@@ -175,6 +180,9 @@ def test_definition_maps_routed_experts_both_ways():
         prefix + "gate_proj.qweight",
         prefix + "up_proj.qweight",
         prefix + "down_proj.qweight",
+        prefix + "gate.qweight",
+        prefix + "up.qweight",
+        prefix + "down.qweight",
     ):
         assert save(save(name)) == save(name)
         assert load(load(name)) == load(name)
@@ -201,24 +209,25 @@ def test_save_writes_released_expert_names(quantized_lfm2_moe):
     assert expert_indices, "the saved checkpoint has no routed-expert tensors"
     assert _expert_projections(saved) == {"w1", "w2", "w3"}
     for index in expert_indices:
-        prefix = f"model.layers.1.feed_forward.experts.{index}."
+        prefix = f"model.layers.1.mlp.experts.{index}."
         for projection in ("w1", "w2", "w3"):
             assert prefix + projection + ".qweight" in saved
 
-    # The dense MLP and the attention/conv projections keep their names.
+    # The dense MLP publishes the released leaves; the canonical runtime keeps
+    # canonical attention names.
     for name in (
-        "model.layers.0.feed_forward.w1.qweight",
-        "model.layers.0.feed_forward.w2.qweight",
-        "model.layers.0.feed_forward.w3.qweight",
+        "model.layers.0.mlp.w1.qweight",
+        "model.layers.0.mlp.w2.qweight",
+        "model.layers.0.mlp.w3.qweight",
     ):
         assert name in saved
-    assert "model.layers.0.self_attn.q_proj.qweight" in saved
+    assert "model.layers.0.self_attn.q.qweight" in saved
     assert "model.layers.1.conv.in_proj.qweight" in saved
-    assert "model.layers.1.feed_forward.gate.weight" in saved
+    assert "model.layers.1.mlp.router.weight" in saved
 
     assert not any(
-        name.startswith("model.layers.1.feed_forward.experts.")
-        and any(f".{projection}." in name for projection in _TO_RUNTIME.values())
+        name.startswith("model.layers.1.mlp.experts.")
+        and any(f".{projection}." in name for projection in (*_CANONICAL, *_TO_RUNTIME.values()))
         for name in saved
     )
 
@@ -232,9 +241,9 @@ def test_save_load_round_trip(quantized_lfm2_moe):
     )
 
     for index in _expert_indices(saved):
-        for runtime_name in _TO_RUNTIME.values():
+        for runtime_name in _CANONICAL:
             module = reloaded.model.get_submodule(
-                f"model.layers.1.feed_forward.experts.{index}.{runtime_name}"
+                f"model.layers.1.mlp.experts.{index}.{runtime_name}"
             )
             assert torch.isfinite(module.dequantize_weight()).all()
 
