@@ -45,6 +45,7 @@ from .plan import (
     _LazyCheckpointAssembly,
     checkpoint_shard_or_raise,
     execute,
+    join_tensor_name,
     materialization_issue_message,
     slice_fused_mx_checkpoint_tensor,
     transform_checkpoint_tensor,
@@ -628,8 +629,8 @@ class CheckpointSource:
         del require_class_match, verify_shapes
 
         materialized = 0
-        param_cache: Dict[tuple[str, torch.dtype, bool], nn.Parameter] = {}
-        buffer_cache: Dict[tuple[str, torch.dtype], torch.Tensor] = {}
+        param_cache: Dict[tuple, nn.Parameter] = {}
+        buffer_cache: Dict[tuple, torch.Tensor] = {}
         modules = list(shell_model.named_modules())
         progress = log.pb(range(len(modules))).manual().set(show_left_steps=False)
         progress.title(f"Syncing lazy checkpoint writes ({len(modules)} modules)")
@@ -1306,14 +1307,8 @@ class CheckpointSource:
         *,
         shell_sub: nn.Module,
         module_path: str,
-        param_cache: Dict[
-            tuple[str, Optional[int], Optional[int], Optional[int | _LazyCheckpointAssembly], torch.dtype, bool],
-            nn.Parameter,
-        ],
-        buffer_cache: Dict[
-            tuple[str, Optional[int], Optional[int], Optional[int | _LazyCheckpointAssembly], torch.dtype],
-            torch.Tensor,
-        ],
+        param_cache: Dict[tuple, nn.Parameter],
+        buffer_cache: Dict[tuple, torch.Tensor],
         device: Optional[torch.device] = None,
     ) -> int:
         synced = 0
@@ -1332,54 +1327,60 @@ class CheckpointSource:
                     concat_source = self.translator._resolve_concat_checkpoint_tensor_sources(module_path, name)
                     if concat_source is not None:
                         full_names, concat_dim = concat_source
-                        source = self._read_concat_checkpoint_source(
-                            full_names,
-                            concat_dim,
-                            phase="direct-meta sync",
-                            kind=kind,
-                            module_path=module_path,
-                            rel_name=name,
-                            target_shape=target_shape,
-                            target_dtype=shell_tensor.dtype,
+                        zero_pad_rows = join_tensor_name(module_path, name).endswith(
+                            self.translator._zero_pad_row_suffixes
                         )
-                        cache_key = (",".join(full_names), None, None, concat_dim, shell_tensor.dtype)
+                        source_layout = (tuple(full_names), concat_dim, zero_pad_rows)
                     else:
                         full_name, expert_index, split_index, split_dim = self.translator._resolve_checkpoint_tensor_source(
                             module_path, name
                         )
                         if full_name is None:
                             continue
-                        # Raises the shared missing-shard error before any read.
-                        self._checkpoint_shard_or_raise(
-                            full_name,
-                            phase="direct-meta sync",
-                            kind=kind,
-                            module_path=module_path,
-                            rel_name=name,
-                            target_shape=target_shape,
-                            expert_index=expert_index,
-                            split_index=split_index,
-                            split_dim=split_dim,
-                        )
-                        source = self._read_transformed_checkpoint_tensor(
-                            full_name,
-                            phase="direct-meta sync",
-                            kind=kind,
-                            module_path=module_path,
-                            rel_name=name,
-                            target_shape=target_shape,
-                            target_dtype=shell_tensor.dtype,
-                            expert_index=expert_index,
-                            split_index=split_index,
-                            split_dim=split_dim,
-                            prefer_transposed=getattr(shell_sub, "is_transposed", None),
-                        )
-                        cache_key = (full_name, expert_index, split_index, split_dim, shell_tensor.dtype)
+                        prefer_transposed = getattr(shell_sub, "is_transposed", None)
+                        source_layout = (full_name, expert_index, split_index, split_dim, prefer_transposed)
 
+                    cache_key = (source_layout, target_shape, shell_tensor.dtype)
                     if kind == "param":
                         cache_key += (shell_tensor.requires_grad,)
                     new_tensor = cache.get(cache_key)
                     if new_tensor is None:
+                        if concat_source is not None:
+                            source = self._read_concat_checkpoint_source(
+                                full_names,
+                                concat_dim,
+                                phase="direct-meta sync",
+                                kind=kind,
+                                module_path=module_path,
+                                rel_name=name,
+                                target_shape=target_shape,
+                                target_dtype=shell_tensor.dtype,
+                            )
+                        else:
+                            self._checkpoint_shard_or_raise(
+                                full_name,
+                                phase="direct-meta sync",
+                                kind=kind,
+                                module_path=module_path,
+                                rel_name=name,
+                                target_shape=target_shape,
+                                expert_index=expert_index,
+                                split_index=split_index,
+                                split_dim=split_dim,
+                            )
+                            source = self._read_transformed_checkpoint_tensor(
+                                full_name,
+                                phase="direct-meta sync",
+                                kind=kind,
+                                module_path=module_path,
+                                rel_name=name,
+                                target_shape=target_shape,
+                                target_dtype=shell_tensor.dtype,
+                                expert_index=expert_index,
+                                split_index=split_index,
+                                split_dim=split_dim,
+                                prefer_transposed=prefer_transposed,
+                            )
                         new_tensor = source.to(device=device, dtype=shell_tensor.dtype).clone()
                         if kind == "param":
                             new_tensor = nn.Parameter(new_tensor, requires_grad=shell_tensor.requires_grad)
