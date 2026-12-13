@@ -44,7 +44,7 @@ CUDA_ONLY_KERNELS = set("""
     SwordfishLinear AwqSwordfishLinear BitblasLinear AWQBitBlasKernel
     HummingLinear AwqHummingLinear HummingFP8Linear HummingMXFP4Linear
     AwqGEMMLinear AwqGEMVLinear AwqGEMVFastLinear LLMAwqLinear QQQLinear
-    VPTQCudaLinear GGUFCudaKernel
+    VPTQCudaLinear GGUFCudaKernel LLVQLinear
 """.split())
 OTHER_KERNELS = set("""
     TorchFusedLinear TorchFusedAwqLinear TorchAtenLinear TorchAtenAwqLinear
