@@ -1137,9 +1137,12 @@ def prepare_calibration_dataset(
 
         # ``normalize_seq_mask`` owns the additive-versus-0/1 inference,
         # including the all-zero unpadded extended mask (#5134), so the
-        # layer-replay and user-calibration paths share one rule.
+        # layer-replay and user-calibration paths share one rule. Only
+        # decoder replay accepts a rank-2 prefix-count mask, so leave the
+        # rank-2 user mask width intact for the shape check.
+        seq_len = ids_tensor.shape[-1] if mask_tensor.ndim > 2 else None
         try:
-            keep_mask = normalize_seq_mask(mask_tensor, seq_len=ids_tensor.shape[-1])
+            keep_mask = normalize_seq_mask(mask_tensor, seq_len=seq_len)
         except ValueError as exc:
             raise ValueError(
                 f"Quantize: failed to normalize `attention_mask` for calibration item {idx}: {exc}"
