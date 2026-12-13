@@ -266,6 +266,33 @@ def test_macaq_dense_export_publishes_split_bias_once(tmp_path):
     assert index["weight_map"]["proj.bias"] == shards_with_bias[0]
 
 
+@pytest.mark.parametrize(
+    ("field", "invalid_tensor"),
+    [
+        ("W_scales", torch.full((2, 1), 127, dtype=torch.uint8)),
+        ("pre_scale", torch.ones(64, dtype=torch.float16)),
+    ],
+    ids=["scale-group-count", "mixed-transform-dtypes"],
+)
+def test_macaq_dense_export_validates_dynamic_owner_layout(tmp_path, field, invalid_tensor):
+    packed = {
+        "W_packed": torch.full((2, 32), 0x22, dtype=torch.uint8),
+        "W_scales": torch.full((2, 2), 127, dtype=torch.uint8),
+        "BH": torch.eye(64, dtype=torch.bfloat16),
+        "pre_scale": torch.ones(64, dtype=torch.bfloat16),
+    }
+    packed[field] = invalid_tensor
+    source = _write_packed_fixture(
+        tmp_path,
+        packed,
+        macaq_rotation="none",
+        pre_mode="none",
+        dynamic={"^proj$": {"rotation": "hadamard", "pre_mode": "balance", "had_block": 64}},
+    )
+    with pytest.raises(ValueError, match=f"invalid {field} tensor"):
+        dequantize_model(source, tmp_path / "dense", target_dtype=torch.float32, device="cpu")
+
+
 @pytest.mark.parametrize("field", ["BH", "pre_scale"])
 def test_macaq_dense_export_rejects_missing_declared_transform(tmp_path, field):
     packed = {
