@@ -4056,8 +4056,6 @@ def test_vptq_per_layer_compile_runs_when_the_gil_is_enabled(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for the large-codebook screening path")
 def test_vptq_prepares_one_screen_per_fixed_codebook_group(monkeypatch):
     """Two distinct fixed codebooks should each be prepared once for the pass."""
-    import gptqmodel.quantization.vptq as vptq_module
-
     device = torch.device("cuda")
     rows, cols, vector_len, group_size = 576, 12, 8, 6
     layer = torch.nn.Linear(cols, rows, bias=False, device=device)
