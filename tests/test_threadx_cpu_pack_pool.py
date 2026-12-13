@@ -144,3 +144,89 @@ def test_pool_context_manager_shuts_down():
     with CpuProcessPool(workers=2) as pool:
         assert pool.map(_square, [1, 2, 3]) == [1, 4, 9]
     assert pool._pool is None
+
+
+def test_shutdown_cancels_inflight_prewarm_before_pool_publication(monkeypatch):
+    import threading
+
+    from gptqmodel.utils import cptc_cpu
+
+    monkeypatch.setenv("GPTQMODEL_CPU_PACK_WORKERS", "2")
+    entered = threading.Event()
+    release = threading.Event()
+    spawn_attempts = 0
+    real_pool_cls = threadx.CpuProcessPool
+
+    def spy_pool(*args, **kwargs):
+        nonlocal spawn_attempts
+        spawn_attempts += 1
+        return real_pool_cls(*args, **kwargs)
+
+    def gated_cpu_ops():
+        entered.set()
+        release.wait(timeout=10.0)
+        return None
+
+    monkeypatch.setattr(cptc_cpu, "cpu_ops", gated_cpu_ops)
+    monkeypatch.setattr(threadx, "CpuProcessPool", spy_pool)
+
+    assert threadx.prewarm_cpu_process_pool(warm_cptc_encoder=True) is True
+    assert entered.wait(timeout=10.0)
+    prewarm_thread = threadx._PREWARM_THREAD
+    assert prewarm_thread is not None
+
+    # Early teardown while prewarm is still in flight must prevent pool publication.
+    shutdown_cpu_process_pool(wait=False)
+    release.set()
+    prewarm_thread.join(timeout=10.0)
+
+    assert not prewarm_thread.is_alive()
+    assert spawn_attempts == 0
+    assert threadx._CPU_PROCESS_POOL is None
+
+
+def test_cptc_yaqa_failed_calibration_shuts_down_pool_and_allows_retry(monkeypatch, tmp_path):
+    import torch
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from gptqmodel import CalibrationConfig, CPTCConfig, GPTQModel
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    monkeypatch.setenv("GPTQMODEL_CPU_PACK_WORKERS", "2")
+    shutdown_cpu_process_pool(wait=True)
+    assert threadx._CPU_PROCESS_POOL is None
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    LlamaForCausalLM(config).save_pretrained(tmp_path)
+    write_tiny_tokenizer(tmp_path, vocab_size=64)
+
+    qcfg = CPTCConfig(yaqa=True, offload_to_disk=False, device="cpu")
+    model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float32)
+
+    # First attempt rejects all samples before the looper runs; worker pool must not leak.
+    with pytest.raises(ValueError, match="empty after"):
+        model.quantize(CalibrationConfig(dataset=[[1, 2]], min_length=10))
+    if threadx._PREWARM_THREAD is not None:
+        threadx._PREWARM_THREAD.join(timeout=60)
+    assert threadx._CPU_PROCESS_POOL is None
+    assert not model.quantized
+
+    # Reusing the same loaded model on a valid calibration dataset succeeds and cleans up workers.
+    valid_sample = list(range(4, 20))
+    model.quantize(CalibrationConfig(dataset=[valid_sample], batch_size=1, min_length=4))
+    assert model.quantized
+    if threadx._PREWARM_THREAD is not None:
+        threadx._PREWARM_THREAD.join(timeout=60)
+    assert threadx._CPU_PROCESS_POOL is None

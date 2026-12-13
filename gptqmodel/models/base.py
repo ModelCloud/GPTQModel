@@ -4810,28 +4810,28 @@ class BaseQModel(nn.Module):
 
             prewarming_cpu_pool = prewarm_cpu_process_pool(warm_cptc_encoder=True)
 
-        sketches = None
-        if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
-            from ..quantization.cptc_hessian import collect_model_hessian_sketches
-
-            batches = self._prepare_calibration_before_mutation(
-                calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
-            )
-            sketches = collect_model_hessian_sketches(
-                self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
-            )
-        elif calibration.dataset is not None and not (
-            isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
-        ):
-            log.info("Weight-only quantization selected; ignoring provided calibration dataset.")
-
-        sinq_awq_scales = self._calibrate_sinq_awq(
-            calibration=calibration,
-            batch_size=run_plan.batch_size,
-        )
-
         processor = None
         try:
+            sketches = None
+            if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
+                from ..quantization.cptc_hessian import collect_model_hessian_sketches
+
+                batches = self._prepare_calibration_before_mutation(
+                    calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
+                )
+                sketches = collect_model_hessian_sketches(
+                    self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
+                )
+            elif calibration.dataset is not None and not (
+                isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
+            ):
+                log.info("Weight-only quantization selected; ignoring provided calibration dataset.")
+
+            sinq_awq_scales = self._calibrate_sinq_awq(
+                calibration=calibration,
+                batch_size=run_plan.batch_size,
+            )
+
             processor = processor_class(ProcessorStep.WEIGHT_ONLY)(
                 tokenizer=self.tokenizer,
                 qcfg=self.quantize_config,
@@ -4859,20 +4859,21 @@ class BaseQModel(nn.Module):
                     module_looper.layer_module_coverage.report(type(self).__name__)
                     if checkpoint:
                         DEVICE_THREAD_POOL.wait()
-                    # Packing workers are only useful while a run is live; stop
-                    # them here so an idle pool does not hold one interpreter
-                    # per worker for the rest of the process. Terminating is
-                    # enough: joining costs ~0.6 s here and the pool reaps its
-                    # own children.
-                    if prewarming_cpu_pool:
-                        from ..utils.threadx import shutdown_cpu_process_pool
-
-                        shutdown_cpu_process_pool(wait=False)
         except BaseException:
             # The weight-only processor also owns Device-SMI sampler threads;
             # a failure before ``loop()`` never reaches ``finalize()`` (#4862).
             release_failed_run_processors((processor,))
             raise
+        finally:
+            # Packing workers are only useful while a run is live; stop them
+            # here (including on early calibration/setup failures) so an idle
+            # pool does not hold one interpreter per worker for the rest of
+            # the process. Terminating is enough: joining costs ~0.6 s here
+            # and the pool reaps its own children.
+            if prewarming_cpu_pool:
+                from ..utils.threadx import shutdown_cpu_process_pool
+
+                shutdown_cpu_process_pool(wait=False)
 
     def _eora_generate(
         self,

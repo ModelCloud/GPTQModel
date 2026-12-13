@@ -446,6 +446,7 @@ _INTRAOP_SCOPE_LOCK = threading.RLock()
 
 _CPU_PROCESS_POOL_LOCK = threading.Lock()
 _CPU_PROCESS_POOL: Optional["CpuProcessPool"] = None
+_CPU_PROCESS_POOL_GENERATION = 0
 
 
 def _env_int(name: str) -> Optional[int]:
@@ -601,11 +602,18 @@ class CpuProcessPool:
         return False
 
 
-def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPool]:
+def get_cpu_process_pool(
+    workers: Optional[int] = None,
+    *,
+    expected_generation: Optional[int] = None,
+) -> Optional[CpuProcessPool]:
     """Return the lazily built process-wide packing pool (``None`` = serial).
 
     One pool is reused across layers so worker startup (which re-imports torch
     under ``spawn``) is paid once per quantize instead of once per layer.
+    When ``expected_generation`` is supplied (by background prewarm), returns
+    ``None`` without spawning if ``shutdown_cpu_process_pool`` has already
+    advanced the generation.
     """
 
     global _CPU_PROCESS_POOL
@@ -614,6 +622,8 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
         return None
     intraop_threads = cpu_pack_threads(resolved)
     with _CPU_PROCESS_POOL_LOCK:
+        if expected_generation is not None and _CPU_PROCESS_POOL_GENERATION != expected_generation:
+            return None
         pool = _CPU_PROCESS_POOL
         if (
             pool is not None
@@ -629,15 +639,22 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
 
 
 def shutdown_cpu_process_pool(wait: bool = True) -> None:
-    global _CPU_PROCESS_POOL
+    global _CPU_PROCESS_POOL, _CPU_PROCESS_POOL_GENERATION
     with _CPU_PROCESS_POOL_LOCK:
+        _CPU_PROCESS_POOL_GENERATION += 1
         pool, _CPU_PROCESS_POOL = _CPU_PROCESS_POOL, None
     if pool is not None:
         pool.shutdown(wait=wait)
+    if wait:
+        with _PREWARM_LOCK:
+            prewarm = _PREWARM_THREAD
+        if prewarm is not None and prewarm.is_alive() and prewarm is not threading.current_thread():
+            prewarm.join()
 
 
 _PREWARM_LOCK = threading.Lock()
 _PREWARM_THREAD: Optional[threading.Thread] = None
+_PREWARM_GENERATION = -1
 
 
 def _cpu_pack_warmup_task(token: int) -> int:
@@ -670,27 +687,41 @@ def prewarm_cpu_process_pool(warm_cptc_encoder: bool = False) -> bool:
     to build the same extension. Returns whether a warm-up is running.
     """
 
-    global _PREWARM_THREAD
+    global _PREWARM_THREAD, _PREWARM_GENERATION
     if cpu_pack_workers() <= 1:
         return False
     with _PREWARM_LOCK:
-        if _PREWARM_THREAD is not None and _PREWARM_THREAD.is_alive():
+        with _CPU_PROCESS_POOL_LOCK:
+            target_generation = _CPU_PROCESS_POOL_GENERATION
+        if (
+            _PREWARM_THREAD is not None
+            and _PREWARM_THREAD.is_alive()
+            and _PREWARM_GENERATION == target_generation
+        ):
             return True
 
-        def _warm() -> None:
+        def _warm(gen: int = target_generation) -> None:
             try:
+                with _CPU_PROCESS_POOL_LOCK:
+                    if _CPU_PROCESS_POOL_GENERATION != gen:
+                        return
                 if warm_cptc_encoder:
                     # One load (or build) in this process; the workers below
                     # then just map the cached .so.
                     from .cptc_cpu import cpu_ops
 
                     cpu_ops()
-                pool = get_cpu_process_pool()
-                if pool is not None:
-                    pool.map(_cpu_pack_warmup_task, range(pool.workers), chunksize=1)
+                pool = get_cpu_process_pool(expected_generation=gen)
+                if pool is None:
+                    return
+                with _CPU_PROCESS_POOL_LOCK:
+                    if _CPU_PROCESS_POOL_GENERATION != gen:
+                        return
+                pool.map(_cpu_pack_warmup_task, range(pool.workers), chunksize=1)
             except Exception:  # pragma: no cover - optional acceleration
                 pass
 
+        _PREWARM_GENERATION = target_generation
         _PREWARM_THREAD = threading.Thread(
             target=_warm, name="gptqmodel-cpu-pack-prewarm", daemon=True
         )
