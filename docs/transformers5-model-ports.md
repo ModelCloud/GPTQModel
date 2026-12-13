@@ -372,6 +372,20 @@ flowchart TD
     N --> R["Text and vision router assignments"]
 ```
 
+## Falcon ALiBi with a static cache
+
+Falcon previously built relative bias over only the live tokens even when
+a static cache exposed additional key slots. The bias now uses the
+causal mask's physical capacity. Padding and unwritten slots keep their
+masked status, and live tokens retain their own cumulative key ranks.
+
+```mermaid
+flowchart LR
+    M["Causal mask and padding metadata"] --> K["Align valid keys to the cache capacity"]
+    K --> B["Compute ALiBi from live key ranks"]
+    B --> C["Combine the bias and causal mask"]
+```
+
 ## Geometry overrides and decoder schedules
 
 Model config loading accepts the published and canonical spellings for a
