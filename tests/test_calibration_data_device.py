@@ -187,6 +187,49 @@ def _create_mock_thread_pool():
     return MockThreadPool()
 
 
+class _StageCaptureModelDouble:
+    capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
+    capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
+    finalize_input_capture_example = BaseQModel.finalize_input_capture_example
+    move_input_capture_example = BaseQModel.move_input_capture_example
+    prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
+    run_input_capture = BaseQModel.run_input_capture
+    _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
+    _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
+    prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
+    get_input_embeddings = BaseQModel.get_input_embeddings
+    get_input_embeddings_name = BaseQModel.get_input_embeddings_name
+
+    def __init__(self, model, *, device, calibration_data_device, compute_device_filter=None):
+        self.quantize_config = types.SimpleNamespace(
+            device=torch.device(device),
+            calibration_data_device=calibration_data_device,
+            compute_device_filter=compute_device_filter,
+        )
+        self.model = model
+        self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
+        self.ATTENTION_MASKS_DTYPE = torch.long
+        self.INPUT_EMBEDDING_EXTRA_ARGS = None
+        self.quant_region_timer = None
+
+    def shell_module_materialize(self, target_submodule, device, **kwargs):
+        del kwargs
+        return target_submodule
+
+    def get_base_modules(self, model):
+        return []
+
+    @classmethod
+    def get_modules_with_direct_meta_tensors(cls, model):
+        return []
+
+    def pre_quantize_generate_hook_start(self):
+        pass
+
+    def pre_quantize_generate_hook_end(self):
+        pass
+
+
 def test_stage_capture_cpu_device_stores_inputs_on_cpu(monkeypatch):
     """
     Test StageInputsCapture: with calibration_data_device='cpu',
@@ -214,50 +257,7 @@ def test_stage_capture_cpu_device_stores_inputs_on_cpu(monkeypatch):
 
     model = MinimalModel(hooked_layer)
 
-    # Create fake GPT-QModel with calibration_data_device="cpu"
-    class FakeGPTQModel:
-        capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
-        capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
-        finalize_input_capture_example = BaseQModel.finalize_input_capture_example
-        move_input_capture_example = BaseQModel.move_input_capture_example
-        prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
-        run_input_capture = BaseQModel.run_input_capture
-        _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
-        _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
-        prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
-        get_input_embeddings = BaseQModel.get_input_embeddings
-        get_input_embeddings_name = BaseQModel.get_input_embeddings_name
-
-        def __init__(self):
-            self.quantize_config = types.SimpleNamespace(
-                device=torch.device("cpu"),
-                calibration_data_device=torch.device("cpu"),
-                compute_device_filter=None,
-            )
-            self.model = model
-            self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-            self.ATTENTION_MASKS_DTYPE = torch.long
-            self.INPUT_EMBEDDING_EXTRA_ARGS = None
-            self.quant_region_timer = None
-
-        def shell_module_materialize(self, target_submodule, device, **kwargs):
-            del kwargs
-            return target_submodule
-
-        def get_base_modules(self, model):
-            return []
-
-        @classmethod
-        def get_modules_with_direct_meta_tensors(cls, model):
-            return []
-
-        def pre_quantize_generate_hook_start(self):
-            pass
-
-        def pre_quantize_generate_hook_end(self):
-            pass
-
-    gptq_model = FakeGPTQModel()
+    gptq_model = _StageCaptureModelDouble(model, device="cpu", calibration_data_device=torch.device("cpu"))
     looper = _DummyLooperForCapture(gptq_model)
 
     # Mock external dependencies
@@ -369,45 +369,12 @@ def test_stage_capture_balanced_mode_applies_compute_device_filter(monkeypatch):
     hooked_layer.full_name = "test_layer"
     model = MinimalModel(hooked_layer)
 
-    class FakeGPTQModel:
-        capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
-        capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
-        finalize_input_capture_example = BaseQModel.finalize_input_capture_example
-        move_input_capture_example = BaseQModel.move_input_capture_example
-        prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
-        run_input_capture = BaseQModel.run_input_capture
-        _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
-
-        def __init__(self):
-            self.quantize_config = types.SimpleNamespace(
-                device=torch.device("cuda:0"),
-                calibration_data_device="balanced",
-                compute_device_filter=compute_device_filter,
-            )
-            self.model = model
-            self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-            self.ATTENTION_MASKS_DTYPE = torch.long
-            self.INPUT_EMBEDDING_EXTRA_ARGS = None
-            self.quant_region_timer = None
-
-        def shell_module_materialize(self, target_submodule, device, **kwargs):
-            del kwargs
-            return target_submodule
-
-        def get_base_modules(self, model):
-            return []
-
-        @classmethod
-        def get_modules_with_direct_meta_tensors(cls, model):
-            return []
-
-        def pre_quantize_generate_hook_start(self):
-            pass
-
-        def pre_quantize_generate_hook_end(self):
-            pass
-
-    gptq_model = FakeGPTQModel()
+    gptq_model = _StageCaptureModelDouble(
+        model,
+        device="cuda:0",
+        calibration_data_device="balanced",
+        compute_device_filter=compute_device_filter,
+    )
     looper = _DummyLooperForCapture(gptq_model)
 
     # Track which devices are actually used
@@ -532,45 +499,12 @@ def test_stage_capture_balanced_mode_empty_filter_fallback(monkeypatch):
     hooked_layer.full_name = "test_layer"
     model = MinimalModel(hooked_layer)
 
-    class FakeGPTQModel:
-        capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
-        capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
-        finalize_input_capture_example = BaseQModel.finalize_input_capture_example
-        move_input_capture_example = BaseQModel.move_input_capture_example
-        prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
-        run_input_capture = BaseQModel.run_input_capture
-        _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
-
-        def __init__(self):
-            self.quantize_config = types.SimpleNamespace(
-                device=torch.device("cuda:0"),
-                calibration_data_device="balanced",
-                compute_device_filter=compute_device_filter_returns_empty,
-            )
-            self.model = model
-            self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-            self.ATTENTION_MASKS_DTYPE = torch.long
-            self.INPUT_EMBEDDING_EXTRA_ARGS = None
-            self.quant_region_timer = None
-
-        def shell_module_materialize(self, target_submodule, device, **kwargs):
-            del kwargs
-            return target_submodule
-
-        def get_base_modules(self, model):
-            return []
-
-        @classmethod
-        def get_modules_with_direct_meta_tensors(cls, model):
-            return []
-
-        def pre_quantize_generate_hook_start(self):
-            pass
-
-        def pre_quantize_generate_hook_end(self):
-            pass
-
-    gptq_model = FakeGPTQModel()
+    gptq_model = _StageCaptureModelDouble(
+        model,
+        device="cuda:0",
+        calibration_data_device="balanced",
+        compute_device_filter=compute_device_filter_returns_empty,
+    )
     looper = _DummyLooperForCapture(gptq_model)
 
     used_devices = []
