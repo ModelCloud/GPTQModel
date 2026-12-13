@@ -235,6 +235,15 @@ defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
 
+## MPT prefix attention
+
+MPT previously constructed a causal mask even when its config marked the
+model as prefix-LM. The native decoder now passes prefix membership into the
+mask builder as one bidirectional block per row. The normal causal mask
+still applies to the suffix, and padding and unwritten cache slots remain
+masked. A prepared four-dimensional attention mask can supply the complete
+visibility pattern directly.
+
 ## Packed documents in token-level DSA
 
 DeepSeek V3.2 and GLM MoE DSA used to apply one causal indexer mask across
