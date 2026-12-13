@@ -20,6 +20,8 @@ lacks float64 — could not run at all.
 ## Dispatch flow
 
 `_transform_for` resolves the backend from `x.device.type` on every call.
+Only the CUDA branch probes or loads accelerator extensions, so a first CPU
+transform on a GPU host uses the portable implementation immediately.
 `apply_exact_had_to_linear` keeps the weight on its own device, so the transform
 it applies is the same one the activation path will pick later.
 
@@ -30,7 +32,8 @@ flowchart TD
     D --> B
     B --> E["_transform_for(x)"]
     E --> F{"x.device.type == 'cuda'"}
-    F -->|"yes"| G["fast_hadamard_transform.hadamard_transform<br/>native package or JIT gptqmodel_hadamard op"]
+    F -->|"yes"| P["import_fast_hadamard_transform"]
+    P --> G["fast_hadamard_transform.hadamard_transform<br/>native package or JIT gptqmodel_hadamard op"]
     F -->|"no: cpu, mps, xpu, meta"| H["_TorchHadamardTransform.hadamard_transform<br/>portable FP32 butterfly"]
     G --> I["Walsh forward"]
     H --> I
