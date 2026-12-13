@@ -77,6 +77,9 @@ class MptModel(MptPreTrainedModel):
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
+        bias = build_mpt_alibi_tensor(
+            self.config.attention_heads, self.config.max_seq_len, self.config.attn_config.alibi_bias_max, hidden.device
+        )
         if self.config.attn_config.attn_uses_sequence_id:
             if token_type_ids is None and self.training:
                 raise ValueError("token_type_ids are required when attn_uses_sequence_id is enabled during training.")
@@ -98,9 +101,6 @@ class MptModel(MptPreTrainedModel):
                     blocked = blocked | ~mask
                     mask = hidden.new_zeros(blocked.shape)
                 mask = mask.masked_fill(blocked, minimum)
-        bias = build_mpt_alibi_tensor(
-            self.config.attention_heads, self.config.max_seq_len, self.config.attn_config.alibi_bias_max, hidden.device
-        )
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
