@@ -122,24 +122,24 @@ def candidate_scales(
 ) -> Iterator[torch.Tensor]:
     """Yield the AWQ grid: duo-scale ratios, ``1e-4`` guards, geometric mean, non-finite repair."""
 
-    for ratio in range(n_grid):
-        ratio = ratio / n_grid
-        # Build the grid in float64. In the activation dtype, `max * min`
-        # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
-        # quotient then collapses every channel to zero. The wide temporary
-        # also keeps an extreme BF16 channel from saturating before the
-        # normalization, and a per-channel vector is tiny next to the replay.
-        # MPS has no float64, so the vector widens on the host there.
-        device = x_mean.device
-        wide_x = wide_float64(x_mean)
-        if duo_scaling:
-            dtype = torch.result_type(x_mean, w_mean)
-            scales = (
-                wide_x.pow(ratio) / (wide_float64(w_mean).pow(1 - ratio) + 1e-4)
-            ).clamp(min=1e-4)
+    if n_grid <= 0:
+        return
+    # The channel statistics are invariant across ratios. Keep widened
+    # copies once and avoid repeatedly transferring them to the MPS host.
+    device = x_mean.device
+    dtype = torch.result_type(x_mean, w_mean) if duo_scaling else x_mean.dtype
+    wide_x = wide_float64(x_mean)
+    wide_w = wide_float64(w_mean) if duo_scaling else None
+    for index in range(n_grid):
+        ratio = index / n_grid
+        # FP64 normalization protects the geometric mean from overflow on
+        # ordinary FP16 grids and extreme BF16 channels.
+        scales = wide_x.pow(ratio)
+        if wide_w is not None:
+            scales.div_(wide_w.pow(1 - ratio).add_(1e-4))
         else:
-            dtype = x_mean.dtype
-            scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
+            scales = scales.view(-1)
+        scales.clamp_(min=1e-4)
         scales = scales / (scales.max() * scales.min()).sqrt()
         scales = scales.to(device=device, dtype=dtype)
         # Underflow or a non-finite value from the cast must still leave a

@@ -397,3 +397,32 @@ def test_awq_search_preserves_caller_grid_between_objectives(device):
     assert (second.item(), second_loss) == (1.0, 0.0)
     if device == "cpu":
         assert second.data_ptr() != first_candidate.data_ptr()
+
+
+@pytest.mark.parametrize("duo_scaling, expected_calls", [(True, 2), (False, 1)])
+def test_candidate_grid_widens_invariant_statistics_once(monkeypatch, duo_scaling, expected_calls):
+    from gptqmodel_torch import awq_search
+
+    calls = []
+    original = awq_search.wide_float64
+
+    def record(value):
+        calls.append(value)
+        return original(value)
+
+    monkeypatch.setattr(awq_search, "wide_float64", record)
+    x_mean = torch.tensor([1.0, 2.0, 0.0], dtype=torch.bfloat16)
+    w_mean = torch.tensor([2.0, 0.5, 4.0], dtype=torch.bfloat16)
+    actual = list(candidate_scales(x_mean, w_mean, n_grid=4, duo_scaling=duo_scaling))
+
+    expected = []
+    for index in range(4):
+        exponent = index / 4
+        scale = x_mean.double().pow(exponent)
+        if duo_scaling:
+            scale = scale / (w_mean.double().pow(1 - exponent) + 1e-4)
+        scale = scale.clamp(min=1e-4)
+        expected.append((scale / torch.sqrt(scale.max() * scale.min())).to(torch.bfloat16))
+    for candidate, oracle in zip(actual, expected, strict=True):
+        torch.testing.assert_close(candidate, oracle, rtol=0, atol=0)
+    assert len(calls) == expected_calls
