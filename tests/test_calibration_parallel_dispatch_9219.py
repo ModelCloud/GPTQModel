@@ -13,7 +13,10 @@ from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.utils.looper_helpers import forward_batch_worker
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+@pytest.mark.skipif(
+    torch.version.hip is not None or torch.cuda.device_count() < 2,
+    reason="requires two NVIDIA CUDA devices for the stream skew probe",
+)
 def test_cuda_parallel_replay_does_not_make_fast_worker_wait_for_slow_peer(tmp_path, monkeypatch):
     native, rows = _tiny_native(tmp_path, "llama")
     config = QuantizeConfig(bits=4, group_size=32, device="cuda:0", offload_to_disk=False)
