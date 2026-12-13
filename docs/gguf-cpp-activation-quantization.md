@@ -136,19 +136,20 @@ any further reduction means leaving the native kernel for `GGUF_TORCH`.
 
 ## Which path a forward takes
 
-Static configuration chooses the normal product path. On CPU, if the native
-result has a non-finite element, only the affected rows are recomputed from the
-unchanged packed weights. The previous path returned the native result even
-when an activation block's Q8 scale overflowed. Finite rows are still returned
-from the native kernel. The recovery uses the canonical bias epilogue and holds
-its reconstructed weights only for the operation.
+Static configuration chooses the normal product path. On CPU, native output
+rows with non-finite results are recomputed from the original activations and
+packed weights. For Q8_0, the same recovery also applies when an activation
+block has a nonzero maximum but its FP16 scale rounds to zero. Such a block
+can produce a finite native output with a missing contribution. Single-token
+decode checks for any candidate value before scanning individual blocks. The canonical
+bias epilogue is applied once to the result ultimately returned for each row.
 
 ```mermaid
 flowchart LR
-    A[CPU native Q8 matmul] --> B{Finite output rows}
-    B -->|All rows finite| C[Return native result]
-    B -->|Invalid rows| D[Replay those rows against packed weights]
-    D --> E[Replace invalid rows and return]
+    A[CPU native Q8 matmul] --> B{Non-finite output or Q8_0 scale underflow}
+    B -->|No| C[Return native row]
+    B -->|Yes| D[Replay affected row against packed weights]
+    D --> E[Return recovered row]
 ```
 
 | Configuration | Product | Bias epilogue |
