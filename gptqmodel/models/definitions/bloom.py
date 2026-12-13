@@ -32,6 +32,16 @@ class BloomQModel(BaseQModel):
         },
     ]
 
+    @classmethod
+    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+        config = getattr(model, "config", None)
+        if getattr(config, "slow_but_exact", False) and config.pretraining_tp > 1:
+            # Both projections read dense weight shards directly to preserve ordered accumulation.
+            tree[-1]["self_attn"] = ("fused_qkv:0", "out:!")
+            tree[-1]["mlp"] = ("up:0:nosrc", "down:!")
+        return tree
+
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         if getattr(module, "apply_residual_connection_post_layernorm", False):
             return []

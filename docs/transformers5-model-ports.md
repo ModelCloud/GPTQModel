@@ -190,6 +190,14 @@ decode step, the loss and greedy `generate`. A rewrite that cannot reproduce
 native tuple semantics stays verbatim, with an exact
 `STALE_PATTERN_EXCEPTIONS` entry in `tests/test_model_port_policy.py`.
 
+## BLOOM tensor-parallel partial sums
+
+The BLOOM legacy exact mode reads dense weight slices and accumulates its
+output and FFN down projections in shard order. Those projections do not
+execute their module-level calibration hook. The effective quantization plan
+now explicitly keeps both dense in this configuration. QKV and the FFN up
+projection continue through the normal quantization path.
+
 ## Qwen2-Audio placeholder expansion
 
 Qwen2-Audio previously read two CUDA scalars and wrote embeddings for each
