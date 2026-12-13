@@ -406,9 +406,6 @@ def test_local_checkpoint_loads_when_both_metadata_files_agree(
 
 
 def test_native_gptq_dynamic_released_exclusion_preserves_dense_owner_after_resave(tmp_path):
-    import json
-
-    import torch
     from safetensors.torch import save_file
     from test_checkpoint_interop_4053 import _build_gptq_v1_checkpoint, _load, _logits, _tiny_llama
 
@@ -443,9 +440,6 @@ def test_native_gptq_dynamic_released_exclusion_preserves_dense_owner_after_resa
 
 
 def test_native_gptq_dynamic_first_match_includes_released_names(tmp_path):
-    import json
-
-    import torch
     from test_checkpoint_interop_4053 import _build_gptq_v1_checkpoint, _load
 
     source = tmp_path / "released"
