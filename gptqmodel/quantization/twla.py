@@ -524,6 +524,11 @@ def twla_block_quantize(
     alpha_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
     mu_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
 
+    valid_diagonal = None
+    if hinv is not None:
+        diagonal = hinv.diagonal()
+        valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
+
     for block_index, start in enumerate(range(0, cols, blocksize)):
         end = min(start + blocksize, cols)
         w1 = w[:, start:end].clone()
@@ -556,9 +561,9 @@ def twla_block_quantize(
         hinv1 = hinv[start:end, start:end]
         count = end - start
         for column in range(count):
-            diagonal = hinv1[column, column]
-            if not torch.isfinite(diagonal) or diagonal == 0:
+            if not valid_diagonal[start + column]:
                 continue
+            diagonal = hinv1[column, column]
             error = (w1[:, column] - recon[:, column]) / diagonal
             if column + 1 < count:
                 w1[:, column + 1:] -= error[:, None] * hinv1[column, column + 1:][None, :]
