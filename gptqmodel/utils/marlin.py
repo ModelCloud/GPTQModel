@@ -1420,6 +1420,11 @@ def pack_cols(
     return q_res.to(orig_device).contiguous()
 
 
+def marlin_scale_cast_is_exact(scales: torch.Tensor, dtype: torch.dtype) -> bool:
+    """Whether Marlin's activation-matched scale dtype preserves the checkpoint values."""
+    return scales.dtype == dtype or torch.equal(scales, scales.to(dtype).to(scales.dtype))
+
+
 def unpack_cols(
         packed_q_w: torch.Tensor,
         num_bits: int,
