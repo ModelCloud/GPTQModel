@@ -251,6 +251,50 @@ def test_mlx_sealkv_long_fp16_preserves_wide_protected_values(protected):
     )
 
 
+def test_mlx_sealkv_long_fp16_preserves_wide_packed_values():
+    if mx.default_device() != mx.gpu:
+        pytest.skip("requires native Metal attention")
+
+    from gptqmodel.utils.sealkv_mlx import replay, unrotate
+
+    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.float16)
+    sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
+    tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
+    token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
+    zero_block = mx.zeros((1, 1, 1, cache.block_size, 128), dtype=mx.float16)
+    wide_block = mx.full(zero_block.shape, 8192, dtype=mx.float16)
+    zero = cache._seal({"k": zero_block, "v": zero_block})
+    wide = cache._seal({"k": zero_block, "v": wide_block})
+    packed_tokens = 32384
+    zero_blocks = packed_tokens // cache.block_size - 1
+    packed = {
+        name: mx.concatenate((value, mx.repeat(zero[name], zero_blocks, axis=-3)), axis=-3)
+        for name, value in wide.items()
+    }
+    cache._chunks = [{"k": sink, "v": sink}, packed, {"k": tail, "v": tail}]
+    context = cache.sink_size + packed_tokens + cache.window
+    cache.offset = context - 1
+
+    def replay_values(block):
+        fields = [block[f"v_{field}"] for field in ("codes", "mean", "scale", "step")]
+        return replay(*fields, cache.book, cache.signs, bits=2, dtype=mx.float32)
+
+    # Standalone FP32 replay uses a separate kernel from packed attention.
+    wide_values = replay_values(wide)
+    assert mx.max(mx.abs(unrotate(wide_values, cache.signs))).item() > 65504
+    value_sum = wide_values.reshape(-1, 128).sum(axis=0)
+    value_sum = value_sum + zero_blocks * replay_values(zero).reshape(-1, 128).sum(axis=0)
+    expected = (value_sum / context).astype(mx.float16)
+
+    query = mx.zeros((1, 4, 1, 128), dtype=mx.float16)
+    actual = cache.attend_packed(query, token, token, 128**-0.5)
+    assert cache.offset == context
+    assert actual.dtype == mx.float16
+    oracle = np.broadcast_to(np.array(expected.astype(mx.float32)), query.shape)
+    assert np.isfinite(oracle).all()
+    np.testing.assert_allclose(np.array(actual.astype(mx.float32)), oracle, rtol=2e-3, atol=2e-3)
+
+
 class _Args:
     head_dim = 64
     hidden_size = 256
