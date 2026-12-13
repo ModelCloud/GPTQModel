@@ -211,7 +211,10 @@ Other geometries initialize from Gaussian conditional means. Legacy E2M5
 encoding starts from a per-block RMS scale and raises it to bring the block's
 positive and negative extremes into the reachable codebook range. If the RMS
 scale would make a decoded code overflow FP32, the block is rejected instead of
-silently clamping the scale below the codebook range.
+silently clamping the scale below the codebook range. Both the non-finite-source
+and decoded-overflow tests stay as device-side flags across the encoder's waves;
+the owner observes them once after the last wave and rejects the weight before
+any packed output is published, so a tile wave never drains an accelerator stream.
 
 | Tensor | Checkpoint representation |
 | --- | --- |

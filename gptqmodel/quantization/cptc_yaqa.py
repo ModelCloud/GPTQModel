@@ -240,6 +240,8 @@ def quantize_calibrated_weight(
     shape = (n // tile_rows, k // TILE_COLUMNS)
     packed = torch.empty((*shape, spec.block_bytes), dtype=torch.uint8, device=device)
     valid = torch.ones((), dtype=torch.bool, device=device)
+    overflow = torch.zeros((), dtype=torch.bool, device=device)
+    overflow_peak = torch.zeros((), dtype=torch.float32, device=device)
     with tf32_high_precision_guard(), torch.autocast(device_type=device.type, enabled=False):
         rotated = rotate_matrix(weight.to(device=device, dtype=torch.float32), input_signs, output_signs)
         indices = _indices(spec, device)
@@ -282,10 +284,17 @@ def quantize_calibrated_weight(
 
                 def encode(target, rows, cols):
                     blocks = target.flatten(1)
-                    scale, paths, finite = _encode_block_batch(
+                    scale, paths, finite, block_overflow, block_peak = _encode_block_batch(
                         blocks, spec.block_size, table_loading, limits, decoded, spec, native
                     )
                     valid.logical_and_(finite)
+                    overflow.logical_or_(block_overflow)
+                    overflow_peak.copy_(
+                        torch.maximum(
+                            overflow_peak,
+                            torch.where(block_overflow, block_peak, overflow_peak.new_zeros(())),
+                        )
+                    )
                     packed[rows, cols] = pack_states(paths, spec)
                     scales[rows, cols] = scale
                     return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
@@ -293,6 +302,12 @@ def quantize_calibrated_weight(
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)
         _wavefront_tiles(rotated, input_feedback, output_feedback, tile_rows, encode)
+    if bool(overflow):
+        raise ValueError(
+            f"CPTC cannot encode this weight: a decoded block value reaches {float(overflow_peak):.6g}, "
+            "which exceeds the float32 range; use a method with a wider scale format or keep "
+            "the layer dense"
+        )
     if not bool(valid):
         raise ValueError("CPTC YAQA cannot encode non-finite weights or feedback")
     return packed, table, coefficients, scales, input_signs, output_signs
