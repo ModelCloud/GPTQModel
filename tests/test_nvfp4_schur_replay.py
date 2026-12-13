@@ -145,6 +145,41 @@ def test_group_scores_use_the_upper_factor():
         torch.testing.assert_close(scores.double(), oracle, rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.parametrize(
+    ("device", "seed"),
+    [
+        ("cpu", 9),
+        pytest.param(
+            "cuda", 3, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
+        ),
+    ],
+)
+def test_schur_replay_preserves_packed_codes_under_autocast(device, seed):
+    generator = torch.Generator().manual_seed(seed)
+    weight = torch.randn(13, 64, generator=generator)
+    samples = torch.randn(80, 64, generator=generator)
+    hessian = samples.T @ samples
+    inputs = weight.to(device), hessian.to(device)
+
+    expected = gptq_nvfp4_quantize(*inputs)
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        actual = gptq_nvfp4_quantize(*inputs)
+
+    assert torch.equal(actual.packed, expected.packed)
+    assert torch.equal(actual.scale_codes, expected.scale_codes)
+    assert torch.equal(actual.global_scale, expected.global_scale)
+    assert torch.equal(actual.weight, expected.weight)
+    assert actual.stats == expected.stats
+
+    damped = hessian.double()
+    damped.diagonal().add_(0.01 * damped.diagonal().mean())
+    error = actual.weight.cpu().double() - weight.double()
+    assert actual.stats is not None
+    assert actual.stats.new_score == pytest.approx(
+        ((error @ damped) * error).sum().item(), rel=1e-6, abs=1e-8
+    )
+
+
 def test_task_releases_reconstructed_weight_after_solve():
     layer = torch.nn.Linear(NVFP4_BLOCK, 4, bias=False)
     task = NVFP4Task(layer)
