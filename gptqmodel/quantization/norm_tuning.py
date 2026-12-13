@@ -348,7 +348,6 @@ def tune_norm_params(
             student_device = _module_device(model.get_input_embeddings())
             teacher_device = _module_device(teacher.get_input_embeddings())
             rng = random.Random(config.seed)
-            torch.manual_seed(config.seed)
             log_every = max(1, config.steps // 10)
             history = []
             skipped = 0
