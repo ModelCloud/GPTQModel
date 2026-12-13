@@ -507,6 +507,12 @@ matrix path by another 2.9–3.9%. On the same M6 setup, K2V2 moved from
 3.345 ms at 128K. K3V2 moved from 1.323 to 1.282 ms, 2.400 to 2.332 ms,
 and 4.605 to 4.457 ms at the same lengths.
 
+The kernel now specializes its shared-memory buffer to the selected tile
+instead of reserving the largest tile for every launch. A 96-token tile
+then reduced K2V2 by another 0.9–2.7% and K3V2 by 9.4–10.5% across the
+same three lengths. Median K3V2 times fell from 1.277 to 1.167 ms at 32K,
+2.330 to 2.123 ms at 64K, and 4.456 to 4.034 ms at 128K.
+
 The 32K parity test compares the mixed matrix and scalar result with an
 FP32 reconstruction of the packed cache and verifies the appended cache
 against the replay path. These timings cover the layer kernel. Full-model
