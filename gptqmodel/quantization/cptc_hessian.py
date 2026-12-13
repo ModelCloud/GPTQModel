@@ -17,6 +17,22 @@ from ..utils.torch import as_torch_device, tf32_high_precision_guard
 log = setup_logger()
 
 
+def _add_weight_gradient_panels(sketch, left, right):
+    """Contract the tokens first and accumulate a bounded gradient panel."""
+    for columns in left.split(256, dim=1):
+        panel = (columns.T @ right).float()
+        sketch.addmm_(panel.T, panel)
+
+
+def _retains_column_energy(rows, projected, gram):
+    # The diagonal of the reassociated sketch is the squared gradient
+    # norm for each feature. Compare it to an unsigned Cauchy-Schwarz
+    # bound so signal in other features cannot hide a lost direction.
+    energy = (rows * projected).sum(dim=0)
+    bound = (rows.abs() * gram.diagonal().sqrt()[:, None]).sum(dim=0).square()
+    return ((bound == 0) | (energy > (32 * torch.finfo(rows.dtype).eps) * bound)).all()
+
+
 @dataclass
 class HessianSketch:
     input: torch.Tensor
@@ -30,16 +46,22 @@ class HessianSketch:
     @torch.no_grad()
     def add(self, inputs, gradients):
         # A sequence's weight gradient is G = gradients.T @ inputs.
-        # Sketch B accumulates G.T @ G and G @ G.T. Contract the shorter
-        # token axis first so the full per-example G need not be materialized.
-        # Explicit FP32 inputs do not stop autocast from narrowing matmul.
-        # Keep the products and the in-place FP32 accumulators on the same dtype.
+        # Sketch B accumulates G.T @ G and G @ G.T.
         with torch.autocast(device_type=self.input.device.type, enabled=False):
             for x, dy in zip(inputs, gradients, strict=True):
                 x, dy = x.float(), dy.float()
                 if x.shape[0] < min(x.shape[1], dy.shape[1]):
-                    self.input.addmm_(x.T, (dy @ dy.T) @ x)
-                    self.output.addmm_(dy.T, (x @ x.T) @ dy)
+                    x_gram, dy_gram = x @ x.T, dy @ dy.T
+                    input_projection, output_projection = dy_gram @ x, x_gram @ dy
+                    input_retained = _retains_column_energy(x, input_projection, dy_gram)
+                    output_retained = _retains_column_energy(dy, output_projection, x_gram)
+                    if input_retained & output_retained:
+                        self.input.addmm_(x.T, input_projection)
+                        self.output.addmm_(dy.T, output_projection)
+                    else:
+                        x, dy = x.double(), dy.double()
+                        _add_weight_gradient_panels(self.input, dy, x)
+                        _add_weight_gradient_panels(self.output, x, dy)
                 else:
                     grad_weight = dy.T @ x
                     self.input.addmm_(grad_weight.T, grad_weight)

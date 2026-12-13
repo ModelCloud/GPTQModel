@@ -970,6 +970,73 @@ def test_yaqa_partial_trace_and_tile_feedback():
     assert len(visited) == 8
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("exponent", [14, 30])
+def test_yaqa_short_partial_trace_preserves_cancellation_direction(device, exponent, request):
+    if device == "cuda":
+        device, _ = request.getfixturevalue("cptc_gpu")
+    inputs = torch.zeros((1, 2, 64), dtype=torch.bfloat16)
+    grads = torch.zeros((1, 2, 32), dtype=torch.bfloat16)
+    inputs[0, 0, [0, 17]] = 1
+    inputs[0, 1, [0, 17]] = -1
+    grads[0, :, 0] = 1
+    grads[0, 1, 1] = 2.0**-exponent
+    grad_weight = grads.double().mT @ inputs.double()
+    expected = (grad_weight.mT @ grad_weight).sum(0)
+    expected_output = (grad_weight @ grad_weight.mT).sum(0)
+    sketch = HessianSketch.empty(64, 32, device)
+    sketch.add(inputs.to(device), grads.to(device))
+
+    torch.testing.assert_close(sketch.input.cpu().double(), expected, rtol=1e-6, atol=0)
+    output_error = torch.linalg.norm(sketch.output.cpu().double() - expected_output)
+    assert output_error / torch.linalg.norm(expected_output) < 1e-6
+    signs = torch.ones(64, device=device, dtype=torch.int8)
+    observed_feedback = block_feedback(sketch.input, signs, 16, 0.01)
+    expected_feedback = block_feedback(expected.to(device), signs, 16, 0.01)
+    assert expected_feedback.abs().sum() > 0
+    torch.testing.assert_close(observed_feedback, expected_feedback, rtol=1e-6, atol=1e-8)
+
+    generator = torch.Generator().manual_seed(784)
+    source = torch.nn.Linear(64, 32, bias=False)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(source.weight.shape, generator=generator))
+
+    def pack(value):
+        layer = CPTCLinear(4, 64, 32, yaqa=True, trellis_depth=8).to(device)
+        layer.pack_original(source, sketch=value, device=device)
+        return layer.cptc_packed
+
+    reference = HessianSketch(expected.float().to(device), expected_output.float().to(device))
+    assert torch.equal(pack(sketch), pack(reference))
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+def test_yaqa_short_partial_trace_detects_local_cancellation_with_nonzero_remainder(transpose):
+    inputs = torch.zeros((1, 3, 32))
+    grads = torch.zeros((1, 3, 32))
+    inputs[0, 0, [0, 17]] = 1
+    inputs[0, 1, [0, 17]] = -1
+    grads[0, 0, 0] = 1
+    grads[0, 1, 0] = 1 + 5 * 2.0**-14
+    grads[0, 1, 1] = 2.0**-14
+    # An independent token dominates the total energy and masks the
+    # near-cancellation if the guard only checks a single global trace.
+    inputs[0, 2, 8] = 1
+    grads[0, 2, 8] = 1
+    if transpose:
+        inputs, grads = grads, inputs
+    grad_weight = grads.double().mT @ inputs.double()
+    expected_input = (grad_weight.mT @ grad_weight).sum(0)
+    expected_output = (grad_weight @ grad_weight.mT).sum(0)
+    reassociated = (inputs.mT @ (grads @ grads.mT) @ inputs).sum(0)
+    if not transpose:
+        assert 0 < reassociated[0, 17] != expected_input[0, 17]
+    sketch = HessianSketch.empty(32, 32, "cpu")
+    sketch.add(inputs, grads)
+    torch.testing.assert_close(sketch.input.double(), expected_input, rtol=1e-6, atol=0)
+    torch.testing.assert_close(sketch.output.double(), expected_output, rtol=1e-6, atol=0)
+
+
 @pytest.mark.parametrize("shape", ((32, 64), (64, 32), (64, 64)))
 def test_yaqa_pow2_rotation_matches_portable_reference(shape):
     """The fused CPU butterfly must reproduce ``matmul_hadU`` bit for bit.
