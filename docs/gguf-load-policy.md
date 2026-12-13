@@ -100,3 +100,19 @@ exports one learns that the export now has no effect.
 
 The existing `tests/kernels/test_gguf_torch_cpu.py` compares the Torch path
 against the NumPy reference; these tests change selection, not arithmetic.
+
+### Dense FP16 and BF16 tensor ownership
+
+Previously, the native loader widened dense FP16 and BF16 checkpoint
+tensors before converting to the destination slot dtype.
+
+```mermaid
+flowchart LR
+    A[Dense GGUF tensor view] --> B[Copy to owned contiguous native-endian storage]
+    B --> C[Use FP16 values or reinterpret BF16 words]
+    C --> D[Convert to the requested device and dtype]
+    D --> E[Assign the model slot]
+```
+
+The NumPy decoder still returns the decoded floating values. The native
+Torch path holds the original narrow representation until slot conversion.

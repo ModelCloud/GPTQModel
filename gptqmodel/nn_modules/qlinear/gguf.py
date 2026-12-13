@@ -1764,16 +1764,21 @@ _GGUF_RAW_NUMPY_DTYPES = {
 }
 
 
-def _decode_gguf_bf16(data: np.ndarray) -> np.ndarray:
-    """Reinterpret GGUF BF16 storage bytes as little-endian uint16 pairs."""
+def _gguf_bf16_words(data: np.ndarray) -> np.ndarray:
+    """Read GGUF BF16 storage as logical 16-bit words."""
 
     array = np.asarray(data)
-    if array.dtype == np.uint8:
-        if array.ndim == 0 or array.shape[-1] % 2:
-            raise ValueError("BF16 byte storage must have an even final dimension")
-        rows = np.ascontiguousarray(array).view(np.uint16)
-    else:
-        rows = np.asarray(array, dtype=np.uint16)
+    if array.dtype != np.uint8:
+        return np.asarray(array, dtype=np.uint16)
+    if array.ndim == 0 or array.shape[-1] % 2:
+        raise ValueError("BF16 byte storage must have an even final dimension")
+    return np.ascontiguousarray(array).view("<u2")
+
+
+def _decode_gguf_bf16(data: np.ndarray) -> np.ndarray:
+    """Convert GGUF BF16 words to FP32 for the NumPy decoder."""
+
+    rows = _gguf_bf16_words(data)
     return np.left_shift(rows.astype(np.uint32), np.uint32(16)).view(np.float32)
 
 

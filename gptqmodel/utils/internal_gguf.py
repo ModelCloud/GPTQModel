@@ -19,9 +19,9 @@ import pcre
 import torch
 
 from ..nn_modules.qlinear.gguf import (
-    _decode_gguf_bf16,
     _dequantize_gguf_tensor_numpy,
     _dequantize_sign_only_torch,
+    _gguf_bf16_words,
     _quantize_gguf_tensor_numpy,
 )
 from .artifact_security import MAX_TEMPLATE_BYTES, UnsafeModelArtifactError, validate_chat_template
@@ -394,9 +394,10 @@ def dequantize_to_torch(
     if resolved_qtype == GGMLQuantizationType.F32:
         tensor = torch.from_numpy(np.array(data, dtype=np.float32, copy=True, order="C"))
     elif resolved_qtype == GGMLQuantizationType.F16:
-        tensor = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C")).to(torch.float32)
+        tensor = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C"))
     elif resolved_qtype == GGMLQuantizationType.BF16:
-        tensor = torch.from_numpy(_decode_gguf_bf16(data).copy())
+        words = np.array(_gguf_bf16_words(data), dtype=np.uint16, copy=True, order="C")
+        tensor = torch.from_numpy(words).view(torch.bfloat16)
     else:
         tensor = torch.from_numpy(np.ascontiguousarray(_dequantize_gguf_tensor_numpy(np.asarray(data), resolved_qtype)))
 

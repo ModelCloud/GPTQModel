@@ -221,6 +221,32 @@ def test_internal_gguf_reader_reads_minimal_f32_tensor(tmp_path):
     np.testing.assert_allclose(reader.tensors[0].data, tensor, rtol=0.0, atol=0.0)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "format_name, dtype, max_bits",
+    [("F16", torch.float16, 0x7BFF), ("BF16", torch.bfloat16, 0x7F7F)],
+)
+def test_gguf_dense_reader_preserves_narrow_storage(tmp_path, format_name, dtype, max_bits, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    words = np.array([[0x8000, 0x0001], [0, max_bits]], dtype="<u2")
+    path = _write_minimal_gguf_tensor(
+        tmp_path, tensor_type=internal_gguf.GGMLQuantizationType[format_name],
+        shape=(2, 2), data=words.tobytes(),
+    )
+    stored = internal_gguf.GGUFReader(path).get_tensor(0)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = internal_gguf.dequantize_to_torch(stored.data, stored.tensor_type, device=device, dtype=dtype)
+
+    assert actual.dtype is dtype and actual.is_contiguous()
+    expected = torch.tensor(words.tolist(), dtype=torch.uint16)
+    assert torch.equal(actual.cpu().view(torch.uint16), expected)
+    actual.view(torch.int16)[0, 0] = 0
+    assert stored.data.tobytes() == words.tobytes()
+    if device == "cpu":
+        assert "aten::_to_copy" not in {event.key for event in profile.key_averages()}
+
+
 def test_internal_gguf_bf16_reader_reinterprets_byte_pairs(tmp_path):
     values = torch.tensor(
         [
