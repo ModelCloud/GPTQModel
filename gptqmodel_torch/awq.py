@@ -18,24 +18,66 @@ AWQ_ORDER = [0, 2, 4, 6, 1, 3, 5, 7]
 AWQ_REVERSE_ORDER = [0, 4, 1, 5, 2, 6, 3, 7]
 
 
+_PACK_WORD_PLANS: dict[int, tuple] = {}
+
+
+def _pack_word_plan(bits: int) -> tuple:
+    """Map each output word to the code fields (and split halves) that fill it.
+
+    A field starts at bit ``index * bits`` inside the 32-code block. Word
+    ``w`` takes every field whose start falls inside it, plus the high half of
+    the last field of ``w - 1`` when that field straddles the boundary.
+    """
+
+    plan = _PACK_WORD_PLANS.get(bits)
+    if plan is None:
+        words = []
+        for word in range(bits):
+            parts = []
+            for index in range(32):
+                low, shift = divmod(index * bits, 32)
+                if low == word:
+                    parts.append((index, shift, False))
+                elif low == word - 1 and shift + bits > 32:
+                    parts.append((index, 32 - shift, True))
+            words.append(tuple(parts))
+        plan = tuple(words)
+        _PACK_WORD_PLANS[bits] = plan
+    return plan
+
+
 def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
-    """Pack the final dimension as a continuous little-endian bit stream."""
+    """Pack the final dimension as a continuous little-endian bit stream.
+
+    Each output word is assembled directly from the fields that overlap it,
+    so the cost is ``bits`` 32-bit word passes per 32-code block instead of a
+    32-pass sweep over padded INT64 words. All bit ranges inside a word are
+    disjoint, so the OR accumulation is unchanged and keeps modulo-2^32
+    semantics for a straddling field (#8456).
+    """
+
     if bits not in range(2, 9):
         raise ValueError(f"AWQ packing requires 2 through 8 bits, got {bits}")
     count = values.shape[-1]
     blocks = math.ceil(count / 32)
-    padded = torch.zeros((*values.shape[:-1], blocks * 32), dtype=torch.int64, device=values.device)
-    padded[..., :count] = values.to(torch.int64) & ((1 << bits) - 1)
-    codes = padded.view(*values.shape[:-1], blocks, 32)
-    words = torch.zeros((*values.shape[:-1], blocks, bits), dtype=torch.int64, device=values.device)
-    for index in range(32):
-        bit = index * bits
-        word, shift = divmod(bit, 32)
-        words[..., word] |= codes[..., index] << shift
-        if shift + bits > 32:
-            words[..., word + 1] |= codes[..., index] >> (32 - shift)
-    packed = words.reshape(*values.shape[:-1], blocks * bits)
-    return packed[..., :math.ceil(count * bits / 32)].to(torch.int32)
+    mask = (1 << bits) - 1
+    if count % 32 == 0:
+        # Aligned shapes avoid the padded zero block entirely; every real
+        # checkpoint width is a multiple of 32.
+        codes = (values & mask).to(torch.int32).view(*values.shape[:-1], blocks, 32)
+    else:
+        padded = torch.zeros((*values.shape[:-1], blocks * 32), dtype=torch.int32, device=values.device)
+        padded[..., :count] = values & mask
+        codes = padded.view(*values.shape[:-1], blocks, 32)
+    words = []
+    for parts in _pack_word_plan(bits):
+        packed_word = None
+        for index, shift, high in parts:
+            part = codes[..., index] >> shift if high else codes[..., index] << shift
+            packed_word = part if packed_word is None else packed_word | part
+        words.append(packed_word)
+    packed = torch.stack(words, dim=-1).reshape(*values.shape[:-1], blocks * bits)
+    return packed[..., :math.ceil(count * bits / 32)]
 
 
 def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
