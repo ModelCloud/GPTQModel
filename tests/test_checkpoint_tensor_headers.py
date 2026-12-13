@@ -115,3 +115,41 @@ def test_only_the_declaring_kernel_gets_its_buffer_resized():
     assert model.state_owner.weight_quant_state.shape == (7,)
     assert model.decoy.weight_quant_state.shape == (5,)
     assert model.plain.nf12_escapes.shape == (0, 8)
+
+
+def test_alias_only_nf12_load_does_not_copy_variable_escape_table(tmp_path, monkeypatch):
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+    from gptqmodel.utils import model as loader
+    from gptqmodel.weight_loader import Placement
+
+    class Holder(torch.nn.Module):
+        def tie_weights(self, **kwargs):
+            pass
+
+    source = NF12Linear(bits=12, in_features=64, out_features=16)
+    weight = torch.ones((16, 64), dtype=torch.bfloat16)
+    weight[:, ::2] = 2.0**-40
+    source.load_quant_result(quantize_nf12_weight(weight, exp_base=64))
+    assert source.nf12_escapes.shape == (128, 8)
+    path = tmp_path / "model.safetensors"
+    save_file({f"legacy.{name}": value for name, value in source.state_dict().items()}, path)
+    model = Holder()
+    model.native = NF12Linear(bits=12, in_features=64, out_features=16)
+
+    copied = []
+    original = loader._write_safetensors_with_converted_header
+
+    def track(*args, **kwargs):
+        copied.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(loader, "_write_safetensors_with_converted_header", track)
+    loader.load_checkpoint_in_model_then_tie_weights(
+        model, checkpoint=path, placement=Placement({"": "cpu"}),
+        dtype=torch.bfloat16, strict=True, key_converter=lambda name: name.replace("legacy.", "native."),
+    )
+    for name, value in source.state_dict().items():
+        assert torch.equal(model.native.state_dict()[name], value)
+    x = torch.arange(128, dtype=torch.bfloat16).reshape(2, 64) / 64
+    assert torch.equal(model.native(x), source(x))
+    assert not copied
