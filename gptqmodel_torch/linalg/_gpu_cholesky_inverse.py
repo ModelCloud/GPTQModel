@@ -52,6 +52,12 @@ def cholesky_inverse(
     """Return the inverse of the matrix represented by a Cholesky factor."""
     if not cholesky_inverse_supported(factor, upper=upper, out=out):
         raise ValueError("unsupported factor or output for CUDA/HIP cholesky_inverse")
+    return _unchecked_cholesky_inverse(factor, upper=upper, out=out)
+
+
+def _unchecked_cholesky_inverse(
+    factor: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None,
+) -> torch.Tensor:
     result, info = load_kernel("cholesky_inverse").cholesky_inverse(factor, upper, out)
     if out is not None:
         # Direct native writes bypass Torch's in-place version tracking.
