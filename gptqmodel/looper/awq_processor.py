@@ -5339,7 +5339,6 @@ class AWQProcessor(LoopProcessor):
                     inp = inp.to(next(module2inspect.parameters()).device)
                     with ctx(torch.inference_mode()):
                         fp16_output = self._module_forward(inp, module2inspect, module_kwargs)
-                    fp16_output = fp16_output.clip(torch.finfo(fp16_output.dtype).min, torch.finfo(fp16_output.dtype).max)
             except RuntimeError as exc:
                 # A replay whose packed geometry does not fit the module (GPT-Neo's
                 # fixed causal buffer, a stale mask, a squeezed batch) raises from
@@ -6037,7 +6036,7 @@ class AWQProcessor(LoopProcessor):
 
         with ctx(torch.inference_mode()):
             return [
-                output.clip(torch.finfo(output.dtype).min, torch.finfo(output.dtype).max).detach()
+                output.detach()
                 for output in self._iter_prepared_forward_outputs(
                     prepared_x,
                     module2inspect,
@@ -6200,7 +6199,6 @@ class AWQProcessor(LoopProcessor):
                     ),
                     strict=True,
                 ):
-                    int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
                     yield (
                         ref_chunk.to(device=int_w_output.device, dtype=int_w_output.dtype),
                         int_w_output,
@@ -6211,7 +6209,6 @@ class AWQProcessor(LoopProcessor):
         else:
             def replay_pairs():
                 int_w_output = self._module_forward(x, module2inspect, kwargs)
-                int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
                 fp16_flat = fp16_output.view(-1)
                 int_w_flat = int_w_output.view(-1)
                 chunk_size = self.max_chunk_memory // (fp16_output.element_size() * 2)
