@@ -284,7 +284,7 @@ def rotate_mlp_output(layer, Q, device, plan: ModulePlan = None, mlp_parent: str
     W.online_partial_had = False
     W.had_dim = -1
     had_K, K = get_hadK(W.in_features)
-    W.had_K = had_K
+    W.had_K = None if had_K is None else had_K.to(W.weight)
     W.K = K
 
     if W.bias is not None:
