@@ -110,7 +110,7 @@ def tensor_device_context(tensor: torch.Tensor):
     return contextlib.nullcontext()
 
 
-def _can_fuse_hip_bias(
+def _can_fuse_cpu_hip_bias(
     x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None
 ) -> bool:
     """Whether ``addmm`` must replace the separate bias add on this platform.
@@ -122,13 +122,8 @@ def _can_fuse_hip_bias(
     The branch is scoped to ROCm and CPU low-precision activations: NVIDIA FP32
     inputs never round before the add, so their expression stays unchanged.
 
-    Two shapes of input keep the unfused expression:
-
-    * an active autocast context narrows ``addmm`` operands to the autocast
-      dtype (a BF16 bias becomes FP16) while the standalone addition kept its
-      range through type promotion;
-    * a bias that needs broadcasting beyond the flattened output shape cannot
-      be expressed by the 2D ``addmm`` input.
+    A bias broadcasting beyond the flattened output shape cannot be expressed
+    by the 2-D ``addmm`` input.
     """
     if bias is None:
         return False
@@ -140,7 +135,7 @@ def _can_fuse_hip_bias(
         return False
     if weight.dtype != x.dtype:
         return False
-    if bias.device != x.device or autocast_active(x.device.type):
+    if bias.device != x.device:
         return False
     return bias.dim() == 1 or bias.shape == x.shape[:-1] + (weight.shape[-1],)
 
@@ -277,13 +272,14 @@ def matmul_fp32_reduce(
         else:
             output = torch.mm(flat_x, weight, out_dtype=torch.float32)
         return _reshape_reduced(output.to(x.dtype), shape)
-    if _can_fuse_hip_bias(x, weight, bias):
-        # Fuse the bias into the GEMM epilogue instead of rounding first.
+    if _can_fuse_cpu_hip_bias(x, weight, bias):
+        # Keep the GEMM and bias in one epilogue. Disable autocast so it cannot
+        # narrow an operand to a different dtype before the reduction.
         flat_x = x.reshape(-1, x.shape[-1])
         flat_bias = bias if bias.dim() == 1 else bias.reshape(-1, weight.shape[-1])
-        return _reshape_reduced(
-            torch.addmm(flat_bias, flat_x, weight), x.shape[:-1] + (weight.shape[-1],)
-        )
+        with fp32_epilogue_context(x.device.type):
+            output = torch.addmm(flat_bias, flat_x, weight)
+        return _reshape_reduced(output, x.shape[:-1] + (weight.shape[-1],))
     output = torch.matmul(x, weight)
     return output + bias if bias is not None else output
 
