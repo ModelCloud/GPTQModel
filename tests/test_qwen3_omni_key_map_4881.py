@@ -162,6 +162,30 @@ def tiny_qwen3_omni_checkpoint(tmp_path, monkeypatch):
     return native
 
 
+def test_qwen3_omni_native_thinker_load_reassembles_expert_down_weights(tmp_path):
+    from transformers import Qwen3OmniMoeThinkerModel
+
+    from gptqmodel.models.local import LocalModelLoader
+    from gptqmodel.weight_loader import safe_open
+
+    torch.manual_seed(4881)
+    source = Qwen3OmniMoeThinkerModel(_tiny_config().thinker_config).eval()
+    source.save_pretrained(tmp_path)
+    checkpoint_key = "language_model.layers.0.mlp.experts.0.down_proj.weight"
+    with safe_open(tmp_path / "model.safetensors", framework="pt", device="cpu") as checkpoint:
+        assert checkpoint_key in checkpoint.keys()
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe.Qwen3OmniMoeThinkerConfig",
+        model_class="gptqmodel.models.ports.native.qwen3_omni_moe.thinker.Qwen3OmniMoeThinkerModel",
+    )
+    restored, info = loader.from_pretrained(tmp_path, output_loading_info=True)
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    expected = source.language_model.layers[0].mlp.experts.down_proj
+    actual = restored.language_model.layers[0].mlp.experts.down
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_qwen3_omni_quantize_save_reload_round_trip(tiny_qwen3_omni_checkpoint, tmp_path):
     """Capture no longer sees meta tensors, and the save uses the source layout."""
 
