@@ -173,6 +173,46 @@ def test_fp16_affine_boundary_staging_and_gemm_packed_decode_match_oracle():
     torch.testing.assert_close(runtime_weight.T, decoded_ref, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device, native", [
+    ("cpu", False),
+    pytest.param("cuda", False, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+    pytest.param("cuda", True, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_awq_gemv_fast_stages_the_stored_rounded_offset(device, native):
+    from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, AwqGEMVFastTorchLinear
+    from gptqmodel.utils.awq import awq_runtime_available, awq_runtime_error
+
+    if native and not awq_runtime_available():
+        pytest.skip(str(awq_runtime_error()))
+    processor = _stub(4)
+    processor.qcfg = AWQConfig(bits=4, group_size=128, sym=False, format=FORMAT.GEMV_FAST)
+    weight = torch.zeros((128, 128), dtype=torch.float16, device=device)
+    weight[:, 0], weight[:, 1] = -0.9, 0.65
+    staged, scales, zeros = processor.pseudo_quantize_tensor(weight, group_size=128, sym=False)
+    simulated = torch.empty_like(staged)
+    processor._pseudo_quantize_tensor_into(weight, simulated, group_size=128, sym=False)
+    source = torch.nn.Linear(128, 128, bias=False, dtype=weight.dtype, device=device)
+    with torch.no_grad():
+        source.weight.copy_(staged if processor.pack_weight is None else processor.pack_weight)
+    kernel_cls = AwqGEMVFastLinear if native else AwqGEMVFastTorchLinear
+    kernel = kernel_cls(bits=4, group_size=128, sym=False, desc_act=False,
+                        in_features=128, out_features=128, dtype=weight.dtype).to(device)
+    kernel.pack(source, scales, zeros)
+    codes = (weight.double() / scales.double()).round().add(zeros).clamp(0, 15)
+    expected_words = _pack_gemv_fast_oracle(codes.cpu().to(torch.int32))
+    torch.testing.assert_close(kernel.qweight.cpu(), expected_words, rtol=0, atol=0)
+    offset = kernel.qzeros[:1].T.double()
+    expected = (codes * kernel.scales[:1].T.double() + offset).to(weight.dtype)
+    x = torch.zeros((1, 128), dtype=weight.dtype, device=device)
+    x[:, 2] = 64
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, (x.double() @ expected.double().T).half(), rtol=0, atol=0)
+    assert expected[0, 2].item() == -0.00018310546875
+    torch.testing.assert_close(staged, expected, rtol=0, atol=0)
+    torch.testing.assert_close(simulated, expected, rtol=0, atol=0)
+
+
 def _gemv_fast_positions(input_width: int) -> list[int]:
     inner = [a * 8 + b * 2 + c for b in range(4) for a in range(4) for c in range(2)]
     ordered = [inner[start + offset] for start in range(0, 32, 8)
