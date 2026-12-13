@@ -35,7 +35,10 @@ def eigh(matrix: torch.Tensor, *, UPLO: str = "L") -> torch.return_types.linalg_
     """Return ascending eigenvalues and the corresponding eigenvector columns."""
     if not eigh_supported(matrix, UPLO=UPLO):
         raise ValueError("native eigh requires an eligible square CUDA or ROCm matrix and UPLO L or U")
+    return _unchecked_eigh(matrix, UPLO=UPLO)
 
+
+def _unchecked_eigh(matrix: torch.Tensor, *, UPLO: str = "L") -> torch.return_types.linalg_eigh:
     values, vectors, status = load_kernel("eigh").eigh(matrix, UPLO == "L")
     # Torch eigh synchronizes for solver status. Let torch handle non-finite
     # input or any failure to converge within the bounded Jacobi iteration.
