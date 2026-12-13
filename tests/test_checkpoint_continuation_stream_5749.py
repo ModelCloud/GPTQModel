@@ -241,3 +241,39 @@ def test_checkpoint_commit_peak_rss_is_bounded(tmp_path):
     added = commit["peak_mib"] - baseline["peak_mib"]
     assert commit["full_reads"] == 0
     assert added < 256, f"commit added {added:.1f} MiB of peak RSS"
+
+
+def test_resume_capture_reuses_spill_digests_until_file_changes(tmp_path, monkeypatch):
+    from safetensors.torch import save_file
+
+    from gptqmodel.looper.input_cache import spill_writer
+
+    writer = spill_writer(tmp_path / "scratch", layer_index=0, expected_batches=1)
+    writer.put(0, [torch.arange(16).reshape(2, 8)])
+    sequence = writer.finalize()
+    source = sequence.shard_path(sequence.manifest["shards"][0])
+    reads = []
+    real_open = Path.open
+
+    def record_open(path, mode="r", *args, **kwargs):
+        if path == source and mode == "rb":
+            reads.append(path)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", record_open)
+    first = tmp_path / "first.safetensors"
+    second = tmp_path / "second.safetensors"
+    [original] = ContinuationCodec.dump_file(sequence, first)
+    assert ContinuationCodec.dump_file(sequence, second) == [original]
+    assert first.read_bytes() == second.read_bytes()
+    assert reads == [source]
+
+    replacement = tmp_path / "replacement.safetensors"
+    save_file({"hidden": torch.arange(16).reshape(2, 8) + 1}, replacement)
+    replacement.replace(source)
+    [updated] = ContinuationCodec.dump_file(sequence, second)
+    with real_open(source, "rb") as stream:
+        expected = hashlib.file_digest(stream, "sha256").hexdigest()
+    assert updated == (expected, source)
+    assert updated[0] != original[0]
+    assert reads == [source, source]

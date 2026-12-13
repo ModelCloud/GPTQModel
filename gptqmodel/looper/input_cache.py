@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import hashlib
 import json
 import os
 import shutil
@@ -173,6 +174,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         self.manifest = manifest
         self._path_resolver = path_resolver
         self._shards = list(manifest["shards"])
+        self._checkpoint_digests: dict[Path, tuple[tuple[int, ...], str]] = {}
         self._batch_count = int(manifest["batch_count"])
         self._shard_batches = int(manifest["shard_batches"])
         self._row_counts = [0] * self._batch_count
@@ -301,6 +303,26 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         if self._path_resolver is not None:
             return self._path_resolver(shard["path"])
         return _contained_path(self.root, shard["path"])
+
+    def checkpoint_shard_digest(self, path: Path) -> str:
+        """SHA-256 of a finalized shard, reused while the file identity matches."""
+
+        def identity(stat: os.stat_result) -> tuple[int, ...]:
+            return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+        current = identity(path.stat())
+        cached = self._checkpoint_digests.get(path)
+        if cached is not None and current == cached[0]:
+            return cached[1]
+
+        with path.open("rb") as stream:
+            before = identity(os.fstat(stream.fileno()))
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = identity(os.fstat(stream.fileno()))
+        if before != after or after != identity(path.stat()):
+            raise ValueError("disk-backed calibration shard changed during checkpoint capture")
+        self._checkpoint_digests[path] = (after, digest)
+        return digest
 
     def batch_placement(self, index: int) -> tuple[bool, torch.device]:
         """Return one batch's presence and device without opening its shard.
