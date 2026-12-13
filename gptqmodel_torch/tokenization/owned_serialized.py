@@ -5,6 +5,7 @@
 from tokenizers import decoders, models
 from transformers.tokenization_utils_tokenizers import TokenizersBackend as _RustTokenizersBackend
 
+from .owned_byte_fallback import _byte_fallback_descriptor, _native_decoder_builders, _OwnedByteFallbackDecode
 from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _native_decoder_builder
 
 
@@ -13,7 +14,7 @@ class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
     pass
 
 
-def enable_owned_serialized_decode(tokenizer, provider, load_kwargs):
+def enable_owned_serialized_decode(tokenizer, provider, load_kwargs, *, model_type=None):
     if (
         provider is not _RustTokenizersBackend or type(tokenizer) is not provider
         or _EXPLICIT_PIPELINE.intersection(load_kwargs)
@@ -21,10 +22,15 @@ def enable_owned_serialized_decode(tokenizer, provider, load_kwargs):
         or load_kwargs.get("use_fast") is False
     ):
         return tokenizer
+    backend = tokenizer._tokenizer
+    if model_type == "persimmon" and _byte_fallback_descriptor(backend) is not None:
+        if (builders := _native_decoder_builders()) is not None:
+            object.__setattr__(tokenizer, "__class__", TokenizersBackend)
+            tokenizer._owned_decode = _OwnedByteFallbackDecode(backend, *builders)
+        return tokenizer
     builder = _native_decoder_builder()
     if builder is None:
         return tokenizer
-    backend = tokenizer._tokenizer
     if type(backend.model) is models.BPE and type(backend.decoder) is decoders.ByteLevel:
         # Construction and checkpoint selection are complete. Install the
         # mixin on this private instance, preserving the initialized Rust graph.

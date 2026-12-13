@@ -21,6 +21,21 @@ def _native_decoder_builders():
     return _native_byte_fallback_decoder, _decode_skip_bits
 
 
+def _byte_fallback_descriptor(backend):
+    decoder = backend.decoder
+    if type(decoder) is not decoders.Sequence or type(backend.model) is not models.Unigram:
+        return None
+    node = json.loads(decoder.__getstate__())
+    stages = node.get("decoders", ())
+    if stages[:3] == [
+        {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
+        {"type": "ByteFallback"},
+        {"type": "Fuse"},
+    ] and stages[3:] in ([], [{"type": "Strip", "content": " ", "start": 1, "stop": 0}]):
+        return node
+    return None
+
+
 class _ByteFallbackVocabulary(_DecodeVocabulary):
     def values(self):
         return (piece for _, piece in self.items())
@@ -62,10 +77,9 @@ class _OwnedByteFallbackDecode(_OwnedDecode):
 
     def _capture_decoder(self, skip_special_tokens):
         if self._shared is _UNSET:
-            decoder = self.backend.decoder
-            if type(decoder) is not decoders.Sequence or type(self.backend.model) is not models.Unigram:
+            descriptor = _byte_fallback_descriptor(self.backend)
+            if descriptor is None:
                 return None
-            descriptor = json.loads(decoder.__getstate__())
             pieces = _ByteFallbackVocabulary(self.backend, False)
             skipped = pieces.skipped_ids()
             return partial(self._build_shared, pieces, descriptor, skipped, skip_special_tokens)

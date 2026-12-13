@@ -177,19 +177,20 @@ An arbitrary remote JSON-only instance created outside this selection context
 cannot reveal its original revision: supply that revision explicitly instead
 of assuming the repository's default branch.
 
-## Fuyu ByteFallback decode
+## Fuyu and Persimmon ByteFallback decode
 
 Fuyu selects the checkpoint tokenizer through the existing native selector.
-When TokeNicer provides compact ByteFallback decode, the definition and its
-processor can use one lazily built table for both special-token modes. The
-table streams the effective Unigram spellings and uses the exact saved
+Persimmon attaches the same decode state after its existing provider and
+serialized pipeline have been resolved. When TokeNicer provides compact
+ByteFallback decode, both providers can use one lazily built table for both
+special-token modes. The table streams the effective Unigram spellings and uses the exact saved
 Replace, ByteFallback, Fuse, and optional Strip stages. A read-only Rust
 probe records skipped IDs in context so an ordinary metaspace remains a
 space inside a decoded row.
 
 ```mermaid
 flowchart TD
-    A["FuyuTokenizer.from_pretrained"] --> B{"Standard owned Unigram graph and native capability?"}
+    A["FuyuTokenizer.from_pretrained or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}
     B -->|Yes| C["OwnedByteFallbackDecode captures effective spellings"]
     B -->|Other providers or explicit pipeline| D["Existing tokenizer decode"]
     C --> E{"Warm table or first long row?"}
@@ -201,8 +202,8 @@ flowchart TD
 
 | Request | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Warm decode of a qualified Fuyu row | Rust reconstructs and decodes the pieces | TokeNicer reconstructs bytes and decodes UTF-8 in C |
-| Tokenization, padding, paired offsets and image processing | Fuyu provider and processor | Fuyu provider and processor |
+| Warm decode of a qualified Fuyu or Persimmon row | Rust reconstructs and decodes the pieces | TokeNicer reconstructs bytes and decodes UTF-8 in C |
+| Tokenization, padding, paired offsets and Fuyu image processing | Existing providers and processor | Existing providers and processor |
 | Malformed byte runs, explicit tokenizer pipelines and older TokeNicer installs | Existing provider | Existing provider |
 
 Cold requests shorter than 128 IDs use the existing provider. The same native
