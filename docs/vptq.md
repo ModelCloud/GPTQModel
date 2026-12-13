@@ -495,3 +495,24 @@ needed. To use multiple GPUs, launch one configuration per visible device with
 `--configs vptq2`, `--configs vptq4`, and so on, then collect each
 `results.json` into the PR table. Do not commit generated checkpoints or result
 files.
+
+## CPU inference when codebook sums exceed FP32
+
+The CPU Torch wrapper previously reconstructed every checkpoint in FP32.
+If adding the main and residual centroids overflowed that intermediate,
+normalization or small activations could not recover the representable answer.
+
+The wrapper now computes a conservative magnitude bound from packed codebooks
+and affine normalization data. Ordinary layers still reconstruct in FP32.
+When the bound exceeds FP32 range, the CPU path reconstructs and multiplies
+in FP64, adds bias before rounding to the input dtype, and releases the
+reconstructed weight at the end of the forward.
+
+```mermaid
+flowchart LR
+    A[Packed centroids and normalization] --> B{FP32 range bound}
+    B -->|Fits| C[Ordinary FP32 reconstruction]
+    B -->|Exceeds range| D[FP64 reconstruction and linear reduction]
+    C --> E[Result in input dtype]
+    D --> E
+```
