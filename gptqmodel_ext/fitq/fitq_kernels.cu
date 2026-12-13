@@ -876,7 +876,14 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
     // keeps FP32 arithmetic; FP16/BF16 use their own tensor-core dtype.
     auto w = fitq_dequant_impl(streams, s_row, N, K, family, L, kS, W, Wc, f_bits, sc, delta, centre, unit,
                                x_dtype);
+    // The high-precision result must survive the inverse output rotation
+    // and stored bias. A half result can overflow or round before either.
+#if defined(__HIP_PLATFORM_AMD__)
     partial = at::mm(xr.to(x_dtype), w.t()).to(at::kFloat).unsqueeze(0);
+#else
+    partial = (x_dtype == at::kFloat ? at::mm(xr, w.t())
+                                    : at::mm(xr.to(x_dtype), w.t(), at::kFloat)).unsqueeze(0);
+#endif
     raw = false;
   }
   auto y = fitq_finish(partial, parts, s_row, sign_out, bias, chunk_out, rot_out, raw, centre - centre_int, unit,
