@@ -414,7 +414,11 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
             name=name,
             register_buffers=False,
             dtype=dtype,
-            validate_kwargs={"pack_dtype": pack_dtype},
+            validate_kwargs={
+                "pack_dtype": pack_dtype,
+                # The storage check below validates N for output-axis blocks.
+                "in_features": in_features if block_axis == "in" else None,
+            },
             **kwargs,
         )
         self.block = block
