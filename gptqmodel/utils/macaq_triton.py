@@ -472,7 +472,10 @@ def mxfp4_w4a4_linear(
     lead = x.shape[:-1]
     k = x.shape[-1]
     x2 = x.reshape(-1, k).contiguous()
-    if bh is not None and bh.shape[0] == MXFP4_BLOCK:
+    if bh is None and pre_scale is None:
+        # The activation grid is BF16 even when the caller supplies FP16.
+        a_packed, a_scales = quantize_mxfp4(x2.to(torch.bfloat16))
+    elif bh is not None and bh.shape[0] == MXFP4_BLOCK:
         a_packed, a_scales = rot_scale_quantize_mxfp4(x2, pre_scale, bh)
     else:
         work = x2.float()
