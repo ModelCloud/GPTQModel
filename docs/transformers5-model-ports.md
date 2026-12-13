@@ -139,6 +139,20 @@ flowchart LR
 Independent ports record their behavioral references in `NOTICE` files.
 The existing generated bundle retains its upstream notices and licenses.
 
+## Kimi K2.5 vision attention batches
+
+The vision tower now passes segment lengths to each attention block. Equal
+length segments use a single batched SDPA call with one batch entry per
+image or clip. Mixed sizes retain independent attention for each segment.
+
+```mermaid
+flowchart LR
+    L["Image and clip lengths"] --> W["Reuse lengths throughout the vision tower"]
+    W --> S{"Equal lengths and SDPA?"}
+    S -->|Yes| B["One batched attention call"]
+    S -->|No| C["Attention per segment"]
+```
+
 ## Independent modeling in the native package
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
