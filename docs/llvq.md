@@ -94,3 +94,15 @@ inverse scales enter the Hessian and runtime input transform. The existing
 `rotation_signs` tensor stores the signed inverse scales with magnitudes from
 1/32 through 1. Older checkpoints with unit magnitudes remain readable.
 Regenerating a checkpoint from the source weights applies the correction.
+
+The reference median uses columns with positive typical magnitudes. A column
+whose typical magnitude is zero can still be amplified if another column
+supplies a positive reference and its own finite range allows the scale.
+
+```mermaid
+flowchart LR
+    A["Before: all column magnitudes"] --> B["Reference median"]
+    C["Now: positive column magnitudes"] --> B
+    B --> D["Fit quiet-column multipliers"]
+    E["No positive column magnitude"] --> F["Use unit multipliers"]
+```
