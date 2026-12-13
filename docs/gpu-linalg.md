@@ -13,7 +13,7 @@ standalone wheels both include the source.
 
 ```mermaid
 flowchart TD
-    Entry[_linalg_call or gpu_or_torch] --> Eligible{GPU and operator support}
+    Entry[_linalg_call or linalg_dispatch] --> Eligible{GPU and operator support}
     Eligible -- yes --> Load[load_kernel]
     Load -- loaded --> Kernel[Launch on the input device and current stream]
     Load -- build unavailable --> Torch[PyTorch operation]

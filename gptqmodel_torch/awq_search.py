@@ -122,23 +122,32 @@ def candidate_scales(
 ) -> Iterator[torch.Tensor]:
     """Yield the AWQ grid: duo-scale ratios, ``1e-4`` guards, geometric mean, non-finite repair."""
 
+    # Build the grid in float64. In the activation dtype, `max * min`
+    # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
+    # quotient then collapses every channel to zero. The wide temporary
+    # also keeps an extreme BF16 channel from saturating before the
+    # normalization, and a per-channel vector is tiny next to the replay.
+    # MPS has no float64, so the vector widens on the host there.
+    #
+    # Only the exponents change per candidate, so widen both statistics and
+    # resolve the output dtype once: rebuilding them inside the loop repeated
+    # a host round-trip per candidate on MPS and a full vector cast elsewhere
+    # (#8561).
+    device = x_mean.device
+    wide_x = wide_float64(x_mean)
+    if duo_scaling:
+        dtype = torch.result_type(x_mean, w_mean)
+        wide_w = wide_float64(w_mean)
+    else:
+        dtype = x_mean.dtype
+
     for ratio in range(n_grid):
         ratio = ratio / n_grid
-        # Build the grid in float64. In the activation dtype, `max * min`
-        # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
-        # quotient then collapses every channel to zero. The wide temporary
-        # also keeps an extreme BF16 channel from saturating before the
-        # normalization, and a per-channel vector is tiny next to the replay.
-        # MPS has no float64, so the vector widens on the host there.
-        device = x_mean.device
-        wide_x = wide_float64(x_mean)
         if duo_scaling:
-            dtype = torch.result_type(x_mean, w_mean)
             scales = (
-                wide_x.pow(ratio) / (wide_float64(w_mean).pow(1 - ratio) + 1e-4)
+                wide_x.pow(ratio) / (wide_w.pow(1 - ratio) + 1e-4)
             ).clamp(min=1e-4)
         else:
-            dtype = x_mean.dtype
             scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
         scales = scales / (scales.max() * scales.min()).sqrt()
         scales = scales.to(device=device, dtype=dtype)

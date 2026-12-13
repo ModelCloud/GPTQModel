@@ -139,3 +139,20 @@ Regression coverage lives in `tests/test_rotation_persistence.py`
 `apply_exact_had_to_linear` rewrites `module.bias` at rank 2 when the bias is not
 transformed (`had_dim=-1`, `output=False`). That shape rewrite predates this
 change and is tracked separately; it is not a device-dispatch issue.
+
+## Releasing the model-wide rotation matrix
+
+`rotate_model` returns the transformed model and its FP64 rotation matrix.
+The quantization caller keeps the model. The matrix has no consumer after the
+rotation completes, so its reference ends before calibration starts.
+
+```mermaid
+flowchart TD
+    A["rotate_model returns the model and Q"] --> B["BaseQModel.quantize keeps the model"]
+    B --> C["Release the auxiliary Q reference"]
+    C --> D["_quantize_with_calibration"]
+```
+
+Previously `BaseQModel.quantize` retained the matrix in a local binding through
+calibration, search and packing. At width 8192 this held 512 MiB on the
+rotation device.

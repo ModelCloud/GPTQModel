@@ -2374,3 +2374,36 @@ def test_deepseek_v4_source_map_would_rename_the_runtime_final_norm():
         "model.norm.weight", mapping, to_runtime=True
     ) == "model.kv_norm.weight"
     assert "model.kv_norm.weight" not in _shell_tensor_names(model)
+
+
+def test_bulk_meta_sync_reuses_only_the_same_source_layout(tmp_path, monkeypatch):
+    expected = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+    save_file({"original.weight": expected}, str(tmp_path / "model.safetensors"))
+
+    shell = nn.Module()
+    shell.a = nn.Linear(3, 2, bias=False, device="meta")
+    shell.b = nn.Linear(2, 3, bias=False, device="meta")
+    shell.c = nn.Linear(3, 2, bias=False, device="meta")
+    source = CheckpointSource.from_checkpoint(
+        model_local_path=str(tmp_path),
+        config=SimpleNamespace(),
+        target_model=shell,
+        checkpoint_aliases=((r"^[abc]\.", "original."),),
+    )
+    assert source is not None
+    reads = []
+    read_one = source.session.read_one
+
+    def track(name, **kwargs):
+        reads.append(name)
+        return read_one(name, **kwargs)
+
+    monkeypatch.setattr(source.session, "read_one", track)
+    assert source.sync_all_meta(shell_model=shell, tie_after=False) == 3
+    torch.testing.assert_close(shell.a.weight, expected, rtol=0, atol=0)
+    torch.testing.assert_close(shell.b.weight, expected.T, rtol=0, atol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(shell.b(torch.ones(1, 2)), torch.tensor([[3.0, 5.0, 7.0]]), rtol=0, atol=0)
+    assert shell.a.weight is shell.c.weight
+    assert shell.a.weight is not shell.b.weight
+    assert reads == ["original.weight"] * 2

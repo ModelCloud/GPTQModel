@@ -2506,6 +2506,13 @@ def ModelWriter(cls):
             )
             return info
 
+        split_by_mode = _parse_split_by(split_by)
+        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
+            log.warn("Sharding is not supported for this quant. Disabling sharding.")
+            max_shard_size = None
+        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
+        metadata_dict = _normalize_metadata(safetensors_metadata)
+
         (
             copy_tensor_files,
             prefix_entries,
@@ -2794,12 +2801,6 @@ def ModelWriter(cls):
         model_base_name = "model"
         model_save_name = model_base_name + ".safetensors"
 
-        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
-            log.warn("Sharding is not supported for this quant. Disabling sharding.")
-            max_shard_size = None
-
-        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
-        metadata_dict = _normalize_metadata(safetensors_metadata)
         metadata_dict["format"] = "pt"
         if quant_method == METHOD.NVFP4:
             metadata_dict.update(
@@ -2818,7 +2819,6 @@ def ModelWriter(cls):
             )
             if quantize_config.yaqa:
                 metadata_dict["cptc_layout"] = "yaqa"
-        split_by_mode = _parse_split_by(split_by)
         if split_by_mode == "layer":
             log.warn(
                 "Model: split_by='layer' writes one sub-directory per decoder layer. "
@@ -2826,6 +2826,11 @@ def ModelWriter(cls):
                 "directly; bypass it by loading with GPT-QModel, or re-save with "
                 "split_by=None for SGLang deployments."
             )
+
+        previous_shards = set()
+        if split_by_mode is None:
+            previous_map = _read_safetensors_weight_map(save_dir)
+            previous_shards = set(previous_map.values()) if previous_map else set()
 
         if split_by_mode == "layer":
             expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
@@ -2846,24 +2851,32 @@ def ModelWriter(cls):
                 metadata=metadata_dict,
                 max_shard_size=max_shard_size_bytes,
             )
-            _remove_weight_files(save_dir, model_base_name, keep=expected_files)
 
         total_size_mb = total_size_bytes / (1024 * 1024)
+        index_save_name = model_save_name + ".index.json"
+        index_save_path = join(save_dir, index_save_name)
 
         if split_by_mode == "layer" or len(expected_files) > 1:
             index = {
                 "metadata": {"total_size": total_size_bytes},
                 "weight_map": tensor_to_filename,
             }
-            index_save_name = model_save_name + ".index.json"
-            index_save_path = join(save_dir, index_save_name)
-            with open(index_save_path, "w", encoding="utf-8") as f:
-                content = json.dumps(index, indent=2, sort_keys=True) + "\n"
-                f.write(content)
-        else:
-            index_save_path = join(save_dir, model_save_name + ".index.json")
-            if os.path.exists(index_save_path):
-                os.remove(index_save_path)
+            with _atomic_shard_path(index_save_path) as temporary:
+                with open(temporary, "w", encoding="utf-8") as f:
+                    content = json.dumps(index, indent=2, sort_keys=True) + "\n"
+                    f.write(content)
+        elif os.path.exists(index_save_path):
+            os.remove(index_save_path)
+
+        if split_by_mode is None:
+            _remove_weight_files(save_dir, model_base_name, keep=[*expected_files, index_save_name])
+            for shard in sorted(previous_shards.difference(expected_files)):
+                try:
+                    previous_path = resolve_checkpoint_path(save_dir, shard, kind="previous checkpoint shard")
+                except CheckpointPathError:
+                    continue
+                if isfile(previous_path):
+                    os.remove(previous_path)
 
         # A stale legacy export in the output directory would shadow the
         # canonical files written above on the next load.

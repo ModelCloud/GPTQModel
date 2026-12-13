@@ -43,6 +43,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Probes that must only run once, on the main thread (process-global state).
 SINGLE_SHOT = {
+    "CUDA/HIP Cholesky inverse out",
     "torch.cuda.CUDAGraph + torch.cuda.graph",
     # Mutates libtorch's process-global num_threads and then checks a fresh
     # caller thread; concurrent probe invocations would observe each other's
@@ -58,6 +59,13 @@ def _gpu_count() -> int:
         return int(torch.cuda.device_count()) if torch.cuda.is_available() else 0
     except Exception:
         return 0
+
+
+def _cholesky_inverse_devices(torch: Any) -> list:
+    from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+    devices = [torch.device("cuda", index) for index in range(_gpu_count())]
+    return [device for device in devices if supported_device(torch.empty(0, device=device))]
 
 
 def build_probes() -> Dict[str, Callable[[], Any]]:
@@ -630,6 +638,31 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError("inference tensor unexpectedly exposed a version")
         return True
 
+    def cholesky_inverse_out() -> None:
+        from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
+
+        devices = _cholesky_inverse_devices(torch)
+        barrier = threading.Barrier(THREADS)
+
+        def worker(rank: int) -> None:
+            device = devices[rank % len(devices)]
+            torch.cuda.set_device(device)
+            stream = torch.cuda.Stream(device=device)
+            barrier.wait(timeout=30)
+            with torch.cuda.stream(stream):
+                for iteration in range(ITERS):
+                    scale = float(2 ** (rank % 2 + iteration))
+                    factor = torch.eye(256, device=device) * scale
+                    assert not cholesky_inverse_supported(factor, out=factor.mT)
+                    out = factor if iteration % 2 else torch.empty_like(factor)
+                    version = out._version
+                    assert cholesky_inverse(factor, out=out) is out
+                    assert out._version == version + 1
+                    assert torch.equal(out, torch.eye(256, device=device) / (scale * scale))
+
+        with ThreadPoolExecutor(max_workers=THREADS) as pool:
+            list(pool.map(worker, range(THREADS)))
+
     def embedding_row_gather() -> bool:
         # Quantized embeddings decode a lookup with per-token gathers on the
         # packed word row, the intra-word shift, and the scale/zero group. A
@@ -776,6 +809,43 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             raise AssertionError("concurrent MACaQ W4A4 inference changed output")
         return True
 
+    lu_thread = threading.local()
+    lu_worker_lock = threading.Lock()
+    lu_worker_count = 0
+
+    def native_linalg_lu() -> None:
+        """Check all native LU entry points concurrently on two devices."""
+        from gptqmodel_torch.linalg import _gpu_lu
+
+        nonlocal lu_worker_count
+        if not hasattr(lu_thread, "device"):
+            with lu_worker_lock:
+                worker = lu_worker_count
+                lu_worker_count += 1
+            lu_thread.device = torch.device("cuda", worker % 2)
+            lu_thread.stream = torch.cuda.Stream(device=lu_thread.device)
+            lu_thread.scale = float(2 ** (worker % 4))
+
+        torch.cuda.set_device(lu_thread.device)
+        with torch.cuda.stream(lu_thread.stream):
+            identity = torch.eye(16, device=lu_thread.device).expand(128, -1, -1).clone()
+            matrix = identity * lu_thread.scale
+            expected = torch.ones((128, 16, 1), device=lu_thread.device)
+            rhs = expected * lu_thread.scale
+            unchecked = _gpu_lu.solve_ex(matrix, rhs)
+            checked = _gpu_lu.solve(matrix, rhs)
+            unchecked_inverse = _gpu_lu.inv_ex(matrix)
+            checked_inverse = _gpu_lu.inv(matrix)
+            expected_inverse = identity / lu_thread.scale
+        lu_thread.stream.synchronize()
+
+        assert torch.equal(unchecked.result, expected)
+        assert torch.equal(checked, expected)
+        assert torch.equal(unchecked_inverse.inverse, expected_inverse)
+        assert torch.equal(checked_inverse, expected_inverse)
+        assert not unchecked.info.any().item()
+        assert not unchecked_inverse.info.any().item()
+
     admm_thread = threading.local()
     admm_device_lock = threading.Lock()
     admm_worker_count = 0
@@ -835,6 +905,99 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         torch.testing.assert_close(actual_pair_update, expected_pair_update, rtol=0, atol=0)
         if flips != 1:
             raise AssertionError(f"expected one PairSwap row update, got {flips}")
+
+    svd_thread = threading.local()
+    svd_device_lock = threading.Lock()
+    svd_worker_count = 0
+
+    def native_gpu_svd_and_pinv() -> None:
+        """Exercise native decompositions on per-worker CUDA/HIP streams."""
+        from gptqmodel_torch.linalg import _gpu_svd
+
+        nonlocal svd_worker_count
+        if not hasattr(svd_thread, "device"):
+            with svd_device_lock:
+                index = svd_worker_count
+                svd_worker_count += 1
+            svd_thread.device = torch.device("cuda", index % 2)
+            svd_thread.stream = torch.cuda.Stream(device=svd_thread.device)
+            svd_thread.generator = torch.Generator().manual_seed(index)
+
+        device = svd_thread.device
+        torch.cuda.set_device(device)
+        matrix = torch.randn((3, 8, 8), generator=svd_thread.generator) + 8.0 * torch.eye(8)
+        expected = torch.linalg.pinv(matrix.double()).float()
+        with torch.cuda.stream(svd_thread.stream):
+            gpu_matrix = matrix.to(device)
+            factors = _gpu_svd.svd(gpu_matrix)
+            inverse = _gpu_svd.pinv(gpu_matrix)
+            rebuilt = (factors.U.double() * factors.S[..., None, :]) @ factors.Vh.double()
+            actual = rebuilt.float().cpu()
+            actual_inverse = inverse.cpu()
+        torch.testing.assert_close(actual, matrix, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
+        if sys._is_gil_enabled():
+            raise AssertionError("native Jacobi extension enabled the GIL")
+
+    qr_thread = threading.local()
+    qr_worker_lock = threading.Lock()
+    qr_worker_count = 0
+
+    def native_qr() -> bool:
+        from gptqmodel_torch.linalg._gpu_qr import qr
+
+        nonlocal qr_worker_count
+        if not hasattr(qr_thread, "stream"):
+            with qr_worker_lock:
+                worker = qr_worker_count
+                qr_worker_count += 1
+            qr_thread.index = worker % 2
+            qr_thread.generator = torch.Generator(device="cpu").manual_seed(worker)
+            qr_thread.stream = torch.cuda.Stream(device=qr_thread.index)
+
+        torch.cuda.set_device(qr_thread.index)
+        matrix = torch.randn((3, 64, 64), generator=qr_thread.generator, dtype=torch.float64)
+        with torch.cuda.stream(qr_thread.stream):
+            q, r = qr(matrix.to(qr_thread.index))
+            q, r = q.cpu(), r.cpu()
+        torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
+        if torch.version.hip is not None:
+            matrix = torch.randn((512, 512), generator=qr_thread.generator, dtype=torch.float64)
+            with torch.cuda.stream(qr_thread.stream):
+                q, r = qr(matrix.to(qr_thread.index))
+                q, r = q.cpu(), r.cpu()
+            torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
+        return True
+
+    norm_thread = threading.local()
+    norm_device_lock = threading.Lock()
+    norm_worker_count = 0
+
+    def native_vector_norm() -> None:
+        """Check independent row and full reductions on per-worker streams."""
+        from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+        nonlocal norm_worker_count
+        if not hasattr(norm_thread, "device"):
+            with norm_device_lock:
+                worker_index = norm_worker_count
+                norm_worker_count += 1
+            norm_thread.device = worker_index % 2
+            norm_thread.value = 1 + worker_index
+            norm_thread.stream = torch.cuda.Stream(device=norm_thread.device)
+
+        torch.cuda.set_device(norm_thread.device)
+        with torch.cuda.stream(norm_thread.stream):
+            x = torch.full((4096, 4096), norm_thread.value, device="cuda", dtype=torch.float32)
+            global_norm = try_gpu("vector_norm", x)
+            row_norm = try_gpu("vector_norm", x, ord=float("inf"), dim=-1)
+            if global_norm is None or row_norm is None:
+                raise AssertionError("native vector norm did not dispatch")
+            actual_global = global_norm.cpu()
+            actual_row = row_norm.cpu()
+        norm_thread.stream.synchronize()
+        torch.testing.assert_close(actual_global, torch.tensor(norm_thread.value * 4096.0), rtol=0, atol=0)
+        torch.testing.assert_close(actual_row, torch.full((4096,), float(norm_thread.value)), rtol=0, atol=0)
 
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""
@@ -1366,9 +1529,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "MACaQ compiled flips ROCm": macaq_compiled_flips_rocm,
         "gptqmodel_nfx.nf12.gate": nf12_gate,
         "Tensor cache revision metadata": tensor_cache_revision,
+        "CUDA/HIP Cholesky inverse out": cholesky_inverse_out,
         "Tensor.index_select row gather": embedding_row_gather,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "Native GPU eigh": native_gpu_eigh,
+        "Native CUDA/HIP LU": native_linalg_lu,
+        "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
+        "GPT-QModel native vector norm": native_vector_norm,
         "AWQ FP32 dequantize_gemm": awq_fp32_dequantize,
         "AWQ tiled dequantize_gemm": awq_tiled_dequantize,
         "GPTQ native GPU Cholesky": gpu_cholesky,
@@ -1465,6 +1632,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.is_autocast_enabled + torch.autocast (CUDA)": cuda_autocast_disable,
         "torch.get_autocast_dtype + torch.autocast (CUDA)": cuda_autocast_dtype,
         "torch.set_num_threads (per worker)": set_num_threads_thread_local,
+        "Native CUDA/HIP QR": native_qr,
     }
     return probes
 
@@ -1500,6 +1668,9 @@ def _requires_two_gpus(name: str) -> bool:
                 "MACaQ compiled flips ROCm",
                 "ADMM-Q eigensolve and rank update",
                 "Native GPU eigh",
+                "Native CUDA/HIP LU",
+                "Native GPU SVD and pinv",
+                "GPT-QModel native vector norm",
                 "AWQ FP32 dequantize_gemm",
                 "AWQ tiled dequantize_gemm",
                 "GPTQ native GPU Cholesky",
@@ -1507,6 +1678,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "GPTQ weight scale floor",
                 "Paro affine fit",
                 "VPTQ deterministic segment sum",
+                "Native CUDA/HIP QR",
             ))
 
 
@@ -1517,6 +1689,9 @@ def run_child(name: str) -> int:
     fn = probes[name]
     if _requires_two_gpus(name) and _gpu_count() < 2:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 2 GPUs"}))
+        return 0
+    if name == "CUDA/HIP Cholesky inverse out" and len(_cholesky_inverse_devices(torch)) < 2:
+        print(json.dumps({"status": "SKIP", "detail": "needs two supported RTX 4090 or R9700 GPUs"}))
         return 0
     if name in _REQUIRES_GPU_PROBES and _gpu_count() < 1:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 1 GPU"}))
@@ -1530,16 +1705,38 @@ def run_child(name: str) -> int:
     if name == "MACaQ compiled flips ROCm" and torch.version.hip is None:
         print(json.dumps({"status": "SKIP", "detail": "ROCm compiled flip probe is AMD-only"}))
         return 0
+    if name == "Native GPU SVD and pinv":
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+        if not all(supported_device(torch.empty(0, device=f"cuda:{index}")) for index in (0, 1)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
+            return 0
+    if name == "GPT-QModel native vector norm":
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+        if not all(supported_device(torch.empty(0, device=f"cuda:{device}")) for device in range(2)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
+            return 0
     if name in {
         "ADMM-Q eigensolve and rank update",
         "Native GPU eigh",
+        "CUDA/HIP Cholesky inverse out",
         "VPTQ deterministic segment sum",
         "CUDA/HIP FP64 triangular solve",
+        "Native CUDA/HIP LU",
+        "Native GPU SVD and pinv",
+        "GPT-QModel native vector norm",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
         return 0
+    if name == "Native CUDA/HIP LU":
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+        if not all(supported_device(torch.empty(0, device=f"cuda:{i}")) for i in range(2)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or two Radeon AI PRO R9700 GPUs"}))
+            return 0
     try:
         if name == "Native GPU eigh":
             from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device

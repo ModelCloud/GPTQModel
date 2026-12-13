@@ -29,6 +29,7 @@ from ..dbrx_ops import (
     apply_rotary_pos_emb,
     eager_attention_forward,
     load_balancing_loss_func,
+    router_query_mask,
 )
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
@@ -303,13 +304,8 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
             output_router_logits = self.config.output_router_logits
         router_mask = None
         if output_router_logits and attention_mask is not None:
-            if attention_mask.ndim != 2:
-                raise ValueError("Router auxiliary loss requires a 2D padding mask.")
-            # The padding mask spans cached + current (or static-capacity) positions; route only current ones.
-            start = cache.get_seq_length() if cache is not None else 0
             length = (input_ids if input_ids is not None else inputs_embeds).shape[1]
-            positions = torch.arange(length, device=attention_mask.device) + start
-            router_mask = attention_mask.index_select(1, positions)
+            router_mask = router_query_mask(attention_mask, length, cache)
         output = self.transformer(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
             past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,

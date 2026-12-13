@@ -255,3 +255,32 @@ def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path):
 
     # The re-saved artifact must remain loadable.
     GPTQModel.load(str(resaved), backend=BACKEND.EXL3_TORCH, device="cpu")
+
+
+def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
+    import pytest
+
+    source = _tiny_source(tmp_path / "source")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+
+    destination = tmp_path / "published"
+    model.model.generation_config.eos_token_id = 2
+    model.save(str(destination), max_shard_size=None)
+    names = ("generation_config.json", "config.json", "quantize_config.json", "model.safetensors")
+    before = {name: (destination / name).read_bytes() for name in names}
+    assert json.loads(before["generation_config.json"])["eos_token_id"] == 2
+
+    model.model.generation_config.eos_token_id = 17
+    for invalid, error in (
+        ({"split_by": "layre"}, "split_by"),
+        ({"max_shard_size": "invalid"}, "shard"),
+        ({"safetensors_metadata": 42}, "safetensors_metadata"),
+    ):
+        with pytest.raises((TypeError, ValueError), match=error):
+            model.save(str(destination), **invalid)
+        assert {name: (destination / name).read_bytes() for name in names} == before
+
+    model.save(str(destination), max_shard_size=None)
+    assert json.loads((destination / "generation_config.json").read_text())["eos_token_id"] == 17

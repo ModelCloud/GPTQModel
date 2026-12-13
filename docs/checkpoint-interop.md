@@ -833,3 +833,23 @@ Item 13 is pinned by
 `tests/test_lazy_turtle_conversion_mapping.py` (DeepSeek-V4, Qwen3-MoE,
 GPT-NeoX). `test_deepseek_v4_source_map_would_rename_the_runtime_final_norm`
 keeps the #5131 trigger visible so the guard cannot silently become untested.
+
+### Save option validation
+
+The generic quantized writer parses `split_by`, resolves the effective
+`max_shard_size`, and normalizes safetensors metadata before opening the
+destination. A rejected option leaves the previous configuration, generation
+settings, and weight files available for a corrected retry.
+
+| Request | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Invalid layout, shard size, or metadata | The writer could replace sidecars before raising | The writer raises before changing the destination |
+| Valid request | Write sidecars and tensor payloads | Write sidecars and tensor payloads |
+
+```mermaid
+flowchart TD
+    S["save_quantized"] --> P["Parse split_by and effective max_shard_size; normalize metadata"]
+    P --> V{"Valid options?"}
+    V -->|No| E["Raise before writing destination"]
+    V -->|Yes| W["Save configuration and stream safetensors"]
+```

@@ -133,6 +133,7 @@ def tetra_forward_kernel(
     BIAS,
     OUT,
     rows,
+    bias_stride,
     IN_FEATURES: tl.constexpr,
     OUT_FEATURES: tl.constexpr,
     NBLOCKS: tl.constexpr,
@@ -313,7 +314,7 @@ def tetra_forward_kernel(
         acc = tl.dot(xb, tl.trans(weight), acc, input_precision="ieee")
 
     if HAS_BIAS:
-        bias = tl.load(BIAS + offs_n, mask=mask_n, other=0.0).to(tl.float32)
+        bias = tl.load(BIAS + offs_n * bias_stride, mask=mask_n, other=0.0).to(tl.float32)
         acc = acc + bias[None, :]
 
     tl.store(
@@ -404,6 +405,7 @@ def tetra_triton_forward(
         bias if bias is not None else row_scales,
         out,
         rows,
+        bias.stride(0) if bias is not None else 0,
         IN_FEATURES=in_features,
         OUT_FEATURES=out_features,
         NBLOCKS=nblocks,
