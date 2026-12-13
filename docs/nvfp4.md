@@ -382,6 +382,19 @@ selected scales are unchanged by this optimization.
 
 ## Storage contract
 
+The quantizer derives one effective E4M3 grid from the validated global scale.
+Initial block scales, Schur replay candidates, and final scale codes use that
+same grid. The public scale conversion helpers validate their own inputs.
+
+```mermaid
+flowchart LR
+    A["Before: global scale"] --> B["Build grid for initialization"]
+    A --> C["Build grid for replay"]
+    A --> D["Build grid for encoding"]
+    E["Now: validated global scale"] --> F["Build one scale grid"]
+    F --> G["Initialize, replay, and encode"]
+```
+
 The module keeps only packed storage: `weight` is `uint8 [out, in/2]`,
 `weight_scale` is `uint8 [out, in/16]`, and `weight_scale_2` is a scalar.
 The fused forward decodes one K tile inside the GEMM and never materializes
