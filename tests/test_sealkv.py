@@ -381,8 +381,7 @@ def test_batched_prefill_preserves_individual_seal_records():
     "batch, heads, blocks, atol, rtol",
     [
         pytest.param(1, 1, 2049, 0.002, 0.002, id="1-1-2049"),
-        # This geometry rotates the output only. Retain its existing tolerance.
-        pytest.param(1, 8, 232, 0.004, 0.015, id="1-8-232"),
+        pytest.param(1, 8, 232, 0.002, 0.002, id="1-8-232"),
         pytest.param(8, 8, 232, 0.002, 0.002, id="8-8-232"),
     ],
 )

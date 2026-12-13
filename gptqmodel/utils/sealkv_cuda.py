@@ -797,10 +797,15 @@ def _packed_attention(
     batch, qheads, _, dim = query.shape
     heads = sink["k"].shape[1]
     context = 384 + blocks * 16
+    grouped = uses_grouped_tiles(query, heads)
+    head_merge = grouped and dim == 128 and qheads >= 16
+    output_only = head_merge and batch == 1 and 4096 <= context <= 6144
     if strip is None:
-        # At small batches, two tiles reduce intermediate writes while
-        # keeping more splits available for parallelism than four tiles.
-        if batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
+        # More independent CTAs hide the two wider dots at batch one.
+        if output_only and query.dtype == torch.bfloat16:
+            strip = 1
+        # Elsewhere two tiles reduce intermediate writes at small batches.
+        elif batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
             strip = 2
         else:
             strip = 4 if blocks >= 2048 else 1
@@ -831,20 +836,16 @@ def _packed_attention(
             lse = query.new_empty(entries * 2, dtype=torch.float32)
             if reusable:
                 workspace[:] = (stream, partials, lse)
-        grouped = uses_grouped_tiles(query, heads)
         # Larger grouped batches amortize separate query and output rotations
         # at shorter contexts, where repeating the rotation per split costs more.
         rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
         # A full-head merge can apply the inverse transform before its store.
         # Bound the split tile so the wider merge stays small.
-        merge_rotates = (
-            grouped and dim == 128 and qheads >= 16 and splits <= 128
-            and (rotated or (batch == 1 and 4096 <= context <= 6144))
-        )
+        merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
         q = query.contiguous()
         # Early rotation creates values finer than the BF16 input grid. Keep
         # them through the grouped dots and round only the output to BF16.
-        wide_dot = rotated and grouped and q.dtype == torch.bfloat16
+        wide_dot = (rotated or merge_rotates) and grouped and q.dtype == torch.bfloat16
         rotation_dtype = torch.float32 if wide_dot else q.dtype
         qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
         merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
