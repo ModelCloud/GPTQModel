@@ -189,13 +189,13 @@ class LoopedLayerCaptureMixin:
             )
         try:
             for batch_index, example in enumerate(calibration_data):
-                host_masks.clear()
                 example = self.move_input_capture_example(example, device)
                 self._looped_capture_batch_index = batch_index
                 try:
                     self.model(**example, use_cache=False)
                 finally:
                     self._looped_capture_batch_index = None
+                    host_masks.clear()
         finally:
             for handle in handles:
                 handle.remove()
