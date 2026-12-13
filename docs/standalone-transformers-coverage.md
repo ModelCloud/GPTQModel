@@ -2598,6 +2598,8 @@ The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same 
 
 The standard GPT-QModel loaders for Qwen2 and Qwen3 can use TokeNicer for compact ByteLevel decode through the vendored Qwen2 tokenizer. Qwen4 can use the same path with its released `tokenizer-compat` provider. TokeNicer builds a table for each `skip_special_tokens` setting on the first eligible row of at least 128 IDs. Shorter rows can reuse a warm table. The Rust provider supplies encoding metadata, saves the tokenizer, and handles decoding after the live Rust backend or tokenizer state is exposed or added tokens change. When Qwen2 selects an authoritative serialized tokenizer in place of the vendored tokenizer, the selected provider handles decoding.
 
+The released Qwen2-VL, dense Qwen3-VL, and Qwen2-Audio providers can use the same native decoder when the loader selects the vendored Qwen2 tokenizer. Their processors retain the selected tokenizer and its image, video, or audio metadata. Caller-supplied pipelines and TokeNicer releases without compact decode use the existing provider.
+
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |

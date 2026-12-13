@@ -25,3 +25,13 @@ def select_owned_provider(provider, options):
         if (builder := _native_decoder_builder()) is not None:
             return Qwen2Tokenizer, builder
     return provider, None
+
+
+def load_owned_qwen2_provider(provider, model_id_or_path, **kwargs):
+    from gptqmodel_torch.tokenization import Tokenicer
+
+    provider, builder = select_owned_provider(provider, kwargs)
+    tokenizer = Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+    if builder is not None and type(tokenizer) is provider:
+        tokenizer._enable_owned_decode(builder)
+    return tokenizer
