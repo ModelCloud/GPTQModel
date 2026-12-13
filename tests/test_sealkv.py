@@ -44,6 +44,23 @@ def test_sealed_payload_and_replay(device, codebook, bits):
     assert error < {2: 0.20, 3: 0.065, 4: 0.025}[bits]
 
 
+def test_replay_reuses_only_unchanged_consecutive_blocks():
+    from gptqmodel.utils.sealkv import _PackedBlock, _replay_group
+
+    packed = {"k_codes": torch.arange(24, dtype=torch.uint8).view(4, 2, 3)}
+    blocks = [_PackedBlock({"k_codes": view}, packed, i) for i, view in enumerate(packed["k_codes"].unbind())]
+    fields = ("k_codes",)
+    view = _replay_group(blocks[1:3], fields)["k_codes"]
+    assert view.data_ptr() == packed["k_codes"][1].data_ptr()
+    torch.testing.assert_close(view, packed["k_codes"][1:3], rtol=0, atol=0)
+
+    blocks[2]["k_codes"] = torch.zeros_like(blocks[2]["k_codes"])
+    for group in (blocks, [blocks[1], blocks[0]]):
+        materialized = _replay_group(group, fields)["k_codes"]
+        expected = torch.stack([block["k_codes"] for block in group])
+        torch.testing.assert_close(materialized, expected, rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("exponent", [10, 70])
 def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
@@ -278,6 +295,23 @@ def test_batched_prefill_preserves_individual_seal_records():
     torch.testing.assert_close(layer._chunks[-1]["k"], keys[..., -253:, :], rtol=0, atol=0)
     torch.testing.assert_close(layer._chunks[-1]["v"], values[..., -253:, :], rtol=0, atol=0)
 
+
+    def check_materialize():
+        for name, bits, actual in zip(("k", "v"), (4, 2), layer.materialize()):
+            expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    check_materialize()
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = blocks
+    check_materialize()
+    actual = layer.update(keys[..., :34, :], values[..., :34, :])
+    assert len(layer._chunks) == blocks + 4
+    for name, bits, dense in zip(("k", "v"), (4, 2), actual):
+        expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
+        torch.testing.assert_close(dense, expected, rtol=0, atol=0)
+    layer.reorder_cache(torch.tensor([1, 0, 1], device=keys.device))
+    check_materialize()
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (1, 8, 232), (8, 8, 232)])

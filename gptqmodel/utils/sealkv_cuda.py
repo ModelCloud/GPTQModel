@@ -105,6 +105,9 @@ if tl is not None:
         B: tl.constexpr,
         TOKENS: tl.constexpr,
         LOG_D: tl.constexpr,
+        HEADS_PER_BLOCK: tl.constexpr,
+        out_tokens,
+        token_offset,
     ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
@@ -126,7 +129,14 @@ if tl is not None:
             stride = 1 << stage
             partner = tl.gather(value, col ^ stride, 0)
             value = tl.where((col & stride) == 0, value + partner, partner - value)
-        tl.store(OUT + row.to(tl.int64) * D + col, value * (D**-0.5))
+        output_row = row.to(tl.int64)
+        if HEADS_PER_BLOCK:
+            # Packed storage is block-major. Write directly into the final
+            # head-major token sequence used by dense attention.
+            block = head // HEADS_PER_BLOCK
+            output_head = (head % HEADS_PER_BLOCK).to(tl.int64)
+            output_row = output_head * out_tokens + token_offset + block * TOKENS + row % TOKENS
+        tl.store(OUT + output_row * D + col, value * (D**-0.5))
 
 
 def _check_book(book, device):
@@ -172,9 +182,10 @@ def encode(rows, bits, book):
     return payload.view(*rows.shape[:-1], -1)
 
 
-def replay(chunk, name, bits, book, signs, dtype):
+def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0):
     codes = chunk[name + "_codes"]
     width = signs.numel()
+    grouped = out is not None
     if (
         bits not in (2, 3, 4)
         or signs.shape != (width,)
@@ -183,18 +194,19 @@ def replay(chunk, name, bits, book, signs, dtype):
         or signs.device != codes.device
         or not supported(signs)
         or dtype not in (torch.float16, torch.bfloat16, torch.float32)
-        or codes.ndim != 4
+        or codes.ndim != (5 if grouped else 4)
         or codes.shape[-1] != width * bits // 8
         or codes.dtype != torch.uint8
         or not codes.is_contiguous()
     ):
         raise ValueError("Invalid SealKV CUDA packed row layout")
     _check_book(book, codes.device)
-    batch, heads, tokens = codes.shape[:-1]
+    batch, heads, tokens = codes.shape[-4:-1]
+    prefix = codes.shape[:-2]
     for field, shape, field_dtype in (
-        ("_mean", (batch, heads, 1, width // 2), torch.uint8),
-        ("_scale", (batch, heads, tokens, 1), torch.bfloat16),
-        ("_step", (batch, heads, 1, 1), torch.bfloat16),
+        ("_mean", (*prefix, 1, width // 2), torch.uint8),
+        ("_scale", (*prefix, tokens, 1), torch.bfloat16),
+        ("_step", (*prefix, 1, 1), torch.bfloat16),
     ):
         tensor = chunk[name + field]
         if (
@@ -204,11 +216,19 @@ def replay(chunk, name, bits, book, signs, dtype):
             or not tensor.is_contiguous()
         ):
             raise ValueError(f"Invalid SealKV CUDA {field} layout")
-    out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
-    if not out.numel():
+    if grouped:
+        if (
+            out.ndim != 4 or out.shape[:2] != (batch, heads) or out.shape[-1] != width
+            or out.device != codes.device or out.dtype != dtype or not out.is_contiguous()
+            or token_offset < 0 or token_offset + codes.shape[0] * tokens > out.shape[-2]
+        ):
+            raise ValueError("Invalid SealKV CUDA grouped replay destination")
+    else:
+        out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
+    if not codes.numel():
         return out
     with torch.cuda.device(codes.device):
-        _replay_kernel[(out.numel() // width,)](
+        _replay_kernel[(codes.numel() // codes.shape[-1],)](
             codes,
             chunk[name + "_mean"],
             chunk[name + "_scale"],
@@ -220,6 +240,9 @@ def replay(chunk, name, bits, book, signs, dtype):
             bits,
             codes.shape[-2],
             width.bit_length() - 1,
+            batch * heads if grouped else 0,
+            out.shape[-2],
+            token_offset,
             enable_fp_fusion=False,
         )
     return out
