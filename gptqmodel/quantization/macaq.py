@@ -308,14 +308,10 @@ def screen_block_exponents(
     genuine comparison for every finite block whose candidates are
     representable.
 
-    The Hessian diagonal is used as stored.  Its scale is one positive factor
-    that every candidate shares, so it is already common and renormalizing it
-    cannot change the choice; a per-block factor derived from the block
-    maximum would additionally flush a small entry next to a large one, and
-    when the large entry's residual is exactly zero that would hand the block
-    to the flushed entry's rounded-away error.  With the residual normalized
-    to its own scale, the product stays inside FP32 for a diagonal far wider
-    than any calibration Hessian produces.
+    A block with a large Hessian diagonal can still overflow its FP32
+    weighted sum. Such a layer scores in FP64 with the same diagonal entries.
+    Dividing the diagonal by its maximum in FP32 can discard a tiny entry
+    that decides the winner when the dominant column has zero residual.
     """
 
     out_features, in_features = weight.shape
@@ -325,6 +321,11 @@ def screen_block_exponents(
     work = weight.float().view(out_features, groups, block_size)
 
     hdiag = hessian_diagonal.float().view(1, groups, block_size)
+    # A normalized residual is bounded by the block peak, below eight. Allow
+    # another factor of two for FP32 rounding when bounding its squared sum.
+    curvature_limit = torch.finfo(torch.float32).max / (128 * block_size)
+    if bool(hdiag.abs().amax() > curvature_limit):
+        hdiag = hdiag.double()
 
     # ``amax = mantissa * 2**exponent`` with ``mantissa`` in ``[0.5, 1)``, and
     # the offset-0 scale is ``2**(exponent - 3)``, which maps ``amax`` into
@@ -345,7 +346,7 @@ def screen_block_exponents(
         for offset in offsets:
             signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(weight, block_size, offset)
             dequant = (grid[signed_index] * scale_element).view(out_features, groups, block_size)
-            residual = torch.ldexp(work - dequant, -residual_exp)
+            residual = torch.ldexp(work - dequant, -residual_exp).to(hdiag.dtype)
             error = (residual * residual * hdiag).sum(-1)
             if best_error is None:
                 best_error, best_index, best_log2, best_scale = error, signed_index, log2_scale, scale_element
