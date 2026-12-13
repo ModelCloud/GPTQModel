@@ -1467,6 +1467,9 @@ _DECODER_FC_ALIAS = {
     "model.layers.1.up.weight": "model.layers.1.fc1.weight",
     "model.layers.1.mlp.up.weight": "model.layers.1.mlp.fc1.weight",
 }
+_MOSHI_ALIAS = {
+    "model.layers.1.mlp.fused_gate_up.weight": "model.layers.1.mlp.fc1.weight",
+}
 _ENCODER_CROSS_ATTENTION_ALIAS = {
     **_DECODER_FC_ALIAS,
     "model.decoder.layers.1.cross_attn.q.weight": "model.decoder.layers.1.encoder_attn.q.weight",
@@ -1504,7 +1507,12 @@ _DECLARED_LAZY_ALIASES = {
         "musicgen_decoder", "musicgen_melody_decoder", "mvp", "pegasus", "plbart",
         "prophetnet", "trocr", "whisper", "xglm",
     ), _ENCODER_CROSS_ATTENTION_ALIAS),
-    **dict.fromkeys(("biogpt", "moshi", "opt"), _DECODER_FC_ALIAS),
+    **dict.fromkeys(("biogpt", "opt"), _DECODER_FC_ALIAS),
+    "moshi": _MOSHI_ALIAS,
+    "chatglm": {
+        "transformer.encoder.layers.1.mlp.fused_gate_up.weight":
+            "transformer.encoder.layers.1.mlp.dense_h_to_4h.weight",
+    },
     "cpmant": {
         "model.layers.1.self_attn.attention.weight": "model.layers.1.self_att.self_attention.weight",
     },

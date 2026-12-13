@@ -804,7 +804,7 @@ _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
 _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     (
         ("self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear"),
-        ("self_attn.out.linear",), ("mlp.up",), ("mlp.down",),
+        ("self_attn.out.linear",), ("mlp.fused_gate_up",), ("mlp.down",),
     ),
     prepared_media=True,
 )

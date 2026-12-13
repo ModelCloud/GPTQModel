@@ -31,7 +31,7 @@ def test_released_hf_moshika_temporal_layout_on_meta():
     shapes, projections = _source_shapes(model)
     canonical = "\n".join(f"{name}:{','.join(map(str, dimensions))}" for name, dimensions in sorted(shapes.items()))
     assert len(shapes) == 259 and len(projections) == 192
-    assert hashlib.sha256(canonical.encode()).hexdigest() == "93207a01ea5ba8831ad370505a8872db342377d72931f366b3bb399660d56829"
+    assert hashlib.sha256(canonical.encode()).hexdigest() == "e7c5ab18e2fed684eba3eb6f4fb66bcc0c93dd3c6f68a1fa6a361e236d1fd7db"
 
 
 @pytest.mark.parametrize("kind", ["gemm", "gptq_v2"])
@@ -94,7 +94,12 @@ def test_moshi_temporal_pack_cache_and_isolated_fused_prompts(tmp_path, kind):
         ref = tmp_path / "packed-extracted"
         quantize_checkpoint(extracted, ref, group_size=16, checkpoint_format=kind)
         assert all(torch.equal(value, tensors[name]) for name, value in checkpoint_tensors(ref))
-    oracle.load_state_dict(unpack_weights(tensors, kind, 16, torch.float32))
+    from gptqmodel.models.definitions.moshi import MoshiQModel
+
+    oracle.load_state_dict({
+        MoshiQModel.checkpoint_key_for_load(name): value
+        for name, value in unpack_weights(tensors, kind, 16, torch.float32).items()
+    })
     loaded = load_checkpoint(packed, dtype=torch.float32)
     token_args = {"input_ids": ids}
     fused_args = {"inputs_embeds": embeds}

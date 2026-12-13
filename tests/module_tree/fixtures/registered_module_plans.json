@@ -1051,7 +1051,7 @@
         ["self_attn.v.linear"],
         ["self_attn.out.linear"],
         ["post_attention_layernorm:!"],
-        ["mlp.up"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },
