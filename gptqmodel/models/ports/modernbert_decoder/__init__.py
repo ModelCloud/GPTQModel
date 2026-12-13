@@ -121,7 +121,7 @@ class ModernBertDecoderLayer(GradientCheckpointingLayer):
 class ModernBertEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.tok_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.norm = _norm(config)
         self.drop = nn.Dropout(config.embedding_dropout)
 
@@ -152,7 +152,7 @@ class ModernBertDecoderModel(Gemma3PreTrainedModel):
         return self.final_norm
 
     def get_input_embeddings(self):
-        return self.embeddings.tok_embeddings
+        return self.embeddings.token_embedding
 
     def forward(self, input_ids=None, inputs_embeds=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -178,7 +178,7 @@ class ModernBertDecoderForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
     config_class = ModernBertDecoderConfig
     _no_split_modules = ModernBertDecoderModel._no_split_modules
     _can_record_outputs = ModernBertDecoderModel._can_record_outputs
-    _tied_weights_keys = {"decoder.weight": "model.embeddings.tok_embeddings.weight"}
+    _tied_weights_keys = {"decoder.weight": "model.embeddings.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

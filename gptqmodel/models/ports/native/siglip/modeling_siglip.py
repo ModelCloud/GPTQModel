@@ -211,10 +211,10 @@ class SiglipVisionModel(SiglipPreTrainedModel):
             self.head = self.head_type(config)
         self.post_init()
 
-    def _encode_patches(self, embedded, padding, **kwargs):
+    def _encode_patches(self, embedded, padding, *, use_pooling_head=True, **kwargs):
         mask = create_bidirectional_mask(self.config, embedded, padding)
         hidden = self.final_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
-        pooled = self.head(hidden, padding) if self.use_head else None
+        pooled = self.head(hidden, padding) if self.use_head and use_pooling_head else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
 
     @capture_outputs(tie_last_hidden_states=False)

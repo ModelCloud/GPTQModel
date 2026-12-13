@@ -5,6 +5,14 @@ When updating the source release for the existing generated bundle, refresh it a
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
 
+## SigLIP2 positional interpolation scratch
+
+The positional resize previously formed the two-axis interpolation matrix
+for every patch in the batch before applying one weighted projection. Native
+and standalone towers now bound the temporary matrix by processing output
+positions in chunks. Each chunk uses the same interpolation weights and
+matrix multiplication as the original path.
+
 ## Models introduced in Transformers 5.23 through 5.25.1
 
 Comparing the 5.22.2 distribution with 5.25.1 yields 26 new model families. This count includes config-only families that share an existing decoder. Text, vision and audio components within one composite model count as one family.
@@ -237,12 +245,44 @@ flowchart LR
     A --> P
 ```
 
+## LFM2-VL patch-only vision features
+
+LFM2-VL now requests vision patch hidden states without running the
+SigLIP2 image pooling head. It constructs its own projected visual tokens
+from these patch features. Standalone SigLIP and SigLIP2 calls continue to
+use the registered pooling head as configured.
+
 ## MPT ALiBi allocation
 
 MPT previously built a position-bias table for the configured maximum
 context at every step. The decoder now builds the table for the current
 key axis. A static cache still uses its full masked capacity, while dynamic
 decode builds only the live suffix.
+
+## Idefics2 image batch membership
+
+Idefics2 and SmolVLM now use an explicit pixel mask, when supplied, to decide
+which image slots belong to the image tower. Pixel values are used as a
+padding sentinel only when no mask was given. The native merger validates
+projected features against each text row before scattering them into the
+prompt, including calls with precomputed features.
+
+| Input | Before | After |
+| --- | --- | --- |
+| Explicit valid zero-valued image | Dropped by the pixel-value sentinel | Encoded according to the supplied mask |
+| Incorrect placeholder count in one row | Global scatter could use features from another row | Rejected before text embedding insertion |
+
+```mermaid
+flowchart LR
+    P["get_image_features"] --> M{"Pixel mask supplied"}
+    M -->|Yes| V["Select slots with valid pixels"]
+    M -->|No| S["Select nonzero image slots"]
+    V --> C["Encode features by row"]
+    S --> C
+    C --> N{"inputs_merger counts agree for each row"}
+    N -->|Yes| D["Scatter features into the text row"]
+    N -->|No| E["Raise ValueError"]
+```
 
 ## Optional dependencies
 
@@ -264,6 +304,13 @@ version-specific vision APIs and report how to upgrade.
 SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
 SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
 separate environment for these vision ports.
+
+## MPT decoder projection bias
+
+Native MPT now allocates decoder projection biases when the checkpoint
+config enables them. Dense loading and quantization use the same four
+projection leaves. Standalone MPT continues to declare its existing
+bias-free layout requirement.
 
 ## MiniCPM-V 4.6 generation logits
 
@@ -354,6 +401,31 @@ flowchart LR
     C --> S["Select completed groups and optional tail within each sample"]
     S --> I["Map cumulative ranks to physical token indices"]
     I --> A["Apply the indexed attention mask"]
+```
+
+## MPT positional configuration
+
+Native MPT previously built an ALiBi table for every config. It now builds
+the table when ALiBi is enabled. Without ALiBi, its learned-position variant
+applies the checkpoint position embeddings to the input, and its
+position-free variant retains the normal causal and padding masks.
+
+| Checkpoint config | Native positional path |
+| --- | --- |
+| ALiBi enabled | Build the key-aligned attention bias |
+| ALiBi disabled, learned positions enabled | Add the restored position table at the query positions |
+| ALiBi disabled, learned positions disabled | Use only the causal and padding mask |
+
+```mermaid
+flowchart LR
+    D["MptModel.forward"] --> A{"attn_config.alibi"}
+    A -->|Yes| B["build_mpt_alibi_tensor"]
+    A -->|No| P{"learned_pos_emb"}
+    P -->|Yes| W["Add wpe at query positions"]
+    P -->|No| C["Use token embeddings"]
+    B --> M["MptAttention.forward with causal mask"]
+    W --> M
+    C --> M
 ```
 
 ## MPT sequence IDs
@@ -462,6 +534,30 @@ flowchart LR
     K["Compact K/V cache"] --> B{"Attention backend"}
     B -->|SDPA| G["Dispatch grouped attention"]
     B -->|Eager| E["Expand K/V for explicit attention probabilities"]
+```
+
+## LFM2-VL unresized inputs
+
+LFM2-VL previously resized every input shape group even when image resizing
+was disabled. The processor now preserves aligned input dimensions and
+treats each unresized image as one crop. Placeholder planning uses the same
+dimensions as patch extraction. Requests that enable resize use the existing
+resize and tiling path.
+
+| Resize request | Before | After |
+| --- | --- | --- |
+| Enabled | Resize and tile as configured | Resize and tile as configured |
+| Disabled | Resize anyway | Validate alignment and patchify the original dimensions |
+
+```mermaid
+flowchart LR
+    I["Lfm2VlImageProcessor._preprocess"] --> R{"do_resize"}
+    R -->|Yes| S["resize_and_split"]
+    R -->|No| A{"validate_unresized_size"}
+    A -->|Aligned| O["One crop at input dimensions"]
+    A -->|Unaligned| E["Raise ValueError"]
+    O --> P["Patchify and report spatial shape"]
+    S --> P
 ```
 
 ## FalconMamba cached continuation

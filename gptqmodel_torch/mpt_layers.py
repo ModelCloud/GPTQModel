@@ -34,8 +34,9 @@ class MptAttention(nn.Module):
         self.softmax_scale = self.head_dim**-0.5 if scale is None else scale
         self.clip_qkv = config.attn_config.clip_qkv
         self.attn_dropout_p = config.attn_config.attn_pdrop
-        self.fused_qkv = linear(config.d_model, sum(self.qkv_sizes), bias=False)
-        self.out = linear(config.d_model, config.d_model, bias=False)
+        use_bias = not getattr(config, "no_bias", True)
+        self.fused_qkv = linear(config.d_model, sum(self.qkv_sizes), bias=use_bias)
+        self.out = linear(config.d_model, config.d_model, bias=use_bias)
 
     def forward(self, hidden_states, position_bias, cache=None, attention_mask=None, **kwargs):
         packed = self.fused_qkv(hidden_states)
@@ -47,7 +48,8 @@ class MptAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         scores = (q @ k.transpose(-1, -2)) * self.softmax_scale
-        scores = scores + position_bias[..., -k.size(-2) :]
+        if position_bias is not None:
+            scores = scores + position_bias[..., -k.size(-2) :]
         if attention_mask is not None:
             scores = scores.masked_fill(attention_mask.bool(), torch.finfo(scores.dtype).min)
         weights = F.dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype), self.attn_dropout_p, self.training)
@@ -58,9 +60,10 @@ class MptMLP(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
         width = config.d_model * getattr(config, "expansion_ratio", 4)
-        self.up = linear(config.d_model, width, bias=False)
+        use_bias = not getattr(config, "no_bias", True)
+        self.up = linear(config.d_model, width, bias=use_bias)
         self.act = nn.GELU()
-        self.down = linear(width, config.d_model, bias=False)
+        self.down = linear(width, config.d_model, bias=use_bias)
         self.dropout = getattr(config, "resid_pdrop", 0.0)
 
     def forward(self, hidden_states, residual):

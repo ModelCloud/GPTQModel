@@ -724,3 +724,29 @@ def test_adaptive_retry_uses_relative_error_for_small_weights():
 
     assert task.jointq_diagnostics["relative_error"] == pytest.approx(error.item())
     assert task.jointq_diagnostics["retried"]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_jointq_retry_checks_solver_precision_once(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    probes = []
+
+    class ObservedJointQ(JointQ):
+        @staticmethod
+        def _work_dtype(config, solver_device):
+            probes.append(solver_device)
+            return JointQ._work_dtype(config, solver_device)
+
+    torch.manual_seed(775)
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    samples = torch.randn(48, 32, device=device)
+    config = GPTQConfig(
+        bits=4, group_size=16, desc_act=False, offload_to_disk=False,
+        jointq=JointQConfig(regularization=0.0, adaptive_retry=True, retry_ratio=0.0, max_passes=2),
+    )
+    task, result = _run_quantizer(ObservedJointQ, layer, config, [samples])
+    assert task.jointq_diagnostics["retried"]
+    assert torch.isfinite(result[0]).all()
+    assert probes == [layer.weight.device]

@@ -3,14 +3,16 @@
 
 import hashlib
 import json
+import pickle
+from copy import copy
 from pathlib import Path
 
 import pytest
 import torch
 from datashoal import SafeTensors
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
+from tokenizers import AddedToken, Tokenizer, decoders
+from tokenizers.models import BPE, WordLevel
+from tokenizers.pre_tokenizers import ByteLevel, Whitespace
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from gptqmodel import GPTQModel
@@ -139,6 +141,98 @@ def test_public_35b_checkpoint_manifest(tmp_path):
     shapes = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(shapes) == 1308
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == release["runtime_shapes_sha256"]
+
+
+def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.qwen4 import tokenization_qwen4
+
+    config = multimodal_config(True)
+    config.save_pretrained(tmp_path)
+    serialized = tmp_path / "tokenizer-compat"
+    model = BPE({"[UNK]": 0, "a": 1, "b": 2, "Ġ": 3, "e": 4, "h": 5, "l": 6, "o": 7}, [], unk_token="[UNK]")
+    backend = Tokenizer(model)
+    backend.pre_tokenizer = ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.add_special_tokens([AddedToken("<extra>", special=True, normalized=False)])
+    TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]").save_pretrained(serialized)
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Qwen4Tokenizer"}))
+
+    calls = []
+
+    class NativeDecoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            calls.append(tuple(ids))
+            if all(token_id in self.pieces for token_id in ids):
+                return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+            return None
+
+    monkeypatch.setattr(tokenization_qwen4, "_native_decoder_builder", lambda: NativeDecoder, raising=False)
+    baseline = TokenizersBackend.from_pretrained(serialized)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, return_tokenicer=True)
+    owned = tokenizer.tokenizer
+    encode_options = {"return_offsets_mapping": True, "return_special_tokens_mask": True, "return_token_type_ids": True}
+    encoded = tokenizer("a b<extra>", **encode_options)
+    reference = baseline("a b<extra>", **encode_options)
+    assert encoded.data == reference.data
+    assert encoded.tokens() == reference.tokens()
+    assert encoded.word_ids() == reference.word_ids()
+    assert encoded.sequence_ids() == reference.sequence_ids()
+
+    ids = encoded.input_ids
+    long_ids = ids * 128
+    assert owned.decode(long_ids) == baseline.decode(long_ids)
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == baseline.decode(long_ids, skip_special_tokens=True)
+    assert owned.decode(ids) == baseline.decode(ids) == "a b<extra>"
+    assert tokenizer.decode(ids, skip_special_tokens=True) == baseline.decode(ids, skip_special_tokens=True) == "a b"
+    assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
+
+    restored = pickle.loads(pickle.dumps(owned))
+    assert restored.decode(ids) == baseline.decode(ids)
+    tokenizer.save_pretrained(tmp_path / "saved")
+    saved = TokenizersBackend.from_pretrained(tmp_path / "saved")
+    assert saved("a b<extra>", **encode_options).data == reference.data
+    assert saved.decode(ids) == baseline.decode(ids)
+    assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
+
+    for export_backend in (
+        lambda provider: provider.backend_tokenizer,
+        lambda provider: copy(provider).backend_tokenizer,
+        lambda provider: provider.__getstate__()["_tokenizer"],
+    ):
+        tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+        assert tokenizer.decode(long_ids) == baseline.decode(long_ids)
+        alias = export_backend(tokenizer)
+        alias.decoder = decoders.WordPiece()
+        assert tokenizer.decode(ids) == alias.decode(ids, skip_special_tokens=False)
+        assert tokenizer.decode(ids) != baseline.decode(ids)
+    expected_calls = [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids), *([tuple(long_ids)] * 3)]
+    assert calls == expected_calls
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer.add_special_tokens({"additional_special_tokens": ["<more>"]})
+    assert tokenizer.decode(tokenizer.encode("<more>a"), skip_special_tokens=True) == "a"
+    assert calls == expected_calls
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    assert isinstance(tokenizer.decoder, decoders.ByteLevel)
+    assert tokenizer.decode(ids) == baseline.decode(ids)
+    assert calls == expected_calls
+
+    supplied = load_hf_tokenizer(tmp_path, model_config=config, tokenizer_object=backend)
+    assert type(supplied) is TokenizersBackend
+    assert supplied.decode(ids) == baseline.decode(ids)
+
+    extra_id = baseline.convert_tokens_to_ids("<extra>")
+    override = {extra_id: AddedToken("<extra>", special=False, normalized=True)}
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, added_tokens_decoder=override)
+    assert tokenizer.added_tokens_decoder[extra_id].special is False
+    assert tokenizer._tokenizer.decode(ids, skip_special_tokens=True) == "a b"
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == "a b" * 128
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "a b"
+    assert calls == [*expected_calls, tuple(long_ids), tuple(ids)]
 
 
 def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):

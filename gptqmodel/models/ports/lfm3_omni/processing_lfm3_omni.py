@@ -30,6 +30,7 @@ from transformers.video_utils import is_valid_video, make_batched_metadata, make
 
 from .modeling_lfm3_omni import Lfm3OmniFeatureExtractorKwargs
 from .modeling_liquid_codec import LiquidCodecModel
+from .video_processing_lfm3_vl import _check_video_metadata_count
 
 
 class Lfm3OmniVideosKwargs(VideosKwargs, total=False):
@@ -108,18 +109,6 @@ def _check_vision_placeholder_counts(processor, prompts, images, videos) -> None
         in_text = [prompt.count(token) for prompt in prompts]
         if per_prompt is not None and per_prompt != in_text:
             raise ValueError(f"Found {in_text} {token} tokens per prompt but received {per_prompt} {name} per prompt")
-
-
-def _check_video_metadata_count(videos, video_metadata) -> None:
-    # the shared sampler pairs clips with metadata by `zip`, which drops the clips past the last entry
-    if video_metadata is None:
-        return
-    videos = make_batched_videos(videos)
-    entries = make_batched_metadata(videos, video_metadata) if video_metadata != [] else []
-    if len(entries) != len(videos):
-        raise ValueError(
-            f"Received {len(videos)} videos but {len(entries)} `video_metadata` entries; pass one entry per video"
-        )
 
 
 DEFAULT_OMNI_CHAT_TEMPLATE = DEFAULT_CHAT_TEMPLATE.replace(

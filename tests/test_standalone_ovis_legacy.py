@@ -104,6 +104,15 @@ def test_ovis2_pinned_archive_inventory(name):
     shapes, projections = _source_shapes(model)
     if name == "community":
         del shapes[checkpoint_tied_keys(model)[1]]
+    # The AIMv2 tower registers canonical gate/up/down; the pinned archives
+    # publish the released ``fc1``/``fc3``/``fc2`` spellings.
+    shapes = {
+        key.replace(".mlp.gate.", ".mlp.fc1.")
+        .replace(".mlp.up.", ".mlp.fc3.")
+        .replace(".mlp.down.", ".mlp.fc2.")
+        if key.startswith("visual_tokenizer.backbone.trunk.") else key: shape
+        for key, shape in shapes.items()
+    }
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert (len(shapes), len(projections), digest) == (count, 7 * text_shape[3], expected)
 

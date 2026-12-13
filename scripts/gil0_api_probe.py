@@ -652,13 +652,14 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             with torch.cuda.stream(stream):
                 for iteration in range(ITERS):
                     scale = float(2 ** (rank % 2 + iteration))
-                    factor = torch.eye(256, device=device) * scale
+                    size = (256, 288, 1536, 3584)[iteration]
+                    factor = torch.eye(size, device=device) * scale
                     assert not cholesky_inverse_supported(factor, out=factor.mT)
                     out = factor if iteration % 2 else torch.empty_like(factor)
                     version = out._version
                     assert cholesky_inverse(factor, out=out) is out
                     assert out._version == version + 1
-                    assert torch.equal(out, torch.eye(256, device=device) / (scale * scale))
+                    assert torch.equal(out, torch.eye(size, device=device) / (scale * scale))
 
         with ThreadPoolExecutor(max_workers=THREADS) as pool:
             list(pool.map(worker, range(THREADS)))
@@ -843,7 +844,20 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             wide_matrix = torch.eye(44, device=lu_thread.device).expand(64, -1, -1)
             wide_rhs = torch.ones((64, 44, 1), device=lu_thread.device)
             wide_result = _gpu_lu.solve(wide_matrix, wide_rhs)
+            multi_rhs = torch.ones((64, 24, 40), device=lu_thread.device)
+            multi_matrix = torch.eye(24, device=lu_thread.device).expand(64, -1, -1)
+            multi_result = _gpu_lu.solve(multi_matrix * lu_thread.scale, multi_rhs * lu_thread.scale)
+            packed = torch.empty((3, 16, 20), device=lu_thread.device, dtype=torch.float64)
+            blocks = packed[..., :16]
+            lower = torch.eye(16, device=lu_thread.device, dtype=torch.float64) * lu_thread.scale
+            lower[1, 0] = lu_thread.scale / 2
+            blocks.copy_(lower)
+            lower_inverse, lower_info = _gpu_lu.inv_ex(blocks)
+            lower[1, 0] = -lu_thread.scale / 2
+            lower_expected = (lower / (lu_thread.scale ** 2)).expand_as(blocks)
         lu_thread.stream.synchronize()
+        assert torch.equal(multi_result, multi_rhs)
+        assert torch.equal(lower_inverse, lower_expected) and not lower_info.any().item()
         assert torch.equal(short_result, short_rhs) and not short_info.any().item()
         assert torch.equal(wide_result, wide_rhs)
 
@@ -933,17 +947,20 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
 
         device = svd_thread.device
         torch.cuda.set_device(device)
-        matrix = torch.randn((3, 8, 8), generator=svd_thread.generator) + 8.0 * torch.eye(8)
-        expected = torch.linalg.pinv(matrix.double()).float()
-        with torch.cuda.stream(svd_thread.stream):
-            gpu_matrix = matrix.to(device)
-            factors = _gpu_svd.svd(gpu_matrix)
-            inverse = _gpu_svd.pinv(gpu_matrix)
-            rebuilt = (factors.U.double() * factors.S[..., None, :]) @ factors.Vh.double()
-            actual = rebuilt.float().cpu()
-            actual_inverse = inverse.cpu()
-        torch.testing.assert_close(actual, matrix, rtol=1e-6, atol=1e-6)
-        torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
+        for shape in ((3, 8, 8), (4, 16, 224)):
+            matrix = torch.randn(shape, generator=svd_thread.generator)
+            if shape[-2] == shape[-1]:
+                matrix += 8.0 * torch.eye(shape[-1])
+            expected = torch.linalg.pinv(matrix.double()).float()
+            with torch.cuda.stream(svd_thread.stream):
+                gpu_matrix = matrix.to(device)
+                factors = _gpu_svd.svd(gpu_matrix, full_matrices=False)
+                inverse = _gpu_svd.pinv(gpu_matrix)
+                rebuilt = (factors.U.double() * factors.S[..., None, :]) @ factors.Vh.double()
+                actual = rebuilt.float().cpu()
+                actual_inverse = inverse.cpu()
+            torch.testing.assert_close(actual, matrix, rtol=1e-6, atol=1e-6)
+            torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
         if sys._is_gil_enabled():
             raise AssertionError("native Jacobi extension enabled the GIL")
 
@@ -984,6 +1001,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     def native_vector_norm() -> None:
         """Check independent row and full reductions on per-worker streams."""
         from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+        from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 
         nonlocal norm_worker_count
         if not hasattr(norm_thread, "device"):
@@ -1003,9 +1021,17 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError("native vector norm did not dispatch")
             actual_global = global_norm.cpu()
             actual_row = row_norm.cpu()
+            padded = torch.full((1024, 521), norm_thread.value, device="cuda", dtype=torch.float32)
+            operand = padded[:, 3:-3].mT
+            operand[0].zero_()
+            operand[0, 0] = 2.0**70
+            actual_transposed = range_safe_vector_norm_rows(operand).cpu()
         norm_thread.stream.synchronize()
         torch.testing.assert_close(actual_global, torch.tensor(norm_thread.value * 4096.0), rtol=0, atol=0)
         torch.testing.assert_close(actual_row, torch.full((4096,), float(norm_thread.value)), rtol=0, atol=0)
+        expected = torch.full((515,), 32.0 * norm_thread.value, dtype=torch.float64)
+        expected[0] = 2.0**70
+        torch.testing.assert_close(actual_transposed, expected, rtol=0, atol=0)
 
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""

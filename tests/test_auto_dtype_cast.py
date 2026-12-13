@@ -1478,3 +1478,28 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
     assert subset["proj"].state["auto_dtype_cast_forward_disabled"] is True
     assert "auto_dtype_cast_was_applied" not in subset["proj"].state
     assert "auto_dtype_cast_source_spec" not in subset["proj"].state
+
+
+@pytest.mark.parametrize("id_dtype", [torch.int32, torch.int64])
+def test_cpu_nf12_embedding_decodes_only_requested_packed_slabs(id_dtype):
+    from gptqmodel.utils.auto_dtype_cast import AutoNF12Embedding
+
+    n, k = 512, 64
+    generator = torch.Generator().manual_seed(970)
+    weight = torch.randn((n, k), dtype=torch.bfloat16, generator=generator)
+    weight[15, 0], weight[16, -1] = 2e18, -2e-12
+    table = AutoNF12Embedding(torch.nn.Embedding.from_pretrained(weight))
+    assert not table.row_major and len(table.nf12_escapes) > 0
+    ids = torch.tensor([[15, 16, 15, n - 1, -1, n]], dtype=id_dtype)
+    valid = (ids >= 0) & (ids < n)
+    expected = weight[ids.where(valid, 0).long()].where(valid.unsqueeze(-1), 0)
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        actual = table(ids)
+
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    assert not any(e.cpu_memory_usage >= weight.numel() * 2 for e in profile.events())
+    assert table(torch.empty((2, 0), dtype=id_dtype)).shape == (2, 0, k)
+    assert torch.equal(table(torch.arange(n, dtype=id_dtype)).view(torch.int16), weight.view(torch.int16))

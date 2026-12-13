@@ -87,6 +87,32 @@ factor when device and damping match. Low-sample fallback rounds each block
 independently and computes its loss directly from squared residuals and source
 weights. The factor cache is released when the cohort's tasks finish.
 
+### GPTQ feedback for wide weight ranges
+
+```mermaid
+flowchart TD
+    A["gptq_nvfp4_quantize"] --> B["_initialize_scale_grid reads the largest block peak"]
+    B -->|Non-finite| X["ValueError"]
+    B --> C{"Peak above 2^16?"}
+    C -->|Yes| D["Scale owned weights and block grid by a common power of two"]
+    C -->|No| E["Run max or Schur GPTQ feedback"]
+    D --> E
+    E --> F["Encode selected scales in the feedback grid"]
+    F --> G["Restore physical scales and Schur scores for NVFP4QuantResult"]
+    classDef error fill:#fee,stroke:#a00
+    class X error
+```
+
+| Stage | Previous arithmetic | Current arithmetic |
+| --- | --- | --- |
+| Error feedback | Physical weight units for every input | Power-of-two units for large magnitudes, physical units otherwise |
+| Checkpoint and replay | Use the physical block scales | Encode on the solver grid, then restore the physical block scales before replay |
+| Schur diagnostics | Restore Hessian units | Restore both Hessian units and squared weight units |
+
+The power of two keeps the FP32 inverse-factor division and subsequent feedback
+multiplication away from overflow. Both selectors use the same weight units.
+The stored global multiplier follows the original checkpoint formula.
+
 ## Load and save lifecycle
 
 ```mermaid

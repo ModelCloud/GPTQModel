@@ -419,9 +419,7 @@ def e2m_atq(
         # keeps the Gram determinant away from machine precision.
         if ridge > 0.0:
             diagonal_mass = s.diagonal().mean()
-            s = s + (float(ridge) * diagonal_mass) * torch.eye(
-                cols, dtype=s.dtype, device=s.device
-            )
+            s.diagonal().add_(float(ridge) * diagonal_mass)
         t64 = trits.to(torch.float64)
         w64 = w.to(torch.float64)
         s_t = s @ t64.t()  # [cols, rows]
@@ -741,7 +739,10 @@ def quantize_activation(
     # An upstream rotation can overflow the activation dtype even when every
     # source value is finite.  Saturate those infinities before the range fit;
     # NaN is left untouched so non-finite inputs still surface.
-    wide = wide.clamp(min=-limit, max=limit)
+    if x.dtype == torch.float32:
+        wide = wide.clamp(min=-limit, max=limit)
+    else:
+        wide.clamp_(min=-limit, max=limit)
     rows, cols = wide.shape
     if group_size is None or int(group_size) <= 0:
         group = cols
@@ -789,7 +790,7 @@ def quantize_activation(
     # Rounding the integer offset to the nearest code can place an endpoint up
     # to half a step outside the source range.  At the dtype maximum that
     # reconstruction is not representable, so saturate it before narrowing.
-    dequant = dequant.clamp(min=-limit, max=limit)
+    dequant.clamp_(min=-limit, max=limit)
     dequant = dequant.reshape(rows, -1)
     if pad:
         dequant = dequant[:, :cols]

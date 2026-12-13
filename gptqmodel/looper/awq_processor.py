@@ -6169,17 +6169,15 @@ class AWQProcessor(LoopProcessor):
         master_to_host = master_bytes > self.max_chunk_memory
         orig_weights: Dict[nn.Linear, torch.Tensor] = {}
         for fc in linears2scale:
-            master = fc.weight.detach().to(dtype=fc.weight.dtype, copy=True)
+            weight = fc.weight.detach()
+            master = weight.to(device="cpu" if master_to_host else weight.device, copy=True)
             if master_to_host:
-                master = master.to("cpu").contiguous()
+                master = master.contiguous()
             orig_weights[fc] = master
 
         def restore_weights():
             for fc in linears2scale:
-                master = orig_weights[fc]
-                if master.device != fc.weight.device or master.dtype != fc.weight.dtype:
-                    master = master.to(device=fc.weight.device, dtype=fc.weight.dtype)
-                fc.weight.copy_(master)
+                fc.weight.copy_(orig_weights[fc])
 
         def apply_scaled_weights(scales_view: torch.Tensor) -> None:
             """Restore the pristine master and apply the candidate scale in one pass.
@@ -6187,13 +6185,14 @@ class AWQProcessor(LoopProcessor):
             `restore_weights` exists because `mul_` followed by `div_` is not an
             exact identity in floating point, so every grid step has to start from
             the untouched master. Forming the product from that master directly
-            keeps the guarantee and replaces the copy plus the multiply with a
-            single launch per linear.
+            keeps the guarantee. A host-backed master copies directly into
+            the live weight before multiplication.
             """
             for fc in linears2scale:
                 master = orig_weights[fc]
-                if master.device != fc.weight.device or master.dtype != fc.weight.dtype:
-                    master = master.to(device=fc.weight.device, dtype=fc.weight.dtype)
+                if master.device != fc.weight.device:
+                    fc.weight.copy_(master)
+                    master = fc.weight
                 # Members of one group can live on different devices when a
                 # balanced MoE pool splits a norm-anchored group (#5104). The
                 # channel scale is one tensor; each member reads it from its own

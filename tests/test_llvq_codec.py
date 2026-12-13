@@ -78,6 +78,29 @@ def test_llvq_packed_forward(device):
             torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_column_scales_reuse_the_normalization_buffer(device):
+    from gptqmodel.quantization.llvq_codec import llvq_column_scales
+
+    weight = torch.tensor(
+        [[1.0, 0.125, -1.0, 1.0, -1.0],
+         [-2.0, 0.25, 2.0, 2.0, -2.0],
+         [4.0, 0.5, -4.0, -4.0, 4.0]],
+        device=device,
+    )
+    original = weight.clone()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        actual = llvq_column_scales(weight)
+
+    expected = torch.tensor([1.0, 8.0, 1.0, 1.0, 1.0], device=device)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert torch.equal(weight, original)
+    assert not any(
+        event.key == "aten::div" and event.input_shapes[0] == list(weight.shape)
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
+
+
 def test_llvq_rejects_reserved_shape_index():
     layer = LLVQLinear(bits=2, in_features=24, out_features=1)
     word = SHAPE_COUNT | GAIN_BIT

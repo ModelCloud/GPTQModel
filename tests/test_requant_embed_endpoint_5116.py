@@ -324,6 +324,58 @@ def test_rehome_refuses_a_marlin_runtime_layout_module():
     assert type(module) is _CudaOnlyAwqMarlin
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two accelerator ordinals")
+@pytest.mark.parametrize("resident_hook", [False, True], ids=["hookless", "resident-hook"])
+def test_pre_head_norm_preserves_the_replay_batch_devices(tmp_path, resident_hook):
+    from gptqmodel.utils.offload import offload_to_disk
+    from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
+
+    model = GPTQModel.load(_quantized_checkpoint(), device="cuda:0", backend=BACKEND.TORCH)
+    norm = model.model.model.norm
+    weight = norm.weight.detach().cpu().clone()
+    expected_dtype = weight.dtype
+    devices = (torch.device("cuda:1"), torch.device("cpu"))
+    values = torch.arange(1, 3 * weight.numel() + 1, dtype=torch.float32).reshape(1, 3, -1)
+    rows = [[(values * (index + 1)).to(device=device, dtype=expected_dtype)] for index, device in enumerate(devices)]
+    expected = []
+    for batch in rows:
+        x = batch[0].cpu().float()
+        inverse_rms = (x.square().mean(dim=-1, keepdim=True) + norm.variance_epsilon).rsqrt()
+        expected.append(weight * (x * inverse_rms).to(expected_dtype))
+
+    if resident_hook:
+        hook = AlignDevicesHook(execution_device=devices[0])
+        add_hook_to_module(norm, hook)
+        offload_to_disk(model=model.model, module=norm, disk_path=str(tmp_path), module_name="model.norm")
+        assert norm.weight.device.type == "cpu"
+        assert hook.execution_device == devices[0]
+
+    observed = []
+
+    def record_placement(module, args):
+        observed.append((module.weight.device, args[0].device, args[0].dtype))
+
+    handle = norm.register_forward_pre_hook(record_placement)
+    try:
+        with torch.inference_mode():
+            actual = model.lm_head_pre_quantize_generate_hook(rows)
+    finally:
+        handle.remove()
+
+    for index, batch in enumerate(actual):
+        assert batch[0].device == devices[index]
+        assert batch[0].dtype == expected_dtype
+        torch.testing.assert_close(batch[0].cpu(), expected[index], rtol=0, atol=0)
+    assert len(observed) == len(rows)
+    assert all(weight_device == (devices[0] if resident_hook else torch.device("cuda:0"))
+               for weight_device, _, _ in observed)
+    assert all(dtype == expected_dtype for _, _, dtype in observed)
+    assert norm.weight.device.type == "cpu"
+    assert norm.weight.dtype == expected_dtype
+    if resident_hook:
+        assert hook.execution_device == devices[0]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="default checkpoint dispatch requires CUDA")
 @pytest.mark.parametrize(
     "mode",

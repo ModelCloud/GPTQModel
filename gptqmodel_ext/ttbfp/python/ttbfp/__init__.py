@@ -153,6 +153,12 @@ _lib.ttbfp_tile_bytes.restype = C.c_size_t
 
 _lib.ttbfp_quantize.argtypes = [C.c_int, _f32p, _i64, _i64, _u8p, _u8p]
 _lib.ttbfp_quantize.restype = None
+# Older libttbfp builds still support the two-step layout conversion.
+_quantize_block_major = getattr(_lib, "ttbfp_quantize_block_major", None)
+if _quantize_block_major is not None:
+    _quantize_block_major.argtypes = [C.c_int, _f32p, _i64, _i64, _u8p, _u8p, C.c_int]
+    _quantize_block_major.restype = None
+
 _lib.ttbfp_dequantize.argtypes = [C.c_int, _u8p, _u8p, _i64, _i64, _f32p, C.c_int]
 _lib.ttbfp_dequantize.restype = None
 
@@ -314,11 +320,29 @@ def transpose_packed(exps, data, fmt=BF8_B):
     return exps_t, data_t
 
 
+def _pack_block_major(x, fmt, *, s8=False):
+    f = _fmt(fmt)
+    if s8:
+        _s8_fmt(f)
+    if _quantize_block_major is None:
+        exps, data = pack(x, f)
+        convert = convert_s8 if s8 else transpose_packed
+        return convert(exps, data, f)
+
+    x = _f32(x)
+    if x.ndim != 2:
+        raise ValueError("pack expects a 2-D array")
+    rows, cols = x.shape
+    nblk = blocks_per_row(cols)
+    exps = np.empty((nblk, rows), dtype=np.uint8)
+    data = np.empty((nblk, rows * _db(f)), dtype=np.uint8)
+    _quantize_block_major(f, x.ctypes.data_as(_f32p), rows, cols, _ptr(exps), _ptr(data), int(s8))
+    return exps, data
+
+
 def pack_transposed(x, fmt=BF8_B):
     """Quantize and return the block-major packed layout (best for matmul)."""
-    e, d = pack(x, fmt)
-    return transpose_packed(e, d, fmt)
-
+    return _pack_block_major(x, fmt)
 
 def matmul_prepacked(a, exps_t, data_t, fmt=BF8_B, cols: int | None = None,
                      ftz: bool = True):
@@ -380,9 +404,7 @@ def convert_s8(exps, data, fmt=BF8_B):
 
 def prepack_s8(x, fmt=BF8_B):
     """Quantize into the int8 kernel-native layout (bf8_b only)."""
-    _s8_fmt(_fmt(fmt))
-    e, d = pack(x, fmt)
-    return convert_s8(e, d, fmt)
+    return _pack_block_major(x, fmt, s8=True)
 
 
 def matmul_prepacked_s8(a, exps_t, s8, fmt=BF8_B, cols: int | None = None,

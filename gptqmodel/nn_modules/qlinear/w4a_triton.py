@@ -143,7 +143,7 @@ def _token_fp8_quant(X, Q, RowScale, K: tl.constexpr, BK: tl.constexpr):
 def _grouped_fp8_gemm(
     A, W, Scales, RowScale, Bias, Out,
     M, N: gl.constexpr, K: gl.constexpr,
-    HAS_BIAS: gl.constexpr,
+    HAS_BIAS: gl.constexpr, PACKED_WEIGHT: gl.constexpr,
     BM: gl.constexpr, BN: gl.constexpr,
 ):
     layout: gl.constexpr = gl.BlockedLayout([1, 4], [4, 8], [4, 1], [1, 0])
@@ -162,7 +162,14 @@ def _grouped_fp8_gemm(
         kk_a = group * 128 + ka
         kk_b = group * 128 + kb
         a = gl.load(A + rows[:, None] * K + kk_a[None, :], rows[:, None] < M)
-        b = gl.load(W + kk_b[:, None] * N + cols[None, :], cols[None, :] < N)
+        if PACKED_WEIGHT:
+            word = gl.load(
+                W + (kk_b[:, None] // 8) * N + cols[None, :], cols[None, :] < N, other=0,
+            )
+            nibble = (word >> ((kk_b[:, None] % 8) * 4)) & 15
+            b = (nibble.to(gl.float32) - 8.0).to(gl.float8e4nv)
+        else:
+            b = gl.load(W + kk_b[:, None] * N + cols[None, :], cols[None, :] < N)
         a_mma = gl.convert_layout(a, gl.DotOperandLayout(parent=mma_layout, operand_index=0, k_width=4))
         b_mma = gl.convert_layout(b, gl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=4))
         partial = gl.full((BM, BN), 0.0, gl.float32, layout=mma_layout)
@@ -190,7 +197,8 @@ def _validate_fp8_linear_input(x: torch.Tensor, weight_device: torch.device, k: 
 def fp8_linear(x: torch.Tensor, weight_e4m3: torch.Tensor, scales: torch.Tensor,
                bias: torch.Tensor | None) -> torch.Tensor:
     """Run per-token E4M3 quantization and group-aware native FP8 MMA."""
-    k, n = weight_e4m3.shape
+    weight_rows, n = weight_e4m3.shape
+    k = weight_rows * 8 if weight_e4m3.dtype == torch.int32 else weight_rows
     _validate_fp8_linear_input(x, weight_e4m3.device, k)
     shape = x.shape[:-1] + (n,)
     rows = x.numel() // k
@@ -297,8 +305,10 @@ def _validate_prepacked_fp8_input(
 def fp8_linear_prepacked(q: torch.Tensor, row_scale: torch.Tensor,
                          weight_e4m3: torch.Tensor, scales: torch.Tensor,
                          bias: torch.Tensor | None, output_dtype: torch.dtype) -> torch.Tensor:
-    """Consume encoded FP8 and its token scales without re-quantization."""
-    k, n = weight_e4m3.shape
+    """Consume encoded FP8 and E4M3 weights or centered GPTQ packed words."""
+    weight_rows, n = weight_e4m3.shape
+    packed_weight = weight_e4m3.dtype == torch.int32
+    k = weight_rows * 8 if packed_weight else weight_rows
     _validate_prepacked_fp8_input(q, row_scale, weight_e4m3.device, k, scales, bias)
     rows = q.shape[0]
     output = torch.empty((rows, n), device=q.device, dtype=output_dtype)
@@ -315,6 +325,6 @@ def fp8_linear_prepacked(q: torch.Tensor, row_scale: torch.Tensor,
     with _launch_device(q.device):
         _grouped_fp8_gemm[(triton.cdiv(rows, 16), triton.cdiv(n, tile_n))](
             q, weight_e4m3, scales, row_scale, bias, output,
-            rows, n, k, bias is not None, 16, tile_n, num_warps=4,
+            rows, n, k, bias is not None, packed_weight, 16, tile_n, num_warps=4,
         )
     return output

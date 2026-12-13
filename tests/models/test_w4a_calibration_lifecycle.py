@@ -14,13 +14,14 @@ from gptqmodel.quantization import activation_calibration as calibration
 from gptqmodel.quantization.config import QuantizeConfig
 
 
-def _fixture(monkeypatch):
+def _fixture(monkeypatch, query_name="q"):
     class Layer(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.self_attn, self.mlp = torch.nn.Module(), torch.nn.Module()
-            self.self_attn.q_proj = torch.nn.Module()
-            self.self_attn.q_proj.register_buffer("qweight", torch.zeros(1, dtype=torch.int32))
+            query = torch.nn.Module()
+            query.register_buffer("qweight", torch.zeros(1, dtype=torch.int32))
+            self.self_attn.add_module(query_name, query)
 
         def forward(self, hidden, **_kwargs):
             value = hidden.codes if isinstance(hidden, W4AActivation) else hidden
@@ -48,8 +49,47 @@ def _fixture(monkeypatch):
     return core, qcfg, specs
 
 
-def test_public_api_updates_serializable_config_and_hf_metadata(monkeypatch, tmp_path):
-    core, qcfg, _specs = _fixture(monkeypatch)
+def test_native_llama_calibration_reads_canonical_token_embedding():
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+
+    core = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=128,
+            hidden_size=128,
+            intermediate_size=256,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=4,
+            max_position_embeddings=128,
+        )
+    ).eval()
+    ids = torch.tensor([7, 11, 29])
+    assert core.get_input_embeddings() is core.model.token_embedding
+
+    with torch.inference_mode():
+        expected = core.model.token_embedding(ids.unsqueeze(0))
+        (captured,) = calibration._capture_inputs(core, [ids])
+        torch.testing.assert_close(captured.hidden, expected, rtol=0, atol=0)
+
+        # With no installed producers, measurement still forwards the actual
+        # native model and returns an empty report.
+        forwarded = []
+        handle = core.model.register_forward_pre_hook(
+            lambda _module, _args, kwargs: forwarded.append(kwargs["input_ids"].clone()),
+            with_kwargs=True,
+        )
+        try:
+            assert calibration.measure_nvfp4_producers(core, [ids]) == {}
+        finally:
+            handle.remove()
+    assert len(forwarded) == 1
+    assert torch.equal(forwarded[0], ids.unsqueeze(0))
+
+
+@pytest.mark.parametrize("query_name", ["q", "q_proj"])
+def test_public_api_updates_serializable_config_and_hf_metadata(monkeypatch, tmp_path, query_name):
+    core, qcfg, _specs = _fixture(monkeypatch, query_name=query_name)
     wrapper = SimpleNamespace(model=core, quantize_config=qcfg, quantized=True)
     report = BaseQModel.calibrate_activations(wrapper, [torch.arange(2)])
     assert len(report["global_scales"]) == 5
@@ -78,6 +118,35 @@ def test_failed_config_commit_restores_runtime_and_metadata(monkeypatch, existin
         assert core.config.quantization_config is hf_previous
     else:
         assert not hasattr(core.config, "quantization_config")
+    for owner, name, _key in specs:
+        module = getattr(owner, f"_w4a_{name}_quantizer")
+        assert not module.calibrated and module.observer is None
+        assert module.global_scale.item() == 1
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_observation_rolls_back_all_producers_and_metadata(monkeypatch, bad_value):
+    core, qcfg, specs = _fixture(monkeypatch)
+    previous = qcfg.activation
+    good_sample = torch.full((2, 128), 3.0)
+    bad_sample = torch.full((2, 128), 2.0)
+    bad_sample[0, 5] = bad_value
+    monkeypatch.setattr(
+        calibration,
+        "_capture_inputs",
+        lambda _core, _samples: [
+            calibration._LayerSample(good_sample.clone(), {}),
+            calibration._LayerSample(bad_sample.clone(), {}),
+            calibration._LayerSample(good_sample.clone(), {}),
+        ],
+    )
+    with pytest.raises(ValueError, match="finite"):
+        calibration.calibrate_nvfp4_producers(
+            core, [torch.arange(2), torch.arange(2), torch.arange(2)], quantize_config=qcfg
+        )
+    assert qcfg.activation is previous
+    assert core._w4a_stream_global_scales is None
+    assert not hasattr(core.config, "quantization_config")
     for owner, name, _key in specs:
         module = getattr(owner, f"_w4a_{name}_quantizer")
         assert not module.calibrated and module.observer is None

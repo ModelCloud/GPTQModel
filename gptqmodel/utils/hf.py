@@ -851,16 +851,25 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
 
     from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 
-    provider = NativeTokenizer.tokenizer_class(path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs)
+    model_type = getattr(config, "model_type", None)
+    provider = NativeTokenizer.tokenizer_class(path, model_type=model_type, config=config, **load_kwargs)
     if provider is TokenizersBackend:
         legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)
         if legacy is not None:
             return legacy
+    native_decoder = None
+    if model_type == "qwen2":
+        from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
+
+        provider, native_decoder = select_owned_provider(provider, load_kwargs)
     tokenizer = Tokenicer.load_provider(provider, path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
-    return Tokenicer._resolve_serialized_tokenizer(
+    resolved = Tokenicer._resolve_serialized_tokenizer(
         path, tokenizer, load_kwargs, prefer_serialized_tokenizer=prefer_serialized_tokenizer
     )
+    if native_decoder is not None and resolved is tokenizer and type(resolved) is provider:
+        tokenizer._enable_owned_decode(native_decoder)
+    return resolved
 
 
 # A real text tokenizer can encode ordinary prose. The probes deliberately avoid

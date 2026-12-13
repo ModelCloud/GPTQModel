@@ -10,17 +10,12 @@ import pcre
 from transformers.tokenization_python import PythonBackend
 
 from .engines import SentencePieceProcessor
-from .engines.sentencepiece_model_pb2 import NORMAL, ModelProto
+from .engines.sentencepiece import _literal_decode_model
+from .engines.sentencepiece_model_pb2 import NORMAL
 from .legacy_bpe import copy_assets
 
 
 _LANG = pcre.compile(r"^>>[^<>]+<<")
-
-
-def _literal_decode_model(processor):
-    raw = processor.serialized_model_proto()
-    proto = ModelProto.FromString(raw)
-    return raw, () if proto.denormalizer_spec.precompiled_charsmap else proto.pieces
 
 
 class _TranslationTokenizer(PythonBackend):

@@ -177,3 +177,61 @@ def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
     failed = linalg_dispatch("solve_ex", x, rhs)
     assert failed.info[-1].item() == 1
     assert not failed.info[:-1].any()
+
+
+@pytest.mark.parametrize("n,batch,columns,dtype", [
+    (9, 5, 17, torch.float32),
+    (16, 3, 16, torch.float64),
+    (23, 9, 48, torch.float32),
+    (32, 17, 64, torch.float32),
+])
+def test_multi_rhs_dispatch_matches_pivoted_oracle(device, n, batch, columns, dtype):
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, columns, dtype=dtype, device=device)
+    expected = torch.linalg.solve(matrix.double(), rhs.double())
+    result = try_gpu("solve_ex", matrix, rhs)
+    assert result is not None and not result.info.any()
+    assert result.result.stride(-2) == 1
+    _assert_relative(result.result, expected)
+    _assert_relative(linalg_dispatch("solve", matrix, rhs), expected)
+
+    matrix[-1] = torch.eye(n, dtype=dtype, device=device)
+    matrix[-1, n // 2, n // 2] = 0
+    failed = linalg_dispatch("solve_ex", matrix, rhs)
+    assert failed.info[-1].item() == n // 2 + 1
+    assert not failed.info[:-1].any()
+    with pytest.raises(torch.linalg.LinAlgError):
+        linalg_dispatch("solve", matrix, rhs)
+
+
+@pytest.mark.parametrize("n,dtype", [(8, torch.float64), (16, torch.float32), (28, torch.float32)])
+def test_inverse_dispatch_on_mixed_strided_blocks(device, n, dtype):
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+
+    lower = torch.eye(n, dtype=dtype, device=device).expand(4, -1, -1).clone()
+    lower[:, 1, 0] = 0.25
+    lower[1, 1, 0] = 4  # Partial pivoting swaps rows.
+    lower[2, 0, 1] = 0.5  # This block is dense.
+    lower[3, 3, 3] = 0
+    blocks = _exl3_diagonal_blocks(lower)
+    result = try_gpu("inv_ex", blocks)
+    assert result is not None
+    assert result.inverse.stride(-2) == 1
+    torch.testing.assert_close(result.info, torch.tensor([0, 0, 0, 4], device=device, dtype=torch.int32))
+    _assert_relative(result.inverse[:3], torch.linalg.inv(lower[:3].double()))
+    with pytest.raises(torch.linalg.LinAlgError):
+        linalg_dispatch("inv", blocks)
+
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_strided_inverse_with_tiny_pivots_matches_dense_path(device, dtype):
+    matrix = torch.eye(8, dtype=dtype, device=device).expand(3, -1, -1).clone()
+    matrix[:, -1, -1] = torch.finfo(dtype).tiny / 16
+    matrix[:, -1, 1] = 0.5
+    expected = native.inv_ex(matrix)
+    actual = native.inv_ex(_exl3_diagonal_blocks(matrix))
+    torch.testing.assert_close(actual.info, expected.info)
+    torch.testing.assert_close(actual.inverse, expected.inverse, rtol=0, atol=0, equal_nan=True)

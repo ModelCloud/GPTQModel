@@ -258,6 +258,11 @@ can disappear when added as an increment to a much larger reconstruction.
 | Checkpoint metadata | `meta.foem` / `meta.gptaq` | Adds `meta.jointq` |
 | Diagnostics | `foem_*` state | `state["jointq_diagnostics"]` |
 
+JointQ resolves the working dtype once per quantized layer on the concrete
+refinement device. An adaptive retry uses the same precision and changes the
+regularization. Previously both attempts executed the same checked FP64
+capability probe, synchronizing the CUDA solve stream twice.
+
 ## Compatibility
 
 - **Supported:** symmetric integer GPTQ at 2–8 bits, any `group_size` the GPTQ

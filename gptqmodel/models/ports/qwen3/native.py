@@ -65,10 +65,14 @@ class Qwen3Tokenizer:
 
         declared = _tokenizer_config(model_id_or_path, **get_config_selection_kwargs(kwargs)).get("tokenizer_class")
         if declared is None or declared.removesuffix("Fast") == "Qwen2Tokenizer":
-            tokenizer_class = Qwen2Tokenizer
-        else:
-            tokenizer_class = TokenizersBackend
-        return tokenizer_class.from_pretrained(model_id_or_path, **kwargs)
+            from ..qwen.tokenization_qwen2 import select_owned_provider
+
+            provider, native_decoder = select_owned_provider(Qwen2Tokenizer, kwargs)
+            tokenizer = provider.from_pretrained(model_id_or_path, **kwargs)
+            if native_decoder is not None and type(tokenizer) is provider:
+                tokenizer._enable_owned_decode(native_decoder)
+            return tokenizer
+        return TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
 
 
 __all__ = ["NativeQwen3Config", "Qwen3ForCausalLM", "Qwen3Tokenizer"]

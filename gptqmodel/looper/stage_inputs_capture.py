@@ -32,6 +32,7 @@ from ..utils.looper_helpers import (
 from ..utils.model import get_module, get_module_by_name_prefix, move_to, nested_move_to
 from ..utils.tied_weights import retie_tied_weights
 from ..utils.torch import CPU, META
+from ..weight_loader.hooks import resident_execution_device
 
 
 if TYPE_CHECKING:  # pragma: no cover - import for typing only
@@ -83,38 +84,6 @@ def _forward_dtype(model: torch.nn.Module) -> Optional[torch.dtype]:
         return next(model.parameters()).dtype
     except (StopIteration, AttributeError, TypeError):
         return None
-
-
-def _dispatch_execution_device(module: torch.nn.Module) -> Optional[torch.device]:
-    """Execution device of a resident dispatch hook on ``module``.
-
-    Input capture runs through the loaded model, so a module owned by an
-    dispatch hook must stay on that hook's execution device. Moving its
-    weight to the capture device while the hook moves the inputs to the
-    execution device splits the forward across two devices (#6132). Offload
-    hooks are left alone: their weight map owns the placement.
-    """
-
-    from ..weight_loader import AlignDevicesHook, SequentialHook
-
-    pending = [getattr(module, "_hf_hook", None)]
-    while pending:
-        hook = pending.pop()
-        if hook is None:
-            continue
-        if isinstance(hook, SequentialHook):
-            pending.extend(hook.hooks)
-            continue
-        if isinstance(hook, AlignDevicesHook) and not hook.offload:
-            execution_device = hook.execution_device
-            if execution_device is not None:
-                try:
-                    execution_device = torch.device(execution_device)
-                except (TypeError, RuntimeError):
-                    continue
-                if execution_device.type != "meta":
-                    return execution_device
-    return None
 
 
 def _branch_first_layer_indices(layer_names: Optional[Sequence[str]]) -> List[int]:
@@ -312,7 +281,7 @@ class StageInputsCapture:
         # Use calibration_data_device to specify device for calibration data (or "balanced" for round-robin across GPUs)
         def _materialize_capture_layer(index: int, path: Optional[str]) -> torch.nn.Module:
             layer = layers[index]
-            layer_device = _dispatch_execution_device(layer)
+            layer_device = resident_execution_device(layer)
             if layer_device is None and multi_branch:
                 # Full capture executes the resident layers to reach later
                 # branches. Keep their placement aligned with the forward.
@@ -484,7 +453,7 @@ class StageInputsCapture:
         quantize_input_embeddings = embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
         embedding_forward_device = None
         if input_embeddings is not None:
-            embedding_forward_device = _dispatch_execution_device(input_embeddings)
+            embedding_forward_device = resident_execution_device(input_embeddings)
             if embedding_forward_device is None and quantize_input_embeddings:
                 embedding_device = get_device(input_embeddings)
                 if embedding_device != META:
@@ -500,7 +469,7 @@ class StageInputsCapture:
                 continue
 
             resolved_name = _resolve_module_name(module)
-            module_device = _dispatch_execution_device(module) or base_capture_device
+            module_device = resident_execution_device(module) or base_capture_device
             self.gptq_model.shell_module_materialize(
                 target_submodule=module,
                 device=module_device,
@@ -598,11 +567,13 @@ class StageInputsCapture:
                 forward_device = normalize_device_like(forward_device) or CPU
                 if embedding_forward_device is not None and "input_ids" in example:
                     forward_device = embedding_forward_device
+                original_ids = example.get("input_ids")
                 example = self.gptq_model.move_input_capture_example(
                     copy_capture_example(example), forward_device,
                 )
                 if quantize_input_embeddings and "input_ids" in example:
-                    src_inputs.append([move_to(example["input_ids"], device=CPU)])
+                    source_ids = self.gptq_model.input_capture_source_ids(original_ids, example["input_ids"])
+                    src_inputs.append([source_ids])
                 begin_example = getattr(
                     self.gptq_model, "begin_input_capture_example", None
                 )

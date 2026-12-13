@@ -16,6 +16,15 @@ class InternLM2QModel(BaseQModel):
     lm_head = "output"
     pre_lm_head_norm_module = "model.norm"
 
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        """Publish the released ``tok_embeddings`` token-table name."""
+        return name.replace(".token_embedding.", ".tok_embeddings.")
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        return name.replace(".tok_embeddings.", ".token_embedding.")
+
     module_tree = [
         "model",
         "layers",

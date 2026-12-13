@@ -311,7 +311,14 @@ class Lfm2VlProcessor(ProcessorMixin):
 
             num_image_tokens, num_image_patches = [], []
             for image_size in image_sizes:
-                _, rows, cols, *resized_size = image_processor._get_split_layout(*image_size, **layout_kwargs)
+                if images_kwargs["do_resize"]:
+                    _, rows, cols, *resized_size = image_processor._get_split_layout(*image_size, **layout_kwargs)
+                else:
+                    image_processor.validate_unresized_size(
+                        *image_size, images_kwargs["encoder_patch_size"], images_kwargs["downsample_factor"],
+                    )
+                    rows = cols = 1
+                    resized_size = image_size
                 tokens_per_tile, tokens_for_image = self._get_image_num_tokens(resized_size, **images_kwargs)
                 if rows > 1 or cols > 1:
                     num_image_tokens.append(rows * cols * tokens_per_tile + (tokens_for_image if use_thumbnail else 0))

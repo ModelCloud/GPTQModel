@@ -1156,3 +1156,47 @@ def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
         assert report.missing == ["right.weight"]
         assert torch.equal(target["left"].weight, declared)
         assert torch.count_nonzero(target["right"].weight).item() == 0
+
+
+@pytest.mark.parametrize("placed", [False, True], ids=["in-place", "placement"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["released-first", "canonical-first"])
+def test_rejects_two_checkpoint_sources_for_one_runtime_owner(tmp_path, placed, reverse):
+    source_names = ("released.weight", "canonical.weight")
+    values = {source_names[0]: 3.0, source_names[1]: 7.0}
+    order = source_names[::-1] if reverse else source_names
+    weight_map = {}
+    for index, name in enumerate(order):
+        shard = f"model-{index + 1:05d}-of-00002.safetensors"
+        save_file({name: torch.full((2, 2), values[name])}, str(tmp_path / shard))
+        weight_map[name] = shard
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    model = torch.nn.Linear(2, 2, bias=False)
+    before = model.weight.detach().clone()
+
+    def convert(_name):
+        return "weight"
+
+    with pytest.raises(ValueError, match="multiple checkpoint tensors.*weight"):
+        if placed:
+            WeightLoader(Placement.single("cpu"), strict=True, key_converter=convert).load(model, tmp_path)
+        else:
+            load_into_existing(model, tmp_path, strict=True, key_converter=convert)
+    assert torch.equal(model.weight, before)
+
+
+@pytest.mark.parametrize("invalid_shape", [False, True], ids=["missing-owner", "invalid-shape"])
+def test_inplace_validation_errors_preserve_existing_tensors(tmp_path, invalid_shape):
+    model = torch.nn.Linear(2, 2)
+    with torch.no_grad():
+        model.bias.fill_(1)
+    before = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    state = {"bias": torch.full((2,), 7.0)}
+    if invalid_shape:
+        state["weight"] = torch.zeros(1, 2)
+    checkpoint = tmp_path / "model.safetensors"
+    save_file(state, str(checkpoint))
+
+    with pytest.raises((RuntimeError, ValueError), match="missing|shape"):
+        load_into_existing(model, checkpoint, strict=True)
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(tensor, before[name]), name

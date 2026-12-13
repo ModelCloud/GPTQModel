@@ -330,6 +330,12 @@ def quantize_blockfloat(
     # of its largest value. Neighbouring exponents trade that clipping against a
     # coarser step, and the winner differs per block. Pick it per block by
     # measured squared error; the grid itself is unchanged.
+    cpu = unit.device.type == "cpu"
+    precision = torch.finfo(unit.dtype)
+    # Bound FP32 rounding in the subtraction, square, and sum of up to
+    # ``block`` nonnegative residuals. Also allow for underflow per residual.
+    score_error = (block + 4) * precision.eps
+    score_underflow = block * precision.tiny
     best_unit = _round_unit(0.0)
     best_err = _error(best_unit)
     best_exp = base_exponent
@@ -349,6 +355,16 @@ def quantize_blockfloat(
         # finite; a non-finite one could only come from a non-finite input,
         # which ``_block_base_exponent`` has already rejected.
         take = usable & (err < best_err)
+        if cpu:
+            close = usable & ((err - best_err).abs() <= (err + best_err) * score_error + score_underflow)
+            if bool(close.any()):
+                # Compare close scores in FP64 starting from the original
+                # residuals. Keep the incumbent when the scores really tie.
+                rows = close.squeeze(-1)
+                target = unit[rows].double()
+                contender = (cand_unit[rows] - target).square_().sum(dim=-1)
+                incumbent = (best_unit[rows] - target).square_().sum(dim=-1)
+                take[rows] = (contender < incumbent).unsqueeze(-1)
         best_unit = torch.where(take.expand_as(best_unit), cand_unit, best_unit)
         best_exp = torch.where(take, candidate_exp, best_exp)
         best_err = torch.where(take, err, best_err)
@@ -592,7 +608,7 @@ def gptq_solve_blockfloat(
             "exponent blocks; use block_axis='out'"
         )
 
-    w = weight.detach().to(torch.float32).clone()
+    w = weight.detach().to(torch.float32, copy=True)
     if w.dim() != 2:
         raise ValueError(f"weight must be 2-D, got {tuple(w.shape)}")
     out_features, in_features = w.shape
@@ -606,7 +622,7 @@ def gptq_solve_blockfloat(
         raise ValueError(f"grid must be 'blockfloat' or 'uniform', got {grid!r}")
     use_blockfloat = grid == "blockfloat"
 
-    h = hessian.detach().to(torch.float32).clone()
+    h = hessian.detach().to(torch.float32, copy=True)
     # Damp as GPTQ does, so a rank-deficient Hessian still inverts.
     _neutralize_dead_columns(h, w)
     mean = torch.mean(torch.diag(h))
@@ -687,7 +703,7 @@ def _gptq_solve_blockfloat_out(
     matrix multiply.
     """
 
-    w = weight.detach().to(torch.float32).clone()
+    w = weight.detach().to(torch.float32, copy=True)
     if w.dim() != 2:
         raise ValueError(f"weight must be 2-D, got {tuple(w.shape)}")
     out_features, in_features = w.shape
@@ -706,7 +722,7 @@ def _gptq_solve_blockfloat_out(
 
     # float64 for the factorisation: an 8192-wide damped Hessian loses enough in
     # float32 that the Cholesky of its inverse can fail on real activations.
-    h = hessian.detach().to(torch.float64).clone()
+    h = hessian.detach().to(torch.float64, copy=True)
     _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
@@ -796,17 +812,24 @@ def _decoder_blocks(model) -> list:
 
 def _calibration_gram(x: torch.Tensor, cache: dict) -> tuple[torch.Tensor, int]:
     """Reuse identical activation views and accumulate their Gram in FP32."""
-    key = (x.device, x.dtype, x.data_ptr(), tuple(x.shape), x.stride())
-    cached = cache.get(key)
-    if cached is None:
-        xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
-        with fp32_epilogue_context(x.device.type):
-            gram = xf.T @ xf
+    try:
+        version = x._version
+    except RuntimeError:
+        # Inference tensors can change in place without advancing a counter.
+        version = None
+    key = None if version is None else (x.device, x.dtype, x.data_ptr(), tuple(x.shape), x.stride(), version)
+    cached = cache.get(key) if key is not None else None
+    if cached is not None:
+        return cached[1], cached[2]
+
+    xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
+    with fp32_epilogue_context(x.device.type):
+        gram = xf.T @ xf
+    if key is not None:
         # Retain the source while the window is live so its allocation cannot
         # be reused by a different view with the same metadata.
-        cached = (x, gram, xf.shape[0])
-        cache[key] = cached
-    return cached[1], cached[2]
+        cache[key] = (x, gram, xf.shape[0])
+    return gram, xf.shape[0]
 
 
 def collect_layer_hessians(
@@ -1158,7 +1181,8 @@ def is_on_blockfloat_grid(
     if w.shape[-1] % block:
         return False
     blocked = w.reshape(*w.shape[:-1], w.shape[-1] // block, block)
-    return _exact_blockfloat_exponents(blocked, 1 << stored_mantissa_bits(bits)) is not None
+    exponents, _ = _exact_blockfloat_exponents(blocked, 1 << stored_mantissa_bits(bits))
+    return exponents is not None
 
 
 def _input_embedding_path(model) -> str | None:
@@ -1231,7 +1255,10 @@ BLOCKFLOAT_PAYLOAD = "blockfloat.safetensors"
 BLOCKFLOAT_PAYLOAD_LEGACY = "blockfloat.pt"
 
 
-def _exact_blockfloat_exponents(blocked: torch.Tensor, levels: int) -> torch.Tensor | None:
+def _exact_blockfloat_exponents(
+    blocked: torch.Tensor, levels: int
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Recover the exact exponents and return codes when one candidate pass suffices."""
     # Recover each block's exponent. floor(log2(max)) is right only when the block
     # max sits in the lower half of its binade, so search the neighbours and keep
     # the candidate that reproduces the block exactly. The search is per block:
@@ -1262,8 +1289,8 @@ def _exact_blockfloat_exponents(blocked: torch.Tensor, levels: int) -> torch.Ten
         chosen = torch.where(take, candidate, chosen)
         matched = matched | take
         if bool(matched.all()):
-            return chosen
-    return None
+            return chosen, blocked_codes if shift == 0 else None
+    return None, None
 
 
 def decompose_blockfloat(
@@ -1285,11 +1312,12 @@ def decompose_blockfloat(
     # 2**(bits-1) levels per sign for 4-bit, so the code fits a nibble exactly.
     offset = 2 * levels - 1
     blocked = w.reshape(rows, cols // block, block)
-    chosen = _exact_blockfloat_exponents(blocked, levels)
+    chosen, blocked_codes = _exact_blockfloat_exponents(blocked, levels)
     if chosen is None:
         raise ValueError("weight is not exactly on the block-float grid")
-    scale = torch.pow(2.0, chosen).unsqueeze(-1)
-    blocked_codes = torch.round(blocked / scale * levels)
+    if blocked_codes is None:
+        scale = torch.pow(2.0, chosen).unsqueeze(-1)
+        blocked_codes = torch.round(blocked / scale * levels)
     packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 
@@ -1321,6 +1349,9 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     if bits == 4:
         if flat.numel() % 2:
             flat = torch.nn.functional.pad(flat, (0, 1))
+        if flat.dtype == torch.uint8 and flat.device.type == "cpu":
+            # Each field already fits in a nibble, even after the high one is shifted.
+            return flat[0::2] | (flat[1::2] << 4)
         lo = flat[0::2].to(torch.int16)
         hi = flat[1::2].to(torch.int16)
         return (lo | (hi << 4)).to(torch.uint8)

@@ -12,6 +12,7 @@ from transformers.masking_utils import create_recurrent_attention_mask
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.compressed_cache import update_dense_compressed_states
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
 
@@ -39,6 +40,30 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from .configuration_qwen4 import Qwen4Config, Qwen4TextConfig, Qwen4VisionConfig
+
+
+class Qwen4Cache(DynamicCache):
+    """Dynamic KV cache plus the indexer's compressed-history state.
+
+    The indexed attention reads and updates a partial-group tail and the
+    completed group centers per layer; a plain ``DynamicCache`` has neither.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.compression_tails = {}
+        self.compressed_centers = {}
+
+    def get_compression_tail(self, layer_idx):
+        return self.compression_tails.get(layer_idx)
+
+    def update_compressed_states(self, states, layer_idx, counts, length, *, group_size, tail, groups):
+        self.compression_tails[layer_idx] = tail
+        history = update_dense_compressed_states(
+            self.compressed_centers.get(layer_idx), states, counts, length, group_size,
+        )
+        self.compressed_centers[layer_idx] = history
+        return history
 
 
 class Qwen4IndexedAttention(nn.Module):
@@ -176,7 +201,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         embeddings = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
+            cache = Qwen4Cache(config=self.config)
         batch, length = embeddings.shape[:2]
         seen = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
@@ -315,6 +340,11 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length):
         if generation_config.use_cache and generation_config.cache_implementation not in (None, "dynamic"):
             raise ValueError("Qwen4 requires the dynamic cache")
+        if generation_config.use_cache and model_kwargs.get("cache") is None:
+            # The indexer keeps compressed history on the cache itself, so
+            # generation must allocate the Qwen4 cache, not a bare DynamicCache.
+            model_kwargs["cache"] = Qwen4Cache(config=self.config.get_text_config(decoder=True))
+            return
         super()._prepare_cache_for_generation(
             generation_config, model_kwargs, generation_mode, batch_size, max_cache_length,
         )

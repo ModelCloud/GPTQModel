@@ -33,7 +33,7 @@ if tl is not None:
         row = tl.program_id(0).to(tl.int64)
         columns = tl.arange(0, D)
         residual = tl.load(RESIDUAL + row * D + columns)
-        rho = tl.load(RHO + row)
+        rho = tl.maximum(tl.load(RHO + row), 1e-12, propagate_nan=tl.PropagateNan.ALL)
         if tl.abs(rho) <= 3.4028234663852886e38:
             # Match Torch's existing FP32 arithmetic on ordinary rows.
             normalized = tl.div_rn(2.0 * residual, rho)
@@ -375,11 +375,21 @@ if tl is not None:
         return x
 
     @jit
-    def _rotate_rows(X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr):
+    def _rotate_rows(
+        X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr,
+        strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
+    ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
         offset = row.to(tl.int64) * D + col
-        values = tl.load(X + offset).to(tl.float32)
+        if HEADS:
+            batch = row.to(tl.int64) // (HEADS * TOKENS)
+            head = row // TOKENS % HEADS
+            token = row % TOKENS
+            source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
+        else:
+            source = offset
+        values = tl.load(X + source).to(tl.float32)
         signs = tl.load(SIGNS + col)
         if INVERSE:
             values *= signs
@@ -480,6 +490,7 @@ if tl is not None:
         col,
         blocks,
         tail,
+        tail_stride,
         BH: tl.constexpr,
         QH: tl.constexpr,
         GROUP: tl.constexpr,
@@ -510,24 +521,28 @@ if tl is not None:
             t = (split - 128 // T) * T + lane
             valid = t < tail
             pos = 128 + blocks * 16 + t
-            offset = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+            offset = (kvrow.to(tl.int64) * tail_stride + t * D)[:, None] + col[None, :]
             if len(APPEND):
-                # Each grouped CTA owns its tail tile and can publish both
-                # copies to the next tail while the values are in registers.
-                new_k, new_v, out_k, out_v, kh, kd, vh, vd = APPEND
+                new_k, new_v, out_k, out_v, kb, kh, kd, vb, vh, vd, IN_PLACE = APPEND
                 old = t < tail - 1
                 added = (t == tail - 1)[:, None]
-                offset = ((kvrow.to(tl.int64) * (tail - 1) + t) * D)[:, None] + col[None, :]
                 k = tl.load(TK + offset, old[:, None], 0)
                 v = tl.load(TV + offset, old[:, None], 0)
                 if (split - 128 // T) == (tail - 1) // T:
-                    key = tl.load(new_k + kvrow.to(tl.int64) * kh + col * kd)
-                    value = tl.load(new_v + kvrow.to(tl.int64) * vh + col * vd)
+                    batch = (kvrow // (QH // GROUP)).to(tl.int64)
+                    head = (kvrow % (QH // GROUP)).to(tl.int64)
+                    key = tl.load(new_k + batch * kb + head * kh + col * kd)
+                    value = tl.load(new_v + batch * vb + head * vh + col * vd)
                     k = tl.where(added, key[None, :], k)
                     v = tl.where(added, value[None, :], v)
-                dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
-                tl.store(out_k + dest, k, valid[:, None])
-                tl.store(out_v + dest, v, valid[:, None])
+                    if IN_PLACE:
+                        dest = kvrow.to(tl.int64) * tail_stride + (tail - 1) * D + col
+                        tl.store(out_k + dest, key)
+                        tl.store(out_v + dest, value)
+                if not IN_PLACE:
+                    dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+                    tl.store(out_k + dest, k, valid[:, None])
+                    tl.store(out_v + dest, v, valid[:, None])
             else:
                 k = tl.load(TK + offset, valid[:, None], 0)
                 v = tl.load(TV + offset, valid[:, None], 0)
@@ -578,7 +593,7 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit
+    @jit(do_not_specialize=["tail_stride"])
     def _attention_split(
         Q,
         QR,
@@ -601,6 +616,7 @@ if tl is not None:
         LSE,
         blocks,
         tail,
+        tail_stride,
         splits,
         BH: tl.constexpr,
         QH: tl.constexpr,
@@ -670,6 +686,7 @@ if tl is not None:
             col,
             blocks,
             tail,
+            tail_stride,
             BH,
             QH,
             GROUP,
@@ -714,6 +731,7 @@ if tl is not None:
                     col,
                     blocks,
                     tail,
+                    tail_stride,
                     BH,
                     QH,
                     GROUP,
@@ -793,9 +811,14 @@ def center_for_sealing(rotated, mean):
 def rotate_for_sealing(rows, signs):
     width = rows.shape[-1]
     out = rows.new_empty(rows.shape, dtype=torch.float32)
+    layout = ()
+    if rows.ndim == 4 and not rows.is_contiguous():
+        layout = (rows.stride(), rows.shape[1], rows.shape[2])
+    else:
+        rows = rows.contiguous()
     with torch.cuda.device(rows.device):
         _rotate_rows[(rows.numel() // width,)](
-            rows.contiguous(), signs, out, width, width.bit_length() - 1, False,
+            rows, signs, out, width, width.bit_length() - 1, False, *layout,
         )
     return out
 
@@ -880,6 +903,7 @@ def _packed_attention(
             lse,
             blocks,
             tail["k"].shape[-2] + bool(append),
+            tail["k"].stride(1),
             splits,
             batch * heads,
             qheads,

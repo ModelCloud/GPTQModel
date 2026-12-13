@@ -697,7 +697,9 @@ class JointQ(GPTQ):
         weight = self.clone_module(device=hessian.device)
         weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
         regularization = self._resolve_regularization()
-        result = self._run(weight, hessian, regularization, blocksize)
+        solver_device = hessian.device if config.device == "auto" else torch.device(config.device)
+        work_dtype = self._work_dtype(config, solver_device)
+        result = self._run(weight, hessian, regularization, blocksize, solver_device, work_dtype)
         if self._retry_enabled(regularization):
             relative_error = self._relative_weight_error(result[0], weight)
             self.jointq_diagnostics["relative_error"] = relative_error
@@ -709,7 +711,9 @@ class JointQ(GPTQ):
                     config.retry_regularization,
                     relative_error,
                 )
-                result = self._run(weight, hessian, config.retry_regularization, blocksize)
+                result = self._run(
+                    weight, hessian, config.retry_regularization, blocksize, solver_device, work_dtype
+                )
                 self.jointq_diagnostics["retried"] = True
 
         quantized, scales, zeros, g_idx, damp, nsamples = result
@@ -735,10 +739,9 @@ class JointQ(GPTQ):
         hessian: torch.Tensor,
         regularization: float,
         blocksize: int,
+        solver_device: torch.device,
+        work_dtype: torch.dtype,
     ):
-        config = self.qcfg.jointq
-        solver_device = hessian.device if config.device == "auto" else torch.device(config.device)
-
         # GPTQ mutates its Hessian and weight during the warm start. Keep
         # the captured Hessian and reference weight for the solve and retry.
         try:
@@ -750,7 +753,6 @@ class JointQ(GPTQ):
             self.H = None
             self.module_copy = None
 
-        work_dtype = self._work_dtype(config, solver_device)
         solver_hessian = self._regularized_hessian(hessian, regularization, work_dtype, device=solver_device)
         # The paper's search and damping tolerances are in unnormalized
         # Hessian units. The warm start above uses GPTQ's normalized units.

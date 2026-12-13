@@ -2056,6 +2056,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             layer_modules=layer_modules,
             layer_names=layer_names,
             layer_count=layer_count,
+            layers=layers,
         )
         # `run_layer_stage()` only stops early at the last quantized layer when
         # no embedding endpoint is requantized. With INPUT/OUTPUT/BOTH it still

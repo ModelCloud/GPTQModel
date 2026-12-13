@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SealKV reference cache for arXiv:2612.02036."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import groupby
 
@@ -101,6 +102,25 @@ def _codec_tables(width, seed, codebook):
     return signs, book.bfloat16().float()
 
 
+class _DenseTail(dict):
+    """Logical tail views over a bounded GPU allocation."""
+
+    __slots__ = ("storage",)
+
+    def __init__(self, storage, length):
+        super().__init__((name, tensor[..., :length, :]) for name, tensor in storage.items())
+        self.storage = storage
+
+    def __setitem__(self, name, tensor):
+        # Reorder/repeat replace the records and their original backing storage.
+        super().__setitem__(name, tensor)
+        self.storage = None
+
+    def __eq__(self, other):
+        # Equality follows the visible records regardless of reserved capacity.
+        return dict.__eq__(self, other)
+
+
 class _PackedBlock(dict):
     """A block view with a reference to the contiguous batch that owns it."""
 
@@ -115,6 +135,28 @@ class _PackedBlock(dict):
         # Beam reorder and batch repeat replace the block's original views.
         super().__setitem__(key, value)
         self.group = None
+
+
+class _ArenaBlock(Mapping):
+    """Resolve packed field views only when a consumer reads this block."""
+
+    __slots__ = ("arena", "index")
+
+    def __init__(self, arena, index):
+        self.arena = arena
+        self.index = index
+
+    def __getitem__(self, field):
+        return self.arena[field][self.index]
+
+    def __iter__(self):
+        return iter(self.arena)
+
+    def __len__(self):
+        return len(self.arena)
+
+    def __contains__(self, field):
+        return field in self.arena
 
 
 def _packed_group_view(group, fields):
@@ -193,11 +235,12 @@ class SealKVLayer(TurboQuantLayer):
                 levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
                 residual = rotated - levels * step.float()
                 packed_mean = _pack_codes(levels + 8, 4)
-            rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
+            rho = residual.std(-1, correction=0, keepdim=True)
             if self.cuda_backend and residual.numel():
                 normalized, scale = self.cuda_backend.normalize_residual(residual, rho)
                 encoder = self.cuda_backend.encode
             else:
+                rho = rho.clamp_min(1e-12)
                 normalized, scale = 2 * residual / rho, (rho / 2).bfloat16()
                 encoder = self.mlx_backend.encode_torch if self.mlx_backend and residual.numel() else _encode
             record[name + "_codes"] = encoder(normalized, bits, self.book)
@@ -294,6 +337,24 @@ class SealKVLayer(TurboQuantLayer):
         rows_per_block = self.batch_size * self.num_heads * self.block_size
         return max(8, min(32, 4096 // max(1, rows_per_block)))
 
+    def _extend_dense_tail(self, tail, incoming):
+        old_length = tail["k"].shape[-2]
+        length = old_length + incoming["k"].shape[-2]
+        if isinstance(tail, _DenseTail) and tail.storage is not None:
+            storage = tail.storage
+        else:
+            storage = {
+                name: tensor.new_empty((*tensor.shape[:-2], self.window, tensor.shape[-1]))
+                for name, tensor in tail.items()
+            }
+            for name, tensor in storage.items():
+                tensor[..., :old_length, :].copy_(tail[name])
+        # Only write past the published prefix. A failed attention call leaves
+        # every value in the old logical tail intact.
+        for name, tensor in storage.items():
+            tensor[..., old_length:length, :].copy_(incoming[name])
+        return _DenseTail(storage, length)
+
     def _stage(self, key_states, value_states):
         self.lazy_initialization(key_states, value_states)
         self._validate_update(key_states, value_states)
@@ -310,6 +371,17 @@ class SealKVLayer(TurboQuantLayer):
             incoming = {n: x[..., count:, :] for n, x in incoming.items()}
         elif len(chunks) > 1 and "k" in chunks[-1]:
             tail = chunks.pop()
+            if self.cuda_backend:
+                tokens = key_states.shape[-2]
+                remaining = self.window - tail["k"].shape[-2]
+                if self.batch_size > 1 and 0 < tokens <= remaining:
+                    chunks.append(self._extend_dense_tail(tail, incoming))
+                    return chunks
+                if remaining == 0 and tokens == 1:
+                    # Seal directly from the old tail and copy only the retained rows.
+                    chunks.append(self._seal({n: x[..., :self.block_size, :] for n, x in tail.items()}))
+                    chunks.append({n: torch.cat((tail[n][..., self.block_size:, :], x), -2) for n, x in incoming.items()})
+                    return chunks
             incoming = {n: torch.cat((tail[n], x), -2) for n, x in incoming.items()}
             if incoming["k"].shape[-2] <= self.window:
                 chunks.append(incoming)
@@ -373,6 +445,16 @@ class SealKVLayer(TurboQuantLayer):
             capacity = max(count, used + max(1, used // 8))
             if capacity >= 16:
                 capacity = (capacity + 15) // 16 * 16
+            first = chunks[1]
+            if arena is None and capacity == count and isinstance(first, _PackedBlock):
+                packed = first.group
+                if (
+                    packed is not None and packed["k_codes"].shape[0] == count
+                    and _packed_group_view(chunks[1:-1], tuple(packed)) is packed
+                ):
+                    # The entire prefill group already has the arena layout.
+                    chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
+                    return packed
             grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
             if used:
                 for n, t in grown.items():
@@ -399,19 +481,14 @@ class SealKVLayer(TurboQuantLayer):
                     sources = []
                     for packed, records in spans:
                         if packed is None:
-                            sources.extend(record[name].unsqueeze(0) for record in records)
+                            sources.extend(record[name].reshape(-1) for record in records)
                         else:
-                            sources.append(packed[name])
-                    torch.cat(sources, out=destination)
+                            sources.append(packed[name].view(-1))
+                    # Concatenate contiguous flat buffers so CUDA can batch the copies.
+                    torch.cat(sources, out=destination.view(-1))
                 else:
                     torch.stack([block[name] for block in new_chunks], out=destination)
-        # Unbind each arena field once and publish a view per sealed block.
-        if count == start + 1:
-            chunks[1 + start] = {name: tensor[start] for name, tensor in arena.items()}
-        else:
-            fields = tuple(arena)
-            views = zip(*(tensor[start:count].unbind(0) for tensor in arena.values()))
-            chunks[1 + start:1 + count] = [dict(zip(fields, block)) for block in views]
+        chunks[1 + start:1 + count] = [_ArenaBlock(arena, index) for index in range(start, count)]
         return arena
 
     def reset(self):
@@ -420,20 +497,37 @@ class SealKVLayer(TurboQuantLayer):
         self._attention_workspace.clear()
         super().reset()
 
+    def _detach_arena(self):
+        if self._arena is not None:
+            end = 1 + self._arena_used
+            self._chunks[1:end] = [dict(block) for block in self._chunks[1:end]]
+            self._arena = None
+            self._arena_used = 0
+
     def reorder_cache(self, beam_idx):
+        self._detach_arena()
         super().reorder_cache(beam_idx)
-        self._arena = None
-        self._arena_used = 0
 
     def batch_repeat_interleave(self, repeats):
+        self._detach_arena()
         super().batch_repeat_interleave(repeats)
-        self._arena = None
-        self._arena_used = 0
 
     def storage_bytes(self):
-        size = super().storage_bytes()
-        if self._arena is not None:
-            size += sum(t[self._arena_used :].numel() * t.element_size() for t in self._arena.values())
+        if self._arena is None:
+            size = super().storage_bytes()
+        else:
+            # Count the allocation once, including its reserved capacity.
+            size = sum(t.numel() * t.element_size() for t in self._arena.values())
+            other = self._chunks[:1] + self._chunks[1 + self._arena_used:]
+            size += sum(t.numel() * t.element_size() for block in other for t in block.values())
+            if self._mu_k is not None:
+                size += self._mu_k.numel() * self._mu_k.element_size()
+        tail = self._chunks[-1] if self._chunks else None
+        if isinstance(tail, _DenseTail) and tail.storage is not None:
+            size += sum(
+                (tensor.numel() - tail[name].numel()) * tensor.element_size()
+                for name, tensor in tail.storage.items()
+            )
         return size
 
     @torch.no_grad()
@@ -441,8 +535,10 @@ class SealKVLayer(TurboQuantLayer):
         chunks = self._chunks
         tail = chunks[-1]
         append = ()
+        reserved = tail.storage if isinstance(tail, _DenseTail) else None
         if (
-            query.shape[0] == 1 and query.shape[1] >= 16 and self.head_dim == 128
+            (query.shape[0] == 1 or reserved is not None)
+            and query.shape[1] >= 16 and self.head_dim == 128
             and self._arena is not None and self._arena_used == len(chunks) - 2
             and key.shape[-2] == 1
             and "k" in tail and tail["k"].shape[-2] < self.window
@@ -450,10 +546,18 @@ class SealKVLayer(TurboQuantLayer):
         ):
             self._validate_update(key, value)
             batch, heads, tokens, dim = tail["k"].shape
-            scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
-            next_key, next_value = scratch.unbind()
-            new_tail = {"k": next_key, "v": next_value}
-            append = (key, value, next_key, next_value, key.stride(1), key.stride(3), value.stride(1), value.stride(3))
+            if reserved is None:
+                scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
+                next_key, next_value = scratch.unbind()
+                new_tail = {"k": next_key, "v": next_value}
+            else:
+                new_tail = _DenseTail(reserved, tokens + 1)
+            append = (
+                key, value, new_tail["k"], new_tail["v"],
+                key.stride(0), key.stride(1), key.stride(3),
+                value.stride(0), value.stride(1), value.stride(3),
+                reserved is not None,
+            )
             arena = self._arena
         else:
             chunks = self._stage(key, value)

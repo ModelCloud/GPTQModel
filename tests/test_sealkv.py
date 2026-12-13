@@ -411,8 +411,60 @@ def test_batched_prefill_preserves_individual_seal_records():
     for name, bits, dense in zip(("k", "v"), (4, 2), actual):
         expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
         torch.testing.assert_close(dense, expected, rtol=0, atol=0)
-    layer.reorder_cache(torch.tensor([1, 0, 1], device=keys.device))
-    check_materialize()
+    # Grow the arena while retaining packed records for the existing prefix.
+    actual = layer.update(keys[..., :224, :], values[..., :224, :])
+    old_arena = layer._arena
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = len(layer._chunks) - 2
+    assert layer._arena is not old_arena
+    for observed, expected in zip(layer.materialize(), actual):
+        torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+    allocated = sum(t.numel() * t.element_size() for t in layer._arena.values())
+    dense = sum(t.numel() * t.element_size() for block in (layer._chunks[0], layer._chunks[-1]) for t in block.values())
+    assert layer.storage_bytes() == allocated + dense
+
+    indices = torch.tensor([1, 0, 1], device=keys.device)
+    layer.reorder_cache(indices)
+    assert layer._arena is None
+    for observed, expected in zip(layer.materialize(), actual):
+        torch.testing.assert_close(observed, expected.index_select(0, indices), rtol=0, atol=0)
+
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = len(layer._chunks) - 2
+    layer.batch_repeat_interleave(2)
+    assert layer._arena is None
+    for observed, expected in zip(layer.materialize(), actual):
+        torch.testing.assert_close(observed, expected.index_select(0, indices).repeat_interleave(2, dim=0), rtol=0, atol=0)
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_first_decode_reuses_complete_prefill_allocation():
+    from gptqmodel.utils import sealkv_cuda
+
+    keys = torch.randn(1, 4, 512, 64, device="cuda", dtype=torch.bfloat16)
+    values = torch.randn_like(keys)
+    if not sealkv_cuda.supported(keys):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    cfg = LlamaConfig(head_dim=64, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(4, 2)).layers[0]
+    layer.update(keys, values)
+    packed = layer._chunks[1].group
+    query = torch.randn(1, 16, 1, 64, device=keys.device, dtype=keys.dtype)
+    layer._decode_attention(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
+    # At 512 tokens the tail is full. First decode seals another block.
+    assert layer._arena is not packed
+
+    layer.reset()
+    layer.update(keys[..., :-1, :], values[..., :-1, :])
+    packed = layer._chunks[1].group
+    layer._decode_attention(query, keys[..., -1:, :], values[..., -1:, :], None, 64**-0.5)
+    assert layer._arena is packed
+    expected = layer.materialize()
+    layer._decode_attention(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
+    assert layer._arena is not packed
+    for actual, previous in zip(layer.materialize(), expected):
+        torch.testing.assert_close(actual[..., :256, :], previous[..., :256, :], rtol=0, atol=0)
+
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
@@ -576,3 +628,52 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch, seed):
     assert torch.equal(actual.argmax(dim=-1), expected.argmax(dim=-1))
     if seed == 0:
         torch.testing.assert_close(actual, expected, atol=0.005, rtol=0.01)
+
+
+@pytest.mark.cuda
+@torch.inference_mode()
+def test_batched_decode_appends_without_copying_the_protected_tail(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(32)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    query = torch.randn(2, 16, 1, 128, **options) * 0.125
+    if not sealkv_cuda.supported(query):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(4, 2)).layers[0]
+    initial = torch.randn(2, 4, 408, 128, **options) * 0.125
+    layer.update(initial, -initial)
+    key, value = ((torch.randn(2, 4, 1, 256, **options) * 0.125)[..., ::2] for _ in range(2))
+    layer._decode_attention(query, key, value, None, 128**-0.5)
+    old_tail = layer._chunks[-1]
+    length = old_tail["k"].shape[-2]
+
+    original_attention = sealkv_cuda._packed_attention
+    seq_len = layer.get_seq_length()
+
+    def fail_after_dispatch(*args, **kwargs):
+        original_attention(*args, **kwargs)
+        raise RuntimeError("attention failed after append")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sealkv_cuda, "_packed_attention", fail_after_dispatch)
+        with pytest.raises(RuntimeError, match="attention failed after append"):
+            layer._decode_attention(query, key + 0.25, value, None, 128**-0.5)
+        assert layer.get_seq_length() == seq_len
+        assert layer._chunks[-1] is old_tail
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+    assert not any(event.key in {"aten::cat", "aten::copy_"} for event in profile.key_averages())
+    for name, token in (("k", key), ("v", value)):
+        tail = layer._chunks[-1][name]
+        torch.testing.assert_close(tail[..., :length, :], old_tail[name], rtol=0, atol=0)
+        torch.testing.assert_close(tail[..., length:, :], token, rtol=0, atol=0)
+    keys, values = layer.materialize()
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        query.float(), keys.float(), values.float(), enable_gqa=True,
+    )
+    torch.testing.assert_close(result.float(), expected, rtol=0.01, atol=0.002)

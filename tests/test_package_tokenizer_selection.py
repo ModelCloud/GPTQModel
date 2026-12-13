@@ -11,9 +11,10 @@ Transformers 5.23 ``AutoTokenizer`` produces (the oracle).
 import glob
 import json
 import os
+from copy import copy
 
 import pytest
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 
 
 TEXTS = [
@@ -110,6 +111,101 @@ def test_released_tokenizers_match_auto_tokenizer(name):
 def test_synthetic_tokenizers_match_auto_tokenizer(tmp_path, model_type, tokenizer_config, byte_level):
     path = _write(tmp_path / "ckpt", model_type, dict(tokenizer_config, pad_token="<pad>"), byte_level=byte_level)
     _assert_matches_oracle(path)
+
+
+def _write_qwen_bpe(directory, model_type, tokenizer_class, *, prefix=False):
+    path = _write(directory, model_type, {
+        "tokenizer_class": tokenizer_class,
+        "unk_token": "<|endoftext|>",
+        "eos_token": "<|endoftext|>",
+        "pad_token": "<|endoftext|>",
+    })
+    vocab = {"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 3, "Ġ": 4, "Ġa": 5}
+    backend = Tokenizer(models.BPE(vocab, [("a", "b"), ("Ġ", "a")]))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=prefix)
+    backend.decoder = decoders.ByteLevel()
+    backend.save(os.path.join(path, "tokenizer.json"))
+    return path
+
+
+@pytest.mark.parametrize("model_type", ["qwen2", "qwen3"])
+def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, model_type):
+    from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
+    from gptqmodel.models.ports.qwen import tokenization_qwen2
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "Qwen2Tokenizer")
+    probes = []
+
+    class NativeDecoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            probes.append(tuple(ids))
+            if all(token_id in self.pieces for token_id in ids):
+                return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+            return None
+
+    monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
+    actual = load_hf_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
+    reference = VendoredQwen2Tokenizer.from_pretrained(path)
+    expected_encoding = reference("ab a", return_offsets_mapping=True)
+    assert actual("ab a", return_offsets_mapping=True).data == expected_encoding.data
+    ids = [*expected_encoding.input_ids, reference.eos_token_id]
+    long_ids = (ids * (128 // len(ids) + 1))[:128]
+    for skip in (False, True):
+        assert actual.decode(long_ids[:-1], skip_special_tokens=skip) == reference.decode(long_ids[:-1], skip_special_tokens=skip)
+    assert probes == []
+    assert actual.decode(long_ids, skip_special_tokens=True) == reference.decode(long_ids, skip_special_tokens=True)
+    assert actual.decode(ids, skip_special_tokens=False) == reference.decode(ids, skip_special_tokens=False)
+    assert actual.decode(ids, skip_special_tokens=True) == reference.decode(ids, skip_special_tokens=True) == "ab a"
+    assert probes == [tuple(long_ids), tuple(ids)]
+    assert isinstance(actual.tokenizer, VendoredQwen2Tokenizer)
+
+    raw = copy(actual.tokenizer).backend_tokenizer
+    raw.decoder = decoders.WordPiece()
+    assert actual.decode(ids) == raw.decode(ids, skip_special_tokens=False)
+    assert probes == [tuple(long_ids), tuple(ids)]
+
+    monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
+    fallback = load_hf_tokenizer(path, model_config=load_model_config(path))
+    assert type(fallback) is VendoredQwen2Tokenizer
+    assert fallback.decode(ids) == reference.decode(ids)
+
+
+def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path, monkeypatch):
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    from gptqmodel.models.ports.qwen import tokenization_qwen2
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", "qwen2", "Qwen2TokenizerFast", prefix=True)
+
+    def reject_native_binding(_pieces):
+        pytest.fail("the selected serialized provider must own its decoding")
+
+    monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: reject_native_binding)
+    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    assert type(tokenizer) is TokenizersBackend
+    reference = TokenizersBackend.from_pretrained(path)
+    assert tokenizer("a", return_offsets_mapping=True).data == reference("a", return_offsets_mapping=True).data
+    assert tokenizer.decode([1, 5]) == reference.decode([1, 5])
+
+
+def test_owned_qwen_skip_uses_rust_token_history():
+    from gptqmodel_torch.tokenization.owned_bytelevel import _DecodeVocabulary
+
+    backend = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    backend.decoder = decoders.ByteLevel()
+    backend.add_special_tokens([AddedToken("<mark>", special=True, normalized=False)])
+    backend.add_tokens([AddedToken("<mark>", special=False, normalized=True)])
+    marker_id = backend.token_to_id("<mark>")
+
+    assert backend.get_added_tokens_decoder()[marker_id].special is False
+    assert backend.decode([marker_id, 1], skip_special_tokens=True) == "b"
+    assert dict(_DecodeVocabulary(backend, skip_special_tokens=True).items())[marker_id] == ""
+    assert dict(_DecodeVocabulary(backend, skip_special_tokens=False).items())[marker_id] == "<mark>"
 
 
 def test_checkpoint_cannot_select_a_transformers_model_family_tokenizer(tmp_path):

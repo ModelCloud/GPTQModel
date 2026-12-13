@@ -485,23 +485,15 @@ class G2PTQ(GPTQ):
         # expansion or a tensor held by the processor.
         transpose = hessians.transpose(1, 2)
         symmetric = (hessians + transpose).mul_(0.5)
-        minimum, maximum = torch.aminmax(symmetric)
-        inverse_scale = None
-        if not bool(torch.isfinite(minimum) & torch.isfinite(maximum)):
+        minimum, maximum = torch.stack(torch.aminmax(symmetric)).tolist()
+        nonfinite = not (math.isfinite(minimum) and math.isfinite(maximum))
+        factor_groups = None
+        if nonfinite:
             overflow = torch.isinf(symmetric)
             # Average before adding only at overflowed entries. Summing
             # first keeps the original FP32 rounding for subnormal entries.
             symmetric[overflow] = 0.5 * hessians[overflow] + 0.5 * transpose[overflow]
-            # The finite average can still make a FP32 inverse subnormal.
-            # Factor those groups in a power-of-two-scaled domain, then
-            # restore each inverse-Cholesky factor before the solver uses it.
-            affected = overflow.any(dim=-1).any(dim=-1)
-            peak = symmetric.abs().amax(dim=(-2, -1))
-            _, exponent = torch.frexp(peak)
-            exponent = torch.where(affected, (exponent - 1) & ~1, 0)
-            factor_scale = torch.ldexp(torch.ones_like(peak), exponent)
-            symmetric.div_(factor_scale.reshape(-1, 1, 1))
-            inverse_scale = factor_scale.rsqrt()
+            factor_groups = overflow.any(dim=-1).any(dim=-1)
         del transpose
         hessians = symmetric
         del symmetric
@@ -516,12 +508,37 @@ class G2PTQ(GPTQ):
         diagonal = hessians.diagonal(dim1=-2, dim2=-1)
         live = diagonal > 0
         live_count = live.sum(dim=-1, keepdim=True)
-        live_mean = diagonal.sum(dim=-1, keepdim=True) / live_count.clamp_min(1)
+        count = live_count.clamp_min(1)
+        live_mean = diagonal.sum(dim=-1, keepdim=True) / count
+        # Reuse the symmetrization range check to avoid another host read
+        # on ordinary Hessians. Reserve margin for FP32 reduction rounding.
+        sum_limit = torch.finfo(diagonal.dtype).max / (2 * self.columns)
+        if nonfinite or max(abs(minimum), abs(maximum)) >= sum_limit:
+            overflow = torch.isinf(live_mean)
+            if bool(overflow.any()):
+                # The sum may overflow even when the live diagonal average fits.
+                peak = diagonal.abs().amax(dim=-1, keepdim=True)
+                normalizer = torch.where(peak > 0, peak, 1.0)
+                recovered = ((diagonal / normalizer).sum(dim=-1, keepdim=True) / count) * normalizer
+                live_mean = torch.where(overflow, recovered, live_mean)
+                affected = overflow.squeeze(-1)
+                factor_groups = affected if factor_groups is None else factor_groups | affected
         # A zero Fisher diagonal has no correlations. Give it a positive
         # diagonal for Cholesky while keeping any calibration-live weight.
         diagonal.copy_(torch.where(live, diagonal, torch.where(live_count > 0, live_mean, 1.0)))
         gradient.masked_fill_(live_count.unsqueeze(-1) == 0, 0)
         del diagonal
+
+        inverse_scale = None
+        if factor_groups is not None:
+            # Factor high-range groups in a power-of-two-scaled domain.
+            # Restoring the inverse factors preserves the original solve.
+            peak = hessians.abs().amax(dim=(-2, -1))
+            _, exponent = torch.frexp(peak)
+            exponent = torch.where(factor_groups, (exponent - 1) & ~1, 0)
+            factor_scale = torch.ldexp(torch.ones_like(peak), exponent)
+            hessians.div_(factor_scale.reshape(-1, 1, 1))
+            inverse_scale = factor_scale.rsqrt()
 
         if self.qcfg.group_size == -1:
             self._fit_weight_params(W)

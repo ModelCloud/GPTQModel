@@ -51,6 +51,15 @@ class InternVLChatQModel(BaseQModel):
     pre_lm_head_norm_module = "language_model.model.norm"
     rotary_embedding = "language_model.model.rotary_emb"
 
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        """Publish the released ``tok_embeddings`` token-table name."""
+        return name.replace(".token_embedding.", ".tok_embeddings.")
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        return name.replace(".tok_embeddings.", ".token_embedding.")
+
     module_tree = [
         "language_model",
         "model",

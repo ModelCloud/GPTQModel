@@ -1251,3 +1251,36 @@ def test_xtml_chat_truncation_follows_tokenizer_strategy(side):
     )
     assert batch["input_ids"].tolist() == [expected, expected]
     assert batch["attention_mask"].tolist() == [[1] * 6, [1] * 6]
+
+
+@pytest.mark.parametrize("mode", ["mla", "hybrid", "kda"])
+@pytest.mark.parametrize("padding_side", ["left", "right"])
+@torch.inference_mode()
+def test_unequal_image_expansions_respect_batch_padding(mode, padding_side):
+    torch.manual_seed(9024)
+    model = KimiK3ForConditionalGeneration(tiny_k3(mode=mode)).eval()
+    short = [0, 1, 31, 7] if padding_side == "left" else [1, 31, 7, 0]
+    ids = torch.tensor([short, [1, 31, 31, 8]])
+    mask = ids.ne(0).long()
+    grids = torch.tensor([[1, 2, 2], [1, 4, 4], [1, 2, 2]])
+    pixels = torch.randn(24, 3, 2, 2)
+
+    # Build the reference by substituting each placeholder in input order and
+    # padding the completed rows on the requested side.
+    first, long_image, last = model.mm_projector(model._extract_image_features(pixels, grids))
+    assert [len(first), len(long_image), len(last)] == [1, 4, 1]
+    token = model.get_input_embeddings()
+    short_embeddings = torch.cat((token(ids.new_tensor([1])), first, token(ids.new_tensor([7]))))
+    long_embeddings = torch.cat((token(ids.new_tensor([1])), long_image, last, token(ids.new_tensor([8]))))
+    embedding_pad = (0, 0, 4, 0) if padding_side == "left" else (0, 0, 0, 4)
+    expected_embeddings = torch.stack((F.pad(short_embeddings, embedding_pad), long_embeddings))
+    short_mask = [0, 0, 0, 0, 1, 1, 1] if padding_side == "left" else [1, 1, 1, 0, 0, 0, 0]
+    expected_mask = ids.new_tensor([short_mask, [1] * 7])
+    expected_positions = (expected_mask.cumsum(-1) - 1).masked_fill(expected_mask == 0, 1)
+    reference = model.language_model(
+        inputs_embeds=expected_embeddings, attention_mask=expected_mask, position_ids=expected_positions, use_cache=True,
+    )
+    actual = model(ids, attention_mask=mask, pixel_values=pixels, grid_thws=grids, use_cache=True)
+    torch.testing.assert_close(actual.past_key_values.multimodal_attention_mask, expected_mask, rtol=0, atol=0)
+    active = expected_mask.bool()
+    torch.testing.assert_close(actual.logits[active], reference.logits[active], rtol=0, atol=0)
