@@ -103,6 +103,35 @@ def test_round_e2m1_midpoints_are_round_to_nearest_even():
     assert torch.equal(round_e2m1(values).signbit(), expected.signbit())
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("selector", ("rtn", "max", "schur_replay"))
+def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
+    from gptqmodel.quantization.nvfp4 import _quantize_rtn, dequantize_nvfp4
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rng = torch.Generator().manual_seed(8891)
+    weight = torch.randn((32, 64), generator=rng).bfloat16().to(device)
+    weight[0].zero_()
+    tokens = torch.randn((110, 64), generator=rng).to(device)
+    tokens[:, 0] = 0
+    hessian = tokens.T @ tokens
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        if selector == "rtn":
+            result = _quantize_rtn(weight.float())
+        else:
+            result = gptq_nvfp4_quantize(weight, hessian, selector=selector)
+
+    reference = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
+    torch.testing.assert_close(result.weight, reference, rtol=0, atol=0)
+    assert result.weight[0].count_nonzero() == 0
+    formations = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::mul" and event.input_shapes[:2] == [[126], []]
+    )
+    assert formations == 1
+
+
 def test_global_scale_and_zero_tensor():
     weight = torch.zeros(4, 32)
     global_scale = nvfp4_global_scale(weight.abs().amax())
