@@ -112,7 +112,7 @@ def test_reshard_per_layer_with_single_global(tmp_path):
         loaded = load_file(str(target / layer / "layer.safetensors"))
         _assert_tensors_equal(loaded, {name: state[name] for name in loaded})
 
-    total_size = sum(path.stat().st_size for path in target.rglob("*.safetensors"))
+    total_size = sum(tensor.nbytes for tensor in state.values())
     assert _read_index(target)["metadata"]["total_size"] == total_size
 
 
@@ -754,3 +754,47 @@ def test_reshard_copies_auxiliary_hf_blob_symlink(tmp_path):
     reshard(snapshot, target)
 
     assert (target / "README.md").read_text(encoding="utf-8") == "blob readme"
+
+
+@pytest.mark.parametrize(("limit", "shard_count"), [("1KB", 2), ("1KiB", 1), ("1K", 1)])
+def test_reshard_applies_decimal_and_binary_shard_limits(tmp_path, limit, shard_count):
+    source = tmp_path / "source"
+    source.mkdir()
+    state = {
+        "model.layers.0.q.weight": torch.arange(504, dtype=torch.uint8),
+        "model.layers.0.k.weight": torch.arange(500, dtype=torch.uint8),
+    }
+    save_file(state, str(source / "model.safetensors"))
+    target = tmp_path / "target"
+
+    reshard(source, target, ShardConfig(max_shard_size=limit))
+    paths = set(_read_index(target)["weight_map"].values())
+    assert len(paths) == shard_count
+    restored = {}
+    for path in paths:
+        restored.update(load_file(str(target / path)))
+    _assert_tensors_equal(restored, state)
+
+
+def test_reshard_reuses_source_layout_for_output_tensors(tmp_path, monkeypatch):
+    from collections import Counter
+
+    from datashoal import SafeTensors
+
+    source = tmp_path / "source"
+    state = _build_source(source)
+    target = tmp_path / "target"
+    layout_calls = Counter()
+    real_layout = SafeTensors.wire.layout
+
+    def track_layout(path):
+        layout_calls[Path(path)] += 1
+        return real_layout(path)
+
+    monkeypatch.setattr(SafeTensors.wire, "layout", track_layout)
+    reshard(source, target, ShardLayout.SINGLE)
+
+    # Once for the explicit source scan and once per source for the output shard.
+    assert len(layout_calls) == 2
+    assert set(layout_calls.values()) == {2}
+    _assert_tensors_equal(load_file(str(target / "model.safetensors")), state)

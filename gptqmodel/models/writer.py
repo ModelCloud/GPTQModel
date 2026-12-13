@@ -95,6 +95,7 @@ from ..utils.model_dequant import (
     _revert_gptq_v1_qzeros_correction,
 )
 from ..utils.safe import safetensors_save_file as save_file
+from ..utils.sharding import parse_max_shard_size as _parse_max_shard_size
 from ..utils.tied_weights import (
     lm_head_is_tied,
     retie_tied_weights,
@@ -217,10 +218,6 @@ def _convert_checkpoint_state_dict_keys(state_dict: Dict[str, Any], key_converte
 # (one sub-directory per decoder layer). GPT-QModel loads it; re-save with
 # split_by=None for SGLang deployments.
 SUPPORTED_SPLIT_BY = {None, "layer"}
-_MAX_SHARD_SIZE_RE = pcre.compile(
-    r"\s*(\d+)\s*([KMGTP]?i?B?)\s*",
-    flags=pcre.Flag.CASELESS,
-)
 
 
 def _parse_split_by(value: Optional[str]) -> Optional[str]:
@@ -235,35 +232,6 @@ def _parse_split_by(value: Optional[str]) -> Optional[str]:
     if normalized not in SUPPORTED_SPLIT_BY:
         raise ValueError(f"Unsupported split_by value: {value}. Supported values: None, 'layer'.")
     return normalized
-
-
-def _parse_max_shard_size(value: Optional[Union[int, str]]) -> Optional[int]:
-    """Resolve a ``max_shard_size`` argument to bytes.
-
-    Module level so every export path -- including formats that publish their
-    own packed state -- honours the same shard limit. Units follow Hugging
-    Face's convention: ``KB``/``MB``/``GB`` are decimal and
-    ``KiB``/``MiB``/``GiB`` are binary. A bare ``K``/``M``/``G`` keeps the
-    historical binary meaning so existing callers do not change size.
-    """
-
-    if value is None:
-        return None
-    if isinstance(value, int):
-        return value
-    match = _MAX_SHARD_SIZE_RE.fullmatch(value)
-    if not match:
-        raise ValueError(f"Invalid max_shard_size value: {value}")
-    base = int(match.group(1))
-    suffix = match.group(2).upper()
-    if suffix.startswith("I"):
-        raise ValueError(f"Invalid max_shard_size value: {value}")
-    exponent = {"K": 1, "M": 2, "G": 3, "T": 4, "P": 5}.get(suffix[:1], 0)
-    if exponent == 0:
-        return base
-    binary = suffix.endswith("IB") or not suffix.endswith("B")
-    multiplier = (1024 if binary else 1000) ** exponent
-    return base * multiplier
 
 
 def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:

@@ -34,6 +34,7 @@ from .utils.checkpoint_paths import (
     validate_relative_checkpoint_path,
 )
 from .utils.logger import setup_logger
+from .utils.sharding import parse_max_shard_size
 
 
 log = setup_logger()
@@ -52,7 +53,6 @@ _LAYOUT_ALIASES = {
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
 _INDEX_SUFFIXES = (".safetensors.index.json", ".bin.index.json")
 _SOURCE_INDEX_NAMES = ("model.safetensors.index.json", "pytorch_model.safetensors.index.json")
-_MAX_SHARD_SIZE_RE = pcre.compile(r"\s*(\d+)([KMGTP]?B?)\s*", pcre.IGNORECASE)
 _INDEXED_TENSOR_RE = pcre.compile(r"^(?P<prefix>.+?)\.(?P<index>\d+)(?:\.|$)")
 
 # Small enough to keep peak host RAM bounded on very large checkpoints, large
@@ -184,36 +184,6 @@ class ShardLayout(str, Enum):
         return cls(normalized)
 
 
-def _parse_max_shard_size(value: Optional[Union[int, str]]) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, int):
-        if value <= 0:
-            raise ValueError("max_shard_size must be a positive integer or size string.")
-        return value
-    if not isinstance(value, str):
-        raise TypeError("max_shard_size must be an int, a size string, or None.")
-    match = _MAX_SHARD_SIZE_RE.fullmatch(value)
-    if not match:
-        raise ValueError(f"Invalid max_shard_size value: {value}")
-    base = int(match.group(1))
-    suffix = match.group(2).upper()
-    multiplier = 1
-    if suffix.startswith("K"):
-        multiplier = 1024
-    elif suffix.startswith("M"):
-        multiplier = 1024**2
-    elif suffix.startswith("G"):
-        multiplier = 1024**3
-    elif suffix.startswith("T"):
-        multiplier = 1024**4
-    elif suffix.startswith("P"):
-        multiplier = 1024**5
-    if base <= 0:
-        raise ValueError("max_shard_size must be positive.")
-    return base * multiplier
-
-
 @dataclass
 class ShardConfig:
     """Shard layout and per-group size limits for :func:`reshard`.
@@ -242,7 +212,11 @@ class ShardConfig:
 
     def __post_init__(self):
         self.layout = ShardLayout.coerce(self.layout)
-        self.max_shard_size = _parse_max_shard_size(self.max_shard_size)
+        if self.max_shard_size is not None and not isinstance(self.max_shard_size, (int, str)):
+            raise TypeError("max_shard_size must be an int, a size string, or None.")
+        self.max_shard_size = parse_max_shard_size(self.max_shard_size)
+        if self.max_shard_size is not None and self.max_shard_size <= 0:
+            raise ValueError("max_shard_size must be positive.")
         if self.layer_prefixes is not None:
             if isinstance(self.layer_prefixes, str):
                 self.layer_prefixes = [self.layer_prefixes]
@@ -475,7 +449,7 @@ def _index_containing_file(source_dir: str, selected_file: str) -> Optional[Tupl
         return None
     return os.path.dirname(selected_index), selected_index
 def _scan_checkpoint(
-    source_dir: str, selected_file: Optional[str] = None
+    source_dir: str, selected_file: Optional[str] = None, *, adapter_files: frozenset[str] = frozenset()
 ) -> Tuple[Dict[str, _TensorRef], Dict[str, str]]:
     if selected_file is not None:
         # A named index is authoritative. A named shard in a standard index
@@ -496,7 +470,11 @@ def _scan_checkpoint(
                 refs, metadata = _scan_indexed_checkpoint(source_dir, index_path)
                 break
         else:
-            refs, metadata = _scan_unindexed_checkpoint(source_dir)
+            paths = [
+                path for path in _discover_safetensors(source_dir)
+                if os.path.abspath(path) not in adapter_files
+            ]
+            refs, metadata = _scan_unindexed_checkpoint(source_dir, paths)
 
     if not refs:
         raise ValueError(f"No tensors found in checkpoint: {source_dir}")
@@ -661,9 +639,14 @@ def _plan_shards(entries: List[_TensorRef], max_shard_size: Optional[int]) -> Li
 def _write_safetensors(path: str, entries: List[_TensorRef], metadata: Dict[str, str]) -> int:
     from datashoal import SafeTensors
 
-    tensors = {entry.name: SafeTensors.wire.layout(entry.source_path).select(entry.name) for entry in entries}
+    layouts = {}
+    tensors = {}
+    for entry in entries:
+        if entry.source_path not in layouts:
+            layouts[entry.source_path] = SafeTensors.wire.layout(entry.source_path)
+        tensors[entry.name] = layouts[entry.source_path].select(entry.name)
     SafeTensors.save(path, tensors, metadata=metadata or None)
-    return os.path.getsize(path)
+    return sum(entry.num_bytes for entry in entries)
 
 
 def _write_group(
@@ -766,7 +749,7 @@ def _referenced_local_adapters(source_dir: str) -> List[str]:
     return adapters
 
 
-def _adapter_weight_files(source_dir: str, adapters: Sequence[str]) -> set:
+def _adapter_weight_files(source_dir: str, adapters: Sequence[str]) -> frozenset[str]:
     """Absolute paths of the weight files the referenced adapters own."""
 
     owned = set()
@@ -779,13 +762,12 @@ def _adapter_weight_files(source_dir: str, adapters: Sequence[str]) -> set:
             dirs[:] = sorted(name for name in dirs if name not in _SKIP_AUX_DIRS)
             for filename in files:
                 owned.add(os.path.abspath(os.path.join(root, filename)))
-    return owned
+    return frozenset(owned)
 
 
-def _copy_auxiliary_files(source_dir: str, staging_dir: str, adapters: Sequence[str] = ()) -> None:
+def _copy_auxiliary_files(source_dir: str, staging_dir: str, adapter_files: frozenset[str]) -> None:
     # Weight shards are rewritten from the index, so their source files are
     # skipped - except the ones a referenced local adapter owns (#5416).
-    adapter_weights = _adapter_weight_files(source_dir, adapters)
     copied = 0
     for root, dirs, files in os.walk(source_dir):
         dirs[:] = sorted(name for name in dirs if name not in _SKIP_AUX_DIRS)
@@ -795,7 +777,7 @@ def _copy_auxiliary_files(source_dir: str, staging_dir: str, adapters: Sequence[
             lower = filename.lower()
             source_path = os.path.join(root, filename)
             if (lower.endswith(_WEIGHT_SUFFIXES) or lower.endswith(_INDEX_SUFFIXES)) and (
-                os.path.abspath(source_path) not in adapter_weights
+                os.path.abspath(source_path) not in adapter_files
             ):
                 continue
             assert_auxiliary_copy_allowed(source_dir, source_path, kind="reshard auxiliary file")
@@ -887,7 +869,8 @@ def reshard(
     _validate_paths(source_dir, target_dir)
     _validate_destination(target_dir, overwrite)
 
-    refs, metadata = _scan_checkpoint(source_dir, selected_file)
+    adapter_files = _adapter_weight_files(source_dir, _referenced_local_adapters(source_dir))
+    refs, metadata = _scan_checkpoint(source_dir, selected_file, adapter_files=adapter_files)
     prefixes = _resolve_layer_prefixes(
         from_model,
         source_dir,
@@ -922,7 +905,7 @@ def reshard(
     committed = False
 
     try:
-        _copy_auxiliary_files(source_dir, staging_dir, _referenced_local_adapters(source_dir))
+        _copy_auxiliary_files(source_dir, staging_dir, adapter_files)
 
         total_size = 0
         tensor_to_filename: Dict[str, str] = {}
