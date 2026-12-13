@@ -94,6 +94,29 @@ def fp32_epilogue_context(device_type: str):
     return torch.autocast(device_type=device_type, enabled=False)
 
 
+def recover_nonfinite_cpu_linear(
+    out: torch.Tensor, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None,
+) -> torch.Tensor:
+    """Retry an overflowing CPU FP32 reduction on operation-local FP64 operands."""
+
+    finite = torch.isfinite(out).all()
+
+    def retry(out, x, weight, bias):
+        bias = None if bias is None else bias.double()
+        return torch.nn.functional.linear(x.double(), weight.double(), bias).to(out.dtype)
+
+    if dynamo_is_compiling():
+        return torch.cond(
+            finite,
+            lambda out, x, weight, bias: out.clone(),
+            retry,
+            (out, x, weight, bias),
+        )
+    if not bool(finite):
+        return retry(out, x, weight, bias)
+    return out
+
+
 def cpu_matmul_preserve_dtype(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     """Honor the kernel's explicit CPU activation dtype under autocast."""
 

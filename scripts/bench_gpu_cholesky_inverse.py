@@ -37,7 +37,11 @@ def _median_us(call, device, repeats):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=torch.device, default=torch.device("cuda"))
-    parser.add_argument("--sizes", type=int, nargs="+", default=[256, 512, 768, 1024, 2048, 4096, 8192])
+    parser.add_argument(
+        "--sizes", type=int, nargs="+",
+        default=[*range(256, 1025, 64), 1280, 1536, 1792, 2048, 2560, 3072, 4096, 5120, 6144, 7168, 8192],
+    )
+    parser.add_argument("--row-major", action="store_true", help="Use a contiguous row-major factor")
     parser.add_argument("--upper", action="store_true")
     parser.add_argument("--out", action="store_true", help="Reuse a preallocated output tensor")
     args = parser.parse_args()
@@ -50,6 +54,8 @@ def main():
             samples = torch.randn(n // 2, n, dtype=torch.float64, device=args.device, generator=generator)
             hessian = samples.mT @ samples + 0.02 * n * torch.eye(n, dtype=torch.float64, device=args.device)
             factor = torch.linalg.cholesky(hessian, upper=args.upper).float()
+            if args.row_major:
+                factor = factor.contiguous()
             if not cholesky_inverse_supported(factor, upper=args.upper):
                 print(f"{n:5d}  unsupported", flush=True)
                 continue

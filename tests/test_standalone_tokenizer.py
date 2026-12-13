@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 
 from gptqmodel_torch import load_tokenizer, tokenization
@@ -113,3 +115,51 @@ def test_serialized_tokenizer_keeps_unqualified_bytelevel_in_rust(tmp_path, monk
     loaded = load_tokenizer(path)
     assert loaded.encode("h") == [0]
     assert loaded.decode([0]) == "h"
+
+
+@pytest.mark.parametrize("route", ["native", "older-tokenicer", "unsupported", "normalized-added-token"])
+def test_explicit_dream_bpe_prefers_qualified_native_loader(tmp_path, monkeypatch, route):
+    from tokenicer import local_asset
+
+    vocab = tmp_path / "vocab.json"
+    vocab.write_text(json.dumps({"a": 0, "b": 1, "ab": 2}))
+    merges = tmp_path / "merges.txt"
+    merges.write_text("#version: 0.2\na b\n")
+    config = tmp_path / "tokenizer_config.json"
+    config.write_text(json.dumps({
+        "tokenizer_class": "DreamTokenizer",
+        "eos_token": "<eos>",
+        "added_tokens_decoder": {
+            "3": {"content": "<eos>", "normalized": route == "normalized-added-token", "special": True},
+        },
+    }))
+    calls = []
+
+    class NativeBPE:
+        def encode(self, text, *, special_tokens):
+            assert text == "ab"
+            assert special_tokens is False
+            return [2]
+
+        def decode(self, ids, *, skip_special_tokens):
+            assert ids == [2, 3]
+            assert skip_special_tokens is True
+            return "ab"
+
+    def native_loader(vocab_file, *, merges_file, tokenizer_config_file, require_native_bpe=False):
+        assert (vocab_file, merges_file, tokenizer_config_file) == (vocab, merges, config)
+        assert require_native_bpe is True
+        calls.append(vocab_file)
+        if route == "unsupported":
+            raise NotImplementedError
+        assert route == "native"
+        return NativeBPE()
+
+    def older_loader(vocab_file, *, merges_file, tokenizer_config_file):
+        pytest.fail("an older TokeNicer loader cannot qualify native BPE")
+
+    monkeypatch.setattr(local_asset, "load_qwen_bpe", older_loader if route == "older-tokenicer" else native_loader)
+    tokenizer = load_tokenizer(vocab, asset_format="qwen_bpe", merges_file=merges, tokenizer_config_file=config)
+    assert tokenizer.encode("ab", add_special_tokens=False) == [2]
+    assert tokenizer.decode([2, 3], skip_special_tokens=True) == "ab"
+    assert calls == ([vocab] if route in ("native", "unsupported") else [])

@@ -114,3 +114,13 @@ def test_unsupported_inputs(device):
     assert not cholesky_inverse_supported(factor, out=inference)
     with pytest.raises(ValueError, match="unsupported factor or output"):
         cholesky_inverse(factor.unsqueeze(0))
+
+
+@pytest.mark.parametrize("n", [448, 1152], indirect=True)
+def test_singular_factor_reports_first_zero_across_tiles(device, n):
+    factor = torch.eye(n, device=device)
+    factor[63, 63] = 0.0
+    factor[96, 96] = -0.0
+    factor[-1, -1] = 0.0
+    with pytest.raises(torch.linalg.LinAlgError, match="diagonal element 64 is zero"):
+        cholesky_inverse(factor)

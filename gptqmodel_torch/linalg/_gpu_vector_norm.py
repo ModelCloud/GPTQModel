@@ -23,6 +23,45 @@ _HIP_GLOBAL_COUNTS = {
 }
 
 
+# The row sweeps measure both L2 and max-absolute reductions through dispatch.
+# Low-precision entries cover both FP16 and BF16.
+_ADA_FP32_WIDTHS = {
+    6144: (32, 128, 170, 256, 341, 768, 1024, 1536),
+    8192: (1536,),
+    11008: (768, 1536),
+    12288: (512, 768, 1024, 1536),
+    14336: (512, 768, 1024),
+}
+_ADA_LOW_PRECISION_WIDTHS = {
+    6144: (170, 341),
+    8192: (1536,),
+    11008: (1536, 2048),
+    12288: (1536, 2048),
+    14336: (1024, 1536),
+}
+_RDNA4_FP32_WIDTHS = {
+    2048: (4096,),
+    4096: (384, 768, 2048),
+    5120: (32, 64, 128, 256, 384, 409),
+    6144: (32, 64, 128, 170, 256, 341, 384, 768),
+    8192: (384, 512, 768),
+    11008: (128, 190, 256, 384, 768, 1536),
+    12288: (128, 170, 256, 384, 768),
+    14336: (128, 146, 256, 384, 768),
+}
+_RDNA4_LOW_PRECISION_WIDTHS = {
+    2048: (4096,),
+    3072: (4096,),
+    4096: (4096,),
+    5120: (204, 384, 409, 768),
+    6144: (32, 64, 128, 170, 256, 341, 384, 768),
+    8192: (384, 512, 768, 1024, 1536),
+    11008: (128, 256, 384, 512, 768, 1024, 1536, 2048),
+    12288: (128, 256, 384, 512, 768, 1536, 2048),
+    14336: (128, 256, 384, 512, 768, 1536, 2048),
+}
+
+
 def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepdim=False) -> bool:
     """Check the validated envelope without compilation or synchronization."""
     if (
@@ -66,6 +105,12 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepd
             )
         else:
             supported |= fp32 and shape == (1024, 8192)
+        if not supported and (fp32 or ord == 2 or dtype != torch.float32):
+            if torch.version.hip:
+                row_counts = _RDNA4_FP32_WIDTHS if fp32 else _RDNA4_LOW_PRECISION_WIDTHS
+            else:
+                row_counts = _ADA_FP32_WIDTHS if fp32 else _ADA_LOW_PRECISION_WIDTHS
+            supported = shape[0] in row_counts.get(width, ())
     else:
         return False
     return supported and supported_device(x)

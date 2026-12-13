@@ -520,3 +520,20 @@ def test_diffusion_gemma_specialized_generation_config_is_preserved():
     assert isinstance(model.generation_config.sampler_config, EntropyBoundSamplerConfig)
     assert model.generation_config.sampler_config.entropy_bound == 0.1
     assert not hasattr(model.generation_config, "do_sample")
+
+
+def test_diffusion_gemma_tied_checkpoint_loads_shared_layer_weights(diffusion_gemma_checkpoint):
+    oracle = AutoModelForMultimodalLM.from_pretrained(diffusion_gemma_checkpoint, dtype=torch.float32).eval()
+    port = DiffusionGemmaQModel.loader.from_pretrained(str(diffusion_gemma_checkpoint), dtype=torch.float32).eval()
+    encoder, decoder = port.model.encoder.language_model, port.model.decoder
+    for native, expected in zip(decoder.layers, oracle.model.decoder.layers, strict=True):
+        torch.testing.assert_close(native.self_attn.q.weight, expected.self_attn.q_proj.weight, atol=0, rtol=0)
+    for enc_layer, dec_layer in zip(encoder.layers, decoder.layers, strict=True):
+        assert enc_layer.self_attn.q.weight is dec_layer.self_attn.q.weight
+        assert enc_layer.mlp.gate.weight is dec_layer.mlp.gate.weight
+    assert encoder.token_embedding.weight is decoder.token_embedding.weight
+    assert port.lm_head.weight is decoder.token_embedding.weight
+
+    with torch.inference_mode():
+        kwargs = {"input_ids": torch.tensor([[4, 12, 28]]), "decoder_input_ids": torch.tensor([[7, 8, 9, 10]])}
+        torch.testing.assert_close(port(**kwargs).logits, oracle(**kwargs).logits, atol=1e-6, rtol=1e-5)

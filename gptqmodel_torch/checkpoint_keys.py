@@ -98,6 +98,7 @@ _FFN_CONTAINERS = {
     # Nemotron-H keeps its gated MLP beside the Mamba mixer.
     "mixer",
     "mlp",
+    "mlps",
     "shared_experts",
 }
 _FFN_PROJECTIONS = frozenset({"gate", "up", "down", "gate_up"})

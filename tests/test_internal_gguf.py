@@ -402,3 +402,37 @@ def test_gguf_padding_and_extents_follow_physical_order(tmp_path):
         write(offset, **options)
         with pytest.raises(ValueError, match="Unsafe GGUF"):
             internal_gguf.validate_gguf_file(path)
+
+
+def test_dequantize_to_torch_keeps_same_dtype_bits_and_owns_them():
+    # NaN payload, -0, +0 and -Inf must survive a same-dtype BF16 load.
+    bits = np.array([[0x7FC1, 0x8000, 0x0000, 0xFF80]], dtype=np.uint16)
+    actual = internal_gguf.dequantize_to_torch(
+        bits.view(np.uint8),
+        internal_gguf.GGMLQuantizationType.BF16,
+        device="cpu",
+        dtype=torch.bfloat16,
+    )
+    assert actual.dtype == torch.bfloat16
+    assert torch.equal(actual.view(torch.int16), torch.from_numpy(bits.view(np.int16)))
+
+    half = np.array([[1.0, -2.5]], dtype=np.float16)
+    actual_half = internal_gguf.dequantize_to_torch(
+        half,
+        internal_gguf.GGMLQuantizationType.F16,
+        device="cpu",
+        dtype=torch.float16,
+    )
+    assert actual_half.dtype == torch.float16
+    assert torch.equal(actual_half, torch.from_numpy(half))
+
+    # The result must not borrow the caller's buffer.
+    raw = np.array([[0x3F80, 0x3F80]], dtype=np.uint16).view(np.uint8).copy()
+    owned = internal_gguf.dequantize_to_torch(
+        raw,
+        internal_gguf.GGMLQuantizationType.BF16,
+        device="cpu",
+        dtype=torch.bfloat16,
+    )
+    raw[...] = 0
+    assert torch.equal(owned, torch.ones(1, 2, dtype=torch.bfloat16))

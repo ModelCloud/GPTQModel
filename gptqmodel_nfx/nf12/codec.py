@@ -82,10 +82,16 @@ def _exp_range(gbits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.T
     return exponent.amin(1), exponent.amax(1), (gbits < 0x8000).all(1)
 
 
-def escape_counts_all_bases(w: torch.Tensor) -> torch.Tensor:
+def _prepare_groups(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Permute ``w`` into NF12 groups once: ``(int16 [G, 8], int32 bits)``."""
+
+    graw = to_groups(_as_int16(w))
+    return graw, graw.to(torch.int32) & 0xFFFF
+
+
+def _escape_counts_from_bits(gbits: torch.Tensor) -> torch.Tensor:
     """Escaped-group count for every exponent base in ``[0, 120]``."""
 
-    gbits = to_groups(_bits(w))
     emin, emax, positive = _exp_range(gbits)
     low = ((emax - 14) // 2).clamp(min=0)
     high = (emin // 2).clamp(max=MAX_EXP_BASE)
@@ -101,20 +107,30 @@ def escape_counts_all_bases(w: torch.Tensor) -> torch.Tensor:
     return gbits.shape[0] - ok
 
 
+def _choose_base_from_bits(gbits: torch.Tensor) -> int:
+    # argmin returns the first minimum, which is the smallest base.
+    return int(_escape_counts_from_bits(gbits).argmin())
+
+
+def escape_counts_all_bases(w: torch.Tensor) -> torch.Tensor:
+    """Escaped-group count for every exponent base in ``[0, 120]``."""
+
+    return _escape_counts_from_bits(to_groups(_bits(w)))
+
+
 def choose_exp_base(w: torch.Tensor) -> int:
     """Return the base minimizing escaped groups, ties to the smallest base."""
 
-    # argmin returns the first minimum, which is the smallest base.
-    return int(escape_counts_all_bases(w).argmin())
+    return _choose_base_from_bits(to_groups(_bits(w)))
 
 
-def group_bytes(w: torch.Tensor, exp_base: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Encode every group to ``(uint8 [G, 12], int16 [E, 8])``."""
+def _pack_group_bytes(
+    graw: torch.Tensor, gbits: torch.Tensor, exp_base: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Encode prepared groups to ``(uint8 [G, 12], int16 [E, 8])``."""
 
     if not 0 <= exp_base <= MAX_EXP_BASE:
         raise ValueError(f"exp_base must be in [0, {MAX_EXP_BASE}], got {exp_base}")
-    graw = to_groups(_as_int16(w))
-    gbits = graw.to(torch.int32) & 0xFFFF
     exponent = (gbits >> 7) & 0xFF
     offset = exponent - 2 * exp_base
     in_window = ((offset >= 0) & (offset <= 15)).all(1)
@@ -130,12 +146,18 @@ def group_bytes(w: torch.Tensor, exp_base: int) -> tuple[torch.Tensor, torch.Ten
     out = torch.cat([meta, gbits & 0xFF], dim=1)
 
     escape_ids = escaped.nonzero().squeeze(1)
-    index = torch.arange(escape_ids.numel(), device=w.device, dtype=torch.int64)
-    escape_row = torch.zeros(escape_ids.numel(), 12, dtype=out.dtype, device=w.device)
-    shifts = torch.tensor([0, 8, 16, 24], device=w.device)
+    index = torch.arange(escape_ids.numel(), device=gbits.device, dtype=torch.int64)
+    escape_row = torch.zeros(escape_ids.numel(), 12, dtype=out.dtype, device=gbits.device)
+    shifts = torch.tensor([0, 8, 16, 24], device=gbits.device)
     escape_row[:, 4:8] = ((index.view(-1, 1) >> shifts) & 0xFF).to(out.dtype)
     out[escape_ids] = escape_row
     return out.to(torch.uint8), graw[escape_ids].contiguous()
+
+
+def group_bytes(w: torch.Tensor, exp_base: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Encode every group to ``(uint8 [G, 12], int16 [E, 8])``."""
+
+    return _pack_group_bytes(*_prepare_groups(w), exp_base)
 
 
 def encode(
@@ -150,9 +172,11 @@ def encode(
     if w.dtype != torch.bfloat16:
         raise TypeError(f"NF12 encodes bfloat16 weights, got {w.dtype}")
     w = w.contiguous()
+    # Exponent selection and byte packing share one permutation of the weight.
+    graw, gbits = _prepare_groups(w)
     if exp_base is None:
-        exp_base = choose_exp_base(w)
-    groups, escapes = group_bytes(w, exp_base)
+        exp_base = _choose_base_from_bits(gbits)
+    groups, escapes = _pack_group_bytes(graw, gbits, exp_base)
     super_atom = groups.view(-1, 4, 32, 12)  # [super-atom, atom j, lane, 12]
     # Plane 0: lane l holds M of atoms 0..3 at 16l + 4j.
     plane0 = super_atom[..., :4].permute(0, 2, 1, 3).reshape(-1, 1, 512)
@@ -187,7 +211,10 @@ def decode(
         raise ValueError(f"packed has {packed.numel()} bytes, expected {n * k * 3 // 2}")
     if not 0 <= exp_base <= MAX_EXP_BASE:
         raise ValueError(f"exp_base must be in [0, {MAX_EXP_BASE}], got {exp_base}")
-    super_atom = packed.reshape(-1, 3, 512).to(torch.int32)
+    # The byte planes stay uint8: widening the whole packed tensor to int32
+    # copies 4x its size for no arithmetic benefit (#8656). Only the recovered
+    # exponent byte needs int16 so the BF16 sign bit survives the shift.
+    super_atom = packed.reshape(-1, 3, 512)
     meta = super_atom[:, 0].reshape(-1, 32, 4, 4).permute(0, 2, 1, 3).reshape(-1, 4)
     low = (
         super_atom[:, 1:]
@@ -196,11 +223,11 @@ def decode(
         .reshape(-1, 8)
     )
 
+    meta16 = meta.to(torch.int16)
     high = torch.empty_like(low)
-    high[:, 0::2] = (meta & 0x87) + exp_base
-    high[:, 1::2] = (((meta << 1) & 0x80) | ((meta >> 3) & 0x07)) + exp_base
-    values = (high << 8) | low
-    values = (values - ((values >> 15) << 16)).to(torch.int16)
+    high[:, 0::2] = (meta16 & 0x87) + exp_base
+    high[:, 1::2] = (((meta16 << 1) & 0x80) | ((meta16 >> 3) & 0x07)) + exp_base
+    values = (high.to(torch.int16) << 8) | low.to(torch.int16)
 
     escaped = (meta == 0).all(1)
     if escapes.dim() != 2 or escapes.shape[1] != 8 or escapes.dtype != torch.int16:
@@ -213,22 +240,14 @@ def decode(
         # set. ``post_init()`` already validated the indices against the table,
         # so the clamp never hides a corrupt checkpoint in normal loading.
         if escapes.shape[0] > 0:
-            index = (
-                low[:, 0]
-                | (low[:, 1] << 8)
-                | (low[:, 2] << 16)
-                | (low[:, 3].to(torch.int64) << 24)
-            )
+            fields = low[:, :4].to(torch.int64)
+            index = fields[:, 0] | (fields[:, 1] << 8) | (fields[:, 2] << 16) | (fields[:, 3] << 24)
             safe_index = index.clamp(0, escapes.shape[0] - 1).to(torch.int64)
             replacement = escapes.to(values.device)[safe_index]
             values = torch.where(escaped.unsqueeze(1), replacement, values)
     elif bool(escaped.any()):
-        index = (
-            low[escaped, 0]
-            | (low[escaped, 1] << 8)
-            | (low[escaped, 2] << 16)
-            | (low[escaped, 3].to(torch.int64) << 24)
-        )
+        fields = low[escaped, :4].to(torch.int64)
+        index = fields[:, 0] | (fields[:, 1] << 8) | (fields[:, 2] << 16) | (fields[:, 3] << 24)
         if int(index.max()) >= escapes.shape[0]:
             raise ValueError("escape index out of range")
         values[escaped] = escapes.to(values.device)[index.to(torch.int64)]
