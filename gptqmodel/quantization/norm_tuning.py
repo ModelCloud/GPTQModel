@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import random
 import time
+from collections import OrderedDict
 from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import chain
@@ -385,8 +386,8 @@ def tune_norm_params(
             from ..models.ports.native.auto import NativePreTrainedModel
 
             reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
-            previous_batch = None
-            cached_target = None
+            targets: OrderedDict[int, torch.Tensor] = OrderedDict()
+            target_bytes = 0
             for step, batch_index in enumerate(batch_schedule, 1):
                 batch = safe_batches[batch_index]
                 input_ids = batch["input_ids"]
@@ -394,18 +395,22 @@ def tune_norm_params(
                 if attention_mask is None:
                     attention_mask = torch.ones_like(input_ids)
 
-                if batch_index != previous_batch:
-                    cached_target = None
-                target = cached_target
-                if target is None:
+                target = targets.get(batch_index)
+                if target is not None:
+                    targets.move_to_end(batch_index)
+                else:
                     with torch.no_grad():
                         target = F.log_softmax(
                             _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)).float(),
                             dim=-1,
                         ).to(student_device)
                     if reuse_target and target.nbytes <= _TEACHER_TARGET_MAX_BYTES:
-                        cached_target = target
-                        previous_batch = batch_index
+                        while targets and target_bytes + target.nbytes > _TEACHER_TARGET_MAX_BYTES:
+                            _, evicted = targets.popitem(last=False)
+                            target_bytes -= evicted.nbytes
+                            del evicted
+                        targets[batch_index] = target
+                        target_bytes += target.nbytes
                 mask = attention_mask.to(student_device).float()
                 student_logits = _logits(model, input_ids.to(student_device), attention_mask.to(student_device))
                 if target.shape != student_logits.shape:
