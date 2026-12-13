@@ -830,10 +830,9 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         self.language_model = KimiLinearForCausalLM(config.text_config)
         self.post_init()
 
-        if hasattr(self.language_model, "dtype"):
-            target_dtype = self.language_model.dtype
-            self.vision_tower = self.vision_tower.to(dtype=target_dtype)
-            self.mm_projector = self.mm_projector.to(dtype=target_dtype)
+        target_dtype = self.language_model.dtype
+        self.vision_tower = self.vision_tower.to(dtype=target_dtype)
+        self.mm_projector = self.mm_projector.to(dtype=target_dtype)
 
     def get_input_embeddings(self):
         return self.language_model.get_input_embeddings()
