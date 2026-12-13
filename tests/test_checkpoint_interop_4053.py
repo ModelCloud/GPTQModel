@@ -282,12 +282,20 @@ def test_awq_modules_to_not_convert_keeps_dense_module(tmp_path):
     oracle = _build_awq_checkpoint(str(source))
 
     model = _load(str(source), backend=BACKEND.AWQ_TORCH)
-    down_proj = model.model.model.layers[0].mlp.down_proj
+    down_proj = model.model.model.layers[0].mlp.down
 
     assert type(down_proj) is torch.nn.Linear
+    torch.testing.assert_close(down_proj.weight, oracle.model.layers[0].mlp.down_proj.weight, rtol=0, atol=0)
     logits = _logits(model.model)
     assert torch.isfinite(logits).all()
     assert _relative_error(_logits(oracle), logits) < 2e-3
+
+
+    target = tmp_path / "awq-resaved"
+    model.save(str(target))
+    reloaded = _load(str(target), backend=BACKEND.AWQ_TORCH)
+    assert type(reloaded.model.model.layers[0].mlp.down) is torch.nn.Linear
+    torch.testing.assert_close(_logits(reloaded.model), logits, rtol=0, atol=0)
 
 
 def test_autoawq_gemv_fast_version_loads_without_pack_dtype(tmp_path):
@@ -322,6 +330,38 @@ def test_optimum_inclusion_list_restricts_quantization():
     )
 
     assert config.external_module_inclusions() == ("self_attn.q_proj", "mlp.down_proj")
+
+
+def test_optimum_released_inclusion_selects_actual_canonical_module(tmp_path):
+    source = tmp_path / "gptq"
+    config, base = _tiny_llama()
+    dense = {name: value.clone() for name, value in base.state_dict().items()}
+    packed = _build_gptq_v1_checkpoint(str(source), tiny_model=(config, base))
+    query = "model.layers.0.self_attn.q_proj"
+    dense.pop(query + ".weight")
+    state = {**dense, **{name: value for name, value in packed.items() if name.startswith(query + ".")}}
+    save_file(state, source / "model.safetensors", metadata={"format": "pt"})
+    config_file = source / "quantize_config.json"
+    payload = json.loads(config_file.read_text(encoding="utf-8"))
+    payload["modules_in_block_to_quantize"] = [["self_attn.q_proj"]]
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    model = _load(str(source))
+    live_query = model.model.model.layers[0].self_attn.q
+    live_up = model.model.model.layers[0].mlp.up
+    assert isinstance(live_query, TorchLinear)
+    torch.testing.assert_close(live_query.qweight, state[query + ".qweight"], rtol=0, atol=0)
+    assert type(live_up) is torch.nn.Linear
+    torch.testing.assert_close(live_up.weight, dense["model.layers.0.mlp.up_proj.weight"], rtol=0, atol=0)
+    logits = _logits(model.model)
+    assert logits.isfinite().all()
+
+    target = tmp_path / "gptq-resaved"
+    model.save(str(target))
+    reloaded = _load(str(target))
+    assert isinstance(reloaded.model.model.layers[0].self_attn.q, TorchLinear)
+    assert type(reloaded.model.model.layers[0].mlp.up) is torch.nn.Linear
+    torch.testing.assert_close(_logits(reloaded.model), logits, rtol=0, atol=0)
 
 
 def test_awq_missing_qweight_is_rejected(tmp_path):
