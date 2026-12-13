@@ -161,7 +161,10 @@ flowchart TD
 ```
 
 Each cache layer appends packed chunks and materializes the current dense K/V
-for the attention call. The dense materialization is transient; the packed
+for the attention call. Each update previously left a new chunk for readout to
+concatenate. The new chunk now absorbs adjacent packed suffix chunks of the
+same or smaller size. A singleton can go directly to reconstruction. The
+dense materialization is transient and the packed
 chunks hold the persistent KV data. An update to a cache layer commits its
 new chunk and length after successful readout. Peak transient attention memory
 includes one layer's dense reconstruction, so the forward peak drops with the
@@ -180,7 +183,8 @@ flowchart LR
     D -->|no| F["b-bit MSE indices"]
     E --> G["packed chunks<br/>indices, norms, sketch"]
     F --> G
-    G --> H["materialize on attention call"]
+    G --> P["combine adjacent packed chunks by length"]
+    P --> H["materialize on attention call"]
     H --> I["inverse rotation and norm"]
     I --> P["keys: add frozen mu_k"]
 ```
