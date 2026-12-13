@@ -2197,7 +2197,9 @@ def _single_resident_device(model: nn.Module, device: torch.device) -> Optional[
     return device
 
 
-def _place_non_persistent_buffers(model: nn.Module, device: torch.device) -> int:
+def _place_non_persistent_buffers(
+    model: nn.Module, device: torch.device, *, excluded_paths=(),
+) -> int:
     """Move shell-created buffers that no checkpoint entry can place.
 
     A non-persistent buffer (rotary ``inv_freq``/``cos_cached``, a Paro
@@ -2210,12 +2212,26 @@ def _place_non_persistent_buffers(model: nn.Module, device: torch.device) -> int
     while the rest of its layer is on the accelerator.
 
     A buffer shared by two modules is copied once, so sharing is preserved.
+    Explicitly placed subtrees and tensor paths can be excluded from a
+    root-rule placement.
     """
+
+    excluded = set(excluded_paths)
+
+    def excluded_from_root(path):
+        while path:
+            if path in excluded:
+                return True
+            path = path.rpartition(".")[0]
+        return False
 
     moved: Dict[int, torch.Tensor] = {}
     placed = 0
-    for module in model.modules():
+    for module_path, module in model.named_modules():
         for name in getattr(module, "_non_persistent_buffers_set", ()):
+            path = f"{module_path}.{name}" if module_path else name
+            if excluded and excluded_from_root(path):
+                continue
             buffer = module._buffers.get(name)
             if not isinstance(buffer, torch.Tensor) or buffer.device == device:
                 continue
@@ -2391,6 +2407,15 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     # an offload hook would move their full weights back to the accelerator.
     resident_cpu_modules = no_placement_module_names(model)
     module_names = dict(model.named_modules())
+
+    root_target = entries.get("")
+    if root_target is not None and not root_target.offloaded:
+        # The root rule has no execution hook under mixed placement. Its
+        # shell-created buffers still need a resident execution device.
+        _place_non_persistent_buffers(
+            model, root_target.execution,
+            excluded_paths=(entries.keys() - {""}) | resident_cpu_modules,
+        )
 
     disk_entries = [(name, target) for name, target in entries.items() if target.on_disk]
     if disk_entries:
