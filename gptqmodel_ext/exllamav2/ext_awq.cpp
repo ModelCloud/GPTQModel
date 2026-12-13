@@ -152,9 +152,9 @@ void gemm_half_q_half(
 
     TORCH_CHECK(a.scalar_type() == at::kHalf || a.scalar_type() == at::kBFloat16 || a.scalar_type() == at::kFloat,
                 "ExLlamaV2 requires FP16, BF16 or FP32 activations");
-    const bool wide_output = a.scalar_type() == at::kHalf && c.scalar_type() == at::kFloat;
+    const bool wide_output = c.scalar_type() == at::kFloat;
     TORCH_CHECK(c.scalar_type() == a.scalar_type() || wide_output,
-                "output dtype must match input, or be FP32 for FP16 input");
+                "output dtype must match input or be FP32");
     TORCH_CHECK_SHAPES(a, 0, c, 0, 1);
     TORCH_CHECK(qm->height == a.size(1), "a and b have incompatible shapes");
     TORCH_CHECK(qm->width == c.size(1), "b and c have incompatible shapes");
