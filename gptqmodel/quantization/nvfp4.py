@@ -665,7 +665,12 @@ def gptq_nvfp4_quantize(
     if weight.shape[1] % NVFP4_BLOCK:
         raise ValueError(f"NVFP4 requires input width divisible by {NVFP4_BLOCK}.")
 
-    work = weight.detach().to(torch.float32).clone()
+    # ``to(torch.float32)`` already allocates the mutable work buffer when the
+    # source is BF16/FP16. Clone only when it would alias the caller's tensor,
+    # so a BF16 projection is promoted once instead of copying twice (#8384).
+    work = weight.detach().to(torch.float32)
+    if work.data_ptr() == weight.data_ptr():
+        work = work.clone()
     rows, columns = work.shape
     groups = columns // NVFP4_BLOCK
 
@@ -918,12 +923,14 @@ class NVFP4Task:
             self._device_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
+        """Return the live source weight; the solver owns the FP32 work copy."""
+
         import transformers
 
         weight = self.layer.weight.data
         if isinstance(self.layer, transformers.Conv1D):
             weight = weight.t()
-        return weight.float()
+        return weight
 
     @torch.no_grad()
     def quantize(self) -> tuple[NVFP4QuantResult, float, float]:
@@ -945,7 +952,9 @@ class NVFP4Task:
                 strategy.value,
                 self.nsamples,
             )
-            result = _quantize_rtn(weight)
+            # RTN's scale search runs in FP32; the GPTQ solve above keeps the
+            # live source dtype and promotes once inside the solver.
+            result = _quantize_rtn(weight.float())
             error = float((result.weight - weight).double().square().sum().item())
             energy = float(weight.double().square().sum().item())
         else:
