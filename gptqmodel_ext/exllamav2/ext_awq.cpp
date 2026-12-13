@@ -160,6 +160,14 @@ void gemm_half_q_half(
     TORCH_CHECK(qm->width == c.size(1), "b and c have incompatible shapes");
     const at::cuda::OptionalCUDAGuard device_guard(device_of(a));
 
+    if (qm->is_gptq && a.scalar_type() != at::kHalf) {
+        auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kFloat));
+        qm->reconstruct_gptq(weights.data_ptr<float>());
+        const c10::impl::ExcludeDispatchKeyGuard no_autocast(c10::DispatchKey::AutocastCUDA);
+        c.copy_(at::matmul(a.to(at::kFloat), weights));
+        return;
+    }
+
     if (a.scalar_type() != at::kHalf || (a.size(0) > MAX_Q_GEMM_ROWS && !force_cuda)) {
         auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kHalf));
         qm->reconstruct(reinterpret_cast<half*>(weights.data_ptr()));
@@ -191,6 +199,13 @@ void gemm_half_q_half(
                     a.size(1),
                     true
                 );
+            }
+            if (qm->is_gptq) {
+                qm->repair_gptq_prefill(
+                    reinterpret_cast<const half*>(a.data_ptr()),
+                    wide_output ? nullptr : reinterpret_cast<half*>(c.data_ptr()),
+                    wide_output ? c.data_ptr<float>() : nullptr,
+                    c.size(0));
             }
         } else {
             c.copy_(at::matmul(a.to(at::kFloat), weights.to(at::kFloat)));
