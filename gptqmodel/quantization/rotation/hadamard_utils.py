@@ -344,12 +344,28 @@ def matmul_hadU_cuda(X, hadK, K):
     scale = _online_hadamard_scale(n, torch.get_default_dtype())
     if K == 1:
         return _hadamard_with_grad(X.contiguous(), scale)
-    input = X.reshape(-1, K, n // K)
-    input = _hadamard_with_grad(input.contiguous(), scale)
+    original = X.reshape(-1, K, n // K).contiguous()
+    transformed = _hadamard_with_grad(original, scale)
     # The mixed-width factor must preserve the carrier's forward dtype.
-    with torch.autocast(input.device.type, enabled=False):
-        input = hadK.to(input) @ input
-    return input.reshape(X.shape)
+    with torch.autocast(transformed.device.type, enabled=False):
+        factor = hadK.to(transformed)
+        result = factor @ transformed
+        if X.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            if X.device.type == "cuda" and not (torch.is_grad_enabled() and X.requires_grad):
+                try:
+                    from ._hadamard_triton import repair_mixed_output
+                except ImportError:
+                    pass
+                else:
+                    return repair_mixed_output(original, factor, result, scale).reshape(X.shape)
+            if X.device.type in ("cpu", "cuda"):
+                finite = torch.isfinite(result)
+                compiling = torch.compiler.is_compiling()
+                if compiling or not bool(finite.all()):
+                    wide = _TorchHadamardTransform.hadamard_transform(original.double(), scale)
+                    recovered = (factor.to(wide) @ wide).to(X.dtype)
+                    result = torch.where(finite, result, recovered)
+    return result.reshape(X.shape)
 
 
 def apply_online_hadamard(
