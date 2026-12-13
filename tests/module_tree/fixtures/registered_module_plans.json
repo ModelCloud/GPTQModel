@@ -1636,8 +1636,8 @@
         ["block_sparse_moe.routed_expert_down_proj:!"],
         ["block_sparse_moe.routed_expert_up_proj:!"],
         ["block_sparse_moe.routed_expert_norm:!"],
-        ["block_sparse_moe.experts.{expert_index}.w1", "block_sparse_moe.experts.{expert_index}.w3"],
-        ["block_sparse_moe.experts.{expert_index}.w2"],
+        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
+        ["block_sparse_moe.experts.{expert_index}.down"],
         ["block_sparse_moe.shared_experts.gate:!", "block_sparse_moe.shared_experts.up:!", "block_sparse_moe.shared_experts.down:!"]
       ]
     },
@@ -1657,8 +1657,8 @@
         ["block_sparse_moe.routed_expert_down_proj:!"],
         ["block_sparse_moe.routed_expert_up_proj:!"],
         ["block_sparse_moe.routed_expert_norm:!"],
-        ["block_sparse_moe.experts.{expert_index}.w1", "block_sparse_moe.experts.{expert_index}.w3"],
-        ["block_sparse_moe.experts.{expert_index}.w2"],
+        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
+        ["block_sparse_moe.experts.{expert_index}.down"],
         ["block_sparse_moe.shared_experts.gate:!", "block_sparse_moe.shared_experts.up:!", "block_sparse_moe.shared_experts.down:!"]
       ]
     },

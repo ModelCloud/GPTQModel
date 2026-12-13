@@ -42,14 +42,23 @@ _ROUTED_MODULES = {
         "routed_expert_down_proj": ("routed_expert_down_proj:!",),
         "routed_expert_up_proj": ("routed_expert_up_proj:!",),
         "routed_expert_norm": ("routed_expert_norm:!",),
-        "experts": {"#": ("w1:0:in=latent", "w3:0:in=latent", "w2:1")},
+        "experts": {"#": ("gate:0:in=latent", "up:0:in=latent", "down:1")},
         "shared_experts": ("gate:!", "up:!", "down:!"),
     },
 }
 
 
+def _routed_expert_key(name: str, mapping: tuple[tuple[str, str], ...]) -> str:
+    """Rename routed-expert leaves only; dense and shared MLPs keep canonical names."""
+    if ".block_sparse_moe.experts." not in name:
+        return name
+    for source, target in mapping:
+        name = name.replace(source, target)
+    return name
+
+
 class KimiLinearQModel(BaseQModel):
-    """Describe native w1/w3/w2 leaves without silently dropping AttnRes state.
+    """Describe native routed-expert leaves without silently dropping AttnRes state.
 
     The stock looper forwards one hidden-state tensor between layers. K3 needs
     both the running prefix and the residual bank, including at resume points,
@@ -65,6 +74,21 @@ class KimiLinearQModel(BaseQModel):
     dynamic_expert_index = "num_experts"
     pre_lm_head_norm_module = "model.norm"
     module_tree = ["model", "layers", "#", _ROUTED_MODULES]
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        """Map the released routed-expert ``w1/w3/w2`` leaves to canonical roles."""
+        return _routed_expert_key(
+            name,
+            ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")),
+        )
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        return _routed_expert_key(
+            name,
+            ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")),
+        )
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         raise NotImplementedError(

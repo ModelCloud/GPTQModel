@@ -292,7 +292,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/grinmoe/modeling_grinmoe.py::GRINMoEBlockSparseTop2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/kimi_k3/modeling_kimi_linear.py::KimiBlockSparseMLP` | `w1`, `w2`, `w3` | `gate`, `down`, `up` |
 | `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
@@ -305,7 +304,7 @@ own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
 
 Several rows are hand-written ports that duplicate a `gptqmodel_torch` class
-under the same released schema (LFM3-Omni, GRIN-MoE, Kimi-Linear, the DBRX
+under the same released schema (LFM3-Omni, GRIN-MoE, the DBRX
 converted port). Migrate them together: a boundary adapter that covers only
 the shared class leaves the port's own `w1`/`w2`/`w3` unregistered.
 
