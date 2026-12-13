@@ -885,16 +885,20 @@ class TWLA(GPTQ):
 
     @torch.inference_mode()
     def _quantize_impl(self, blocksize=128):
-        del blocksize  # TWLA's E2M block is exactly one quantization group.
         if isinstance(self.module, torch.nn.Embedding):
             raise NotImplementedError("TWLA does not quantize embedding layers")
 
-        start = time.time()
         target_device = getattr(self.module, "target_device", None)
         if target_device is None:
             target_device = self.module.weight.device
         target_device = torch.device(target_device)
+        # KOTMS trains on a private FP32 copy. Keep its rotation, Hessian and
+        # replay reconstruction in that precision under model autocast.
+        with torch.autocast(device_type=target_device.type, enabled=False):
+            return self._quantize_fp32(target_device)
 
+    def _quantize_fp32(self, target_device: torch.device):
+        start = time.time()
         if self._named_module is not None and self._named_module.state.get("capture_only"):
             return self._capture_only_result(start)
 
