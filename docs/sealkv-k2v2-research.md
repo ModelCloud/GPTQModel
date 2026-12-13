@@ -858,3 +858,24 @@ measurements. Full-model serving throughput remains unmeasured.
 
 [Paired Metal timings](../research/sealkv_value_contrast_metal_timing.csv) ·
 [Paired Metal quality](../research/sealkv_value_contrast_metal_quality.csv)
+
+### Compiling the Metal fit and reusing the code Gram diagonal
+
+Each diagonal element of the code Gram matrix is already the squared norm of
+one code row. Reading that diagonal removes a second reduction over the head
+dimension. MLX compiles the GPU fit so it can fuse the operations surrounding
+the two SIMD solves.
+
+Warm per-layer encode/cache-build medians in milliseconds on the M5 Ultra,
+batch 1, two KV heads of width 256. The six paired long-context runs rotate
+method order. The 16-token row uses 32 repetitions of a single seal.
+
+| KV tokens | Stock K2V2 | Previous Metal fit | Compiled fit |
+| ---: | ---: | ---: | ---: |
+| 16 | 0.422 | 0.909 | 0.903 |
+| 32K | 15.614 | 17.767 | 17.152 |
+| 64K | 31.146 | 36.126 | 34.938 |
+| 128K | 62.263 | 72.207 | 69.961 |
+
+These measurements exclude cold compilation and decode. The small difference
+on a single seal is within timing variability.

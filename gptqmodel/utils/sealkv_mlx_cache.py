@@ -18,7 +18,7 @@ from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unr
 from .sealkv_mlx_attention import packed_attention
 
 
-def _value_contrast_scale(residual, packed, scale, values, book):
+def _fit_value_contrast_scale(residual, packed, scale, values, book):
     # Four 10-bit circular CPTC windows start in each packed byte.
     words = packed.astype(mx.uint32) | (mx.roll(packed, -1, axis=-1).astype(mx.uint32) << 8)
     offsets = mx.arange(4, dtype=mx.uint32) * 2
@@ -40,14 +40,23 @@ def _value_contrast_scale(residual, packed, scale, values, book):
     identity = mx.eye(16)
     metric = identity + 4 * (basis @ transpose(basis))
     # Solve for a damped adjustment to each of the 16 existing row scales.
-    energy = mx.maximum(mx.sum(codes * codes, axis=-1, keepdims=True), 1e-12)
-    system = metric * (codes @ transpose(codes)) + identity * energy
+    code_gram = codes @ transpose(codes)
+    energy = mx.maximum(mx.diagonal(code_gram, axis1=-2, axis2=-1)[..., None], 1e-12)
+    system = metric * code_gram + identity * energy
     error = residual - codes * scale.astype(mx.float32)
     rhs = mx.sum((metric @ error) * codes, axis=-1, keepdims=True)
     if mx.default_device() == mx.gpu:
         return adjusted_scale(system, rhs, scale)
     delta = mx.linalg.solve(system, rhs, stream=mx.cpu)
     return mx.maximum(scale + delta, 0).astype(mx.bfloat16)
+
+
+_metal_value_contrast_scale = mx.compile(_fit_value_contrast_scale)
+
+
+def _value_contrast_scale(residual, packed, scale, values, book):
+    fit = _metal_value_contrast_scale if mx.default_device() == mx.gpu else _fit_value_contrast_scale
+    return fit(residual, packed, scale, values, book)
 
 
 class SealKVMlxCache:
