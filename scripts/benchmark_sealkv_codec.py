@@ -133,15 +133,15 @@ def k3v3_cases(stock, *, factorial=False):
         ("K3V3_rate3_mean", 3, 3, rate3, mean),
     )
     if factorial:
-        return (baseline, *treatments)
-    return (
+        return [baseline, *treatments]
+    return [
         baseline,
         ("K4V4_reference", 4, 4, stock, {}),
         ("K3V3_rate2_table", 3, 3, rate_book(), {}),
         *treatments,
         ("K3V3_rate3_mean_joint", 3, 3, rate3, {**mean, "block_refit": "joint"}),
         ("K3V3_rate3_mean_ridge", 3, 3, rate3, {**mean, "block_refit": "ridge_joint"}),
-    )
+    ]
 
 
 def k3v2_cases(stock, one_mad):
