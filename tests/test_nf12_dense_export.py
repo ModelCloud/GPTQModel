@@ -21,6 +21,8 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
 from gptqmodel.quantization import NF12Config
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
 CALIBRATION = [
@@ -62,13 +64,17 @@ def _quantize(source):
     return model
 
 
+def _published_key(name):
+    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+
 def _kernel_state(model):
     weights, biases = {}, {}
     for name, module in model.model.named_modules():
         if isinstance(module, NF12Linear):
-            weights[name + ".weight"] = module.dequantize_weight(dtype=torch.float32)
+            weights[_published_key(name + ".weight")] = module.dequantize_weight(dtype=torch.float32)
             if module.bias is not None:
-                biases[name + ".bias"] = module.bias.detach().clone()
+                biases[_published_key(name + ".bias")] = module.bias.detach().clone()
     return weights, biases
 
 
@@ -95,10 +101,8 @@ def test_nf12_dense_export_matches_the_codec_weight(tmp_path, sharded):
 
     for name, weight in expected.items():
         assert torch.equal(state[name], weight), name
-    assert any(
-        key.endswith("embed_tokens.weight") or key.endswith("token_embedding.weight")
-        for key in state
-    )
+    assert "model.embed_tokens.weight" in state
+    assert "model.token_embedding.weight" not in state
     assert "quantization_config" not in json.loads((dense / "config.json").read_text())
 
 
@@ -118,7 +122,16 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     for name, bias in biases.items():
         assert torch.equal(state[name].to(torch.float16), bias), name
 
-    loaded = AutoModelForCausalLM.from_pretrained(str(dense), torch_dtype=torch.float16)
+    loaded, loading_info = AutoModelForCausalLM.from_pretrained(
+        str(dense), dtype=torch.float16, output_loading_info=True
+    )
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
+    loaded_state = loaded.state_dict()
+    for name, weight in expected.items():
+        assert torch.equal(loaded_state[name].to(torch.float32), weight), name
+    for name, bias in biases.items():
+        assert torch.equal(loaded_state[name].to(torch.float16), bias), name
     with torch.inference_mode():
         logits = loaded(torch.tensor([[1, 3, 5, 7]])).logits
     assert logits.shape == (1, 4, 64)

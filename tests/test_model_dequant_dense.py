@@ -18,6 +18,7 @@ from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM
 
 from gptqmodel.utils.model_dequant import (
+    _resolve_dense_export_key_fn,
     copy_aux_files,
     dequantize_model,
     detect_format,
@@ -170,9 +171,17 @@ def test_dequantize_model_quantized_embeddings_and_dynamic_bits(tmp_path, bits, 
     saved_config = json.loads((out / "config.json").read_text(encoding="utf-8"))
     assert "quantization_config" not in saved_config
 
-    model = AutoModelForCausalLM.from_pretrained(str(out))
+    model, loading_info = AutoModelForCausalLM.from_pretrained(str(out), output_loading_info=True)
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
     logits = model(torch.tensor([[1, 2, 3, 4]])).logits
     assert torch.isfinite(logits).all()
+
+    loaded_state = model.state_dict()
+    for key, oracle in expected.items():
+        torch.testing.assert_close(
+            loaded_state[key].to(torch.float64), oracle, rtol=1e-2, atol=2e-2
+        )
 
     from safetensors import safe_open
 
@@ -196,7 +205,9 @@ def test_dequantize_model_accepts_legacy_quantize_config_only(tmp_path):
     dequantize_model(source, out)
 
     assert (out / "model.safetensors").is_file()
-    model = AutoModelForCausalLM.from_pretrained(str(out))
+    model, loading_info = AutoModelForCausalLM.from_pretrained(str(out), output_loading_info=True)
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
     assert torch.isfinite(model(torch.tensor([[1, 2, 3]])).logits).all()
 
     from safetensors import safe_open
@@ -299,3 +310,116 @@ def test_copy_aux_files_still_copies_quantization_metadata(tmp_path):
 
     for name in _QUANT_METADATA_FILES:
         assert (out / name).is_file()
+
+
+def test_dequantize_model_maps_canonical_runtime_keys_to_published_hf_names(tmp_path):
+    """Canonical GPTQModel 7.15 runtime keys must export under published HF names (#8079)."""
+    hidden = 32
+    vocab = 64
+    intermediate = 64
+    source = tmp_path / "canonical_source"
+    source.mkdir()
+    config = {
+        "architectures": ["LlamaForCausalLM"],
+        "model_type": "llama",
+        "hidden_size": hidden,
+        "intermediate_size": intermediate,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 2,
+        "head_dim": hidden // 2,
+        "vocab_size": vocab,
+        "max_position_embeddings": 64,
+        "tie_word_embeddings": False,
+        "rms_norm_eps": 1e-5,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "dtype": "float32",
+        "quantization_config": {
+            "bits": 4,
+            "group_size": 32,
+            "desc_act": False,
+            "sym": True,
+            "quant_method": "gptq",
+            "checkpoint_format": "gptq_v2",
+        },
+    }
+    q_packed, q_expected = _packed_module("model.layers.0.self_attn.q", 4, hidden, hidden, 32, 11)
+    down_packed, down_expected = _packed_module("model.layers.0.mlp.down", 4, intermediate, hidden, 32, 12)
+
+    generator = torch.Generator().manual_seed(17)
+
+    def dense(shape):
+        return torch.randn(shape, generator=generator, dtype=torch.float32) * 0.02
+
+    embed_weight = dense((vocab, hidden))
+    tensors = {
+        **q_packed,
+        **down_packed,
+        "model.token_embedding.weight": embed_weight,
+        "model.layers.0.input_layernorm.weight": torch.ones(hidden),
+        "model.layers.0.post_attention_layernorm.weight": torch.ones(hidden),
+        "model.layers.0.self_attn.k.weight": dense((hidden, hidden)),
+        "model.layers.0.self_attn.v.weight": dense((hidden, hidden)),
+        "model.layers.0.self_attn.out.weight": dense((hidden, hidden)),
+        "model.layers.0.mlp.gate.weight": dense((intermediate, hidden)),
+        "model.layers.0.mlp.up.weight": dense((intermediate, hidden)),
+        "model.norm.weight": torch.ones(hidden),
+        "lm_head.weight": dense((vocab, hidden)),
+    }
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    save_file({k: v.contiguous() for k, v in tensors.items()}, str(source / "model.safetensors"))
+
+    out = tmp_path / "dense"
+    dequantize_model(source, out)
+
+    index = json.loads((out / "model.safetensors.index.json").read_text(encoding="utf-8"))
+    assert "model.embed_tokens.weight" in index["weight_map"]
+    assert "model.token_embedding.weight" not in index["weight_map"]
+    assert "model.layers.0.self_attn.q_proj.weight" in index["weight_map"]
+    assert "model.layers.0.mlp.down_proj.weight" in index["weight_map"]
+
+    loaded, loading_info = AutoModelForCausalLM.from_pretrained(str(out), output_loading_info=True)
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
+
+    loaded_state = loaded.state_dict()
+    torch.testing.assert_close(loaded_state["model.embed_tokens.weight"], embed_weight)
+    torch.testing.assert_close(
+        loaded_state["model.layers.0.self_attn.q_proj.weight"].to(torch.float64),
+        q_expected,
+        rtol=1e-2,
+        atol=2e-2,
+    )
+    torch.testing.assert_close(
+        loaded_state["model.layers.0.mlp.down_proj.weight"].to(torch.float64),
+        down_expected,
+        rtol=1e-2,
+        atol=2e-2,
+    )
+
+
+def test_resolve_dense_export_key_fn_uses_family_hooks():
+    """Family-specific checkpoint_export_key hooks override default leaf spellings."""
+    qwen_omni_fn = _resolve_dense_export_key_fn({"model_type": "qwen2_5_omni"})
+    assert (
+        qwen_omni_fn("thinker.audio_tower.layers.0.self_attn.out.weight")
+        == "thinker.audio_tower.layers.0.self_attn.out_proj.weight"
+    )
+    assert qwen_omni_fn("thinker.audio_tower.layers.0.up.weight") == "thinker.audio_tower.layers.0.fc1.weight"
+    assert (
+        qwen_omni_fn("thinker.visual.blocks.0.attn.qkv.weight")
+        == "thinker.visual.blocks.0.attn.qkv.weight"
+    )
+    assert (
+        qwen_omni_fn("thinker.model.layers.0.self_attn.q.weight")
+        == "thinker.model.layers.0.self_attn.q_proj.weight"
+    )
+
+    internlm2_fn = _resolve_dense_export_key_fn({"model_type": "internlm2"})
+    assert internlm2_fn("model.layers.0.attention.out.weight") == "model.layers.0.attention.wo.weight"
+    assert internlm2_fn("model.layers.0.feed_forward.down.weight") == "model.layers.0.feed_forward.w2.weight"
+
+    modernbert_fn = _resolve_dense_export_key_fn({"model_type": "modernbert-decoder"})
+    assert modernbert_fn("model.layers.0.mlp.fused_gate_up.weight") == "model.layers.0.mlp.Wi.weight"
+    assert modernbert_fn("model.layers.0.mlp.down.weight") == "model.layers.0.mlp.Wo.weight"

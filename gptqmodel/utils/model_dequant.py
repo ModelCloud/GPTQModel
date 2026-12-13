@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import operator
@@ -16,7 +17,7 @@ from collections import defaultdict
 from contextlib import ExitStack
 from functools import reduce
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Iterable, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Sequence, Tuple
 
 import torch
 
@@ -2826,6 +2827,78 @@ def _reject_overlapping_directories(model_path: Path, output_path: Path) -> None
         )
 
 
+def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]:
+    """Map canonical runtime checkpoint names to published HF spellings for dense export."""
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+    from gptqmodel_torch.llama import decoder_class
+
+    hook: Optional[Callable[[str], str]] = None
+    if isinstance(config, dict) and config.get("model_type"):
+        try:
+            cls = decoder_class(config)
+        except (ValueError, ImportError, KeyError, TypeError):
+            cls = None
+        if cls is not None:
+            raw_hook = inspect.getattr_static(cls, "checkpoint_export_key", None)
+            if isinstance(raw_hook, staticmethod):
+                hook = raw_hook.__func__
+        if hook is None:
+            try:
+                from ..models.auto import MODEL_MAP_CASEFOLD
+
+                qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+            except Exception:
+                qmodel_cls = None
+            if qmodel_cls is not None:
+                raw_save_hook = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
+                if isinstance(raw_save_hook, (classmethod, staticmethod)):
+                    hook = getattr(qmodel_cls, "checkpoint_key_for_save")
+
+    def _default_key(name: str) -> str:
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+    if hook is None:
+        return _default_key
+
+    # Hooks like Qwen2.5-Omni already apply default leaf/attention rewrites on
+    # their text tower while preserving vision-specific leaves (e.g. `attn.qkv`).
+    probe = "model.layers.0.self_attn.q.weight"
+    hook_handles_defaults = hook(probe) != probe
+
+    def _family_key(name: str) -> str:
+        mapped = hook(name)
+        if mapped != name:
+            # Guard prefix-only hooks (e.g. `"vlm." + key`) against double-prefixing
+            # keys that already carry the exported prefix.
+            if hook(mapped) != mapped and mapped.endswith(name):
+                prefix = mapped[: len(mapped) - len(name)]
+                if prefix and name.startswith(prefix):
+                    mapped = name
+            if mapped != name:
+                return mapped
+        if hook_handles_defaults:
+            return mapped
+        return _default_key(mapped)
+
+    return _family_key
+
+
+def _remap_export_tensors(
+    tensors: Dict[str, torch.Tensor],
+    export_key_fn: Callable[[str], str],
+) -> Dict[str, torch.Tensor]:
+    remapped: Dict[str, torch.Tensor] = {}
+    for name, tensor in tensors.items():
+        exported = export_key_fn(str(name))
+        if exported in remapped:
+            raise ValueError(
+                f"Conflicting exported tensor name '{exported}' from source key '{name}'"
+            )
+        remapped[exported] = tensor
+    return remapped
+
+
 def dequantize_model(
     model_path: Path | str,
     output_path: Path | str,
@@ -2944,11 +3017,14 @@ def dequantize_model(
         else None
     )
 
+    export_key_fn = _resolve_dense_export_key_fn(config)
+
     # A resume continues only the export this directory already holds. The
     # manifest binds it to the source checkpoint, the shard layout and the
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
     resume_identity = _resume_identity(model_path, files, target_dtype)
+    resume_identity["export_key_vocabulary"] = "published"
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"
@@ -3121,6 +3197,7 @@ def dequantize_model(
                 raise ValueError(f"Unsupported format {fmt}")
 
             if tensors:
+                tensors = _remap_export_tensors(tensors, export_key_fn)
                 save_file(tensors, str(output_file))
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())

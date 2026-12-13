@@ -21,6 +21,8 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import QQQConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
 CALIBRATION = [
@@ -51,17 +53,21 @@ def source(tmp_path_factory):
     return path
 
 
+def _published_key(name):
+    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+
 def _kernel_state(model):
     weights = {}
     biases = {}
     for name, module in model.model.named_modules():
         if isinstance(module, QQQTorchLinear):
             plane, channel = module._dequantize_weight_for_torch()
-            weights[name + ".weight"] = (
+            weights[_published_key(name + ".weight")] = (
                 (plane * channel.reshape(1, -1)).t().contiguous()
             )
             if module.bias is not None:
-                biases[name + ".bias"] = module.bias.detach().clone()
+                biases[_published_key(name + ".bias")] = module.bias.detach().clone()
     return weights, biases
 
 
@@ -117,7 +123,11 @@ def test_qqq_dense_export_loads_as_a_transformers_model(source, tmp_path):
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
 
-    loaded = AutoModelForCausalLM.from_pretrained(str(dense), torch_dtype=torch.float16)
+    loaded, loading_info = AutoModelForCausalLM.from_pretrained(
+        str(dense), dtype=torch.float16, output_loading_info=True
+    )
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
     with torch.inference_mode():
         logits = loaded(torch.tensor([[1, 3, 5, 7]])).logits
     assert logits.shape == (1, 4, 64)

@@ -22,6 +22,8 @@ from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.quantization import VPTQConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
 CALIBRATION = [
@@ -70,14 +72,19 @@ def _quantize(source, **overrides):
     return model
 
 
-def _kernel_state(model):
+def _published_key(name):
+    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+
+def _kernel_state(model, *, published=True):
     weights = {}
     biases = {}
     for name, module in model.model.named_modules():
         if isinstance(module, VPTQLinear):
-            weights[name + ".weight"] = module.dequantize(dtype=torch.float32).detach()
+            key_fn = _published_key if published else (lambda k: k)
+            weights[key_fn(name + ".weight")] = module.dequantize(dtype=torch.float32).detach()
             if module.bias is not None:
-                biases[name + ".bias"] = module.bias.detach().clone()
+                biases[key_fn(name + ".bias")] = module.bias.detach().clone()
     return weights, biases
 
 
@@ -135,7 +142,14 @@ def test_vptq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     for name, bias in biases.items():
         assert torch.equal(state[name].to(torch.float16), bias), name
 
-    loaded = AutoModelForCausalLM.from_pretrained(str(dense), torch_dtype=torch.float16)
+    loaded, loading_info = AutoModelForCausalLM.from_pretrained(
+        str(dense), dtype=torch.float16, output_loading_info=True
+    )
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
+    loaded_state = loaded.state_dict()
+    for name, bias in biases.items():
+        assert torch.equal(loaded_state[name].to(torch.float16), bias), name
     with torch.inference_mode():
         logits = loaded(torch.tensor([[1, 3, 5, 7]])).logits
     assert logits.shape == (1, 4, 64)
