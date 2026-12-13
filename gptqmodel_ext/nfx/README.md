@@ -53,6 +53,21 @@ An eight-weight group occupies 28 bytes in the NF28 main stream or 57 bytes in t
 
 Each group stores eight five-bit sign/exponent fields in five bytes, followed by eight complete mantissas. A field is `(sign << 4) | (exponent - 2 * exp_base)`. Fields are emitted most-significant bit first. Stream bit `b` occupies bit `b % 8` of byte `b // 8`. Five zero metadata bytes signal an escape. Bytes 5 through 8 then contain the little-endian uint32 index of a row of eight original bit patterns.
 
+### Portable escape-only chunks
+
+The portable encoder identifies escape rows before bit packing. A chunk
+whose groups all escape writes their offsets and exact source bits directly.
+Previously that chunk computed both normal bit planes and then overwrote
+them with escape records. Mixed chunks use the existing bit-plane path.
+
+```mermaid
+flowchart LR
+    A[Grouped source bits] --> B{Every group in chunk escapes}
+    B -->|Yes| C[Write escape records]
+    B -->|No| D[Pack normal bit planes]
+    D --> C
+```
+
 ## Measuring throughput
 
 Run the benchmark from the checkout with a matching PyTorch build. It measures the public layer forward against `torch.nn.functional.linear` with identical inputs and bias, after packing and JIT compilation. Each table reports TFLOPS, speedup over dense, logical bytes per forward, µs per forward, logical GB/s and error against CPU FP64. The optional decimal check compares both CPU FP64 and the measured paths against selected 90-digit dot products. Logical GB/s counts the resident weight representation, input, bias and output once. Cache reuse, transient decode buffers and secondary reads affect physical bus traffic.
