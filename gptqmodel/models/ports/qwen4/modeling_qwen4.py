@@ -359,3 +359,19 @@ class Qwen4ForConditionalGeneration(Qwen4Head, Qwen3_5ForConditionalGeneration):
     config_class = Qwen4Config
     model_class = Qwen4Model
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
+
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, labels=None, logits_to_keep=0,
+        output_router_logits=None, pixel_values=None, pixel_values_videos=None, image_grid_thw=None,
+        video_grid_thw=None, mm_token_type_ids=None, mm_encoder_outputs=None, **kwargs,
+    ):
+        # Generation validates kwargs against this signature; the multimodal
+        # names must stay visible here without advertising them on the text-only
+        # head (``_supports_mm_encoder_outputs`` keys off ``mm_encoder_outputs``).
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            labels=labels, logits_to_keep=logits_to_keep, output_router_logits=output_router_logits,
+            pixel_values=pixel_values, pixel_values_videos=pixel_values_videos,
+            image_grid_thw=image_grid_thw, video_grid_thw=video_grid_thw,
+            mm_token_type_ids=mm_token_type_ids, mm_encoder_outputs=mm_encoder_outputs, **kwargs,
+        )
