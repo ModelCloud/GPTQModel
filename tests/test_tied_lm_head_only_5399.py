@@ -178,7 +178,9 @@ def test_lazy_calibration_materializes_either_stored_member(tmp_path, keep):
     )
     model.quantize(CalibrationConfig(dataset=_CALIBRATION_TEXT, batch_size=1))
 
-    embedding = model.model.model.embed_tokens.weight
+    # The checkpoint keys stay Transformers-compatible, but the loaded model is
+    # GPT-QModel's native Llama, whose runtime member is `token_embedding`.
+    embedding = model.model.model.token_embedding.weight
     head = model.model.lm_head.weight
     assert embedding.device.type != "meta"
     assert head.device.type != "meta"
