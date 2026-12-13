@@ -232,7 +232,7 @@ def encode(rows, bits, book):
     # Batch more rows when the trellis is smaller and keep scratch within 16 MiB.
     states = 1 << (10 - bits)
     trace_states = states // (4 if bits == 2 else 2)
-    batch = min(len(flat), 512 if bits == 2 else 1024, (16 << 20) // (width * trace_states))
+    batch = min(len(flat), 2048, (16 << 20) // (width * trace_states))
     back = rows.new_empty((batch, width, trace_states), dtype=torch.uint8)
     # The 2-bit trellis has 256 predecessor states. Two warps give those
     # states more registers, while the smaller trellises fit in one warp.
