@@ -2548,6 +2548,9 @@ def convert_gptq_file(
         return normalize_sinq_codebook(value or "uniform")
 
     codebook = _sinq_codebook_name() if sinq else "uniform"
+    # SINQ folds two floating scales. A requested FP64 export needs both
+    # decodes and the product to run in the target range.
+    decode_dtype = torch.float64 if sinq and target_dtype == torch.float64 else torch.float32
     required = ("qweight", "qzeros", "scales", "g_idx")
     if sinq:
         required += ("sinq_scale",)
@@ -2609,17 +2612,17 @@ def convert_gptq_file(
             weight_int = weight_int[:g_idx.numel()]
             zeros = zeros[:, :scales.shape[1]]
 
-        scales_full = scales.to(torch.float32)[g_idx]
+        scales_full = scales.to(decode_dtype)[g_idx]
         if codebook != "uniform":
             from ..quantization.sinq import codebook_tensor
 
-            levels = codebook_tensor(codebook, device=weight_int.device, dtype=torch.float32)
+            levels = codebook_tensor(codebook, device=weight_int.device).to(decode_dtype)
             codes = weight_int.to(torch.int64).clamp_(0, levels.numel() - 1)
-            zero_full = buf["sinq_zero"].to(torch.float32)[g_idx]
+            zero_full = buf["sinq_zero"].to(decode_dtype)[g_idx]
             weight = (levels[codes] - zero_full) * scales_full
         else:
-            zeros_full = zeros.to(torch.float32)[g_idx]
-            weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
+            zeros_full = zeros.to(decode_dtype)[g_idx]
+            weight = (weight_int.to(decode_dtype) - zeros_full) * scales_full
         if sinq:
             from ..nn_modules.qlinear.sinq import validate_sinq_scale
 
@@ -2629,7 +2632,7 @@ def convert_gptq_file(
                 validate_sinq_scale(
                     column_scale, g_idx.numel(), f"{prefix}.sinq_scale"
                 )
-                weight.mul_(column_scale.float().unsqueeze(1))
+                weight.mul_(column_scale.to(decode_dtype).unsqueeze(1))
             else:
                 default_group_size = int((config or {}).get("group_size", -1))
                 tile_rows = _gptq_module_int(
@@ -2650,7 +2653,7 @@ def convert_gptq_file(
                     if start >= stop:
                         break
                     weight[:, start:stop].mul_(
-                        column_scale[row_tile].float().unsqueeze(1)
+                        column_scale[row_tile].to(decode_dtype).unsqueeze(1)
                     )
         tensors[prefix + ".weight"] = finalize_for_save(
             weight.to(target_dtype).t().contiguous(),
