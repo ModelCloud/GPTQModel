@@ -11,6 +11,7 @@ from gptqmodel.utils import threadx
 from gptqmodel.utils.threadx import (
     CpuProcessPool,
     cpu_pack_enabled,
+    cpu_pack_threads,
     cpu_pack_workers,
     cpu_parallel_map,
     get_cpu_process_pool,
@@ -68,9 +69,35 @@ def test_workers_default_disabled_without_gil(monkeypatch):
 def test_workers_default_leaves_headroom(monkeypatch):
     monkeypatch.delenv("GPTQMODEL_CPU_PACK_WORKERS", raising=False)
     monkeypatch.setattr(threadx, "has_gil_disabled", lambda: False)
-    assert cpu_pack_workers(total=8) == 6
+    assert cpu_pack_workers(total=8) == 2
     assert cpu_pack_workers(total=2) == 0
-    assert cpu_pack_workers(total=128) == 16
+    assert cpu_pack_workers(total=36) == 8
+    assert cpu_pack_workers(total=128) == 8
+
+
+def test_worker_threads_keep_the_pool_near_the_core_count(monkeypatch):
+    monkeypatch.delenv("GPTQMODEL_CPU_PACK_WORKERS", raising=False)
+    monkeypatch.setattr(threadx, "has_gil_disabled", lambda: False)
+    for total in (8, 16, 36, 64, 128):
+        workers = cpu_pack_workers(total=total)
+        threads = cpu_pack_threads(workers, total=total)
+        assert workers >= 2
+        assert threads >= 1
+        # The ceil keeps the pool near the core count instead of far above it.
+        assert workers * threads < total + workers
+
+    assert cpu_pack_threads(8, total=36) == 5
+    assert cpu_pack_threads(2, total=8) == 4
+    assert cpu_pack_threads(2, total=128) == 8
+    assert cpu_pack_threads(1, total=36) == 1
+
+
+def test_get_cpu_process_pool_sizes_worker_intraop_teams():
+    pool = get_cpu_process_pool(workers=2)
+    assert pool is not None
+    expected = cpu_pack_threads(2)
+    assert pool.intraop_threads == expected
+    assert pool.map(_worker_thread_count, [0, 1]) == [expected, expected]
 
 
 def test_parallel_map_matches_serial_and_preserves_order():

@@ -456,6 +456,11 @@ def cpu_pack_workers(total: Optional[int] = None) -> int:
     ``GPTQMODEL_CPU_PACK_WORKERS`` overrides the policy (``0`` disables the
     pool, ``1`` forces the serial path). Free-threaded builds keep the serial
     path by default: without the GIL a thread pool is cheaper than processes.
+
+    A worker also gets its own intra-op team (:func:`cpu_pack_threads`), so a
+    small pool of multi-threaded workers beats one single-threaded process per
+    core: a CPTC encode scales about 2x from 1 to 4 threads, while every extra
+    worker costs a full interpreter and competes for the same cache.
     """
 
     configured = _env_int("GPTQMODEL_CPU_PACK_WORKERS")
@@ -465,9 +470,32 @@ def cpu_pack_workers(total: Optional[int] = None) -> int:
         return 0
     if total is None:
         total = os.cpu_count() or 1
+    total = int(total)
+    if total < 4:
+        return 0
     # Leave headroom for the quantizing thread, torch's own intra-op team and
-    # the sampler/progress threads; the native encoders are memory-bound.
-    return max(0, min(16, int(total) - 2))
+    # the sampler/progress threads. Finalize batches are bounded by a layer's
+    # module count (at most a handful of experts), so a wide pool mostly adds
+    # startup cost.
+    return max(2, min(8, total // 4))
+
+
+def cpu_pack_threads(workers: Optional[int] = None, total: Optional[int] = None) -> int:
+    """Return the intra-op thread budget for one packing worker.
+
+    Sized so ``workers * cpu_pack_threads()`` stays near the core count. The
+    per-worker team matters because a single large module is encoded alone in
+    one worker while the rest of the batch waits.
+    """
+
+    if workers is None:
+        workers = cpu_pack_workers(total)
+    workers = int(workers)
+    if workers <= 1:
+        return 1
+    if total is None:
+        total = os.cpu_count() or 1
+    return max(1, min(8, -(-int(total) // workers)))
 
 
 def cpu_pack_enabled(total: Optional[int] = None) -> bool:
@@ -575,13 +603,19 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
     resolved = cpu_pack_workers() if workers is None else max(0, int(workers))
     if resolved <= 1:
         return None
+    intraop_threads = cpu_pack_threads(resolved)
     with _CPU_PROCESS_POOL_LOCK:
         pool = _CPU_PROCESS_POOL
-        if pool is not None and pool.workers == resolved and pool._pool is not None:
+        if (
+            pool is not None
+            and pool.workers == resolved
+            and pool.intraop_threads == intraop_threads
+            and pool._pool is not None
+        ):
             return pool
         if pool is not None:
             pool.shutdown(wait=True)
-        _CPU_PROCESS_POOL = CpuProcessPool(workers=resolved)
+        _CPU_PROCESS_POOL = CpuProcessPool(workers=resolved, intraop_threads=intraop_threads)
         return _CPU_PROCESS_POOL
 
 

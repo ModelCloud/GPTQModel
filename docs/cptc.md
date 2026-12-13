@@ -344,21 +344,34 @@ it. The pool is terminated when the run ends.
 | Single-module subset | Serial encode | Unchanged: a batch under two modules is not dispatched |
 | Worker failure | n/a | The batch falls back to the serial path with a warning |
 
+Each worker gets its own intra-op team (`cpu_pack_threads`). A CPTC encode
+scales about 2x from 1 to 4 threads while an extra worker costs a full
+interpreter, so a smaller pool of multi-threaded workers beats one
+single-threaded process per core. On a 36-core host the pool is 8 workers x 5
+threads, which lets the largest finalize batch (8 experts) run in one wave.
+
 On the q3-MoE YAQA fixture (hidden 2048, `moe_intermediate_size` 768, 4
 experts, CPU), three interleaved runs of `scripts/`-style timing:
 
 | Run | Serial | Worker encode |
 | --- | ---: | ---: |
-| 1 | 9.473 s | 8.424 s |
-| 2 | 9.455 s | 8.397 s |
-| 3 | 9.452 s | 8.400 s |
-| Mean | 9.460 s | 8.407 s |
+| 1 | 9.462 s | 6.540 s |
+| 2 | 9.542 s | 6.532 s |
+| 3 | 9.484 s | 6.513 s |
+| Mean | 9.496 s | 6.528 s |
 
-Packing alone falls from 7.54 s to 4.64 s. The saved checkpoint is
-bit-identical to the serial path: 88 of 88 state-dict tensors compare equal
-with `torch.equal`, and identical again to the pre-change checkpoint.
+That is 1.455x end to end. Packing falls from 7.54 s to 2.72 s and the
+remaining finalize/install step is 1.18 s. Worker count alone is not the win:
+the same 8 workers with one thread each measure 8.42 s, so the per-worker team
+is what moves the single-module tail (a 2048x2048 encode takes 2.37 s on one
+thread and 1.17 s on sixteen).
+
+The saved checkpoint is bit-identical to the serial path: 88 of 88 state-dict
+tensors compare equal with `torch.equal` (dtype and shape pinned separately),
+and identical again to the checkpoint saved before the worker path existed.
 `tests/test_cptc_parallel_pack.py` pins the worker/serial payload equality and
-the fallback decisions.
+the fallback decisions; `tests/test_threadx_cpu_pack_pool.py` pins the pool and
+thread-budget policy.
 
 ## Encoder dispatch
 
