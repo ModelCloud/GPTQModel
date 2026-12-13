@@ -243,6 +243,29 @@ def test_high_range_finite_covariance_has_same_nvfp4_payload(device, selector):
         assert result.stats.new_score / variance_factor == pytest.approx(expected.stats.new_score, rel=1e-6)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("exponent", (-50, -134))
+def test_nvfp4_replay_is_invariant_to_small_covariance_units(device, exponent):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    rng = torch.Generator().manual_seed(27)
+    samples = torch.randint(-8, 9, (64, 64), generator=rng).to(device=device, dtype=torch.float32)
+    hessian = (samples @ samples.T) / 512
+    source = torch.randn(19, 64, generator=rng).to(device)
+    scaled = hessian * 2.0**exponent
+    torch.testing.assert_close(scaled.double() / 2.0**exponent, hessian.double(), atol=0, rtol=0)
+    expected = gptq_nvfp4_quantize(source, hessian)
+    actual = gptq_nvfp4_quantize(source, scaled)
+    assert torch.equal(actual.packed, expected.packed)
+    assert torch.equal(actual.scale_codes, expected.scale_codes)
+    assert torch.equal(actual.global_scale, expected.global_scale)
+    assert actual.stats.new_score / 2.0**exponent == pytest.approx(expected.stats.new_score, rel=1e-6)
+    residual = (actual.weight - source).double()
+    oracle_loss = (residual @ hessian.double() * residual).sum()
+    reference = (expected.weight - source).double()
+    torch.testing.assert_close(oracle_loss, (reference @ hessian.double() * reference).sum(), atol=0, rtol=0)
+
+
 def test_bad_shapes_and_selectors_are_rejected():
     with pytest.raises(ValueError):
         gptq_nvfp4_quantize(torch.zeros(4), torch.eye(4))
