@@ -296,6 +296,27 @@ adds one vocabulary projection per subset, measured at about 7-12 s and
 0.3 GiB. A larger budget is not monotonically better: the SmolLM2 row at
 `alpha=2.0` is where the trust region starts trading accuracy for step size.
 
+## First-order feedback at zero alpha
+
+The grouped solve uses alpha to decide whether first-order compensation is
+active. At zero alpha it runs the grouped second-order recurrence without
+forming gradient products. Inside an active solve, rows with zero beta have
+zero first-order state.
+
+| Trust budget | Before | After |
+| --- | --- | --- |
+| Zero alpha | Form the gradient product and multiply it by zero beta | Run only the second-order feedback |
+| Positive alpha | Form the first-order state and propagate it through the grouped feedback | Preserve the recurrence and clear inactive rows before the second product |
+
+```mermaid
+flowchart TD
+    A["_g2ptq_quantize resolves alpha"] --> B{"Positive alpha?"}
+    B -- Yes --> C["trust_region_beta, then first-order and second-order feedback"]
+    B -- No --> D["g2ptq_compensate uses the grouped factor only"]
+    C --> E["Packed result"]
+    D --> E
+```
+
 ## Configuration
 
 | Field | Default | Meaning |

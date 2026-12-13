@@ -1282,6 +1282,39 @@ def test_grouped_block_non_memory_error_is_not_retried(monkeypatch):
     assert calls["count"] == 1
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_g2ptq_zero_alpha_ignores_large_finite_gradient(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    generator = torch.Generator().manual_seed(8559)
+    module = nn.Linear(16, 8, bias=False, device=device)
+    module.weight.data.copy_(torch.randn(8, 16, generator=generator) * 0.15)
+    features = torch.randn(32, 16, generator=generator).to(device)
+    identity = torch.eye(16, device=device)
+    fisher = (features.mT @ features / 32 + 0.1 * identity) * 2.0**-24
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
+    )
+
+    def run(gradient):
+        solver = G2PTQ(module, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(identity, None)
+        solver.set_block_statistics(
+            group_hessians=fisher.unsqueeze(0),
+            weight_gradient=torch.full_like(module.weight, gradient),
+        )
+        return solver.quantize(blocksize=8)
+
+    expected = run(0.0)
+    actual = run(2.0**120)
+    assert expected[5] > 0
+    assert actual[5] == expected[5]
+    for tensor, reference in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(tensor, reference, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("fallback", [None, Fallback(threshold=1)])
 def test_grouped_nan_loss_uses_mock_retry_when_fallback_configured(
     monkeypatch, fallback
