@@ -7,20 +7,25 @@
 #include <torch/extension.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <type_traits>
 
 namespace {
 
 constexpr int diagonal_tile = 32;
-constexpr int product_tile = 64;
-constexpr int thread_tile = 4;
-constexpr int threads_per_axis = product_tile / thread_tile;
-constexpr int product_threads = threads_per_axis * threads_per_axis;
+constexpr int previous_tile = 64;
 
-template <bool write_product, bool compact_status = false>
+template <typename T>
+__device__ T multiply_add(T x, T y, T value) {
+    if constexpr (std::is_same_v<T, float>) return fmaf(x, y, value);
+    return fma(x, y, value);
+}
+
+template <bool write_product, bool compact_status = false, typename T = float>
 __global__ void invert_diagonal_tiles(
-    const float* factor, float* output, int* info, int n, int row_stride, int col_stride) {
-    __shared__ float lower[diagonal_tile][diagonal_tile + 1];
-    __shared__ float solved[diagonal_tile][diagonal_tile + 1];
+    const T* factor, T* output, int* info, int n, int row_stride, int col_stride) {
+    __shared__ T lower[diagonal_tile][diagonal_tile + 1];
+    __shared__ T solved[diagonal_tile][diagonal_tile + 1];
     const int base = blockIdx.x * diagonal_tile;
     const int width = min(diagonal_tile, n - base);
     const int lane = threadIdx.x;
@@ -54,9 +59,9 @@ __global__ void invert_diagonal_tiles(
         }
         // Each lane owns a column and reads only its own preceding results.
         for (int row = lane; row < width; ++row) {
-            float value = row == lane ? 1.0f : 0.0f;
+            T value = row == lane ? 1.0f : 0.0f;
             for (int k = lane; k < row; ++k) {
-                value = fmaf(-lower[row][k], solved[k][lane], value);
+                value = multiply_add(-lower[row][k], solved[k][lane], value);
             }
             solved[row][lane] = value / lower[row][row];
             if constexpr (!write_product) {
@@ -70,9 +75,9 @@ __global__ void invert_diagonal_tiles(
             const int row = position / width;
             const int col = position % width;
             if (col <= row) {
-                float value = 0.0f;
+                T value = 0.0f;
                 for (int k = row; k < width; ++k) {
-                    value = fmaf(solved[k][row], solved[k][col], value);
+                    value = multiply_add(solved[k][row], solved[k][col], value);
                 }
                 output[row * n + col] = value;
                 if (row != col) {
@@ -136,7 +141,18 @@ __global__ void merge_diagonal_pair(
 
 enum class Product { right, left, gram };
 
-template <Product kind, bool compact_status = false, int depth_tile = 16, bool packed_scratch = true>
+// The inverse workspace is row-major. Vector loads are used only
+// for an aligned full span inside its initialized lower triangle.
+__device__ float4 load_gram_columns(const float* inverse, int n, int k, int col) {
+    if (k >= n || col > k) return make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float* row = inverse + k * n + col;
+    if (k >= col + 3) return *reinterpret_cast<const float4*>(row);
+    return make_float4(row[0], k >= col + 1 ? row[1] : 0.0f,
+                       k >= col + 2 ? row[2] : 0.0f, 0.0f);
+}
+
+template <Product kind, bool compact_status = false, int depth_tile = 16,
+          int product_tile = 64, int thread_tile = 4, bool vectorized_gram = false>
 __global__ void multiply_tiles(
     const float* factor,
     const float* inverse,
@@ -147,6 +163,8 @@ __global__ void multiply_tiles(
     int row_stride,
     int col_stride,
     int* info) {
+    constexpr int threads_per_axis = product_tile / thread_tile;
+    constexpr int product_threads = threads_per_axis * threads_per_axis;
     __shared__ float a_tile[depth_tile][product_tile + 1];
     __shared__ float b_tile[depth_tile][product_tile];
     const int lane = threadIdx.x;
@@ -154,28 +172,32 @@ __global__ void multiply_tiles(
     const int local_row = (lane / threads_per_axis) * thread_tile;
     const int top = blockIdx.z * 2 * half;
     const int bottom = top + half;
-    const int row_begin = blockIdx.y * product_tile;
-    const int col_begin = blockIdx.x * product_tile;
+    int tile_row = blockIdx.y;
+    int tile_col = blockIdx.x;
+    if constexpr (kind == Product::gram) {
+        const int tile = blockIdx.x;
+        tile_row = static_cast<int>((sqrtf(8.0f * tile + 1.0f) - 1.0f) * 0.5f);
+        tile_col = tile - tile_row * (tile_row + 1) / 2;
+    }
+    const int row_begin = tile_row * product_tile;
+    const int col_begin = tile_col * product_tile;
     int rows = min(half, n - bottom);
     int cols = half;
     int depth = kind == Product::right ? half : rows;
     int first_k = 0;
 
     if constexpr (kind == Product::gram) {
-        if (col_begin > row_begin) {
-            return;
-        }
         rows = n;
         cols = n;
         depth = n;
         // All inverse elements above the diagonal are structurally zero.
-        first_k = row_begin;
+        first_k = row_begin / previous_tile * previous_tile;
     } else if (row_begin >= rows) {
         return;
     } else if constexpr (kind == Product::right) {
-        first_k = col_begin;
+        first_k = col_begin / previous_tile * previous_tile;
     } else {
-        depth = min(depth, row_begin + product_tile);
+        depth = min(depth, (row_begin / previous_tile + 1) * previous_tile);
     }
 
     // Bound the accumulation length before adding a partial dot product to
@@ -184,56 +206,74 @@ __global__ void multiply_tiles(
     float sum[thread_tile][thread_tile] = {};
     float partial[thread_tile][thread_tile] = {};
     for (int k_base = first_k; k_base < depth; k_base += depth_tile) {
-        #pragma unroll
-        for (int index = lane; index < depth_tile * product_tile; index += product_threads) {
-            int load_row = index / depth_tile;
-            int load_depth = index % depth_tile;
-            if constexpr (kind != Product::right) {
-                load_row = index % product_tile;
-                load_depth = index / product_tile;
-            } else if (row_stride == 1) {
-                load_row = index % product_tile;
-                load_depth = index / product_tile;
+        if constexpr (vectorized_gram) {
+            static_assert(kind == Product::gram && thread_tile == 4);
+            constexpr int vectors_per_row = product_tile / 4;
+            #pragma unroll
+            for (int index = lane; index < depth_tile * vectors_per_row; index += product_threads) {
+                const int inner = index / vectors_per_row;
+                const int col = (index % vectors_per_row) * 4;
+                const int k = k_base + inner;
+                const float4 a = load_gram_columns(inverse, n, k, row_begin + col);
+                const float4 b = row_begin == col_begin ? a : load_gram_columns(inverse, n, k, col_begin + col);
+                a_tile[inner][col] = a.x;
+                a_tile[inner][col + 1] = a.y;
+                a_tile[inner][col + 2] = a.z;
+                a_tile[inner][col + 3] = a.w;
+                const int swap = depth_tile == 32 ? col / 32 : 0;
+                b_tile[inner][col ^ swap] = b.x;
+                b_tile[inner][(col + 1) ^ swap] = b.y;
+                b_tile[inner][(col + 2) ^ swap] = b.z;
+                b_tile[inner][(col + 3) ^ swap] = b.w;
             }
-            const int row = row_begin + load_row;
-            const int k = k_base + load_depth;
-            float a = 0.0f;
-            if (row < rows && k < depth) {
-                if constexpr (kind == Product::right) {
-                    a = factor[(bottom + row) * row_stride + (top + k) * col_stride];
-                } else if constexpr (kind == Product::left) {
-                    if (row >= k) {
-                        a = inverse[(bottom + row) * n + bottom + k];
-                    }
-                } else if (k >= row) {
-                    a = inverse[k * n + row];
+        } else {
+            #pragma unroll
+            for (int index = lane; index < depth_tile * product_tile; index += product_threads) {
+                int load_row = index / depth_tile;
+                int load_depth = index % depth_tile;
+                if constexpr (kind != Product::right) {
+                    load_row = index % product_tile;
+                    load_depth = index / product_tile;
+                } else if (row_stride == 1) {
+                    load_row = index % product_tile;
+                    load_depth = index / product_tile;
                 }
-            }
-            a_tile[load_depth][load_row] = a;
-
-            const int k_b = k_base + index / product_tile;
-            const int col = col_begin + index % product_tile;
-            float b = 0.0f;
-            if (col < cols && k_b < depth) {
-                if constexpr (kind == Product::left) {
-                    if constexpr (packed_scratch) {
-                        b = temporary[(blockIdx.z * half + k_b) * half + col];
-                    } else {
-                        b = temporary[(bottom + k_b) * n + top + col];
-                    }
-                } else if (k_b >= col) {
+                const int row = row_begin + load_row;
+                const int k = k_base + load_depth;
+                float a = 0.0f;
+                if (row < rows && k < depth) {
                     if constexpr (kind == Product::right) {
-                        b = inverse[(top + k_b) * n + top + col];
-                    } else {
-                        b = inverse[k_b * n + col];
+                        a = factor[(bottom + row) * row_stride + (top + k) * col_stride];
+                    } else if constexpr (kind == Product::left) {
+                        if (row >= k) {
+                            a = inverse[(bottom + row) * n + bottom + k];
+                        }
+                    } else if (k >= row) {
+                        a = inverse[k * n + row];
                     }
                 }
+                a_tile[load_depth][load_row] = a;
+
+                const int k_b = k_base + index / product_tile;
+                const int col = col_begin + index % product_tile;
+                float b = 0.0f;
+                if (col < cols && k_b < depth) {
+                    if constexpr (kind == Product::left) {
+                        b = temporary[(blockIdx.z * half + k_b) * half + col];
+                    } else if (k_b >= col) {
+                        if constexpr (kind == Product::right) {
+                            b = inverse[(top + k_b) * n + top + col];
+                        } else {
+                            b = inverse[k_b * n + col];
+                        }
+                    }
+                }
+                const int local_b_col = index % product_tile;
+                // The deeper RDNA 4 variant spreads the two 32-column halves
+                // across different banks for reads from four-column thread tiles.
+                const int shared_col = depth_tile == 32 ? local_b_col ^ (local_b_col / 32) : local_b_col;
+                b_tile[index / product_tile][shared_col] = b;
             }
-            const int local_b_col = index % product_tile;
-            // The deeper RDNA 4 variant spreads the two 32-column halves
-            // across different banks for reads from four-column thread tiles.
-            const int shared_col = depth_tile == 32 ? local_b_col ^ (local_b_col / 32) : local_b_col;
-            b_tile[index / product_tile][shared_col] = b;
         }
         __syncthreads();
         #pragma unroll
@@ -260,6 +300,20 @@ __global__ void multiply_tiles(
             }
         }
     }
+    if constexpr (vectorized_gram) {
+        const int row = row_begin + local_row;
+        const int col = col_begin + local_col;
+        if (row_begin > col_begin && row + 3 < n && col + 3 < n) {
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                *reinterpret_cast<float4*>(output + (row + i) * n + col) =
+                    make_float4(sum[i][0], sum[i][1], sum[i][2], sum[i][3]);
+                *reinterpret_cast<float4*>(output + (col + i) * n + row) =
+                    make_float4(sum[0][i], sum[1][i], sum[2][i], sum[3][i]);
+            }
+            return;
+        }
+    }
     #pragma unroll
     for (int i = 0; i < thread_tile; ++i) {
         const int row = row_begin + local_row + i;
@@ -275,11 +329,7 @@ __global__ void multiply_tiles(
                         }
                     }
                 } else if constexpr (kind == Product::right) {
-                    if constexpr (packed_scratch) {
-                        output[(blockIdx.z * half + row) * half + col] = sum[i][j];
-                    } else {
-                        output[(bottom + row) * n + top + col] = sum[i][j];
-                    }
+                    output[(blockIdx.z * half + row) * half + col] = sum[i][j];
                 } else {
                     output[(bottom + row) * n + top + col] = -sum[i][j];
                 }
@@ -298,40 +348,51 @@ __global__ void multiply_tiles(
     }
 }
 
+bool dense_square_storage(const at::Tensor& matrix) {
+    return matrix.layout() == at::kStrided &&
+        (matrix.is_contiguous() || (matrix.stride(0) == 1 && matrix.stride(1) == matrix.size(0)));
+}
+
 std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
     const at::Tensor& factor, bool upper, const std::optional<at::Tensor>& out) {
-    TORCH_CHECK(factor.is_cuda() && factor.scalar_type() == at::kFloat && factor.dim() == 2 &&
-                    !factor.is_neg(),
-                "cholesky_inverse requires a square FP32 CUDA or HIP factor");
+    TORCH_CHECK(factor.is_cuda() && factor.dim() == 2 && !factor.is_neg() &&
+                    (factor.scalar_type() == at::kFloat || factor.scalar_type() == at::kDouble),
+                "cholesky_inverse requires a square FP32 or FP64 CUDA or HIP factor");
     TORCH_CHECK(factor.size(0) == factor.size(1) && factor.size(0) > 0 && factor.size(0) <= 8192,
                 "unsupported cholesky_inverse dimension");
-    TORCH_CHECK(factor.is_contiguous() || factor.transpose(0, 1).is_contiguous(),
+    TORCH_CHECK(dense_square_storage(factor),
                 "cholesky_inverse requires a contiguous or transposed contiguous factor");
     const c10::cuda::CUDAGuard device_guard(factor.device());
     const auto stream = at::cuda::getCurrentCUDAStream();
     const int n = factor.size(0);
+    TORCH_CHECK(n <= diagonal_tile || factor.scalar_type() == at::kFloat,
+                "orders above 32 require FP32 factors");
     const int row_stride = factor.stride(upper ? 1 : 0);
     const int col_stride = factor.stride(upper ? 0 : 1);
     if (out) {
-        TORCH_CHECK(out->device() == factor.device() && out->scalar_type() == at::kFloat &&
+        TORCH_CHECK(out->device() == factor.device() && out->scalar_type() == factor.scalar_type() &&
                         out->sizes() == factor.sizes() &&
-                        (out->is_contiguous() || out->transpose(0, 1).is_contiguous()) && !out->is_neg(),
-                    "out must be an FP32 matrix matching the factor's size and device");
+                        dense_square_storage(*out) && !out->is_neg(),
+                    "out must match the factor's dtype, size and device");
     }
     const auto options = factor.options();
-    auto product = out ? *out : at::empty({n, n}, options).transpose(0, 1);
-    auto* product_data = product.data_ptr<float>();
-    const auto* source = factor.data_ptr<float>();
+    auto product = out ? *out : at::empty_strided({n, n}, {1, n}, options);
     if (n <= diagonal_tile) {
         auto info = at::empty({}, options.dtype(at::kInt));
-        invert_diagonal_tiles<true><<<1, 128, 0, stream>>>(
-            source, product_data, info.data_ptr<int>(), n, row_stride, col_stride);
+        AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "cholesky_inverse_small", [&] {
+            invert_diagonal_tiles<true, false, scalar_t><<<1, 128, 0, stream>>>(
+                factor.const_data_ptr<scalar_t>(), product.mutable_data_ptr<scalar_t>(),
+                info.data_ptr<int>(), n, row_stride, col_stride);
+        });
         C10_CUDA_KERNEL_LAUNCH_CHECK();
         return {product, info};
     }
+    auto* product_data = product.data_ptr<float>();
+    const auto* source = factor.data_ptr<float>();
 
     const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
-    bool compact = n >= 256 && n <= 1024 && n % (2 * diagonal_tile) == 0;
+    // At most one unpaired diagonal tile can remain after the full pairs.
+    bool compact = n >= 2 * diagonal_tile && n <= 1024 && n % (2 * diagonal_tile) <= diagonal_tile;
 #ifndef USE_ROCM
     // These intermediate widths did better with separate launches on Ada.
     compact = compact && n != 320 && n != 384;
@@ -350,44 +411,52 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
             source, inverse_data, n, row_stride, col_stride);
         first_half *= 2;
     }
-    auto multiply_right = multiply_tiles<Product::right>;
-    auto multiply_left = multiply_tiles<Product::left>;
-    auto gram = compact ? multiply_tiles<Product::gram, true> : multiply_tiles<Product::gram>;
 #ifdef USE_ROCM
-    const bool packed_scratch = n < 3584 || n >= 6144;
-    if (!packed_scratch) {
-        multiply_right = multiply_tiles<Product::right, false, 16, false>;
-        multiply_left = multiply_tiles<Product::left, false, 16, false>;
-    }
-    if (n >= 1536 && n <= 3072) {
-        multiply_right = multiply_tiles<Product::right, false, 32>;
-        multiply_left = multiply_tiles<Product::left, false, 32>;
-        gram = multiply_tiles<Product::gram, false, 32>;
-    }
+    const bool narrow_tiles = n <= 1152;
+    const bool deeper_merge = (1536 <= n && n <= 3072) || n >= 3584;
+    const bool deeper_gram = !narrow_tiles;
 #else
-    constexpr bool packed_scratch = true;
+    const bool narrow_tiles = n <= 1280;
+    constexpr bool deeper_merge = false;
+    constexpr bool deeper_gram = false;
 #endif
+    // More independent blocks cover the small and intermediate matrices.
+    // The wide path amortizes global reads when there is work for every SM.
+    const int tile = narrow_tiles ? 32 : previous_tile;
+    constexpr int product_threads = 256;
+    const bool vectorized = n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0;
+    auto multiply_right = deeper_merge ? multiply_tiles<Product::right, false, 32> :
+        multiply_tiles<Product::right>;
+    auto multiply_left = deeper_merge ? multiply_tiles<Product::left, false, 32> :
+        multiply_tiles<Product::left>;
+    auto gram = compact ? multiply_tiles<Product::gram, true> : multiply_tiles<Product::gram>;
+    if (narrow_tiles) {
+        multiply_right = multiply_tiles<Product::right, false, 16, 32, 2>;
+        multiply_left = multiply_tiles<Product::left, false, 16, 32, 2>;
+        gram = compact ? multiply_tiles<Product::gram, true, 16, 32, 2> :
+            multiply_tiles<Product::gram, false, 16, 32, 2>;
+    } else if (deeper_gram) {
+        gram = vectorized ? multiply_tiles<Product::gram, false, 32, 64, 4, true> :
+            multiply_tiles<Product::gram, false, 32>;
+    } else if (vectorized) {
+        gram = multiply_tiles<Product::gram, false, 16, 64, 4, true>;
+    }
     if (first_half < n) {
         // Each level stores only the rectangular right-product tiles, packed
         // by block pair. Reuse the largest such buffer across all levels.
         int64_t scratch_elements = 0;
-        if (packed_scratch) {
-            for (int half = first_half; half < n; half *= 2) {
-                const int pairs = (n + half - 1) / (2 * half);
-                const int rows = (pairs - 1) * half + std::min(half, n - (2 * pairs - 1) * half);
-                scratch_elements = std::max(scratch_elements, static_cast<int64_t>(rows) * half);
-            }
-        } else {
-            // Dense scratch benchmarked faster in this RDNA 4 order range.
-            scratch_elements = static_cast<int64_t>(n) * n;
+        for (int half = first_half; half < n; half *= 2) {
+            const int pairs = (n + half - 1) / (2 * half);
+            const int rows = (pairs - 1) * half + std::min(half, n - (2 * pairs - 1) * half);
+            scratch_elements = std::max(scratch_elements, static_cast<int64_t>(rows) * half);
         }
         auto temporary = at::empty({scratch_elements}, options);
         auto* scratch = temporary.data_ptr<float>();
         // [A 0; B C]^-1 = [A^-1, 0; -C^-1 B A^-1, C^-1]. Each level
         // combines disjoint pairs of diagonal blocks with two tiled products.
         for (int half = first_half; half < n; half *= 2) {
-            const int tiles = (std::min(half, n - half) + product_tile - 1) / product_tile;
-            const int column_tiles = (half + product_tile - 1) / product_tile;
+            const int tiles = (std::min(half, n - half) + tile - 1) / tile;
+            const int column_tiles = (half + tile - 1) / tile;
             const int pairs = (n + half - 1) / (2 * half);
             const dim3 grid(column_tiles, tiles, pairs);
             multiply_right<<<grid, product_threads, 0, stream>>>(
@@ -396,8 +465,8 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
                 nullptr, inverse_data, scratch, inverse_data, n, half, 0, 0, nullptr);
         }
     }
-    const int tiles = (n + product_tile - 1) / product_tile;
-    gram<<<dim3(tiles, tiles), product_threads, 0, stream>>>(
+    const int tiles = (n + tile - 1) / tile;
+    gram<<<tiles * (tiles + 1) / 2, product_threads, 0, stream>>>(
         nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0, info.data_ptr<int>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return {product, compact ? info.select(0, 0) : info};

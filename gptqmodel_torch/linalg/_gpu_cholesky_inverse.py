@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""FP32 Cholesky inverse for dense, unbatched CUDA and HIP factors."""
+"""Cholesky inverse for dense, unbatched CUDA and HIP factors."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ def _matrix_storage(tensor: torch.Tensor) -> bool:
     return (
         type(tensor) is torch.Tensor
         and tensor.layout == torch.strided
-        and (tensor.is_contiguous() or tensor.mT.is_contiguous())
+        and (tensor.is_contiguous() or tensor.stride() == (1, tensor.size(0)))
         and not tensor.is_neg()
         and not (torch.is_grad_enabled() and tensor.requires_grad)
     )
@@ -23,13 +23,18 @@ def cholesky_inverse_supported(
     factor: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None,
 ) -> bool:
     """Return whether the validated GPU kernel can consume this factor."""
-    if factor.ndim != 2 or factor.dtype != torch.float32:
+    if factor.ndim != 2 or factor.dtype not in (torch.float32, torch.float64):
         return False
     size = factor.shape[0]
-    # Ada wins for allocating the small NVFP4 block result. Both GPUs win
-    # for the larger tile-aligned Hessians with either output mode.
-    small = size == 16 and torch.version.hip is None and out is None
-    measured_size = small or (256 <= size <= 8192 and size % 32 == 0)
+    if size <= 32:
+        # ROCm wins here for the upper part of the FP64 diagonal-tile range.
+        measured_size = size > 0 and (
+            torch.version.hip is None or (factor.dtype == torch.float64 and size >= 17)
+        )
+    elif factor.dtype == torch.float32:
+        measured_size = (128 <= size <= 1536 and size % 16 == 0) or (256 <= size <= 8192 and size % 32 == 0)
+    else:
+        measured_size = False
     return (
         measured_size
         and factor.shape[0] == factor.shape[1]
