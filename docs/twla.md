@@ -261,6 +261,18 @@ flowchart TD
 
 ## Forward dispatch
 
+A small nonzero activation step uses the existing affine grid arithmetic in
+FP64, then returns to the ordinary activation dtype. An exactly constant
+group reconstructs its clipped minimum directly.
+
+```mermaid
+flowchart LR
+    A["Before: span at or below epsilon"] --> B["Reconstruct the whole group as its minimum"]
+    C["Now: activation step below epsilon"] --> D{"Exactly constant?"}
+    D -->|Yes| E["Reconstruct its clipped minimum"]
+    D -->|No| F["Round the affine grid in FP64"]
+```
+
 For FP16 input with KOTMS enabled, the two activation rotations use FP32.
 CPU carries those values through the decoded FP32 matmul and rounds the
 visible output to FP16. On a fused device, the native path retains its usual

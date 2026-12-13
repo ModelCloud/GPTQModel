@@ -604,9 +604,45 @@ def test_activation_quantizer_constant_row():
     torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_forward_preserves_finite_tiny_activation_span(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    layer = nn.Linear(32, 1, bias=False, device=device, dtype=torch.bfloat16)
+    kernel = _make_kernel(in_features=32, out_features=1, group_size=32, dtype=torch.bfloat16, bias=False)
+    codes = torch.zeros((1, 32), device=device, dtype=torch.int8)
+    codes[0, 0] = -1
+    codes[0, 2] = 1
+    left, right = kotms_factorize(32)
+    _pack_kernel(
+        kernel, layer, codes, torch.ones((1, 1), device=device), torch.zeros((1, 1), device=device),
+        torch.zeros(32, device=device, dtype=torch.int32), torch.eye(left, device=device), torch.eye(right, device=device),
+        kotms_enabled=False, act_bits=4,
+    )
+    kernel = kernel.to(device)
+    x = torch.full((2, 32), 2.0**-40, device=device, dtype=torch.bfloat16)
+    x[0, 2] = 2.0**-39
+    expected = (x.double() @ codes.double().T).bfloat16()
+    assert expected[0, 0] == 2.0**-40
+    assert expected[1, 0] == 0
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_activation_quantizer_identity_at_16_bits():
     x = torch.randn(3, 8)
     assert quantize_activation(x, 16) is x
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_activation_quantizer_preserves_subnormal_fp32_endpoints(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    step = torch.nextafter(torch.tensor(0.0, device=device), torch.tensor(1.0, device=device))
+    x = torch.stack((step, 2 * step)).reshape(1, 2)
+    assert x[0, 0] > 0
+    torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
 
 
 def test_activation_quantizer_uses_per_group_ranges():
