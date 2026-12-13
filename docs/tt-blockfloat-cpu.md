@@ -174,6 +174,34 @@ flowchart LR
     C --> D[Consume reconstructed grid]
 ```
 
+## Packed checkpoint embeddings
+
+`TTBlockfloatEmbedding.forward` gathers packed values before decoding a narrow
+CPU lookup. An input-axis checkpoint stores each token in one packed row. An
+output-axis checkpoint stores the transposed table, so each token selects a
+column with a bit offset and a shared exponent. The output-axis gather decodes
+those columns and transposes the result into token order.
+
+```mermaid
+flowchart TD
+    A["TTBlockfloatEmbedding.forward"] --> B{"Lookup can gather packed values?"}
+    B -->|"Valid CPU output-axis lookup, byte-aligned"| C["Gather packed columns and exponents"]
+    B -->|"Valid input-axis lookup, byte-aligned"| D["Gather packed rows and exponents"]
+    B -->|"Invalid index, unaligned storage, or wide query"| E["dequantize then F.embedding"]
+    C --> F["recompose_blockfloat"]
+    D --> F
+    F --> G["Embedding output dtype and shape"]
+```
+
+| CPU workload | Previous path | Current path |
+| --- | --- | --- |
+| Output-axis lookup with few tokens | Decode the vocabulary, then gather | Gather packed columns, then decode |
+| Input-axis lookup with few tokens | Gather packed rows, then decode | Gather packed rows, then decode |
+| Unaligned storage or more lookups than vocabulary rows | Decode the vocabulary, then gather | Decode the vocabulary, then gather |
+
+The compiled output-axis fallback keeps its whole-table decode. The eager
+gather keeps the dense lookup's error behavior for invalid indices.
+
 ## Build and test
 
 ```bash

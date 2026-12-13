@@ -55,14 +55,31 @@ class PackedEngramEmbedding(nn.Module):
             self.codes[dst].copy_(encode(rows / scale.clamp_min(1e-30), self.bits, book))
             self.scale[dst].copy_(scale)
 
+    def _cpu_book_indices(self, packed: torch.Tensor) -> torch.Tensor:
+        # The 10-bit window starts at the first bit of the current symbol.
+        # Read adjacent bytes directly and wrap the last window within its row.
+        bit = torch.arange(self.embedding_dim, dtype=torch.int32, device=packed.device) * self.bits
+        byte, shift = bit // 8, bit % 8
+        row_bytes = packed.shape[-1]
+        windows = packed.index_select(1, byte).to(torch.int32)
+        windows |= packed.index_select(1, (byte + 1) % row_bytes).to(torch.int32) << 8
+        if self.bits == 3:
+            windows |= packed.index_select(1, (byte + 2) % row_bytes).to(torch.int32) << 16
+        return (windows >> shift) & 1023
+
     def forward(self, ids):
         # index_select preserves embedding's bounds checking, including negative IDs.
         flat = ids.reshape(-1)
-        symbols = _unpack_codes(self.codes.index_select(0, flat), self.bits, self.embedding_dim)
-        index = symbols.clone()
-        for offset in range(1, (10 + self.bits - 1) // self.bits):
-            index |= symbols.roll(-offset, -1) << (offset * self.bits)
-        rows = self.book[index & 1023].float() * self.scale.index_select(0, flat)
+        packed = self.codes.index_select(0, flat)
+        if packed.device.type == "cpu":
+            index = self._cpu_book_indices(packed)
+        else:
+            symbols = _unpack_codes(packed, self.bits, self.embedding_dim)
+            index = symbols.clone()
+            for offset in range(1, (10 + self.bits - 1) // self.bits):
+                index |= symbols.roll(-offset, -1) << (offset * self.bits)
+            index &= 1023
+        rows = self.book[index].float() * self.scale.index_select(0, flat)
         return _rotate(rows, self.signs).to(self.scale.dtype).reshape(*ids.shape, self.embedding_dim)
 
 

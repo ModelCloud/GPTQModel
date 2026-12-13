@@ -1930,7 +1930,9 @@ class TorchQuantEmbeddings(TorchLinear):
         codes = torch.where(idx >= 22, (word2 >> (2 + (idx - 22) * 3)) & 0x7, codes)
         return codes.to(self.dequant_dtype)
 
-    def _dequantize_embedding_rows(self, input_ids: torch.Tensor) -> torch.Tensor:
+    def _dequantize_embedding_rows(
+        self, input_ids: torch.Tensor, decode_dtype: torch.dtype
+    ) -> torch.Tensor:
         """Dequantize only the requested embedding rows.
 
         The result is transient scratch for this forward: only the packed
@@ -1941,7 +1943,6 @@ class TorchQuantEmbeddings(TorchLinear):
         self._init_wf_unsqueeze_buffers()
         state = self._embedding_row_decode_state()
         rows = input_ids.reshape(-1).to(device=self.qweight.device, dtype=torch.int32)
-        decode_dtype = self._decode_dtype()
         chunk = (
             int(self.EMBEDDING_CPU_ROW_DECODE_CHUNK)
             if self.qweight.device.type == "cpu"
@@ -2012,13 +2013,16 @@ class TorchQuantEmbeddings(TorchLinear):
                 dtype=output_dtype,
                 device=self.scales.device,
             )
+        # Preserve the stored scale while allowing a single round to the
+        # embedding's output dtype when storage and compute precision differ.
+        decode_dtype = torch.promote_types(self._decode_dtype(), output_dtype)
         if (
             self._embedding_row_decode_eligible(input_ids)
             and self._embedding_row_decode_state() is not None
         ):
-            rows = self._dequantize_embedding_rows(input_ids)
+            rows = self._dequantize_embedding_rows(input_ids, decode_dtype)
             return rows.to(output_dtype).reshape(*input_ids.shape, self.out_features)
-        return F.embedding(input_ids, self.dequantize_weight()).to(output_dtype)
+        return F.embedding(input_ids, self.dequantize_weight(dtype=decode_dtype)).to(output_dtype)
 
 
 __all__ = ["TorchLinear", "TorchQuantEmbeddings", "dequantize_model"]

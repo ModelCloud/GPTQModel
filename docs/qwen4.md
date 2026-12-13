@@ -53,6 +53,28 @@ The tests compare tiny-model logits and cached generation against the pinned
 Transformers revision. `tools/qwen4_synth.py` produces experimental Qwen4 fixtures.
 
 
+## Packed engram lookup
+
+`PackedEngramEmbedding.forward` gathers packed rows and row scales. On CPU,
+`_cpu_book_indices` reads each circular 10-bit window directly from the
+gathered bytes. Some 3-bit positions cross three bytes. The last windows wrap
+to the start of the same row, and the codebook, scale, and rotation produce
+the output in the table's dtype.
+
+```mermaid
+flowchart LR
+    A["PackedEngramEmbedding.forward"] --> B["Gather packed rows"]
+    B --> C{"CPU?"}
+    C -->|"Yes"| D["_cpu_book_indices"]
+    C -->|"No"| E["Unpack symbols and assemble circular indices"]
+    D --> F["Codebook lookup, row scale, and rotation"]
+    E --> F
+```
+
+CPU lookup previously unpacked each symbol into an int64 tensor and rolled the
+expanded rows to assemble indices. Direct byte extraction keeps the same
+circular indices and leaves the checkpoint representation intact.
+
 ## Full-checkpoint engram benchmark
 
 On the released Qwen4-35B-A3B BF16 checkpoint at revision

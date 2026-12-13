@@ -16,7 +16,8 @@ tokens and writes only those rows.
 
 ```mermaid
 flowchart TD
-    A["forward(input_ids)"] --> B["_embedding_row_decode_state()"]
+    A["forward(input_ids)"] --> P["Promote range-safe decode dtype with output dtype"]
+    P --> B["_embedding_row_decode_state()"]
     B -->|"None: g_idx length or bounds invalid"| F["F.embedding(input_ids, dequantize_weight())"]
     B -->|"metadata"| C{"row path eligible"}
     C -->|"training mode"| F
@@ -28,7 +29,7 @@ flowchart TD
     D --> D1["_embedding_row_codes: qweight.index_select on packed words"]
     D1 --> D2["metadata.index_select for shift and group"]
     D2 --> D3["scales * (codes - zeros) for the requested rows only"]
-    D3 --> E["reshape to input shape"]
+    D3 --> E["Cast to output dtype and reshape"]
 ```
 
 `_embedding_row_decode_state()` builds, once per packed-tensor version, three
@@ -80,9 +81,11 @@ tokens for realistic vocabularies:
 | 1024 | 83 us | 1615 us |
 | 1025 | 1514 us | 1510 us |
 
-Row decode and whole-table decode are exactly equal numerically: both apply
-`scales[g_idx] * (codes - zeros[g_idx])` with the same `int16` codes, zero
-points, and scale dtype, so the comparison tolerance is zero.
+Row decode and whole-table decode apply
+`scales[g_idx] * (codes - zeros[g_idx])` with the same working dtype, then cast
+to the embedding output dtype. When scales are FP16 and output is BF16, both
+lookups form that product in FP32. This preserves the stored scale values and
+rounds the reconstructed weight once to BF16.
 
 ## Repeated CPU prefill tokens
 
