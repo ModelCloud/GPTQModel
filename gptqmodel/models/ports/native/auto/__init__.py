@@ -642,7 +642,10 @@ class NativeTokenizer:
         if tokenizer_class.__name__ == "Qwen2Tokenizer":
             selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
             model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
-            if model_type in {"qwen2_audio", "qwen2_vl", "qwen3_vl"}:
+            if model_type in {
+                "qwen2_audio", "qwen2_vl", "qwen2_5_vl", "qwen2_5_omni",
+                "qwen3_vl", "qwen3_vl_moe", "qwen3_omni_moe",
+            }:
                 from ...qwen.tokenization_qwen2 import load_owned_qwen2_provider
 
                 return load_owned_qwen2_provider(tokenizer_class, model_id_or_path, **kwargs)

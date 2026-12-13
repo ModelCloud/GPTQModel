@@ -871,7 +871,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
         from ..models.ports.gpt_bytelevel import select_owned_provider
 
         provider, native_decoder = select_owned_provider(provider, load_kwargs)
-    elif model_type == "qwen2":
+    elif model_type in {"qwen2", "qwen2_5_vl"}:
         from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
 
         provider, native_decoder = select_owned_provider(provider, load_kwargs)
