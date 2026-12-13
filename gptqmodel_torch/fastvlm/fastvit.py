@@ -115,6 +115,9 @@ class MobileOneBlock(nn.Module):
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.num_conv_branches = num_conv_branches
+        # The identity kernel used to fuse the skip BatchNorm is built lazily
+        # from the branch's device/dtype on first use.
+        self.id_tensor = None
 
         # Check if SE-ReLU is requested
         if use_se:
@@ -284,7 +287,7 @@ class MobileOneBlock(nn.Module):
             eps = branch.bn.eps
         else:
             assert isinstance(branch, nn.BatchNorm2d)
-            if not hasattr(self, "id_tensor"):
+            if self.id_tensor is None:
                 input_dim = self.in_channels // self.groups
 
                 kernel_size = self.kernel_size
@@ -754,6 +757,7 @@ class RepMixer(nn.Module):
         self.dim = dim
         self.kernel_size = kernel_size
         self.inference_mode = inference_mode
+        self.reparameterized = inference_mode
 
         if inference_mode:
             self.reparam_conv = nn.Conv2d(
@@ -791,7 +795,7 @@ class RepMixer(nn.Module):
                 )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if hasattr(self, "reparam_conv"):
+        if self.reparameterized:
             x = self.reparam_conv(x)
             return x
         else:
@@ -805,7 +809,7 @@ class RepMixer(nn.Module):
         """Reparameterize mixer and norm into a single
         convolutional layer for efficient inference.
         """
-        if self.inference_mode:
+        if self.reparameterized:
             return
 
         self.mixer.reparameterize()
@@ -842,6 +846,7 @@ class RepMixer(nn.Module):
         self.__delattr__("norm")
         if self.use_layer_scale:
             self.__delattr__("layer_scale")
+        self.reparameterized = True
 
 
 class ConvFFN(nn.Module):
@@ -952,6 +957,7 @@ class RepCPE(nn.Module):
         self.embed_dim = embed_dim
         self.in_channels = in_channels
         self.groups = embed_dim
+        self.reparameterized = inference_mode
 
         if inference_mode:
             self.reparam_conv = nn.Conv2d(
@@ -975,7 +981,7 @@ class RepCPE(nn.Module):
             )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if hasattr(self, "reparam_conv"):
+        if self.reparameterized:
             x = self.reparam_conv(x)
             return x
         else:
@@ -984,6 +990,8 @@ class RepCPE(nn.Module):
 
     def reparameterize(self) -> None:
         # Build equivalent Id tensor
+        if self.reparameterized:
+            return
         input_dim = self.in_channels // self.groups
         kernel_value = torch.zeros(
             (
@@ -1022,6 +1030,7 @@ class RepCPE(nn.Module):
         self.reparam_conv.bias.data = b_final
 
         self.__delattr__("pe")
+        self.reparameterized = True
 
 
 class RepMixerBlock(nn.Module):
