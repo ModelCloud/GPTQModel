@@ -638,6 +638,16 @@ The official HF `W_q` / `meta` layout is not exported in this version.
 
 ## Flow
 
+RTN and SINQ share the private FP32 source workspace. Flattening,
+transposition, and padding run after a single owned conversion.
+
+```mermaid
+flowchart LR
+    A["Before: narrow source"] --> B["Copy in the source dtype"]
+    B --> C["Widen the copy"]
+    D["Now: narrow source"] --> E["Convert directly into owned FP32 storage"]
+```
+
 ### Before
 
 ```mermaid
