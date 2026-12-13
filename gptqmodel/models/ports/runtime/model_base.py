@@ -283,12 +283,14 @@ class PreTrainedModel(nn.Module):
 
     def _init_weights(self, module: nn.Module) -> None:
         """Generic initializer for the standard module types."""
-        std = 0.02
-        for name in ("initializer_range", "init_std", "initializer_factor"):
-            value = getattr(self.config, name, None)
-            if value is not None:
-                std = value
-                break
+        # Mirror the framework's precedence exactly: a present-but-zero
+        # ``initializer_range`` falls back to 0.02 rather than staying zero.
+        if hasattr(self.config, "initializer_range"):
+            std = self.config.initializer_range or 0.02
+        elif hasattr(self.config, "init_std"):
+            std = self.config.init_std
+        elif hasattr(self.config, "initializer_factor"):
+            std = self.config.initializer_factor
         else:
             std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
 
@@ -297,6 +299,12 @@ class PreTrainedModel(nn.Module):
                 _initialize(module.weight, nn.init.normal_, mean=0.0, std=std)
             if module.bias is not None:
                 _initialize(module.bias, nn.init.zeros_)
+        elif isinstance(module, nn.LSTM):
+            for name, param in module.named_parameters():
+                if "weight" in name:
+                    _initialize(param, nn.init.xavier_uniform_)
+                elif "bias" in name:
+                    _initialize(param, nn.init.constant_, 0.0)
         elif isinstance(module, nn.Embedding):
             _initialize(module.weight, nn.init.normal_, mean=0.0, std=std)
             if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
