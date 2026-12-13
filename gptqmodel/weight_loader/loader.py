@@ -190,6 +190,22 @@ def _fp32_kept(name: str, keep_in_fp32: Sequence[str]) -> bool:
     return False
 
 
+def _validate_checkpoint_assignment(
+    owners: Dict[str, str], runtime: str, ref: TensorRef, target: torch.Tensor,
+) -> None:
+    source = owners.setdefault(runtime, ref.name)
+    if source != ref.name:
+        raise ValueError(
+            f"Found multiple checkpoint tensors for runtime tensor {runtime!r}: "
+            f"{source!r} and {ref.name!r}"
+        )
+    if ref.shape != tuple(target.shape):
+        raise ValueError(
+            f"Cannot load checkpoint tensor {ref.name!r} with shape {ref.shape} "
+            f"into {runtime!r} with shape {tuple(target.shape)}."
+        )
+
+
 class WeightLoader:
     """Load a checkpoint into a (meta-built) model according to a :class:`Placement`."""
 
@@ -276,12 +292,6 @@ class WeightLoader:
         def in_scope(name: str) -> bool:
             return scope is None or any(p == "" or name == p or name.startswith(f"{p}.") for p in scope)
 
-        if self.offload_dir is not None:
-            os.makedirs(self.offload_dir, exist_ok=True)
-        disk_index: Dict[str, dict] = {}
-        staged_dir = tempfile.mkdtemp() if self.stage_cpu_on_disk else None
-        staged_index: Dict[str, dict] = {}
-
         # Plan every wanted tensor (runtime name, storage, final dtype), grouped
         # by placement unit (decoder layer / top-level module); each unit is
         # read through its own targeted mappings.
@@ -296,6 +306,7 @@ class WeightLoader:
             return ""
 
         plan: Dict[str, List[Tuple[TensorRef, str, object, torch.dtype]]] = {}
+        owners: Dict[str, str] = {}
         for source, ref in index.refs.items():
             runtime = self.key_converter(source) if self.key_converter is not None else source
             if runtime is None or runtime in self.skip or not in_scope(runtime):
@@ -304,10 +315,28 @@ class WeightLoader:
             if current is None:
                 report.unexpected.append(runtime)
                 continue
+            _validate_checkpoint_assignment(owners, runtime, ref, current)
             storage = placement.resolve(runtime).storage
             plan.setdefault(unit_of(runtime), []).append(
                 (ref, runtime, storage, self._final_dtype(runtime, ref, current))
             )
+
+        planned = set(owners)
+        tied_aliases = {name for group in tied for name in group if any(member in planned for member in group)}
+        report.missing = sorted(
+            name for name in set(state) - planned - tied_aliases - set(self.skip) if in_scope(name)
+        )
+        if self.strict and (report.missing or report.unexpected):
+            raise RuntimeError(
+                f"Strict load of {checkpoint} failed: missing={report.missing[:8]} "
+                f"unexpected={report.unexpected[:8]}"
+            )
+
+        if self.offload_dir is not None:
+            os.makedirs(self.offload_dir, exist_ok=True)
+        disk_index: Dict[str, dict] = {}
+        staged_dir = tempfile.mkdtemp() if self.stage_cpu_on_disk else None
+        staged_index: Dict[str, dict] = {}
 
         def place(runtime: str, value: torch.Tensor, storage, final_dtype) -> None:
             if storage == DISK and (self.offload_buffers or runtime not in buffer_names):
@@ -352,16 +381,6 @@ class WeightLoader:
                 shutil.rmtree(staged_dir, ignore_errors=True)
 
         _retie(model, tied, set(report.loaded))
-        loaded = set(report.loaded)
-        tied_aliases = {name for group in tied for name in group if any(member in loaded for member in group)}
-        report.missing = sorted(
-            name for name in set(state) - loaded - tied_aliases - set(self.skip) if in_scope(name)
-        )
-        if self.strict and (report.missing or report.unexpected):
-            raise RuntimeError(
-                f"Strict load of {checkpoint} failed: missing={report.missing[:8]} "
-                f"unexpected={report.unexpected[:8]}"
-            )
         return report
 
     def read(
@@ -586,15 +605,22 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
     index = _selected_checkpoint_index(checkpoint)
     plan: Dict[str, List[str]] = {}
     runtime_names: Dict[str, str] = {}
+    owners: Dict[str, str] = {}
     for source, ref in index.refs.items():
         runtime = key_converter(source) if key_converter is not None else source
         if runtime is None or runtime in skip:
             continue
-        if runtime not in state:
+        current = state.get(runtime)
+        if current is None:
             report.unexpected.append(runtime)
             continue
+        _validate_checkpoint_assignment(owners, runtime, ref, current)
         plan.setdefault(ref.path, []).append(source)
         runtime_names[source] = runtime
+
+    report.missing = sorted(set(state) - set(owners) - skip)
+    if strict and (report.missing or report.unexpected):
+        raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
 
     for names in plan.values():
         for ref, value in index.load(names):
@@ -606,8 +632,5 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
             report.loaded.append(runtime)
         gc.collect()
     _retie(model, tied, set(report.loaded))
-    report.missing = sorted(set(state) - set(report.loaded) - skip)
-    if strict and (report.missing or report.unexpected):
-        raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
     return report
 

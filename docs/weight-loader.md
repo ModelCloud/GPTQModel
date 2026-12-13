@@ -335,6 +335,26 @@ flowchart TD
     F --> L
 ```
 
+### Validate the assignment plan before placement
+
+Each checkpoint tensor that is selected must resolve to one runtime owner, and
+each target must have a unique source and a compatible shape. Strict mode also
+checks missing and unexpected names against the plan before loading payloads.
+
+| Invalid checkpoint | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Two physical spellings target the same slot | Later payload overwrites the first | Reject the ambiguous plan |
+| Strict missing owner | Apply available tensors and then reject | Reject before assigning |
+| Incompatible shape | May copy earlier tensors before rejecting | Reject before assigning |
+
+```mermaid
+flowchart TD
+    S["Read selected checkpoint headers"] --> R["Resolve runtime owners"]
+    R --> V["Validate uniqueness, shapes and strict census"]
+    V -->|Valid| P["Map and place planned tensor ranges"]
+    V -->|Invalid| E["Report the validation error"]
+```
+
 ## Checkpoint safety
 
 `WeightLoader` reads a file only when every byte is accounted for
