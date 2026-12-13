@@ -395,20 +395,30 @@ class _GGMLCudaScratch:
 class _GGMLCpuMatmulPlan:
     owner: torch.Tensor
     weight_address: int
-    ctx: int
-    backend_buffer: int
-    weight_buffer: int
+    ctx: int | None
+    backend_buffer: int | None
+    weight_buffer: int | None
     input_tensor: int
     output_tensor: int
     graph: int
     lib: object
 
+    def close(self) -> None:
+        if self.backend_buffer is not None:
+            self.lib.ggml_backend_buffer_free(self.backend_buffer)
+            self.backend_buffer = None
+        if self.weight_buffer is not None:
+            self.lib.ggml_backend_buffer_free(self.weight_buffer)
+            self.weight_buffer = None
+        if self.ctx is not None:
+            self.lib.ggml_free(self.ctx)
+            self.ctx = None
+
     def __del__(self) -> None:  # pragma: no cover - best effort cleanup
         try:
-            self.lib.ggml_backend_buffer_free(self.backend_buffer)
-            self.lib.ggml_backend_buffer_free(self.weight_buffer)
-            self.lib.ggml_free(self.ctx)
+            self.close()
         except Exception:
+            # Destructors must not raise during GC or interpreter shutdown.
             pass
 
 
