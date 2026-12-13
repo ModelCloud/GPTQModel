@@ -21,6 +21,7 @@ from __future__ import annotations
 import torch
 
 from ...utils.torch import dynamo_is_compiling
+from ._numerics import fp32_epilogue_context
 
 
 _HALF_DTYPES = (torch.float16, torch.bfloat16)
@@ -45,7 +46,10 @@ def scale_magnitude_extremes(scales: torch.Tensor) -> torch.Tensor:
     magnitude = scales.detach().abs()
     largest = magnitude.amax()
     smallest = magnitude.masked_fill(magnitude <= 0, float("inf")).amin()
-    return torch.stack((largest, smallest)).cpu()
+    # These are checkpoint-range facts. Stacking FP16 extrema under CPU
+    # BF16 autocast can fail before the activation-independent check runs.
+    with fp32_epilogue_context(scales.device.type):
+        return torch.stack((largest, smallest)).cpu()
 
 
 def extremes_fit_dtype(extremes: torch.Tensor, bits: int, dtype: torch.dtype) -> bool:
