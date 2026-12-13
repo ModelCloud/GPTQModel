@@ -212,3 +212,24 @@ def test_padded_and_real_rows_in_one_item_keep_only_the_real_row():
 
     assert prepared[0]["input_ids"].tolist() == [[5, 6, 7]]
     assert prepared[0]["attention_mask"].tolist() == [[1, 1, 1]]
+
+
+@pytest.mark.parametrize(
+    "truncation_side, expected_ids, expected_keep",
+    [
+        ("right", [10, 11, 12, 13], [True, False, True, True]),
+        ("left", [11, 12, 13, 14], [False, True, True, True]),
+    ],
+)
+def test_truncation_preserves_positions_masked_inside_the_caller_row(
+    truncation_side, expected_ids, expected_keep
+):
+    qmodel = SimpleNamespace(
+        tokenizer=_Tokenizer("right", truncation_side),
+        model=SimpleNamespace(config=SimpleNamespace(max_position_embeddings=4)),
+    )
+    row = {"input_ids": [10, 11, 12, 13, 14], "attention_mask": [1, 0, 1, 1, 1]}
+    batch, = prepare_calibration_dataset(qmodel, [row], calibration_data_min_length=0)
+
+    assert batch["input_ids"].tolist() == [expected_ids]
+    assert batch["attention_mask"].tolist() == [expected_keep]
