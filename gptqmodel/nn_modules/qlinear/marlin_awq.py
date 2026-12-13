@@ -13,6 +13,7 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
 from ...quantization import FORMAT, METHOD
+from ...quantization.awq.utils.packing_utils import dequantize_gemm
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.marlin import (
@@ -33,6 +34,7 @@ from ...utils.marlin import (
     marlin_permute_scales,
     marlin_runtime_available,
     marlin_runtime_error,
+    marlin_scale_cast_is_exact,
     marlin_stream_workspace,
     marlin_validate_runtime_device,
     replace_parameter,
@@ -40,8 +42,15 @@ from ...utils.marlin import (
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
+from ._numerics import linear_wide_bias
 from .gemm_awq_triton import AwqGEMMTritonLinear
 from .torch_awq import AwqTorchLinear
+
+
+try:
+    from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
+except ImportError:  # pragma: no cover - optional dependency
+    awq_dequantize_triton = None
 
 
 log = setup_logger()
@@ -293,6 +302,13 @@ class AwqMarlinLinear(AWQuantLinear):
                 + marlin_runtime_error(self.compute_dtype)
             )
 
+        # Preserve the packed checkpoint when Marlin's activation-matched
+        # scale dtype cannot represent its weight reconstruction.
+        if not marlin_scale_cast_is_exact(self.scales, self.compute_dtype):
+            self._marlin_scale_fallback = True
+            super().post_init()
+            return
+
         # Allocate marlin workspace. Each CUDA stream that runs this module
         # gets its own zeroed copy of these lock counters (#4683).
         self.workspace = marlin_make_workspace_new(device)
@@ -334,7 +350,7 @@ class AwqMarlinLinear(AWQuantLinear):
 
         # Permute scales from AWQ format to marlin format.
         padded_scales = marlin_pad_scales(
-            self.scales.contiguous(),
+            self.scales.to(self.compute_dtype).contiguous(),
             self.out_features,
             self.in_features,
             padded_n,
@@ -420,6 +436,23 @@ class AwqMarlinLinear(AWQuantLinear):
     def forward(self, x: torch.Tensor):
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
+        if getattr(self, "_marlin_scale_fallback", False):
+            if (
+                awq_dequantize_triton is not None
+                and self.bits == 4
+                and self.scales.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            ):
+                weight = awq_dequantize_triton(
+                    self.qweight.contiguous(), self.scales.contiguous(), self.qzeros.contiguous(),
+                    output_dtype=torch.float32,
+                )
+            else:
+                weight = dequantize_gemm(
+                    self.qweight, self.qzeros, self.scales.float(), self.bits, self.group_size
+                )
+            out = linear_wide_bias(x, weight.t(), self.bias)
+            return self.adapter.apply(x=x, out=out) if self.adapter else out
+
         assert self.workspace.numel() > 0, (
             "module.post_init() must be called before module.forward(). "
             "Use marlin_post_init() on the whole model."
@@ -427,9 +460,9 @@ class AwqMarlinLinear(AWQuantLinear):
 
         x = x.contiguous() if self.is_lm_head else x
 
-        if self.scales.dtype != x.dtype:
-            self.scales.data = self.scales.data.to(x.dtype)
-
+        scales = self.scales
+        if scales.dtype != x.dtype:
+            scales = scales.to(x.dtype)
         bias = self._kernel_bias(x)
         workspace = marlin_stream_workspace(self)
 
@@ -438,7 +471,7 @@ class AwqMarlinLinear(AWQuantLinear):
             out = apply_awq_marlin_linear(
                 input=x,
                 weight=self.qweight,
-                weight_scale=self.scales,
+                weight_scale=scales,
                 weight_zp=self.qzeros,
                 g_idx=self.g_idx,
                 g_idx_sort_indices=self.g_idx_sort_indices,
@@ -454,7 +487,7 @@ class AwqMarlinLinear(AWQuantLinear):
                 tile_padding=self._marlin_tile_padding,
                 input=x,
                 weight=self.qweight,
-                weight_scale=self.scales,
+                weight_scale=scales,
                 weight_zp=self.qzeros,
                 g_idx=self.g_idx,
                 g_idx_sort_indices=self.g_idx_sort_indices,

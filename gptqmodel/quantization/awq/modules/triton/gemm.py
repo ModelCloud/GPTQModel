@@ -124,7 +124,7 @@ def awq_dequantize_kernel(
     scales = tl.broadcast_to(scales, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
 
     # Dequantize.
-    iweights = (iweights - zeros) * scales
+    iweights = (iweights - zeros).to(tl.float32) * scales.to(tl.float32)
     iweights = iweights.to(result_ptr.type.element_ty)
 
     # Finally, store.
@@ -269,6 +269,8 @@ def awq_dequantize_triton(
     zeros: torch.Tensor,
     block_size_x: int = 32,
     block_size_y: int = 32,
+    *,
+    output_dtype: torch.dtype = torch.float16,
 ) -> torch.Tensor:
     if qweight.ndim != 2 or scales.ndim != 2 or zeros.ndim != 2:
         raise ValueError("AWQ Triton tensors must be rank-2")
@@ -287,8 +289,14 @@ def awq_dequantize_triton(
         raise ValueError("AWQ Triton packed output features must be a multiple of 8")
     if group_size not in AWQ_TRITON_SUPPORTED_GROUP_SIZES and group_size != K:
         raise ValueError(f"unsupported AWQ Triton group_size={group_size}")
-    if qweight.dtype != torch.int32 or zeros.dtype != torch.int32 or scales.dtype != torch.float16:
-        raise ValueError("AWQ Triton dequantization requires int32 weights/zeros and float16 scales")
+    if qweight.dtype != torch.int32 or zeros.dtype != torch.int32:
+        raise ValueError("AWQ Triton dequantization requires int32 weights and zeros")
+    if scales.dtype != torch.float16 and (
+        output_dtype != torch.float32 or scales.dtype not in (torch.bfloat16, torch.float32)
+    ):
+        raise ValueError("AWQ Triton dequantization requires float16 scales or explicit FP32 output")
+    if output_dtype not in (torch.float16, torch.float32):
+        raise ValueError("AWQ Triton dequantization supports float16 and float32 output")
     if qweight.device != scales.device or qweight.device != zeros.device:
         raise ValueError("AWQ Triton dequantization tensors must be on the same device")
     if not all(t.is_contiguous() for t in (qweight, zeros, scales)):
@@ -313,7 +321,7 @@ def awq_dequantize_triton(
         qweight.shape[0],
         qweight.shape[1] * 8,
         device=qweight.device,
-        dtype=scales.dtype,
+        dtype=output_dtype,
     )
 
     Y = qweight.shape[0]  # num rows
