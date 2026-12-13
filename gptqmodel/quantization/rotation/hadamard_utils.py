@@ -114,12 +114,36 @@ def matmul_hadUt(X):
     return matmul_hadU(X, transpose=True)
 
 
+def _walsh_basis(size: int, device) -> torch.Tensor:
+    """Grow a Walsh basis in its final buffer."""
+    basis = torch.empty((size, size), dtype=torch.float64, device=device)
+    basis[0, 0] = 1
+    span = 1
+    while span < size:
+        stop = span * 2
+        corner = basis[:span, :span]
+        basis[:span, span:stop].copy_(corner)
+        basis[span:stop, :span].copy_(corner)
+        basis[span:stop, span:stop].copy_(corner).neg_()
+        span = stop
+    return basis
+
+
 def random_hadamard_matrix(size, device):
-    # See https://cornell-relaxml.github.io/quip-sharp/ , Section "Randomized Hadamard Transformation"
-    Q = torch.randint(low=0, high=2, size=(size,)).to(torch.float64)
-    Q = Q * 2 - 1
-    Q = torch.diag(Q)
-    return matmul_hadU(Q).to(device)
+    # Preserve the original draw order and sqrt rounding for fixed-seed packing.
+    signs = torch.randint(0, 2, (size,)).to(dtype=torch.float64)
+    signs.mul_(2).sub_(1).div_(torch.tensor(size).sqrt())
+    factor, order = get_hadK(size)
+    inner = size // order
+    basis = _walsh_basis(inner, device)
+    if factor is not None:
+        matrix = torch.empty((size, size), dtype=basis.dtype, device=basis.device)
+        torch.mul(factor.T.to(basis)[:, None, :, None], basis[None, :, None, :],
+                  out=matrix.view(order, inner, order, inner))
+    else:
+        matrix = basis
+    return matrix.mul_(signs.to(matrix)[:, None])
+
 
 class _FastHadamardTransform:
     """Minimal drop-in replacement for the `fast_hadamard_transform` package.

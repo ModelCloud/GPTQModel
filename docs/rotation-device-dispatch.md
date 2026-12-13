@@ -47,6 +47,27 @@ flowchart TD
 `_HadamardAutograd.backward` always differentiates through the portable FP64
 butterfly, so a gradient path never depends on which forward backend ran.
 
+## Building a random signed rotation
+
+`random_hadamard_matrix` draws signs in the existing RNG order. It grows the
+Walsh basis in its destination buffer. Mixed widths combine a smaller Walsh
+basis and the existing transposed Hadamard factor directly into the final
+matrix. The same square-root rounding determines each signed row's magnitude.
+
+```mermaid
+flowchart TD
+    A["Draw row signs and compute normalization"] --> B{"Mixed factor?"}
+    B -->|No| C["_walsh_basis fills the final matrix"]
+    B -->|Yes| D["_walsh_basis fills the small basis"]
+    D --> E["Write the factored product to the final matrix"]
+    C --> F["Apply signed normalization by row"]
+    E --> F
+```
+
+The previous setup materialized the signs as a dense FP64 diagonal, cloned
+the diagonal for the butterfly, then copied the finished matrix to the
+rotation device. The direct construction preserves the same matrix entries.
+
 ## Reusing the normalization scalar
 
 `matmul_hadU_cuda` resolves the normalization once per width and default
