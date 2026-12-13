@@ -16,6 +16,16 @@ reference source was copied.
 ## Quantization flow
 
 ```mermaid
+flowchart LR
+    A["Before: FP32 input"] --> B["Unnormalized FP32 butterfly"]
+    B --> C["Divide by the Hadamard normalization"]
+    D["Now: FP32 input"] --> E{"Can the unnormalized butterfly exceed FP32?"}
+    E -->|No| B
+    E -->|Yes| F["Recompute the affected rows in FP64"]
+    F --> G["Return the normalized coefficients in FP32"]
+```
+
+```mermaid
 flowchart TD
     A["GPTQModel.load with TetraConfig"] --> B["TetraProcessor"]
     B --> C["Calibration capture: H = mean x^T x per module"]

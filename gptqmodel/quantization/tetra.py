@@ -102,7 +102,7 @@ class TetraRotation:
         return self
 
     @staticmethod
-    def _wht(x: torch.Tensor) -> torch.Tensor:
+    def _normalized_butterfly(x: torch.Tensor) -> torch.Tensor:
         n = x.shape[-1]
         width = 1
         while width < n:
@@ -113,6 +113,27 @@ class TetraRotation:
             x = x.reshape(*x.shape[:-3], n)
             width *= 2
         return x / math.sqrt(n)
+
+    @staticmethod
+    def _wht(x: torch.Tensor) -> torch.Tensor:
+        n = x.shape[-1]
+        if n == 1 or not x.numel() or x.dtype != torch.float32:
+            return TetraRotation._normalized_butterfly(x)
+        if x.device.type in ("cpu", "cuda"):
+            low, high = torch.aminmax(x, dim=-1)
+            peak = torch.maximum(-low, high)
+        else:
+            peak = x.abs().amax(dim=-1)
+        # The unnormalized butterfly can grow by n before the final divide.
+        wide = peak >= torch.finfo(x.dtype).max / n
+        needs_wide = bool(wide.any())
+        result = TetraRotation._normalized_butterfly(x)
+        if needs_wide:
+            wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
+            selected = wide.nonzero(as_tuple=True)
+            precise = TetraRotation._normalized_butterfly(x[selected].to(device=wide_device, dtype=torch.float64))
+            result[selected] = precise.to(device=x.device, dtype=x.dtype)
+        return result
 
     def apply_rows(self, weight: torch.Tensor) -> torch.Tensor:
         """Apply ``Q`` to every row of ``weight``."""
