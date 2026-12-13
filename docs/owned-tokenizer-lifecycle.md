@@ -108,22 +108,23 @@ flowchart TD
 | Special-token overrides and mutable vocabulary | Existing CTRL provider rules | Existing CTRL provider rules |
 | Raw token strings and checkpoint saving | Existing CTRL provider rules | Existing CTRL provider rules |
 
-## BioGPT and original XLM
+## BlenderBot Small, BioGPT, and original XLM
 
-The BioGPT and original XLM providers keep their Moses word-tokenization and
-language-specific normalization. When TokeNicer exposes the native pair engine,
-uncached words with spellings the engine can represent use native BPE and enter
-the existing word cache. Unseen Unicode scalars use the reference word
-segmenter so the raw spelling is preserved. GPT-QModel still converts the
-result against the provider’s current vocabulary and performs the model’s
-original decoding and detokenization.
+BlenderBot Small keeps its case, punctuation, and newline rules. BioGPT and
+original XLM keep their Moses word-tokenization and language-specific
+normalization. With TokeNicer's native pair engine, each provider segments
+representable uncached words in native code and caches the original spellings.
+The reference segmenter preserves words with unseen Unicode scalars and
+handles BlenderBot Small's live merge ranks after the provider exposes them
+to a caller. GPT-QModel converts spellings against the current vocabulary and
+applies each model's original decode and detokenization rules.
 
 ```mermaid
 flowchart TD
-    A["BioGPT or XLM text"] --> B["Moses or configured word tokenizer"]
+    A["BlenderBot Small, BioGPT or XLM text"] --> B["Existing model word tokenizer"]
     B --> C{"Word cached?"}
     C -->|Yes| F["Return saved word pieces"]
-    C -->|No| D{"Native pair engine supports the word?"}
+    C -->|No| D{"Native table available for the word and merge ranks?"}
     D -->|Yes| E["TokeNicer pair BPE"]
     D -->|No| G["Reference pair BPE"]
     E --> H["Cache original word pieces"]
@@ -135,7 +136,7 @@ flowchart TD
 | --- | --- | --- |
 | Uncached word segmentation | Reference BPE | TokeNicer C for representable words |
 | Cached words | Existing word cache | Existing word cache |
-| Moses and language processing | Existing provider | Existing provider |
+| Word splitting, normalization, and ID mapping | Existing provider | Existing provider |
 
 ## Upstream provenance
 
