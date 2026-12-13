@@ -56,6 +56,16 @@ def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
         end = min(start + chunk_rows, num_rows)
         x_sum += x_flat[start:end].abs().to(torch.float32).sum(dim=0)
 
+    if x.dtype in (torch.bfloat16, torch.float32) and bool(torch.isinf(x_sum).any()):
+        # Finite magnitudes can overflow their FP32 sum while the mean is
+        # representable. Retry in wider arithmetic with the same byte budget.
+        wide_rows = max(chunk_rows // 2, 1)
+        sum_device = "cpu" if x.device.type == "mps" else x.device
+        wide_sum = torch.zeros(num_channels, dtype=torch.float64, device=sum_device)
+        for rows in x_flat.split(wide_rows):
+            wide_sum.add_(wide_float64(rows).abs_().sum(dim=0))
+        return wide_sum.div_(num_rows).to(device=x.device, dtype=x.dtype)
+
     return (x_sum / num_rows).to(x.dtype)
 
 
