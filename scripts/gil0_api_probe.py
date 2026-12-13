@@ -1527,6 +1527,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     triangular_next_worker = 0
 
     def gpu_triangular_solve() -> None:
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
         from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular, try_cptc_feedback
 
         nonlocal triangular_next_worker
@@ -1544,6 +1545,21 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         batch = width // rows
         scale = triangular_thread.index + 1
         with torch.cuda.stream(stream):
+            dtype = torch.float32 if triangular_thread.index % 4 < 2 else torch.float64
+            for order, columns in ((24, 257), (28, 65), (24, 1025)):
+                sliced = torch.eye(order + 4, device=device, dtype=dtype)[2:-2, 2:-2].mT
+                if device.index == 0:
+                    storage = torch.full((columns, order + 5), scale, device=device, dtype=dtype)
+                    matrix_rhs = storage[:, 2:order + 2].mT
+                else:
+                    storage = torch.full((order, columns + 5), scale, device=device, dtype=dtype)
+                    matrix_rhs = storage[:, 2:columns + 2]
+                matrix_output = solve_triangular(sliced, matrix_rhs)
+                if not torch.equal(matrix_output, matrix_rhs):
+                    raise AssertionError("CUDA/HIP triangular solve changed the padded RHS result")
+
+            if not supported_device(sliced):
+                return
             factor = torch.full((rows, rows), 0.125, dtype=torch.float64, device=device).triu(1)
             factor.diagonal().fill_(2)
             factor = factor.expand(batch, -1, -1)
@@ -1555,22 +1571,6 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             output = solve_triangular(factor, rhs, upper=True)
             if not bool(torch.all(output == scale)):
                 raise AssertionError("CUDA/HIP FP64 triangular solve changed the exact dyadic result")
-
-            dtype = torch.float32 if triangular_thread.index % 4 < 2 else torch.float64
-            order = 24
-            sliced = torch.eye(order + 4, device=device, dtype=dtype)[2:-2, 2:-2].mT
-            matrix_rhs = torch.full((257, order), scale, device=device, dtype=dtype)
-            matrix_rhs = matrix_rhs.mT if device.index == 0 else matrix_rhs.mT.contiguous()
-            matrix_output = solve_triangular(sliced, matrix_rhs)
-            if not torch.equal(matrix_output, matrix_rhs):
-                raise AssertionError("CUDA/HIP triangular solve changed the strided matrix result")
-
-            order = 28
-            padded = torch.full((259, order + 5), scale, device=device, dtype=dtype)
-            matrix_rhs = padded[1:-1, 2:order + 2].mT if device.index == 0 else padded[:order, 2:-1]
-            matrix_output = solve_triangular(torch.eye(order, device=device, dtype=dtype), matrix_rhs)
-            if not torch.equal(matrix_output, matrix_rhs):
-                raise AssertionError("CUDA/HIP triangular solve changed the padded RHS result")
 
             cholesky = torch.eye(width, dtype=torch.float64, device=device).mul_(2)
             cholesky[rows:, :rows].fill_(2 * scale)

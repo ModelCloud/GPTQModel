@@ -1,15 +1,15 @@
 # CUDA and HIP linear algebra
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
-GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky inverse also has measured
-coverage on the RTX 5090. Each backend compiles the same CUDA source at first
-use, with HIP translation for AMD. The integrated and standalone wheels both
-include the source.
+GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky inverse and rank-2
+triangular solves also have measured coverage on the RTX 5090. Each backend
+compiles the same CUDA source at first use, with HIP translation for AMD.
+The integrated and standalone wheels both include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky inverse | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 Cholesky inverse and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -151,6 +151,64 @@ the same logical operands. Maximum normalized error against an FP64
 Torch oracle was below `6.4e-8` for the newly enabled shapes.
 
 ```bash
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --padded-rhs-sweep --repetitions 15
+```
+
+### Warp and thread tiles for rank-2 triangular solves
+
+FitQ and Tetra pass a sliced triangular factor and a dense or padded RHS.
+The rank-2 solver now selects the CUDA or HIP extension from the factor's
+device. The RTX 5090 uses its own `sm_120` extension for qualified FP32 and
+FP64 systems. Loaded modules are cached for repeated calls on each device.
+
+| Stage | Prior kernel | Current kernel |
+| --- | --- | --- |
+| Larger factors with narrow RHS matrices | Each thread solves a complete RHS column | A 32-lane group shares a column and broadcasts the solved pivots |
+| Wider row-major RHS | Process 64 columns per block | Use 128-column tiles for larger FP32 factors and larger FP64 factors on R9700 |
+| Wider column-major RHS | Stage columns through shared memory | Read the columns directly in measured size ranges |
+| FP64 factors of order 29–32 with a column-major RHS on CUDA | Use the fallback | Solve natively through 128 RHS columns |
+
+For factor orders 20–32, the grouped kernel covers up to 768 FP32 RHS
+columns, 256 FP64 columns on CUDA, and 128 FP64 columns on R9700. Each lane
+accumulates one row, and the block computes the diagonal reciprocals once.
+Exceptional reciprocals keep the direct divide. The upper solve visits
+pivots in descending order, which changes FP32 and FP64 rounding at some
+entries. The output remains row-major on every rank-2 native path.
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{solve_triangular_supported?}
+    B -- no --> T[torch.linalg.solve_triangular]
+    B -- yes --> C[load_kernel selects the input device target]
+    C -- build unavailable --> T
+    C -- rank 2 --> M[solve_matrix]
+    C -- qualified batch --> H[Existing batched solve]
+    M --> V{Measured narrow RHS range?}
+    V -- yes --> W[solve_rhs_warp broadcasts pivots]
+    V -- no --> P[solve_matrix_columns reads the RHS tile]
+    W --> O[Write the row-major solution]
+    P --> O
+```
+
+The dispatch sweep crossed factor orders 2–32, 18 RHS widths from 1 through
+16384, FP32 and FP64, and both dense and padded layouts. A repeat also measured
+both diagonal modes with both triangles. Wide FP64 cases on RTX 5090 use a
+smaller qualified envelope at orders above 24.
+
+| Device | Repeat cases | Median vs PyTorch | Minimum vs PyTorch | Median vs previous native FP64 warp range |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 4,800 | 2.51× | 1.05× | 1.39× over 656 cases |
+| RTX 5090 | 4,608 | 2.51× | 1.57× | Previously on PyTorch |
+| Radeon AI PRO R9700 | 4,928 | 2.30× | 1.60× | 1.50× over 560 cases |
+
+Across both sweeps, relative Frobenius error stayed below `9.3e-8` for
+FP32 and `3.7e-16` for FP64 against an FP64 PyTorch reference. The tiled path
+retains the previous arithmetic. The grouped path changes upper-triangle
+accumulation order, with a maximum relative drift of `1.1e-7` against the
+previous native FP32 solve in the repeat.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --padded-rhs-sweep --repetitions 15
 ```
 

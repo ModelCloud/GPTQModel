@@ -19,7 +19,7 @@ class KernelBuildError(RuntimeError):
     """The native implementation could not be loaded on this installation."""
 
 
-_BLACKWELL_KERNELS = frozenset({"cholesky_inverse"})
+_BLACKWELL_KERNELS = frozenset({"cholesky_inverse", "solve_triangular"})
 
 
 @functools.cache
@@ -88,8 +88,9 @@ def _load(name: str, target: str):
         return None, f"Could not build or load the GPT-QModel {name} GPU kernel: {error}"
 
 
+@functools.cache
 def load_kernel(name: str, device: torch.device | None = None):
-    """Load the JIT extension for ``csrc/<name>.cu``, caching build failures."""
+    """Load the JIT extension for ``csrc/<name>.cu`` on a concrete device."""
 
     if device is None:
         target = "gfx1201" if torch.version.hip else "sm_89"
