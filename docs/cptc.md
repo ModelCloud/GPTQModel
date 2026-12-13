@@ -176,6 +176,21 @@ flowchart TD
     E --> F
 ```
 
+### Keeping held-out codebook selection on device
+
+Previously, the fitted projection and Gaussian codebook searches copied each
+held-out loss to the host to decide which table to keep.
+
+```mermaid
+flowchart LR
+    A[Encode held-out blocks with the candidate table] --> B[Compute the mean squared loss on device]
+    B --> C[Keep the small candidate tables and validation losses]
+    C --> D[Select the first minimum on device after training]
+```
+
+Validation only selects the final table. The training updates and first-winner
+tie behavior are the same.
+
 ## Quantization and checkpoint flow
 
 ```mermaid

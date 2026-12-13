@@ -302,6 +302,16 @@ def _indices(spec: CPTCSpec, device) -> torch.Tensor:
 
 
 @torch.no_grad()
+def _select_validated_codebook(tables, losses):
+    """Select the first lowest validation loss without reading it on the host."""
+
+    ranked_losses = torch.stack(losses).nan_to_num(
+        nan=math.inf, posinf=math.inf, neginf=-math.inf,
+    )
+    winner = ranked_losses.argmin().view(1)
+    return torch.stack(tables).index_select(0, winner).squeeze(0)
+
+
 def fit_gaussian_table(
     spec: CPTCSpec,
     *,
@@ -321,19 +331,18 @@ def fit_gaussian_table(
     native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     rng = torch.Generator(device=device).manual_seed(seed)
     validation = torch.randn((512, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
-    best_loss = math.inf
+    validation_tables = []
+    validation_losses = []
     # Scope the grid to this fit so its initialization and all candidate
     # rounding stay ordered on the calling stream.
     grid = _e2m5_grid(table.device)
-    best = _snap_e2m5(table, grid)
     for step in range(rounds + 1):
         if step % 5 == 0 or step == rounds:
             candidate = _snap_e2m5(table, grid)
             decoded = _lookup(indices, decode_e2m5(candidate))
             states = viterbi_encode(validation, decoded, spec, native=native)
-            loss = (decoded[states.long()] - validation).square().mean().item()
-            if loss < best_loss:
-                best_loss, best = loss, candidate
+            validation_tables.append(candidate)
+            validation_losses.append((decoded[states.long()] - validation).square().mean())
         if step == rounds:
             break
         samples = torch.randn((sample_blocks, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
@@ -348,7 +357,7 @@ def fit_gaussian_table(
         if spec.trellis_depth > 6:
             means[-1] = 0
         table = table.lerp(means, 0.5 if step < 30 else 0.25)
-    return best
+    return _select_validated_codebook(validation_tables, validation_losses)
 
 
 def gaussian_table(spec: CPTCSpec, device) -> torch.Tensor:
@@ -431,13 +440,13 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
     validation = samples[count:] if count < samples.shape[0] else train
     entries = torch.arange(spec.table_size, device=device)
     accumulator_dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
-    best, best_loss = table, math.inf
+    validation_tables = []
+    validation_losses = []
     for step in range(7):
         decoded = absolute_search_table(table, indices, spec, native, units)
         paths = viterbi_encode(validation, decoded, spec, native=native)
-        loss = (validation - decoded[paths.long()].float()).square().mean().item()
-        if loss < best_loss:
-            best, best_loss = table, loss
+        validation_tables.append(table)
+        validation_losses.append((validation - decoded[paths.long()].float()).square().mean())
         if step == 6:
             break
         paths = viterbi_encode(train, decoded, spec, native=native)
@@ -453,7 +462,7 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
         if spec.trellis_depth > 6:
             means[-1] = 0
         table = (table.float() * 0.5 + means * 0.5).bfloat16()
-    return best.contiguous()
+    return _select_validated_codebook(validation_tables, validation_losses)
 
 
 def encode_absolute_blocks(blocks, decoded, spec, native, units):

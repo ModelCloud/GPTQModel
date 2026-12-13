@@ -24,6 +24,7 @@ from gptqmodel.quantization.cptc import (
     decode_e2m5,
     decode_weight,
     fit_gaussian_table,
+    fit_projection_codebook,
     gaussian_table,
     pack_states,
     quantize_weight,
@@ -172,6 +173,24 @@ def test_snap_e2m5_cold_graph_capture_does_not_affect_eager(monkeypatch):
     points.copy_(torch.tensor([-0.0, 0.5], device=points.device))
     graph.replay()
     assert captured.tolist() == [128, 16]
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+def test_fitted_cptc_codebook_keeps_validation_loss_on_device(device_type):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+    rng = torch.Generator().manual_seed(8669)
+    weight = torch.randn(192, 256, generator=rng).to(device=device, dtype=torch.bfloat16)
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    native = cptc.encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        table = fit_projection_codebook(weight, spec, device=device, native=native, seed=867)
+
+    assert table.dtype == torch.bfloat16 and table.shape == (spec.table_size,)
+    assert torch.isfinite(table).all()
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads <= 4
 
 
 def test_fit_gaussian_table_reuses_grid_within_each_fit(monkeypatch):
