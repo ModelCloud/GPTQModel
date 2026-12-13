@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys
-from .llama import _W1W3W2MLP, _Attention, _Layer, _StandaloneDecoder
+from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .phi_config import grinmoe_config, phimoe_config
 from .phimoe_ops import longrope_tables, sparsemixer
@@ -95,12 +95,6 @@ class StandalonePhimoe(_StandaloneDecoder):
         )
 
 
-class _GrinMoeMLP(_W1W3W2MLP):
-    gate_name = "gate"
-    up_name = "up"
-    down_name = "down"
-
-
 def _grinmoe_checkpoint_name(name):
     return pcre.sub(
         r"(\.block_sparse_moe\.experts\.\d+)\.w([123])\.",
@@ -111,7 +105,7 @@ def _grinmoe_checkpoint_name(name):
 
 class _GrinMoeExperts(_SparseMixerExperts):
     router_name = "gate"
-    expert_class = _GrinMoeMLP
+    expert_class = _MLP
 
 
 class _GrinMoeLayer(_SparseMixerLayer):

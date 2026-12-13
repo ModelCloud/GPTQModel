@@ -97,5 +97,5 @@ def test_lfm2_moe_released_tensor_names():
     del shapes["lm_head.weight"]
     assert len(shapes) == 2302
     assert hashlib.sha256("\n".join(sorted(shapes)).encode()).hexdigest() == (
-        "7added5c8ffed004fa89ea374338abb8b04d73bb3a0637d14e1b59dee06be275"
+        "3e38e9b4753b219cb11accf3976360358b11dd54577750047838580b08bfc55b"
     )

@@ -9,7 +9,7 @@ from torch import nn
 
 from .activations import ACT2FN
 from .deepseek_vl import _SiglipEncoder
-from .lfm2 import StandaloneLfm2
+from .lfm2 import StandaloneLfm2, export_lfm_mlp_key, normalize_lfm2_mlp_index
 from .lfm_config import lfm_tied_embeddings
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .siglip2 import Siglip2VisionEmbeddings
@@ -54,7 +54,11 @@ class Lfm2VlMultiModalProjector(nn.Module):
 
 class StandaloneLfm2Vl(_ImageTokenDecoder):
     vision_options = frozenset({"pixel_attention_mask", "spatial_shapes"})
-    normalize_checkpoint_index = staticmethod(_normalize_image_checkpoint_index)
+    checkpoint_export_key = staticmethod(export_lfm_mlp_key)
+
+    @staticmethod
+    def normalize_checkpoint_index(index):
+        return normalize_lfm2_mlp_index(_normalize_image_checkpoint_index(index))
 
     def __init__(self, config):
         super().__init__()

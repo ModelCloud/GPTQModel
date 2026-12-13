@@ -300,12 +300,6 @@ class _MLP(GatedMLP):
         return super().forward(x, self.activation, post_activation_limit=self.post_activation_limit)
 
 
-class _W1W3W2MLP(_MLP):
-    gate_name = "w1"
-    up_name = "w3"
-    down_name = "w2"
-
-
 class _Layer(nn.Module):
     attention_class = _Attention
     attention_name = "self_attn"

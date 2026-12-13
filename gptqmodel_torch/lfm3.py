@@ -7,7 +7,7 @@ from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .lfm2 import _Lfm2Block, _LfmDecoder
+from .lfm2 import _Lfm2Block, _LfmDecoder, export_lfm_mlp_key, normalize_lfm2_mlp_index
 from .lfm_config import lfm3_config
 from .llama import _positive_float
 from .nn import rotary_cos_sin
@@ -37,6 +37,7 @@ class _Lfm3Block(_Lfm2Block):
 class StandaloneLfm3(_LfmDecoder):
     family = "lfm3"
     layer_class = _Lfm3Block
+    checkpoint_export_key = staticmethod(export_lfm_mlp_key)
 
     def __init__(self, config, *, omni_rotary=False):
         settings = lfm3_config(config)
@@ -82,6 +83,8 @@ class StandaloneLfm3(_LfmDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
+        index = normalize_lfm2_mlp_index(index)
+
         def rename(name):
             return name.replace(".self_attn.gate_proj.", ".self_attn.g_proj.").replace(
                 ".self_attn.gate.", ".self_attn.g_proj."
