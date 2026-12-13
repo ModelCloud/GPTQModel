@@ -1508,10 +1508,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         device = gpu_eigh_thread.device
         torch.cuda.set_device(device)
         generator = torch.Generator().manual_seed(gpu_eigh_thread.seed)
-        for rows in (16, 48 if torch.version.hip else 22):
-            samples = torch.randn(5, rows, rows, generator=generator, dtype=torch.float64)
+        for rows, batch in ((8, 1), (16, 5), (48 if torch.version.hip else 22, 5)):
+            samples = torch.randn(batch, rows, rows, generator=generator, dtype=torch.float64)
             matrix = samples @ samples.mT
-            matrix[0] = matrix[0].diagonal().diag()
+            if batch == 1:
+                matrix = matrix[0]
+            else:
+                matrix[0] = matrix[0].diagonal().diag()
             expected = torch.linalg.eigvalsh(matrix)
 
             with torch.cuda.stream(gpu_eigh_thread.stream):
@@ -1818,10 +1821,12 @@ def run_child(name: str) -> int:
         if name == "Native GPU eigh":
             from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
 
-            if not all(supported_device(torch.empty((), device=f"cuda:{index}")) for index in range(2)):
-                print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or two Radeon AI PRO R9700 GPUs"}))
+            devices = [torch.device("cuda", index) for index in range(2)]
+            if not all(supported_device(torch.empty((), device=device), kernel="eigh") for device in devices):
+                print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090, RTX 5090, or R9700 GPUs"}))
                 return 0
-            load_kernel("eigh")
+            for device in devices:
+                load_kernel("eigh", device)
         if name in SINGLE_SHOT:
             fn()
         else:
