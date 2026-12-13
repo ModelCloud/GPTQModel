@@ -81,12 +81,17 @@ class _OwnedDecode:
             decode = self.get_warm(skip_special_tokens)
             if decode is not _UNSET:
                 return decode
-            if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
-                return None
+            with self.publish_lock:
+                if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
+                    return None
+                # The skip metadata probes the live decoder. Keep it private
+                # until these calls finish, then build the table outside the lock.
+                pieces = None
+                if type(self.backend.decoder) is decoders.ByteLevel and type(self.backend.model) is models.BPE:
+                    pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
 
             built = None
-            if type(self.backend.decoder) is decoders.ByteLevel and type(self.backend.model) is models.BPE:
-                pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
+            if pieces is not None:
                 built = getattr(self.build_decoder(pieces), "_try_decode_compact", None)
 
             with self.publish_lock:

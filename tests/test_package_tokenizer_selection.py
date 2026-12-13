@@ -318,6 +318,69 @@ def test_owned_qwen_table_build_does_not_stall_warm_or_short_requests(tmp_path):
     assert tok_inv.decode(long_ids, skip_special_tokens=False) == expected_mutated
 
 
+def test_owned_qwen_skip_probe_keeps_live_decoder_private_until_metadata_is_read(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    from gptqmodel_torch.tokenization import owned_bytelevel
+
+    class OwnedTokenizer(owned_bytelevel.OwnedByteLevelDecode, TokenizersBackend):
+        pass
+
+    class CustomDecoder:
+        def decode_chain(self, tokens):
+            if not tokens:
+                raise ValueError("custom decoder requires input tokens")
+            return ["".join(tokens).upper()]
+
+    raw = Tokenizer(models.BPE({"a": 0}, []))
+    raw.decoder = decoders.ByteLevel()
+    raw.add_special_tokens([AddedToken("<s>", special=True)])
+    tokenizer = OwnedTokenizer(tokenizer_object=raw, clean_up_tokenization_spaces=False)
+    probe_entered = Event()
+    alias_attempted = Event()
+    decoder_replaced = Event()
+
+    class StaleDecoder:
+        def __init__(self, _pieces):
+            assert decoder_replaced.wait(timeout=5)
+
+        def _try_decode_compact(self, _ids):
+            pytest.fail("a table built across decoder replacement must be discarded")
+
+    tokenizer._enable_owned_decode(StaleDecoder)
+    publish_lock = tokenizer._owned_decode.publish_lock
+    read_vocabulary = owned_bytelevel._DecodeVocabulary
+
+    def pause_before_probe(*args):
+        # The exporter cannot start until this point, so only the probe can
+        # hold the lock. Force mutation before probing when there is no guard.
+        probe_is_guarded = publish_lock.locked()
+        probe_entered.set()
+        assert alias_attempted.wait(timeout=5)
+        if not probe_is_guarded:
+            assert decoder_replaced.wait(timeout=5)
+        return read_vocabulary(*args)
+
+    def replace_decoder():
+        alias_attempted.set()
+        backend = tokenizer.backend_tokenizer
+        backend.decoder = decoders.Decoder.custom(CustomDecoder())
+        decoder_replaced.set()
+        return backend.decode(ids, skip_special_tokens=True)
+
+    monkeypatch.setattr(owned_bytelevel, "_DecodeVocabulary", pause_before_probe)
+    ids = [0] * 128
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        decoding = pool.submit(tokenizer.decode, ids, skip_special_tokens=True)
+        assert probe_entered.wait(timeout=5)
+        replacement = pool.submit(replace_decoder)
+        assert replacement.result(timeout=5) == "A" * len(ids)
+        assert decoding.result(timeout=5) == "A" * len(ids)
+
+
 def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path, monkeypatch):
     from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
