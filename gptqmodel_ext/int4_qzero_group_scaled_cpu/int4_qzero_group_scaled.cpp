@@ -22,8 +22,15 @@ namespace int4_qzero_group_scaled_cpu
         int64_t x_strideM = input.stride(0);
         int64_t out_strideM = out.stride(0);
         const float *bias_ptr = bias.has_value() ? bias->data_ptr<float>() : nullptr;
-        // Runtime CPU feature detection and dispatch
-        if (CPUFeatures::hasAVX512BF16())
+        const auto *activations = input.data_ptr<at::BFloat16>();
+        // VDPBF16PS flushes BF16 subnormal operands even when the group
+        // scale would make their contribution visible in the final result.
+        const auto is_subnormal = [](at::BFloat16 value) {
+            const auto magnitude = value.x & 0x7FFFu;
+            return magnitude != 0 && magnitude < 0x80u;
+        };
+        if (CPUFeatures::hasAVX512BF16() &&
+            std::none_of(activations, activations + input.numel(), is_subnormal))
         {
             // Use AVX512 optimized implementation
             int4_qzero_group_scaled_cpu::avx512::gemm_int4_inference<at::BFloat16>(

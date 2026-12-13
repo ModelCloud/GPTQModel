@@ -47,3 +47,29 @@ def test_avx512_pre_scale_overflow_does_not_destroy_finite_result(cls, cancel_bi
     assert layer.linear_mode == "inference"
     assert torch.isfinite(oracle).all()
     torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("cls", [TorchCpuAvx512Linear, TorchCpuAvx512AwqLinear])
+def test_avx512_group_scaling_preserves_bf16_subnormal_activations(cls):
+    available, error = cls.cached_validate_once()
+    if not available:
+        pytest.skip(str(error))
+    layer = cls(bits=4, group_size=32, sym=False, desc_act=False,
+                in_features=32, out_features=32, bias=False,
+                register_buffers=True).eval()
+    layer.qweight.fill_(0x77777777)
+    layer.qzeros.fill_(0x66666666)
+    scale = 2.0 ** (126 if cls is TorchCpuAvx512AwqLinear else 15)
+    layer.scales = torch.full((1, 32), scale, dtype=(
+        torch.float32 if cls is TorchCpuAvx512AwqLinear else torch.float16
+    ))
+    if getattr(layer, "g_idx", None) is not None:
+        layer.g_idx.zero_()
+    layer.post_init()
+    x = torch.zeros((4, 32), dtype=torch.bfloat16)
+    x[:, 0] = torch.tensor([2.0 ** -127, -2.0 ** -127, 2.0 ** -126, 0], dtype=x.dtype)
+    expected = (x.double() @ torch.full((32, 32), scale, dtype=torch.float64)).to(x.dtype)
+    with torch.inference_mode():
+        actual = layer(x)
+    assert layer.linear_mode == "inference"
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
