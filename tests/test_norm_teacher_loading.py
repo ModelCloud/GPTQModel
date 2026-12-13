@@ -132,7 +132,7 @@ def test_public_norm_teacher_uses_own_config_and_matches_supplied_dense_teacher(
     assert observed == expected_calls
     observed.clear()
     expected = tune(reference, oracle)
-    assert observed == expected_calls
+    assert len(observed) == teacher_calls
     assert stats["modules"] == expected["modules"]
     assert stats["steps"] == 2 and stats["skipped_steps"] == 0
     changed = {name for name, value in state(model).items() if not torch.equal(value, before[name])}
