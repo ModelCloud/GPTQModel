@@ -47,7 +47,8 @@ class MptAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         scores = (q @ k.transpose(-1, -2)) * self.softmax_scale
-        scores = scores + position_bias[..., -k.size(-2) :]
+        if position_bias is not None:
+            scores = scores + position_bias[..., -k.size(-2) :]
         if attention_mask is not None:
             scores = scores.masked_fill(attention_mask.bool(), torch.finfo(scores.dtype).min)
         weights = F.dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype), self.attn_dropout_p, self.training)

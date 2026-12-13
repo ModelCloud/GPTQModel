@@ -396,6 +396,31 @@ flowchart LR
     I --> A["Apply the indexed attention mask"]
 ```
 
+## MPT positional configuration
+
+Native MPT previously built an ALiBi table for every config. It now builds
+the table when ALiBi is enabled. Without ALiBi, its learned-position variant
+applies the checkpoint position embeddings to the input, and its
+position-free variant retains the normal causal and padding masks.
+
+| Checkpoint config | Native positional path |
+| --- | --- |
+| ALiBi enabled | Build the key-aligned attention bias |
+| ALiBi disabled, learned positions enabled | Add the restored position table at the query positions |
+| ALiBi disabled, learned positions disabled | Use only the causal and padding mask |
+
+```mermaid
+flowchart LR
+    D["MptModel.forward"] --> A{"attn_config.alibi"}
+    A -->|Yes| B["build_mpt_alibi_tensor"]
+    A -->|No| P{"learned_pos_emb"}
+    P -->|Yes| W["Add wpe at query positions"]
+    P -->|No| C["Use token embeddings"]
+    B --> M["MptAttention.forward with causal mask"]
+    W --> M
+    C --> M
+```
+
 ## MPT sequence IDs
 
 MPT previously built only a causal mask even when `attn_uses_sequence_id`
