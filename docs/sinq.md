@@ -530,6 +530,22 @@ finite and may be negative; the kernel subtracts it from the codebook level
 before applying `scales` and `sinq_scale`. Uniform checkpoints do not carry
 this tensor, so existing checkpoints keep their original layout.
 
+### Dense checkpoint replay precision
+
+Before this change, exporting to FP64 widened the result after the affine
+decode and SINQ column scale product had already been computed in FP32.
+
+```mermaid
+flowchart LR
+    A[Packed codes and scales] --> B[Unpack integer codes]
+    B --> C[Decode affine weights in FP64 for FP64 export]
+    C --> D[Fold the 1D or 2D column scale in FP64]
+    D --> E[Write dense safetensors]
+```
+
+Other dense export dtypes use the FP32 decode. The codebook levels retain
+their canonical FP32 values when widened for the FP64 calculation.
+
 ## Loading and Transformers interoperability
 
 Transformers 5.23 registers `SinqHfQuantizer` for the plain `sinq` name. That
@@ -975,19 +991,3 @@ calibration and evaluation windows; the applied ratios are collected from
 - [AFPQ](https://arxiv.org/abs/2311.01792): the 3-bit asymmetric
   floating-point codebook used by `codebook="nf3"`.
 - [Transformers SINQ documentation](https://huggingface.co/docs/transformers/main/quantization/sinq).
-
-### Dense checkpoint replay precision
-
-Before this change, exporting to FP64 widened the result after the affine
-decode and SINQ column scale product had already been computed in FP32.
-
-```mermaid
-flowchart LR
-    A[Packed codes and scales] --> B[Unpack integer codes]
-    B --> C[Decode affine weights in FP64 for FP64 export]
-    C --> D[Fold the 1D or 2D column scale in FP64]
-    D --> E[Write dense safetensors]
-```
-
-Other dense export dtypes use the FP32 decode. The codebook levels retain
-their canonical FP32 values when widened for the FP64 calculation.
