@@ -254,7 +254,8 @@ if TRITON_AVAILABLE:
             if HAS_BIAS:
                 acc += tl.load(bias_ptr + n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
         if x_ptr.dtype.element_ty == tl.bfloat16:
-            nonfinite = mask & ((tl.abs(acc) == float("inf")) | (acc != acc))
+            # An ordered comparison is false for both infinities and NaNs.
+            nonfinite = mask & ~(tl.abs(acc) < float("inf"))
             if tl.max(tl.max(nonfinite.to(tl.int32), axis=1), axis=0) != 0:
                 wide = _wide_block_product(
                     x_ptr, w_ptr, s_ptr, m, n, m_mask, n_mask, in_features,
