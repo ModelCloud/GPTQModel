@@ -40,6 +40,11 @@ _GGUF_CONFIG_FIELDS = {
         "rope.freq_base": "rope_theta",
     },
     "qwen2": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
+    "qwen3": _GGUF_COMMON_FIELDS | {
+        "attention.key_length": "head_dim",
+        "attention.value_length": "head_dim",
+        "rope.freq_base": "rope_theta",
+    },
     "phi3": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
 }
 
@@ -145,7 +150,11 @@ def read_gguf_config(path):
     for source, target in fields.items():
         key = f"{architecture}.{source}"
         if key in metadata:
-            payload[target] = metadata[key]
+            value = metadata[key]
+            if architecture == "qwen3" and target == "head_dim":
+                if type(value) is not int or value <= 0 or payload.get(target, value) != value:
+                    raise ValueError("Qwen3 GGUF requires equal, positive integer attention key and value lengths.")
+            payload[target] = value
     for source, target in {
         "tokenizer.ggml.bos_token_id": "bos_token_id",
         "tokenizer.ggml.eos_token_id": "eos_token_id",

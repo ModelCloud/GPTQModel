@@ -409,16 +409,18 @@ def test_package_config_reader_decodes_special_floats(tmp_path, source_kind):
     assert payload["time_step_limit"][1] == float("inf")
 
 
-def _gguf_config(path, architecture="llama", tensors=()):
+def _gguf_config(path, architecture="llama", tensors=(), extra_fields=None):
     """Tiny GGUF header with optional tensor descriptors and no tensor payloads."""
     def string(value):
         encoded = value.encode()
         return struct.pack("<Q", len(encoded)) + encoded
 
     fields = [("general.architecture", 8, string(architecture))]
-    for key, value in {"context_length": 32, "embedding_length": 16,
-                       "feed_forward_length": 32, "block_count": 1,
-                       "attention.head_count": 2, "attention.head_count_kv": 1}.items():
+    config = {"context_length": 32, "embedding_length": 16,
+              "feed_forward_length": 32, "block_count": 1,
+              "attention.head_count": 2, "attention.head_count_kv": 1}
+    config.update(extra_fields or {})
+    for key, value in config.items():
         fields.append((f"{architecture}.{key}", 4, struct.pack("<I", value)))
     payload = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(fields))
     for key, tag, value in fields:
@@ -497,7 +499,7 @@ def test_native_config_reads_gguf_metadata_without_config_json(
     ).__name__ == definition
 
 
-@pytest.mark.parametrize("architecture", ["llama", "qwen2", "phi3"])
+@pytest.mark.parametrize("architecture", ["llama", "qwen2", "qwen3", "phi3"])
 def test_typed_gguf_config_uses_package_reader(tmp_path, monkeypatch, architecture):
     import transformers.modeling_gguf_pytorch_utils as framework_gguf
 
@@ -523,6 +525,19 @@ def test_typed_gguf_config_uses_package_reader(tmp_path, monkeypatch, architectu
     assert config.num_hidden_layers == 1
     assert config.num_attention_heads == 2
     assert config.num_key_value_heads == 1
+    if architecture == "qwen3":
+        assert config.head_dim == 128
+
+
+@pytest.mark.parametrize(("key_length", "value_length"), [(0, 0), (64, 128)])
+def test_qwen3_gguf_rejects_invalid_head_lengths(tmp_path, key_length, value_length):
+    _gguf_config(
+        tmp_path / "tiny.gguf",
+        architecture="qwen3",
+        extra_fields={"attention.key_length": key_length, "attention.value_length": value_length},
+    )
+    with pytest.raises(ValueError, match="equal, positive integer attention key and value lengths"):
+        load_model_config(tmp_path, gguf_file="tiny.gguf", local_files_only=True)
 
 
 def test_typed_gguf_config_infers_vocab_and_untied_output(tmp_path):

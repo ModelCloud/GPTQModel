@@ -339,6 +339,29 @@ def test_loads_the_tokenizer_from_the_checkpoint_directory(tmp_path):
     assert reader.get_field("tokenizer.ggml.eos_token_id").contents() == 1
 
 
+def test_native_qwen3_loads_gguf_with_nondefault_head_width(tmp_path):
+    from gptqmodel import BACKEND, GPTQModel
+
+    source = tmp_path / "checkpoint"
+    source.mkdir()
+    _, tensors = _build_checkpoint(source, tied=False, include_lm_head=True)
+    path = _run_package(source, tmp_path)
+
+    loaded = GPTQModel.load(str(path), backend=BACKEND.GGUF_TORCH, device="cpu", dtype=torch.float16)
+    assert loaded.model.config.head_dim == HEAD_DIM == 64
+    for name, released_name in (
+        ("model.layers.0.self_attn.q", "model.layers.0.self_attn.q_proj"),
+        ("lm_head", "lm_head"),
+    ):
+        actual = loaded.model.get_submodule(name).qweight
+        assert torch.equal(actual, tensors[f"{released_name}.qweight"])
+
+    with torch.inference_mode():
+        logits = loaded.model(torch.tensor([[1, 2, 3]]), use_cache=False).logits
+    assert logits.shape == (1, 3, VOCAB)
+    assert logits.isfinite().all()
+
+
 def test_native_reader_agrees_with_the_oracle(tmp_path):
     from gptqmodel.utils.internal_gguf import GGUFReader as NativeReader
 
