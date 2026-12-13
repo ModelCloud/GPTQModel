@@ -348,7 +348,7 @@ def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, 
         if failure_site == "loss":
             patch.setattr(model, "_loss_function", fail_after_write, raising=False)
         elif failure_site == "encoding":
-            from transformers.modeling_outputs import CausalLMOutputWithPast
+            from gptqmodel.models.ports.runtime import CausalLMOutputWithPast
             patch.setattr(CausalLMOutputWithPast, "to_tuple", fail_after_write)
         else:
             target = {"decoder": model.transformer.h[1].self_attn.attention.out,
