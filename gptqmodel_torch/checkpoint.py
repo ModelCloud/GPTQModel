@@ -349,6 +349,7 @@ def _model_index(index, model, *, fp8_block=None):
         candidates = [
             canonicalize_moe_router(leaf),
             leaf,
+            canonicalize_moe_router(container),
             container,
         ]
         # Some runtimes keep a released leaf spelling (for example a CLIP tower
