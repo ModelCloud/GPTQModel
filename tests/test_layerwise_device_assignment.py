@@ -7,6 +7,7 @@ the hoist; the module-level function must reproduce them for meta and CPU
 models, explicit device pools, budgets and offload entries.
 """
 
+import pytest
 import torch
 from transformers import GPT2Config, GPT2LMHeadModel, LlamaConfig, LlamaForCausalLM
 
@@ -285,3 +286,27 @@ def test_name_and_module_ignore_lists_agree_for_a_tied_head():
     by_module = _build(model, TWO_DEVICES, list(model.model.layers), module_ignores)
     assert by_name == by_module
     assert by_name["lm_head"] == "cuda:0"
+
+
+@pytest.mark.parametrize("aux_capacity", [15, 16])
+def test_quantized_layerwise_budget_accounts_for_independent_final_norm(aux_capacity):
+    class TinyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = torch.nn.Embedding(2, 2, device="meta")
+            self.layers = torch.nn.ModuleList([
+                torch.nn.Linear(2, 2, bias=False, device="meta"),
+            ])
+            self.norm = torch.nn.LayerNorm(2, device="meta")
+
+        def get_input_embeddings(self):
+            return self.embed
+
+    model = TinyModel()
+    budget = _budget({"cuda:0": 32, "cuda:1": aux_capacity})
+    if aux_capacity == 15:
+        with pytest.raises(ValueError, match="placement budget"):
+            _build(model, TWO_DEVICES, list(model.layers), [model.norm], budget)
+        return
+    assignment = _build(model, TWO_DEVICES, list(model.layers), [model.norm], budget)
+    assert assignment == {"embed": "cuda:0", "layers.0": "cuda:0", "norm": "cuda:1"}
