@@ -344,3 +344,35 @@ def test_native_llama_embed_bits_rounds_packs_and_reloads_input_embedding(tmp_pa
     torch.testing.assert_close(table(ids), expected[ids], rtol=0, atol=0)
     with torch.no_grad():
         torch.testing.assert_close(loaded(ids).logits, model(ids).logits, rtol=0, atol=0)
+
+
+def test_out_axis_checkpoint_reloads_odd_input_width_at_exact_packed_values(tmp_path):
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
+    from gptqmodel.utils.backend import BACKEND
+
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size=64, hidden_size=32, intermediate_size=49, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, tie_word_embeddings=True,
+    )).eval()
+    source = model.model.layers[0].mlp.down_proj
+    with torch.no_grad():
+        source.weight.fill_(1.0)
+    bq.save_blockfloat_model(model, str(tmp_path), bits=4, block_axis="out")
+    state = bq.load_hf_state_dict(str(tmp_path))
+    key = "model.layers.0.mlp.down_proj"
+    assert state[f"{key}.code_shape"].tolist() == [49, 32]
+    assert state[f"{key}.exponents"].shape == (49, 2)
+
+    target, _, _ = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    loaded = target.model.layers[0].mlp.down
+    assert loaded.block_axis == "out"
+    assert torch.equal(loaded.codes, state[f"{key}.codes"])
+    assert torch.equal(loaded.exponents, state[f"{key}.exponents"])
+    x = torch.arange(49, dtype=torch.float32).reshape(1, 49)
+    torch.testing.assert_close(loaded(x), torch.full((1, 32), 1176.0), rtol=0, atol=0)
+
+    with pytest.raises(NotImplementedError, match="in_features"):
+        TTBlockfloatLinear(bits=4, in_features=49, out_features=32, bias=False,
+                           backend=BACKEND.TT_BLOCKFLOAT, block_axis="in")

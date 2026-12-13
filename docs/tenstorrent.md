@@ -131,6 +131,13 @@ change. The `_tt_layout` is rebuilt for the new card after placement.
 
 ## Block-float checkpoint export and reload
 
+Projection geometry follows the stored block axis. Input-axis storage groups
+16 input features. Output-axis storage groups 16 output features and can keep
+an odd input width. The loader validates this geometry when it installs the
+packed linear, so output-axis checkpoints saved with widths such as K=49
+can reload without padding their input.
+
+
 `save_blockfloat_model()` writes a self-contained HF directory: packed
 `codes`/`exponents`/`code_shape` tensors, the dense remainder, and a
 `modeling_tt_blockfloat.py` that `config.json`'s `auto_map` points at. The
