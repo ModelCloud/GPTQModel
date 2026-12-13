@@ -3,15 +3,18 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizer
 
 from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
+from gptqmodel.models.ports.persimmon import PersimmonConfig
 from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel_torch.tokenization import owned_serialized
 
 
-def _fuyu_checkpoint(path):
-    config = FuyuConfig()
+def _checkpoint(path, config_cls):
+    config = config_cls()
     config.save_pretrained(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "▁a", "b", "<0xC3>", "<0xA9>", "<0xFF>")]
     backend = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))
@@ -30,7 +33,7 @@ def _fuyu_checkpoint(path):
     return config
 
 
-def _test_builders(monkeypatch, calls):
+def _test_builders(monkeypatch, calls, owner):
     def native_table(pieces, descriptor):
         decoder = decoders.Sequence([
             decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(),
@@ -62,14 +65,18 @@ def _test_builders(monkeypatch, calls):
             mask[token_id // 8] |= 1 << (token_id % 8)
         return bytes(mask)
 
-    monkeypatch.setattr(tokenization_fuyu, "_native_decoder_builders", lambda: (native_table, skip_mask))
+    monkeypatch.setattr(owner, "_native_decoder_builders", lambda: (native_table, skip_mask))
 
 
-def test_fuyu_owned_decode_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch):
-    config = _fuyu_checkpoint(tmp_path)
+@pytest.mark.parametrize(
+    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized)],
+    ids=["fuyu", "persimmon"],
+)
+def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch, config_cls, owner):
+    config = _checkpoint(tmp_path, config_cls)
     baseline = RustTokenizer.from_pretrained(tmp_path)
     calls = []
-    _test_builders(monkeypatch, calls)
+    _test_builders(monkeypatch, calls, owner)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     options = {
@@ -124,18 +131,25 @@ def test_fuyu_owned_decode_shares_table_and_preserves_tokenizer_contract(tmp_pat
     assert edited.decode([edited.convert_tokens_to_ids("<new-fuyu-token>")]) == "<new-fuyu-token>"
 
 
-def test_fuyu_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch):
-    config = _fuyu_checkpoint(tmp_path)
+@pytest.mark.parametrize(
+    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized)],
+    ids=["fuyu", "persimmon"],
+)
+def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch, config_cls, owner):
+    config = _checkpoint(tmp_path, config_cls)
     baseline = RustTokenizer.from_pretrained(tmp_path)
     calls = []
-    _test_builders(monkeypatch, calls)
+    _test_builders(monkeypatch, calls, owner)
     explicit = load_hf_tokenizer(
         tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
     )
     assert type(explicit) is RustTokenizer
     ids = baseline.encode("ab", add_special_tokens=False)
     assert explicit.decode(ids) == baseline.decode(ids)
-    monkeypatch.setattr(tokenization_fuyu, "_native_decoder_builders", lambda: None)
+    slow = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True, use_fast=False)
+    assert type(slow) is RustTokenizer
+    assert slow.decode(ids) == baseline.decode(ids)
+    monkeypatch.setattr(owner, "_native_decoder_builders", lambda: None)
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
