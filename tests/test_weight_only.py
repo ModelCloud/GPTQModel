@@ -282,6 +282,58 @@ def _build_rtn_gguf_module(
     return module.to(case["device"]).eval()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+def test_rtn_batched_fit_preserves_saved_checkpoint(tmp_path, monkeypatch):
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    from gptqmodel import GPTQModel
+    from gptqmodel.quantization import rtn
+    from gptqmodel.weight_loader import load_state_dict
+    from tests.tiny_remote_models import build_wordlevel_tokenizer
+
+    device = torch.device("cuda:0")
+    source = tmp_path / "source"
+    torch.manual_seed(143)
+    Qwen2ForCausalLM(Qwen2Config(
+        vocab_size=64,
+        hidden_size=256,
+        intermediate_size=256,
+        num_hidden_layers=1,
+        num_attention_heads=8,
+        num_key_value_heads=8,
+        max_position_embeddings=64,
+    )).save_pretrained(source)
+    build_wordlevel_tokenizer().save_pretrained(source)
+
+    saved = []
+    fit_batches = rtn.RTN._quantize_plain_group_batches
+    batch_calls = []
+
+    def observe_batches(task, *args):
+        batch_calls.append(task.module.weight.device)
+        return fit_batches(task, *args)
+
+    for name, groups in [("serial", 1), ("batched", rtn._RTN_GROUP_BATCH_MAX)]:
+        batch_calls.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(rtn, "_RTN_GROUP_BATCH_MAX", groups)
+            patch.setattr(rtn.RTN, "_quantize_plain_group_batches", observe_batches)
+            config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device=device,
+                               compute_device_filter=lambda devices: [d for d in devices if d == device])
+            model = GPTQModel.load(str(source), config, dtype=torch.float16)
+            model.quantize(backend=BACKEND.TORCH)
+        assert batch_calls == ([device] * 7 if name == "batched" else [])
+        target = tmp_path / name
+        model.save(str(target))
+        payload = load_state_dict(str(target / "model.safetensors"), device="cpu")
+        assert any(key.endswith(".qweight") for key in payload)
+        saved.append(payload)
+
+    assert saved[0].keys() == saved[1].keys()
+    for key in saved[0]:
+        torch.testing.assert_close(saved[0][key], saved[1][key], atol=0, rtol=0, msg=key)
+
+
 def test_baseqmodel_quantize_uses_weight_only_rtn_pipeline():
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     device_type = device.type
