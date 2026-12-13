@@ -94,9 +94,20 @@ payload; otherwise the module is file-backed (`filebacked.safetensors`). A
 source inside the target offload directory is also rejected. This covers
 fusion and rotation, which can rewrite a base module before the offload.
 
+A base-module batch builds one source tensor inventory lazily and reuses it
+throughout that `offload_to_disk` call. Each module still gets its own
+shape, dtype, and byte verification. A later call rebuilds the inventory from
+its source. Calls that only process small modules avoid reading the inventory.
+
+| Scope | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Multiple modules sharing one source | Parse the index and all its shard headers per eligible module | Parse the index and shard headers once for the whole operation |
+| New source on a later call | Read the new source | Read the new source |
+
+
 ```mermaid
 flowchart TD
-    A["offload_to_disk(base_modules, source_root, source_checkpoint)"] --> B["_source_checkpoint_tensor_map<br/>model.safetensors or index.json"]
+    A["offload_to_disk(base_modules, source_root, source_checkpoint)"] --> B["_offload_to_disk_impl reuses one lazy _source_checkpoint_tensor_map"]
     B -- "not safetensors" --> E["file_back_module<br/>write filebacked.safetensors"]
     B -- "mapped" --> C["_module_source_reference_index"]
     C --> P["_source_payload_sha256_if_equal<br/>readinto one 16 MiB chunk,<br/>torch.equal vs live uint8 view,<br/>sha256 the compared bytes"]
