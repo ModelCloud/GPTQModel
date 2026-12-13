@@ -77,11 +77,15 @@ def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
     return _supported(matrix, check_errors=True)
 
 
+def _unchecked_cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
+    factor, info = load_kernel("cholesky").factor(matrix, upper)
+    torch._linalg_check_errors(info, "linalg.cholesky", is_matrix=matrix.ndim == 2)
+    return factor
+
+
 def cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
     """Return the triangular Cholesky factor and check positive definiteness."""
 
     if not cholesky_supported(matrix, upper=upper):
         raise ValueError("unsupported input for CUDA/HIP cholesky")
-    factor, info = load_kernel("cholesky").factor(matrix, upper)
-    torch._linalg_check_errors(info, "linalg.cholesky", is_matrix=matrix.ndim == 2)
-    return factor
+    return _unchecked_cholesky(matrix, upper=upper)
