@@ -19,7 +19,7 @@ ASSETS = Path(__file__).resolve().parent / "fixtures/kimi_k25"
 class _ShortText(str):
     def __getitem__(self, key):
         if isinstance(key, int):
-            raise AssertionError("a short chunk cannot contain an oversized run")
+            raise IndexError("a short chunk cannot contain an oversized run")
         return super().__getitem__(key)
 
     def __iter__(self):
