@@ -119,6 +119,25 @@ flowchart TD
     class G,H fallback;
 ```
 
+The portable path keeps decoded weights in bounded output-channel tiles. If
+the FP32 result after the bias is nonfinite, it re-decodes those tiles and
+recomputes the product and bias in FP64 before the output cast. CUDA and ROCm
+can dispatch this correction on the device through
+`nvfp4_repair_portable_range`. CPU and other eager executions check the
+result in Torch.
+
+```mermaid
+flowchart LR
+    Input["_wide_forward"] --> Product["_tiled_product in FP32"]
+    Product --> Dispatch{"Triton correction available"}
+    Dispatch -->|yes| Native["nvfp4_repair_portable_range checks and repairs tiles on device"]
+    Dispatch -->|no| Finite{"Result after bias is finite"}
+    Native --> Output["Round to input dtype"]
+    Finite -->|yes| Output
+    Finite -->|no| Wide["_tiled_product in FP64"]
+    Wide --> Output
+```
+
 The previous forward had one path. It decoded an output-channel tile to FP32,
 ran `torch.mm`, added the bias, and rounded; every call re-decoded the whole
 layer and could not use the tensor cores.

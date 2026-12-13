@@ -365,14 +365,11 @@ def dequantize_nvfp4(
             f"NVFP4 scale grid {tuple(scale_codes.shape)} does not match "
             f"packed weight {tuple(packed.shape)}"
         )
+    compute_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
     codes = unpack_e2m1_codes(packed)
-    values = _e2m1_levels(packed.device, torch.float32)[
-        (codes & 0x07).to(torch.int64)
-    ]
-    values = torch.where(
-        (codes & 0x08) != 0, -values, values
-    )
-    scale = (decode_e4m3_codes(scale_codes) * global_scale.to(torch.float32)).to(torch.float32)
+    values = _e2m1_levels(packed.device, compute_dtype)[(codes & 0x07).to(torch.int64)]
+    values = torch.where((codes & 0x08) != 0, -values, values)
+    scale = decode_e4m3_codes(scale_codes).to(compute_dtype) * global_scale.to(compute_dtype)
     blocks = values.view(rows, columns // block_size, block_size)
     return (blocks * scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)
 
