@@ -358,3 +358,24 @@ def test_wide_float64_is_a_plain_cast_on_host_devices():
     assert wide.dtype == torch.float64
     assert wide.device == value.device
     assert torch.equal(wide, value.to(torch.float64))
+
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("chunk_rows", [1, 2])
+def test_activation_mean_keeps_extreme_finite_rows_on_the_scale_grid(device, dtype, chunk_rows):
+    hi = torch.finfo(dtype).max
+    rows = torch.tensor([[hi, 1.0], [hi, -1.0]], dtype=dtype, device=device)
+    expected = rows.double().abs().mean(dim=0).to(dtype)
+    actual = activation_mean(rows, chunk_rows)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    weights = torch.ones_like(expected)
+    candidate = list(candidate_scales(actual, weights))[1]
+    ratio = 1 / 20
+    expected_grid = torch.tensor([float(hi) ** (ratio / 2), float(hi) ** (-ratio / 2)],
+                                 dtype=dtype, device=device)
+    torch.testing.assert_close(candidate, expected_grid, rtol=1e-6, atol=1e-6)
