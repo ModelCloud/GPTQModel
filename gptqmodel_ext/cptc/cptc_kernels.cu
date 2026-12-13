@@ -605,9 +605,9 @@ at::Tensor cptc_decode(const at::Tensor& packed, const at::Tensor& table, const 
 at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at::Tensor& table,
                     const at::Tensor& coeffs, const std::optional<at::Tensor>& scales,
                     int64_t bits, int64_t depth, int64_t shift, int64_t tile_rows) {
-  TORCH_CHECK(input.dim() == 2 && input.size(0) > 0 && input.size(0) <= 16 &&
+  TORCH_CHECK(input.dim() == 2 && input.size(0) > 0 && input.size(0) <= 17 &&
               (input.scalar_type() == at::kHalf || input.scalar_type() == at::kBFloat16),
-              "CPTC MMA: expected 1 to 16 rows of FP16 or BF16 input");
+              "CPTC MMA: expected 1 to 17 rows of FP16 or BF16 input");
   check_tensor(input, packed, input.scalar_type(), "MMA input");
   const auto g = geometry(packed, table, coeffs, scales, bits, depth, shift, input.size(1), tile_rows);
   const c10::cuda::CUDAGuard guard(packed.device());
