@@ -197,6 +197,21 @@ defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
 
+## GLM5-Next indexed attention with packed samples
+
+The indexer previously grouped all tokens in the packed row together. Each
+sample now starts at a new compression group. Indexed attention limits
+candidates to groups belonging to the current sample and maps selected ranks
+back to physical token positions.
+
+```mermaid
+flowchart LR
+    P["Packed cumulative sequence lengths"] --> C["Align sample starts to compression groups"]
+    C --> S["Select completed groups and optional tail within each sample"]
+    S --> I["Map cumulative ranks to physical token indices"]
+    I --> A["Apply the indexed attention mask"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
