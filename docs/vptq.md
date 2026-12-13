@@ -189,6 +189,18 @@ layer width: the same 7.34M-index set peaks at ~90 MiB instead of ~1.9 GiB and
 packs about four times faster. `test_vptq_pack_streams_words_without_per_bit_expansion`
 bounds the peak RSS so the expansion cannot return unnoticed (issue #5034).
 
+## Packed index reader
+
+`unpack_vptq_indices()` takes the same word view. When the value width divides
+32 (`total_bits` 4, 8, 16 or 32), no value crosses a word boundary, so each
+word is shifted in place once per contained value instead of gathering a lower
+and an upper word, widening both to int64 and trimming a 64-bit window per
+index. The default 12-bit main plus 4-bit residual pair is exactly 16 bits, so
+decode of a 512 x 4096 set drops from 54.0 ms to 10.3 ms on the issue's x86
+host. Widths that do not divide 32 keep the window path. Both paths return
+int64 fields; `test_vptq_aligned_unpack_8535` pins them to the old algorithm and
+asserts the aligned path issues no per-index gather.
+
 ## Group layout resolution
 
 `VPTQ.quantize_weight()` and `VPTQLinear.__init__()` share

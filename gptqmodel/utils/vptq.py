@@ -282,6 +282,26 @@ def unpack_vptq_indices(
             f"need at least {num_elements * total_bits}."
         )
 
+    # When the value width divides the word width, no value crosses a word
+    # boundary: split each word in place instead of gathering a lower and an
+    # upper word per value. The default 12-bit main plus 4-bit residual pair is
+    # exactly 16 bits, so a decode avoids two gathers, two widenings and a
+    # 64-bit window per index (#8535). Non-divisor widths keep the generic
+    # window path.
+    if total_bits and 32 % total_bits == 0:
+        per_word = 32 // total_bits
+        shifts = torch.arange(per_word, device=packed.device, dtype=torch.int64) * total_bits
+        merged = (packed.to(torch.int64) & 0xFFFFFFFF).unsqueeze(-1) >> shifts
+        merged = merged.flatten(-2)[..., :num_elements] & ((1 << total_bits) - 1)
+        index_mask = (1 << index_bits) - 1
+        indices = merged & index_mask
+        if res_bits > 0:
+            res_mask = (1 << res_bits) - 1
+            res_indices = (merged >> index_bits) & res_mask
+        else:
+            res_indices = None
+        return indices, res_indices
+
     # Read each value from a 64-bit window spanning at most two 32-bit words
     # instead of expanding every packed word into 32 individual bits. The
     # windowed form performs O(num_elements) work per packed row and is
