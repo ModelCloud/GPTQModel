@@ -869,6 +869,39 @@ def test_kernel_checkpoint_roundtrip(tmp_path):
         torch.testing.assert_close(getattr(restored, key), getattr(source, key), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("boundary", ["pack", "checkpoint"])
+def test_kernel_rejects_noncanonical_group_indices(boundary, tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.weight_loader import safe_open
+
+    layer = nn.Linear(48, 4, bias=False)
+    groups = torch.arange(48, dtype=torch.int32) // 32
+    source = _make_kernel(in_features=48, out_features=4, group_size=32, dtype=torch.float32, bias=False)
+    packed = {
+        "qweight": pack_trits(torch.ones(4, 48)),
+        "scales": torch.stack((torch.ones(4), 2.0 * torch.ones(4))),
+        "shifts": torch.zeros(2, 4),
+        "g_idx": groups,
+        "kotms_enabled": False,
+    }
+    if boundary == "pack":
+        with pytest.raises(ValueError, match="canonical contiguous groups"):
+            source.pack(layer, **dict(packed, g_idx=1 - groups))
+        return
+
+    source.pack(layer, **packed)
+    state = dict(source.state_dict(), g_idx=1 - groups)
+    path = tmp_path / "twla-group-map.safetensors"
+    save_file(state, str(path))
+    restored = _make_kernel(in_features=48, out_features=4, group_size=32, dtype=torch.float32, bias=False)
+    restored._allocate_buffers(bias=False)
+    with safe_open(str(path)) as checkpoint:
+        restored.load_state_dict({key: checkpoint.get_tensor(key) for key in checkpoint.keys()})
+    with pytest.raises(ValueError, match="canonical contiguous groups"):
+        restored.post_init()
+
+
 @pytest.mark.parametrize("buffer_name", ("scales", "shifts", "twla_l", "twla_r"))
 @pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
 def test_kernel_post_init_rejects_non_finite_metadata(buffer_name, bad):
