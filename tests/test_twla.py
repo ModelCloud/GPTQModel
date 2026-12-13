@@ -1306,3 +1306,32 @@ def test_twla_plan_pins_deterministic_rocblas():
     assert ProcessorStep.TWLA in plan.processors
     assert ProcessorStep.TWLA in _DETERMINISTIC_BLAS_PROCESSOR_STEPS
     assert _needs_deterministic_hessian(plan) is True
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("compiled", [False, True])
+def test_twla_cpu_cancels_cross_group_products_outside_fp32(dtype, compiled):
+    kernel = TwlaTorchLinear(
+        bits=2, group_size=16, in_features=32, out_features=16, bias=True,
+        register_buffers=True, dtype=dtype,
+    ).eval()
+    kernel.qweight[0].fill_(0xAAAAAAAA - 2**32)
+    kernel.qweight[1].zero_()
+    kernel.g_idx.copy_(torch.arange(32) // 16)
+    kernel.scales.fill_(8.0)
+    kernel.shifts.zero_()
+    kernel.bias.fill_(1.0)
+    kernel.post_init()
+
+    x = torch.zeros((2, 32), dtype=dtype)
+    x[0, 0] = x[0, 16] = 2.0**127
+    x[1, 0] = x[1, 16] = 1.0
+    weight = torch.tensor([8.0] * 16 + [-8.0] * 16, dtype=torch.float64)
+    expected = (x.double() @ weight + 1.0).to(dtype).unsqueeze(-1).expand(-1, 16)
+
+    forward = torch.compile(kernel, backend="eager", fullgraph=True) if compiled else kernel
+    with torch.inference_mode():
+        actual = forward(x)
+        ordinary = forward(x[1:].expand_as(x))
+    torch.testing.assert_close(ordinary, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
