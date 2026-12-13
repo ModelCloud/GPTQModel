@@ -4863,16 +4863,30 @@ class ResolvedModuleConfig:
         return copy.deepcopy(_select_dynamic_value(fields, key, default, sub_key))
 
 
+def _gptaq_alpha_from_override(override: Any) -> float:
+    """Return the effective ``alpha`` of a GPTAQ config or ``dynamic`` value."""
+
+    if isinstance(override, bool):
+        # The legacy boolean means "on" and inherits the default coefficient.
+        return GPTAQConfig().alpha if override else 0.0
+    if isinstance(override, dict):
+        return float(override.get("alpha", GPTAQConfig().alpha))
+    return float(getattr(override, "alpha", GPTAQConfig().alpha))
+
+
 def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     """Report whether the run needs the native activation capture pass.
 
-    GPTAQ (any alpha) and FOEM with ``alpha > 0`` consume captured module
-    inputs. The global options decide most runs, but a ``dynamic`` rule can
-    enable the correction for only some projections; the capture pass runs for
-    the whole model, so one such rule is enough to require it (#5762).
+    GPTAQ and FOEM consume captured module inputs only when their effective
+    ``alpha`` is nonzero: at ``alpha == 0`` the correction term is zero, so the
+    native pass and its ``dXXT`` product cannot change a packed code (#8286).
+    The global options decide most runs, but a ``dynamic`` rule can enable the
+    correction for only some projections; the capture pass runs for the whole
+    model, so one such rule is enough to require it (#5762).
     """
 
-    if getattr(config, "gptaq", None) is not None:
+    gptaq = getattr(config, "gptaq", None)
+    if gptaq is not None and _gptaq_alpha_from_override(gptaq) > 0:
         return True
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
@@ -4884,8 +4898,8 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     for values in dynamic.values():
         if not isinstance(values, dict):
             continue
-        # GPTAQ always consumes a native entry, even when alpha is 0.
-        if values.get("gptaq") is not None:
+        override = values.get("gptaq")
+        if override is not None and _gptaq_alpha_from_override(override) > 0:
             return True
         override = values.get("foem")
         if override is None:
