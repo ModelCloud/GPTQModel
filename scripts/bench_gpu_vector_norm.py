@@ -37,6 +37,19 @@ CASES = (
 )
 
 
+ROW_COUNTS = (32, 64, 128, 256, 384, 512, 768, 1024, 1536, 2048, 4096)
+WIDTHS = (2048, 3072, 4096, 5120, 6144, 8192, 11008, 12288, 14336)
+
+
+def sweep_rows():
+    for width in WIDTHS:
+        chunk_rows = ((1 << 20) // width, (2 << 20) // width)
+        for rows in sorted(set(ROW_COUNTS).union(chunk_rows)):
+            for dtype in (torch.float32, torch.float16, torch.bfloat16):
+                for order in (2, math.inf):
+                    yield (rows, width), dtype, -1, order
+
+
 def measure(fn, iterations, repeats):
     for _ in range(10):
         fn()
@@ -69,10 +82,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=7)
+    parser.add_argument("--sweep-rows", action="store_true",
+                        help="Sweep projection and calibration chunk shapes")
     args = parser.parse_args()
     print(torch.cuda.get_device_name(), torch.__version__)
     print("shape          input          axis     ord  CUDA/HIP events (us)                  dispatched wall (us)")
-    for shape, dtype, dim, ord in CASES:
+    cases = sweep_rows() if args.sweep_rows else CASES
+    for shape, dtype, dim, ord in cases:
         x = torch.randn(shape, dtype=dtype, device="cuda")
         # GPTQ and CPTC request FP32 for Euclidean norms. EXL3 uses the
         # activation dtype for the absolute maximum before widening the bound.

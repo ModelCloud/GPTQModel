@@ -108,3 +108,19 @@ def test_graph_replay_and_autocast_on_current_stream(device):
         expected = torch.linalg.vector_norm(x, ord=math.inf, dim=-1)
     stream.synchronize()
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("shape,dtype", [
+    ((170, 6144), torch.float32),
+    ((341, 6144), torch.float16),
+    ((768, 12288), torch.float32),
+    ((1536, 14336), torch.bfloat16),
+])
+@pytest.mark.parametrize("order", [2, math.inf])
+def test_swept_row_norm_shapes_use_native_dispatch(device, shape, dtype, order):
+    x = torch.randn(shape, device=device, dtype=dtype)
+    kwargs = {"ord": order, "dim": -1, "keepdim": True, "dtype": torch.float32 if order == 2 else None}
+    actual = try_gpu("vector_norm", x, **kwargs)
+    assert actual is not None
+    expected = torch.linalg.vector_norm(x.double(), ord=order, dim=-1, keepdim=True)
+    torch.testing.assert_close(actual, expected.to(actual.dtype), rtol=1e-6, atol=1e-6)
