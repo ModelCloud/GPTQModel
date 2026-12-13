@@ -401,13 +401,20 @@ def tune_norm_params(
                         )
 
                 finite = True
+                finite_by_device = {}
                 for m, param in zip(master, params):
                     if param.grad is None or m.grad is None:
                         finite = False
                         continue
                     m.grad.add_(param.grad.detach().float().to(m.device))
-                    finite = finite and bool(torch.isfinite(m.grad).all())
+                    finite_by_device.setdefault(m.device, []).append(torch.isfinite(m.grad).all())
                     param.grad = None
+                if finite:
+                    # Use one host decision per device for the whole parameter group.
+                    for flags in finite_by_device.values():
+                        if not torch.stack(flags).all():
+                            finite = False
+                            break
                 if finite:
                     optimizer.step()
                     with torch.no_grad():
