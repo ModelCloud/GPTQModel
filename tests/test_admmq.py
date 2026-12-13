@@ -2059,3 +2059,36 @@ def test_admmq_solve_preserves_codes_under_bf16_autocast(device):
     actual = run(True)
     for actual_tensor, expected_tensor in zip(actual, expected):
         torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_admm_damping_keeps_high_finite_curvature_in_range(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    torch.manual_seed(1211)
+    weight = torch.randn(8, 32, device=device) * 0.15
+    config = _small_config(
+        bits=4, group_size=8, damp_percent=0.05, max_iter=12, switch_iter=4,
+        pairswap_mode="off", grid_search="off", refresh_on_stagnation=False,
+    )
+    matrix = torch.eye(32, device=device)
+    matrix[:8, 8:16] = 0.0625
+    matrix[8:16, :8] = 0.0625
+
+    def run(power):
+        task = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+        task.quantizer.configure(perchannel=True)
+        hessian = matrix * 2.0**power
+        diagonal = hessian.diagonal().double()
+        expected = diagonal + diagonal.mean() * config.damp_percent
+        quantized, grids = task._admm_weight_solve(weight, hessian, eigh_durations=[])
+        torch.testing.assert_close(hessian.diagonal(), expected.float(), rtol=1e-7, atol=0)
+        assert task.admmq_diagnostics["status"] == "solved"
+        return quantized, grids
+
+    reference, reference_grids = run(120)
+    actual, grids = run(124)
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+    for grid, expected_grid in zip(grids, reference_grids):
+        torch.testing.assert_close(grid.scale, expected_grid.scale, rtol=0, atol=0)
+        torch.testing.assert_close(grid.zero, expected_grid.zero, rtol=0, atol=0)
