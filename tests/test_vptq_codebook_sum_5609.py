@@ -301,3 +301,27 @@ def test_cpu_bf16_dot_widens_fp32_codebook_reconstruction_when_needed(centroid):
     with torch.inference_mode():
         actual = layer(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("centroid", [1.69e38, 1.7e38])
+def test_cpu_vptq_bf16_dot_keeps_finite_fp32_reconstruction_wide(centroid):
+    layer = VPTQLinear(
+        bits=4, in_features=32, out_features=8, bias=False, vector_lens=(-1, 4),
+        num_centroids=(-1, 16), num_res_centroids=(-1, 2), dtype=torch.float32,
+        group_size=-1,
+    ).eval()
+    with torch.no_grad():
+        layer.indices.zero_()
+        layer.centroids.weight.fill_(centroid)
+        layer.res_centroids.weight.fill_(centroid)
+    layer.post_init()
+    x = torch.zeros(2, 32, dtype=torch.bfloat16)
+    x[0, 0] = 2.0 ** -120
+    stored = float(layer.centroids.weight[0, 0])
+    weight = torch.full((8, 32), 2 * stored, dtype=torch.float64)
+    expected = (x.double() @ weight.T).to(x.dtype)
+    with torch.inference_mode():
+        decoded = layer.dequantize(torch.float32)
+        actual = layer(x)
+    assert torch.isfinite(decoded).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
