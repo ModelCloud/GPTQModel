@@ -584,7 +584,10 @@ class NormConfig:
             raise ValueError("NormConfig.lr must be finite and positive.")
         if not math.isfinite(self.reg) or self.reg < 0:
             raise ValueError("NormConfig.reg must be finite and non-negative.")
-        self.skip = (self.skip,) if isinstance(self.skip, str) else tuple(self.skip)
+        if isinstance(self.skip, str):
+            self.skip = (self.skip,) if self.skip else ()
+        else:
+            self.skip = tuple(self.skip)
 
 
 class FallbackStrategy(str, Enum):

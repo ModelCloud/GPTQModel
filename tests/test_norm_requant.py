@@ -113,6 +113,7 @@ def test_tune_norm_params_trains_only_norm_gains():
 
 @pytest.mark.parametrize("skip,suffixes,remaining", [
     ("input_layernorm", ("input_layernorm",), 7),
+    ("", (), 9),
     (("q_norm", "k_norm"), ("q_norm", "k_norm"), 5),
 ])
 def test_tune_norm_params_honors_skip(skip, suffixes, remaining):
