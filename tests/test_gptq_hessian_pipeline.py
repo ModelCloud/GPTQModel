@@ -40,6 +40,32 @@ def test_hessian_accumulation_matches_float64_oracle():
     assert float(normalized_error) <= 1e-6
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_unchunked_capture_keeps_hessian_and_codes_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(8628)
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(8, 32, generator=generator) * 0.2)
+    batches = [torch.randn(96, 32, generator=generator) for _ in range(2)]
+    batches[0][:, :16] += 0.7 * batches[0][:, 16:]
+    inputs = torch.cat(batches).double()
+    oracle = 2 * (inputs.T @ inputs) / len(inputs)
+    cfg = QuantizeConfig(bits=4, group_size=8, desc_act=False, offload_to_disk=False)
+    packets = []
+    for enabled in (False, True):
+        task = GPTQ(layer, cfg)
+        task.quantizer.configure(perchannel=True)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            for batch in batches:
+                task.add_batch(batch.to(device), None)
+        actual = task.finalize_hessian().cpu().double()
+        assert (actual - oracle).norm() / oracle.norm() <= 1e-6
+        packets.append(task.quantize(blocksize=8)[:4])
+    for expected, actual in zip(*packets):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_bf16_activations_never_stage_to_fp16_range():
     """A bf16 activation above fp16's max must not become inf during staging."""
 
