@@ -260,25 +260,46 @@ class SealKVLayer(TurboQuantLayer):
 
     def _seal(self, block):
         record = {}
-        for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits)):
-            rows = block[name]
-            if self.cuda_backend and rows.numel():
-                rotated = self.cuda_backend.rotate_for_sealing(rows, self.signs)
-            else:
-                rotated = _unrotate(rows.float(), self.signs)
-            mean = rotated.mean(-2, keepdim=True)
-            cuda_block = self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size
-            if cuda_block:
+        key_bits, value_bits = self.state.config.key_bits, self.state.config.value_bits
+        keys, values = block["k"], block["v"]
+        paired = None
+        if (
+            self.cuda_backend and keys.numel() and keys.shape == values.shape
+            and keys.dtype == values.dtype and keys.device == values.device
+            and keys.stride() == values.stride()
+        ):
+            paired = self.cuda_backend.rotate_pair_for_sealing(keys, values, self.signs)
+        rotated = {}
+        for index, (name, rows) in enumerate((("k", keys), ("v", values))):
+            rotated[name] = paired[index] if paired is not None else (
+                self.cuda_backend.rotate_for_sealing(rows, self.signs)
+                if self.cuda_backend and rows.numel()
+                else _unrotate(rows.float(), self.signs)
+            )
+        means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
+        encoded = None
+        if (
+            paired is not None and key_bits == value_bits
+            and rotated["k"].shape[-2] == self.block_size
+            and rotated["k"].numel() // self.head_dim <= 512
+        ):
+            encoded = self.cuda_backend.center_encode_pair(
+                rotated["k"], rotated["v"], means["k"], means["v"], key_bits, self.book,
+            )
+        for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
+            rows, mean = block[name], means[name]
+            if encoded is not None:
+                codes, packed_mean, step, scale = encoded[index]
+            elif self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size:
                 codes, packed_mean, step, scale = self.cuda_backend.center_encode(
-                    rotated, mean, bits, self.book,
+                    rotated[name], mean, bits, self.book,
                 )
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
                 levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
-                residual = rotated - levels * step.float()
+                residual = rotated[name] - levels * step.float()
                 packed_mean = _pack_codes(levels + 8, 4)
-                rho = residual.std(-1, correction=0, keepdim=True)
-                rho = rho.clamp_min(1e-12)
+                rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
                 normalized, scale = 2 * residual / rho, (rho / 2).bfloat16()
                 if self.mlx_backend and normalized.numel():
                     codes = self.mlx_backend.encode_torch(normalized, bits, self.book)

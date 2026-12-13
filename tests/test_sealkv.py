@@ -251,21 +251,21 @@ def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("bits", [2, 3, 4])
+@pytest.mark.parametrize(("key_bits", "value_bits"), [(2, 2), (3, 3), (4, 4), (4, 2)])
 @torch.inference_mode()
-def test_fused_center_encode_preserves_exact_sealed_payload(bits):
+def test_fused_center_encode_preserves_exact_sealed_payload(key_bits, value_bits):
     from gptqmodel.utils import sealkv_cuda
 
-    torch.manual_seed(100 + bits)
+    torch.manual_seed(100 + key_bits * 10 + value_bits)
     cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
-    layer = make_kv_quant_cache(cfg, SealKVConfig(bits, bits)).layers[0]
+    layer = make_kv_quant_cache(cfg, SealKVConfig(key_bits, value_bits)).layers[0]
     block = {name: torch.randn(2, 4, 16, 128, device="cuda", dtype=torch.bfloat16) for name in ("k", "v")}
     if not sealkv_cuda.supported(block["k"]):
         pytest.skip("requires NVIDIA SM80+ and Triton")
     layer.lazy_initialization(block["k"][:, :, :1], block["v"][:, :, :1])
     actual = layer._seal(block)
 
-    for name in ("k", "v"):
+    for name, bits in (("k", key_bits), ("v", value_bits)):
         rotated = layer.cuda_backend.rotate_for_sealing(block[name], layer.signs)
         mean = rotated.mean(-2, keepdim=True)
         _, residual, packed_mean, step, _, _ = layer.cuda_backend.center_for_sealing(rotated, mean)
@@ -280,6 +280,24 @@ def test_fused_center_encode_preserves_exact_sealed_payload(bits):
         }
         for field, value in expected.items():
             torch.testing.assert_close(actual[field], value, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_paired_rotation_preserves_strided_rows():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(123)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(2, 2)).layers[0]
+    source = torch.randn(2, 4, 32, 128, device="cuda", dtype=torch.bfloat16)
+    keys, values = source[..., ::2, :], source.flip(-2)[..., ::2, :]
+    if not sealkv_cuda.supported(keys):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(keys, values)
+    paired = layer.cuda_backend.rotate_pair_for_sealing(keys, values, layer.signs)
+    for rows, actual in zip((keys, values), paired, strict=True):
+        expected = layer.cuda_backend.rotate_for_sealing(rows, layer.signs)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
