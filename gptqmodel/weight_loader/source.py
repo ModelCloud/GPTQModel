@@ -820,6 +820,7 @@ class CheckpointSource:
                 ):
                     continue
                 raw_tensors: Dict[str, torch.Tensor] = {}
+                local_expert_index = None if expert_index is None else 0
                 names_by_shard: Dict[str, list[str]] = {}
                 for name in (blocks_name, scales_name):
                     names_by_shard.setdefault(self.session.weight_map[name], []).append(
@@ -832,18 +833,27 @@ class CheckpointSource:
                         device="cpu",
                     ) as handler:
                         for name in names:
-                            raw_tensors[name] = handler.get_tensor(name)
+                            if expert_index is None:
+                                raw_tensors[name] = handler.get_tensor(name)
+                                continue
+                            source = handler.get_slice(name)
+                            shape = source.get_shape()
+                            if not shape or expert_index >= shape[0]:
+                                raise RuntimeError(
+                                    f"Fused MXFP4 quantization source shape mismatch: {name} -> {module_path}"
+                                )
+                            raw_tensors[name] = source[expert_index:expert_index + 1]
                 raw_blocks = raw_tensors[blocks_name]
                 raw_scales = raw_tensors[scales_name]
                 blocks = slice_fused_mx_checkpoint_tensor(
                     raw_blocks,
-                    expert_index=expert_index,
+                    expert_index=local_expert_index,
                     split_index=split_index,
                     split_dim=split_dim,
                 )
                 scales = slice_fused_mx_checkpoint_tensor(
                     raw_scales,
-                    expert_index=expert_index,
+                    expert_index=local_expert_index,
                     split_index=split_index,
                     split_dim=split_dim,
                 )

@@ -47,6 +47,21 @@ flowchart TD
 | Writer / module-replacement source | private `_weight_map`, `model_local_path`, `_index_filename` | `weight_map`, `root`, `index_filename`, `resolve_tensor_source`, `resolve_module_path` |
 | Error prefix | `LazyTurtle:` | `CheckpointSource:` |
 
+## Fused MXFP4 expert source ranges
+
+When calibration requests one defused expert, the reader selects its
+leading-axis blocks and scales from the fused checkpoint tensors. It then
+applies the same gate/up split to the bounded slice.
+
+```mermaid
+flowchart TD
+    A["CheckpointSource._load_fused_mx_weight_tensors"] --> B{"Has an expert index?"}
+    B -- Yes --> C["Read only that expert's block and scale ranges"]
+    B -- No --> D["Read the selected packed tensors"]
+    C --> E["slice_fused_mx_checkpoint_tensor"]
+    D --> E
+```
+
 ## Direct-meta materialization
 
 `GPTQModel.shell_direct_meta_materialize()` asks `CheckpointSource` to fill a module's
