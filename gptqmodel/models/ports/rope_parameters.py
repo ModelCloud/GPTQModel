@@ -263,7 +263,9 @@ def _longrope_frequency_update(module, position_ids, device, layer_type):
 
 
 def _dynamic_frequency_update(module, position_ids, device, layer_type):
-    seq_len = torch.max(position_ids) + 1
+    # Cache the host length so both comparisons share one scalar read.
+    max_position = torch.max(position_ids)
+    seq_len = max_position.item() + 1
     if layer_type is None:
         rope_type = module.rope_type
         max_seq_len_cached = module.max_seq_len_cached
@@ -277,7 +279,7 @@ def _dynamic_frequency_update(module, position_ids, device, layer_type):
 
     if seq_len > max_seq_len_cached:
         inv_freq, scale = ROPE_INIT_FUNCTIONS[rope_type](
-            module.config, device, seq_len=seq_len, layer_type=layer_type
+            module.config, device, seq_len=max_position + 1, layer_type=layer_type
         )
         if layer_type is None:
             module.attention_scaling = scale

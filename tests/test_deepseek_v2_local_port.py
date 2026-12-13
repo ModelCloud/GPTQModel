@@ -499,6 +499,25 @@ def test_invalid_cache_prefix_rejected_without_mutation(kind):
         assert all(vars(layer)[key] is value for key, value in state.items())
 
 
+@torch.inference_mode()
+def test_dynamic_rope_preserves_expanded_phase_when_refreshing_buffers():
+    rotary = model(
+        qk_rope_head_dim=8,
+        rope_parameters={"rope_type": "dynamic", "rope_theta": 10000.0, "factor": 3.0},
+    ).model.rotary_emb
+    positions = torch.tensor([[127, 1024, 30000]])
+    x = torch.zeros(1, 3, rotary.config.hidden_size)
+    expected = rotary(x, positions)
+    assert not torch.equal(rotary.inv_freq, rotary.original_inv_freq)
+    cached_length = rotary.max_seq_len_cached
+
+    rotary.to(device=x.device)
+    assert rotary.max_seq_len_cached == cached_length
+    actual = rotary(x, positions)
+    for before, after in zip(expected, actual, strict=True):
+        torch.testing.assert_close(after, before, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("q_rank,dtype,construction,rope_type", [
     (None, torch.float16, "cast", "default"),
     (8, torch.bfloat16, "from_config", "dynamic"),
