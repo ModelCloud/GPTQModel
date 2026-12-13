@@ -2984,12 +2984,16 @@ class BaseQModel(nn.Module):
         batch_size: int = 1,
         calibration_data_min_length: Optional[int] = None,
         calibration_concat_separator: Optional[str] = None,
+        *,
+        calibration_shuffle_seed: Optional[int] = None,
     ):
         options = {
             "calibration_dataset_concat_size": calibration_dataset_concat_size,
             "calibration_dataset_sort": calibration_dataset_sort,
             "calibration_concat_separator": calibration_concat_separator,
         }
+        if calibration_shuffle_seed is not None:
+            options["calibration_shuffle_seed"] = calibration_shuffle_seed
         # Unset keeps each path's default: 10 tokens for token rows, and no
         # length filter for processor-prepared conversation batches.
         if calibration_data_min_length is not None:
@@ -4535,10 +4539,15 @@ class BaseQModel(nn.Module):
         # batched calibration); the adapter samples are consumed only by EoRA.
         # Rotation runs hand the processors batches that were already prepared
         # before the mutation; anything else keeps the model's preparer.
+        prepare_raw_dataset = self.prepare_dataset
+        if checkpoint is not None and calibration.sort == "shuffle":
+            prepare_raw_dataset = functools.partial(
+                prepare_raw_dataset, calibration_shuffle_seed=checkpoint.calibration_shuffle_seed
+            )
         prepare_dataset = (
             _already_prepared_calibration_dataset
             if prepared_dataset is not None
-            else self.prepare_dataset
+            else prepare_raw_dataset
         )
         calibration_config = calibration.bind(
             prepare_dataset,
@@ -4559,7 +4568,7 @@ class BaseQModel(nn.Module):
             and ProcessorStep.EORA in run_plan.processors
         ):
             prepared_adapter_dataset = prepare_calibration_dataset_once(
-                calibration_config.bind(self.prepare_dataset, dataset=adapter_dataset)
+                calibration_config.bind(prepare_raw_dataset, dataset=adapter_dataset)
             )
         calibration_config = calibration.bind(
             _already_prepared_calibration_dataset,
