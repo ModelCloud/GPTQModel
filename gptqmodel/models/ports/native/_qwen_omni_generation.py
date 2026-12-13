@@ -23,6 +23,18 @@ class OmniGeneration:
             delattr(self, self.wave_name)
         self.has_talker = False
 
+    def get_input_embeddings(self):
+        return self.thinker.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.thinker.set_input_embeddings(value)
+
+    def get_output_embeddings(self):
+        return self.thinker.get_output_embeddings()
+
+    def set_output_embeddings(self, value):
+        self.thinker.set_output_embeddings(value)
+
     def forward(self, input_ids=None, **kwargs):
         return self.thinker(input_ids=input_ids, **kwargs)
 

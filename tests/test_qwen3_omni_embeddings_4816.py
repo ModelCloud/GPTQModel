@@ -1,21 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Qwen3-Omni must expose the thinker embedding endpoints (issue #4816).
-
-transformers 5.22 leaves ``get_input_embeddings`` unimplemented on
-``Qwen3OmniMoeForConditionalGeneration`` (vendored unchanged in
-``gptqmodel.models.ports.native.qwen3_omni_moe``, which the definition loads) and returns ``None`` from
-``get_output_embeddings`` because the getter delegates to it. Both endpoints
-live on the nested ``thinker``, so ``quantize()`` crashed during input capture
-before layer 0. These tests use a meta-device tiny config: no checkpoint and no
-30B download.
-"""
+"""Qwen Omni resolves and replaces the embedding endpoints used by its thinker."""
 
 import pytest
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import BaseQModel
@@ -27,7 +17,7 @@ from gptqmodel.models.ports.native.qwen3_omni_moe.modeling_qwen3_omni_moe import
 from gptqmodel.utils.model import thinker_text_model
 
 
-def _tiny_qwen3_omni():
+def _tiny_qwen3_omni(device="meta"):
     config = Qwen3OmniMoeConfig(
         enable_audio_output=False,
         thinker_config={
@@ -62,7 +52,7 @@ def _tiny_qwen3_omni():
         },
     )
     torch.manual_seed(4816)
-    with torch.device("meta"):
+    with torch.device(device):
         return Qwen3OmniMoeForConditionalGeneration(config).eval()
 
 
@@ -73,47 +63,61 @@ def _wrapper(definition, model):
     return instance
 
 
-def test_hf_wrapper_really_raises_without_the_definition_override():
-    """Guard the premise: the plain transformers getters do not work here."""
-
-    model = _tiny_qwen3_omni()
-    if Qwen3OmniMoeForConditionalGeneration.get_input_embeddings is not PreTrainedModel.get_input_embeddings:
-        pytest.skip("transformers now implements the Qwen3-Omni embedding getters")
-    with pytest.raises(NotImplementedError):
-        model.get_input_embeddings()
-    # transformers returns None instead of raising for the output head, which
-    # silently disabled lm_head quantization for this family.
-    assert model.get_output_embeddings() is None
-
-
 def test_qwen3_omni_resolves_the_thinker_embedding_endpoints():
     model = _tiny_qwen3_omni()
     instance = _wrapper(Qwen3OmniMoeGPTQ, model)
     text_model = thinker_text_model(model)
 
-    assert instance.get_input_embeddings() is text_model.embed_tokens
-    assert instance.get_input_embeddings_name() == "thinker.model.language_model.embed_tokens"
+    assert instance.get_input_embeddings() is text_model.token_embedding
+    assert instance.get_input_embeddings_name() == "thinker.model.language_model.token_embedding"
     assert instance.get_output_embeddings() is model.thinker.lm_head
     assert instance.get_output_embeddings_name() == "thinker.lm_head"
     assert Qwen3OmniMoeGPTQ.lm_head == "thinker.lm_head"
 
 
-def test_qwen3_omni_loaded_instance_resolves_hf_getters_without_patching_the_class():
-    model = _tiny_qwen3_omni()
-    wrapper_cls = Qwen3OmniMoeForConditionalGeneration
-    class_state = dict(vars(wrapper_cls))
-    Qwen3OmniMoeGPTQ.after_defuser_conversion(model)
-    # The quantized loader discovers the endpoints on the loaded model itself.
-    assert model.get_input_embeddings() is thinker_text_model(model).embed_tokens
-    assert model.get_output_embeddings() is model.thinker.lm_head
-    # Only this instance changed: the vendored class is untouched.
-    assert dict(vars(wrapper_cls)) == class_state
-    assert wrapper_cls.get_input_embeddings is PreTrainedModel.get_input_embeddings
-    with pytest.raises(NotImplementedError):
-        _tiny_qwen3_omni().get_input_embeddings()
-    # Idempotent.
-    Qwen3OmniMoeGPTQ.after_defuser_conversion(model)
-    assert model.get_output_embeddings() is model.thinker.lm_head
+@pytest.mark.parametrize("family", ["qwen2_5_omni", "qwen3_omni_moe"])
+def test_omni_embedding_replacements_reach_the_next_token_forward(family, tmp_path):
+    if family == "qwen2_5_omni":
+        from gptqmodel.models.ports.native.qwen2_5_omni.modeling_qwen2_5_omni import (
+            Qwen2_5OmniForConditionalGeneration,
+        )
+        from tests.test_ported_fp32_load_6136 import _tiny_qwen2_5_omni_config
+
+        config = _tiny_qwen2_5_omni_config()
+        config.enable_audio_output = False
+        model = Qwen2_5OmniForConditionalGeneration(config).eval()
+    else:
+        model = _tiny_qwen3_omni(device="cpu")
+    model.save_pretrained(tmp_path)
+    model = type(model).from_pretrained(tmp_path).eval()
+    text_model = thinker_text_model(model)
+    original_input = model.get_input_embeddings()
+    original_output = model.get_output_embeddings()
+    embedding = nn.Embedding(original_input.num_embeddings, original_input.embedding_dim)
+    projection = nn.Linear(original_output.in_features, original_output.out_features)
+    ids = torch.tensor([[3, 5, 7]])
+    seen = []
+    position_ids = torch.arange(ids.size(1))[None, :]
+
+    with torch.inference_mode():
+        before = model(ids, position_ids=position_ids, use_cache=False).logits
+        projection.weight.zero_()
+        projection.bias.copy_(torch.arange(projection.out_features))
+        model.set_input_embeddings(embedding)
+        model.set_output_embeddings(projection)
+
+        assert model.get_input_embeddings() is text_model.token_embedding is embedding
+        assert model.get_output_embeddings() is model.thinker.lm_head is projection
+        hook = embedding.register_forward_hook(lambda _, args, output: seen.append(args[0]))
+        try:
+            actual = model(ids, position_ids=position_ids, use_cache=False).logits
+        finally:
+            hook.remove()
+
+    assert len(seen) == 1
+    torch.testing.assert_close(seen[0], ids)
+    torch.testing.assert_close(actual, projection.bias.expand_as(actual))
+    assert not torch.equal(actual, before)
 
 
 def test_composite_wrapper_without_overrides_resolves_the_input_embedding():
@@ -126,8 +130,8 @@ def test_composite_wrapper_without_overrides_resolves_the_input_embedding():
     instance = _wrapper(BareComposite, model)
     assert BareComposite.get_input_embeddings is BaseQModel.get_input_embeddings
 
-    assert instance.get_input_embeddings() is thinker_text_model(model).embed_tokens
-    assert instance.get_input_embeddings_name() == "thinker.model.language_model.embed_tokens"
+    assert instance.get_input_embeddings() is thinker_text_model(model).token_embedding
+    assert instance.get_input_embeddings_name() == "thinker.model.language_model.token_embedding"
 
 
 def test_unresolvable_composite_wrapper_still_raises():
