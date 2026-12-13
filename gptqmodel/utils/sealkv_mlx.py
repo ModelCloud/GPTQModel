@@ -80,48 +80,55 @@ def _encode_kernel():
             constexpr uint branches = 1u << BITS;
             constexpr uint mask = branches - 1u;
             constexpr uint bootstrap = 10u / BITS + 1u;
-            constexpr uint trace_size = (D / 8u) * states;
+            // Adjacent states have the same predecessor for each branch.
+            // One thread updates both costs and records both choices.
+            constexpr uint threads = states / 2u;
+            constexpr uint trace_size = (D / 8u) * threads;
             uint row = threadgroup_position_in_grid.x;
             uint lane = thread_position_in_threadgroup.x;
-            threadgroup float cost[2][states];
-            threadgroup float minima[states / 32u];
-            threadgroup ushort winners[states / 32u];
+            uint first_state = lane * 2u;
+            threadgroup float2 cost[2][threads];
+            threadgroup float minima[threads / 32u];
+            threadgroup ushort winners[threads / 32u];
             threadgroup float samples[D];
-            // Eight predecessor choices occupy 16 bits at rate 2 and
-            // at most 32 bits at rates 3 and 4. Keep the trace on chip.
-            threadgroup ushort trace_lo[trace_size];
-            threadgroup ushort trace_hi[BITS == 2 ? 1u : trace_size];
-            float levels[branches];
+            threadgroup ushort2 trace_lo[trace_size];
+            threadgroup ushort2 trace_hi[BITS == 2 ? 1u : trace_size];
+            float2 levels[branches];
             #pragma unroll
             for (uint b = 0; b < branches; ++b) {
-                levels[b] = book[b * states + lane];
+                uint index = b * states + first_state;
+                levels[b] = float2(book[index], book[index + 1u]);
             }
             if (NORMALIZE) {
                 float norm = rho[row];
-                for (uint i = lane; i < D; i += states) {
+                for (uint i = lane; i < D; i += threads) {
                     samples[i] = 2.0f * rows[ulong(row) * D + i] / norm;
                 }
             }
-            cost[0][lane] = 0.0f;
+            cost[0][lane] = float2(0.0f);
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
             for (uint i = 0; i < bootstrap; ++i) {
                 uint coord = bootstrap - 1u - i;
                 float x = NORMALIZE ? samples[coord] : rows[ulong(row) * D + coord];
                 uint bank = i & 1u;
-                float best = INFINITY;
+                float2 best = float2(INFINITY);
                 #pragma unroll
                 for (uint b = 0; b < branches; ++b) {
-                    float delta = levels[b] - x;
-                    float candidate = cost[bank][(b * states + lane) >> BITS] + delta * delta;
+                    float2 delta = levels[b] - x;
+                    uint pred = (b * states + first_state) >> BITS;
+                    float2 candidate = ((threadgroup float*)cost[bank])[pred] + delta * delta;
                     best = metal::min(best, candidate);
                 }
                 cost[bank ^ 1u][lane] = best;
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
-            float final_cost = cost[bootstrap & 1u][lane];
+            float2 finals = cost[bootstrap & 1u][lane];
+            float final_cost = min(finals.x, finals.y);
+
             float simd_best = simd_min(final_cost);
-            uint simd_winner = simd_min(final_cost == simd_best ? lane : states);
+            uint winner = first_state + (finals.x == final_cost ? 0u : 1u);
+            uint simd_winner = simd_min(final_cost == simd_best ? winner : states);
             if ((lane & 31u) == 0u) {
                 minima[lane >> 5] = simd_best;
                 winners[lane >> 5] = ushort(simd_winner);
@@ -129,7 +136,7 @@ def _encode_kernel():
             threadgroup_barrier(mem_flags::mem_threadgroup);
             float best_cost = minima[0];
             uint boundary = winners[0];
-            for (uint group = 1; group < states / 32u; ++group) {
+            for (uint group = 1; group < threads / 32u; ++group) {
                 if (minima[group] < best_cost) {
                     best_cost = minima[group];
                     boundary = winners[group];
@@ -137,32 +144,32 @@ def _encode_kernel():
             }
             // If NaN costs leave no winning lane, keep backtrace in bounds.
             if (boundary == states) boundary = 0;
-            cost[0][lane] = lane == boundary ? 0.0f : INFINITY;
+            cost[0][lane] = float2(first_state == boundary ? 0.0f : INFINITY,
+                                   first_state + 1u == boundary ? 0.0f : INFINITY);
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            uint trace = 0;
+            uint2 trace = uint2(0);
             for (uint i = 0; i < D; ++i) {
                 uint coord = D - 1u - i;
                 uint bank = i & 1u;
                 float x = NORMALIZE ? samples[coord] : rows[ulong(row) * D + coord];
-                float best = INFINITY;
-                uint choice = 0;
+                float2 best = float2(INFINITY);
+                uint2 choice = uint2(0);
                 #pragma unroll
                 for (uint b = 0; b < branches; ++b) {
-                    float delta = levels[b] - x;
-                    float candidate = cost[bank][(b * states + lane) >> BITS] + delta * delta;
-                    if (candidate < best) {
-                        best = candidate;
-                        choice = b;
-                    }
+                    float2 delta = levels[b] - x;
+                    uint pred = (b * states + first_state) >> BITS;
+                    float2 candidate = ((threadgroup float*)cost[bank])[pred] + delta * delta;
+                    choice = select(choice, uint2(b), candidate < best);
+                    best = min(best, candidate);
                 }
                 cost[bank ^ 1u][lane] = best;
                 trace = (trace << BITS) | choice;
                 if ((coord & 7u) == 0u) {
-                    uint index = (coord >> 3) * states + lane;
-                    trace_lo[index] = ushort(trace);
-                    if (BITS > 2) trace_hi[index] = ushort(trace >> 16);
-                    trace = 0;
+                    uint index = (coord >> 3) * threads + lane;
+                    trace_lo[index] = ushort2(trace);
+                    if (BITS > 2) trace_hi[index] = ushort2(trace >> 16);
+                    trace = uint2(0);
                 }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
@@ -175,8 +182,8 @@ def _encode_kernel():
                     for (uint i = 0; i < 8u; ++i) {
                         word |= (state & mask) << (i * BITS);
                         uint index = group * states + state;
-                        uint trace_word = trace_lo[index];
-                        if (BITS > 2) trace_word |= uint(trace_hi[index]) << 16;
+                        uint trace_word = ((threadgroup ushort*)trace_lo)[index];
+                        if (BITS > 2) trace_word |= uint(((threadgroup ushort*)trace_hi)[index]) << 16;
                         uint choice = (trace_word >> (i * BITS)) & mask;
                         state = (choice * states + state) >> BITS;
                     }
@@ -548,12 +555,12 @@ def encode(rows, bits, book, *, rho=None):
         return mx.empty(packed_shape, dtype=mx.uint8)
     flat = rows.reshape(-1, width).astype(mx.float32)
     if mx.default_device() == mx.gpu:
-        states = 1 << (10 - bits)
+        threads = 1 << (9 - bits)
         packed = _encode_kernel()(
             inputs=[flat, book.astype(mx.float32), book if rho is None else rho.astype(mx.float32)],
             template=[("D", int(width)), ("BITS", int(bits)), ("NORMALIZE", rho is not None)],
-            grid=(flat.shape[0] * states, 1, 1),
-            threadgroup=(states, 1, 1),
+            grid=(flat.shape[0] * threads, 1, 1),
+            threadgroup=(threads, 1, 1),
             output_shapes=[packed_shape],
             output_dtypes=[mx.uint8],
         )[0]
