@@ -15,6 +15,7 @@ model lifecycle live outside this file.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -623,6 +624,19 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
     raise RuntimeError("NVFP4 Hessian inverse failed after increasing damping") from last_error
 
 
+def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Tensor, float]:
+    # A covariance's off-diagonal magnitude is bounded by its largest
+    # diagonal. Leave ordinary solves bit-identical. Exceptional covariances
+    # need headroom for symmetrization, damping and Schur curvature products.
+    peak = float(hessian.diagonal().amax())
+    if math.isfinite(peak) and peak > 2.0**120:
+        factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
+        hessian = (hessian.double() / factor).float()
+    else:
+        factor = 1.0
+    return _damped_inverse_factor(hessian, damp_percent), factor
+
+
 @torch.no_grad()
 def gptq_nvfp4_quantize(
     weight: torch.Tensor,
@@ -666,13 +680,13 @@ def gptq_nvfp4_quantize(
     initial_scales = max_scale_per_block(work, global_scale)
     hessian = hessian.to(work.device)
     if _factor_cache is None:
-        u = _damped_inverse_factor(hessian, damp_percent)
+        u, hessian_scale = _solve_factor(hessian, damp_percent)
     else:
         # The capture cohort fixes the Hessian values. Device and damping
         # still vary with each projection's effective configuration.
-        (u,) = _factor_cache.get_or_compute(
+        (u, hessian_scale) = _factor_cache.get_or_compute(
             (work.device, damp_percent),
-            lambda: (_damped_inverse_factor(hessian, damp_percent),),
+            lambda: _solve_factor(hessian, damp_percent),
         )
 
     grid = e4m3_positive_values(device=work.device) * global_scale
@@ -725,8 +739,8 @@ def gptq_nvfp4_quantize(
         stats = SchurReplayStats(
             groups=groups * rows,
             changed_groups=int(changed.item()),
-            old_score=float(old_score_total.item()),
-            new_score=float(new_score_total.item()),
+            old_score=float(old_score_total.item()) * hessian_scale,
+            new_score=float(new_score_total.item()) * hessian_scale,
         )
     return NVFP4QuantResult(
         weight=quantized,

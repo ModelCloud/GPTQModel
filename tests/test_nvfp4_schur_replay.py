@@ -207,6 +207,42 @@ def test_schur_replay_does_not_regress_the_synthetic_gptq_objective():
     )
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("selector", ("max", "schur_replay"))
+def test_high_range_finite_covariance_has_same_nvfp4_payload(device, selector):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    values = torch.linspace(-1.0, 1.0, 32).reshape(1, 32)
+    layer = torch.nn.Linear(32, 1, bias=False, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(values)
+    # One shared calibration row makes this covariance non-diagonal. Scaling
+    # the tokens by a power of two preserves the exact BF16 operand ratios.
+    ordinary = torch.eye(32, dtype=torch.bfloat16, device=device)
+    ordinary[0, 1] = 0.25
+    ordinary[2, 3] = 0.375
+    scaled = ordinary * (1.5 * 2.0**63)
+    h64 = scaled.double().T @ scaled.double()
+    assert h64.diag().max() > torch.finfo(torch.float32).max / 2
+    assert torch.isfinite(h64.float()).all()
+
+    config = NVFP4Config(scale_selector=selector, offload_to_disk=False)
+    reference = NVFP4Task(layer, config)
+    reference.add_batch(ordinary)
+    expected, _, expected_loss = reference.quantize()
+    target = NVFP4Task(layer, config)
+    target.add_batch(scaled)
+    result, _, loss = target.quantize()
+    assert torch.equal(result.packed, expected.packed)
+    assert torch.equal(result.scale_codes, expected.scale_codes)
+    assert torch.equal(result.global_scale, expected.global_scale)
+    assert loss == pytest.approx(expected_loss, rel=1e-6)
+    if result.stats is not None:
+        variance_factor = (1.5 * 2.0**63)**2
+        assert result.stats.old_score / variance_factor == pytest.approx(expected.stats.old_score, rel=1e-6)
+        assert result.stats.new_score / variance_factor == pytest.approx(expected.stats.new_score, rel=1e-6)
+
+
 def test_bad_shapes_and_selectors_are_rejected():
     with pytest.raises(ValueError):
         gptq_nvfp4_quantize(torch.zeros(4), torch.eye(4))
