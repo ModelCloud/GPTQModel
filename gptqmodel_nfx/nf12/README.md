@@ -48,3 +48,20 @@ its short-K multirow path uses packed Tensor Core tiles for Markov heads.
 
 The format currently covers matrices with aligned dimensions. Norm vectors,
 biases, and other one-dimensional checkpoint tensors are outside its scope.
+
+## Portable encoding
+
+Automatic exponent selection and byte formation consume the same prepared
+eight-value groups inside a portable encode call. Previously each stage read
+and permuted the original matrix separately. The smallest exponent that
+minimizes escapes still wins, and supplying an explicit exponent skips the
+search.
+
+```mermaid
+flowchart LR
+    A[BF16 source weight] --> B[Prepare grouped BF16 bits]
+    B --> C{Exponent supplied}
+    C -->|No| D[Find exponent with fewest escapes]
+    C -->|Yes| E[Pack byte groups and escapes]
+    D --> E
+```

@@ -114,6 +114,42 @@ def test_encode_weight_casts_to_bf16():
     assert result.storage_bytes == result.packed.numel() + result.escapes.numel() * 2 + 1
 
 
+@pytest.mark.parametrize("explicit_base", [None, 56])
+def test_nf12_cpu_encode_prepares_weight_groups_once(monkeypatch, explicit_base):
+    from gptqmodel_nfx.nf12 import codec
+
+    generator = torch.Generator().manual_seed(19)
+    source = torch.randn(32, 64, generator=generator).bfloat16()
+    source[0, 0] = float("inf")
+    source[0, 1] = float("nan")
+    source[0, 2] = -0.0
+    group_words = codec.to_groups(source.view(torch.int16)).to(torch.int32) & 0xFFFF
+    exponents = (group_words >> 7) & 0xFF
+    signs = group_words >> 15
+
+    def escapes_for(base):
+        offsets = exponents - 2 * base
+        fits = ((offsets >= 0) & (offsets <= 15)).all(1)
+        reserved = ((offsets >> 1) == 0).all(1) & (signs == 0).all(1)
+        return int((~fits | reserved).sum())
+
+    expected_base = min(range(121), key=escapes_for) if explicit_base is None else explicit_base
+    expected_escapes = escapes_for(expected_base)
+    prepare = codec.to_groups
+    prepared = []
+
+    def record(weight):
+        prepared.append(weight.dtype)
+        return prepare(weight)
+
+    monkeypatch.setattr(codec, "to_groups", record)
+    packed, escapes, base = codec.encode(source, exp_base=explicit_base)
+    assert base == expected_base
+    assert escapes.shape[0] == expected_escapes
+    assert torch.equal(codec.decode(packed, escapes, base).view(torch.int16), source.view(torch.int16))
+    assert prepared == [torch.int16]
+
+
 def test_module_saves_nf12_packed_and_retains_no_dense_cache():
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.utils.backend import BACKEND
