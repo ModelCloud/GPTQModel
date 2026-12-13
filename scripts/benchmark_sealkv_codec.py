@@ -41,7 +41,7 @@ def load_codec():
     return importlib.import_module("_probe.utils.sealkv")
 
 
-def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_text=None):
+def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_text=None, all_head_layers=()):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
 
@@ -59,11 +59,14 @@ def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_te
         v = module.v_proj(hidden).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *kwargs["position_embeddings"])
         group = module.num_key_value_groups
-        captured[module.layer_idx] = tuple(
-            x.float().clone() for x in (q[0, head * group:(head + 1) * group], k[0, head], v[0, head])
-        )
+        for index in range(k.shape[1]) if head is None else (head,):
+            key = (module.layer_idx, index) if head is None else module.layer_idx
+            captured[key] = tuple(
+                x.float().clone() for x in (q[0, index * group:(index + 1) * group], k[0, index], v[0, index])
+            )
 
-    for layer, head in LAYER_HEADS:
+    layer_heads = [(layer, None) for layer in all_head_layers] if all_head_layers else LAYER_HEADS
+    for layer, head in layer_heads:
         model.model.layers[layer].self_attn.register_forward_pre_hook(
             lambda module, args, kwargs, head=head: capture(module, args, kwargs, head), with_kwargs=True,
         )
