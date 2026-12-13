@@ -27,7 +27,7 @@ from torch.utils.checkpoint import checkpoint
 from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
 from ...utils.metal_linalg import eigh as _metal_eigh
-from ..rotation.hadamard_utils import hadamard_supported, matmul_hadU
+from ..rotation.hadamard_utils import hadamard_supported, random_hadamard_matrix
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
 
@@ -56,11 +56,7 @@ def _random_orthogonal(
     """
 
     if hadamard_supported(size):
-        signs = torch.randint(
-            0, 2, (size,), generator=generator, dtype=torch.int64
-        ).to(torch.float64)
-        signs = signs * 2.0 - 1.0
-        matrix = matmul_hadU(torch.diag(signs))
+        matrix = random_hadamard_matrix(size, generator.device, generator=generator)
     else:
         gaussian = torch.randn(size, size, generator=generator, dtype=torch.float64)
         matrix, upper = torch.linalg.qr(gaussian)
