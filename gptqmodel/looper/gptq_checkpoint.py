@@ -33,7 +33,7 @@ from ..utils.host import to_cpu
 from ..utils.model import set_module
 from ..utils.offload import _materialize_meta_nonpersistent_buffers
 from ..utils.tensor import tensor_bytes
-from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from ..weight_loader import CheckpointSession, safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
 from .checkpoint_modules import (
     is_packed_module,
@@ -352,16 +352,10 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
 
 
 def _source_identity(model):
-    root = Path(model.model_local_path)
-    index = root / "model.safetensors.index.json"
-    if index.exists():
-        shards = sorted(set(json.loads(index.read_text())["weight_map"].values()))
-    elif (root / "model.safetensors").exists():
-        shards = ["model.safetensors"]
-    else:
-        raise NotImplementedError(
-            "checkpoint requires a local safetensors source model"
-        )
+    source = getattr(model, "checkpoint_source", None)
+    session = source.session if source is not None else CheckpointSession(model.model_local_path)
+    root = Path(session.root)
+    shards = sorted(set(session.weight_map.values()))
     result = {}
     for name in ["config.json", *shards]:
         try:
