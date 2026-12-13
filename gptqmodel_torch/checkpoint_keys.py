@@ -296,7 +296,7 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
     ``mlp.router``, and to ``mlp.router`` when it does.
     """
 
-    from .attention_keys import canonicalize_attention_key
+    from .attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
 
     runtime = set(runtime_names)
     modules = set()
@@ -311,6 +311,14 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
     for key in checkpoint_keys:
         container = canonicalize_container_key(key, exists=has_module)
         attention = canonicalize_attention_key(container)
+        # Nemotron-H puts attention under a hybrid mixer's slot. Resolve a
+        # direct projection only when its runtime destination actually exists.
+        prefix, _, leaf = attention.rpartition(".")
+        owner, _, projection = prefix.rpartition(".")
+        if owner.endswith(".mixer") and projection in ATTENTION_PROJECTION_ALIASES:
+            candidate = ".".join((owner, ATTENTION_PROJECTION_ALIASES[projection], leaf))
+            if candidate in runtime:
+                attention = candidate
         candidates = (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),
