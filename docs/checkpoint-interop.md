@@ -96,7 +96,6 @@ Marlin/BitBLAS formats) as well as GPTQ. A module the loader decided to quantize
 must have its `qweight` in the checkpoint; otherwise the load raises instead of
 leaving a zero-filled placeholder that produces NaN.
 
-
 ### Native dynamic rules on released module paths
 
 When an older GPTQ checkpoint supplies native dynamic rules, the loader
@@ -119,6 +118,25 @@ flowchart TD
     Q --> S["Preserve canonical rules on re-save"]
 ```
 
+### Qwen2-VL and Qwen2.5-VL source-layout exports
+
+The composite Qwen VL definitions export the released checkpoint namespace
+for external readers. The export restores both the decoder wrapper and
+published leaf names. The dense vision tower keeps its own published names,
+including `attn.qkv` and each variant's MLP leaves. GPT-QModel continues to
+accept earlier exports that used native leaves under the source wrapper.
+
+| Component | Previous artifact | Current artifact |
+| --- | --- | --- |
+| Quantized decoder gate | `model.layers.N.mlp.gate.qweight` | `model.layers.N.mlp.gate_proj.qweight` |
+| Dense vision attention | `visual.blocks.N.self_attn.fused_qkv.weight` | `visual.blocks.N.attn.qkv.weight` |
+
+```mermaid
+flowchart TD
+    C["Collect packed decoder and dense vision tensors"] --> W["Convert the published wrappers"]
+    W --> P["Resolve the decoder and vision checkpoint leaves"]
+    P --> S["Publish the source-layout artifact"]
+```
 
 ## 2. Re-saving a loaded checkpoint under a different format
 
