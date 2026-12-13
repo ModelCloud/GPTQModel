@@ -32,15 +32,18 @@ class HessianSketch:
         # A sequence's weight gradient is G = gradients.T @ inputs.
         # Sketch B accumulates G.T @ G and G @ G.T. Contract the shorter
         # token axis first so the full per-example G need not be materialized.
-        for x, dy in zip(inputs, gradients, strict=True):
-            x, dy = x.float(), dy.float()
-            if x.shape[0] < min(x.shape[1], dy.shape[1]):
-                self.input.addmm_(x.T, (dy @ dy.T) @ x)
-                self.output.addmm_(dy.T, (x @ x.T) @ dy)
-            else:
-                grad_weight = dy.T @ x
-                self.input.addmm_(grad_weight.T, grad_weight)
-                self.output.addmm_(grad_weight, grad_weight.T)
+        # Explicit FP32 inputs do not stop autocast from narrowing matmul.
+        # Keep the products and the in-place FP32 accumulators on the same dtype.
+        with torch.autocast(device_type=self.input.device.type, enabled=False):
+            for x, dy in zip(inputs, gradients, strict=True):
+                x, dy = x.float(), dy.float()
+                if x.shape[0] < min(x.shape[1], dy.shape[1]):
+                    self.input.addmm_(x.T, (dy @ dy.T) @ x)
+                    self.output.addmm_(dy.T, (x @ x.T) @ dy)
+                else:
+                    grad_weight = dy.T @ x
+                    self.input.addmm_(grad_weight.T, grad_weight)
+                    self.output.addmm_(grad_weight, grad_weight.T)
 
 
 def _capture_projection(sketch, statistics_mask):

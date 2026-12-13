@@ -812,6 +812,29 @@ def test_cptc_fp16_forward_preserves_small_bf16_table_entries(cptc_gpu):
     torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("tokens", (11, 64))
+def test_yaqa_hessian_accumulates_in_fp32_under_autocast(device, tokens):
+    if device == "cuda" and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
+        pytest.skip("BF16 accelerator autocast is unavailable")
+    rng = torch.Generator().manual_seed(519)
+    x = torch.randn((2, tokens, 48), generator=rng).to(device=device, dtype=torch.bfloat16)
+    dy = torch.randn((2, tokens, 32), generator=rng).to(device=device, dtype=torch.bfloat16)
+    reference_grad = dy.double().mT @ x.double()
+    expected_input = (reference_grad.mT @ reference_grad).sum(dim=0)
+    expected_output = (reference_grad @ reference_grad.mT).sum(dim=0)
+    sketch = HessianSketch.empty(48, 32, x.device)
+
+    with torch.autocast(device, dtype=torch.bfloat16):
+        sketch.add(x, dy)
+        assert torch.is_autocast_enabled(device)
+
+    for observed, expected in ((sketch.input, expected_input), (sketch.output, expected_output)):
+        assert observed.dtype == torch.float32
+        error = torch.linalg.norm(observed.double() - expected) / torch.linalg.norm(expected)
+        assert error < 1e-6
+
+
 def test_yaqa_partial_trace_and_tile_feedback():
     rng = torch.Generator().manual_seed(519)
     x = torch.randn((2, 11, 48), generator=rng)
