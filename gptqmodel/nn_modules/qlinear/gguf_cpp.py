@@ -489,6 +489,9 @@ class _GGMLMatmulPlan:
 # for an F32 source, so the CPU backend must never hand them to ggml either:
 # ggml_mul_mat dereferences the missing pointer instead of raising.
 _GGML_CPU_MATMUL_UNSUPPORTED = frozenset({"Q8_1", "Q8_K"})
+# The Q8_0 activation scale is max(abs(x)) / 127, stored in FP16.
+_GGML_Q8_0_ACTIVATION_BLOCK = 32
+_GGML_Q8_0_SCALE_ZERO_AMAX = 127.0 * (2.0 ** -25)
 
 # The CUDA backend has no convert/vec_dot kernel for the ternary types on top of
 # the two above, and `GGML_ASSERT(convert_func != nullptr)` in ggml-cuda.cu
@@ -1913,8 +1916,11 @@ class GGUFCppKernel(GGUFTorchLinear):
         # the native kernel.
         needs_grad = torch.is_grad_enabled() and x_flat.requires_grad
         if not needs_grad and self._use_ggml_cpu_matmul(x_flat):
+            q8_0 = self.gguf_tensor_qtype == "Q8_0"
             try:
-                native = self._forward_ggml_cpu(x_flat)
+                # Reuse the FP32 activations that GGML needs for the scale check.
+                native_input = x_flat.float() if q8_0 else x_flat
+                native = self._forward_ggml_cpu(native_input)
                 output = _finish_ggml_output(self, x_flat, native)
             except Exception:
                 # A layout the backend cannot actually run must not make the
@@ -1926,9 +1932,21 @@ class GGUFCppKernel(GGUFTorchLinear):
                 # Q8 activation metadata may overflow even for a finite
                 # weight dot. Recover only those rows, without marking the
                 # kernel unsupported for subsequent ordinary inputs.
-                if not np.isfinite(native.detach().numpy()).all():
-                    invalid = ~torch.isfinite(native).all(dim=1)
-                    output[invalid] = self._forward_torch_cpu(x_flat[invalid], bias=self.bias)
+                finite = np.isfinite(native.detach().numpy())
+                invalid = None
+                if q8_0:
+                    # A nonzero activation block can acquire a zero FP16
+                    # scale and produce a finite but incomplete native dot.
+                    values = np.abs(native_input.detach().numpy())
+                    starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
+                    maxima = np.maximum.reduceat(values, starts, axis=1)
+                    invalid = ((maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any(axis=1)
+                if not finite.all():
+                    nonfinite = ~finite.all(axis=1)
+                    invalid = nonfinite if invalid is None else invalid | nonfinite
+                if invalid is not None and invalid.any():
+                    replay = torch.from_numpy(invalid)
+                    output[replay] = self._forward_torch_cpu(x_flat[replay], bias=self.bias)
         else:
             output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
 
