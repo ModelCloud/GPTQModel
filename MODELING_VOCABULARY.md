@@ -310,6 +310,13 @@ One deviation needs more than a rename and must not be attempted piecemeal:
   routed-expert accumulation, which moves bit-exact logits by ~6e-7. The
   rename needs deterministic accumulation first, not a tolerance change.
 
+`dbrx_converted::DbrxMLP` is blocked by the same bit-exact contract. The
+converted port's round-trip test compares logits with `atol=0`; renaming
+`w1/v1/w2` to `gate/up/down` changes the safetensors key order, so
+`load_state_dict` assigns parameters in a different order and one reduction
+lands one ULP away (~6e-7). The rename needs the loader to materialize into
+preallocated parameters before it can keep the bit-exact round trip.
+
 ### Tower final norms
 
 A vision or audio tower's post-encoder norm is a final norm: register it as
