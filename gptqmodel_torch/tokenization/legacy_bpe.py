@@ -4,6 +4,7 @@
 
 import json
 import shutil
+from array import array
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,17 +32,62 @@ class EndOfWordBPE:
                 }
         self.ranks = ranks
         self.split = lru_cache(maxsize=16384)(self._split)
-        self._native_merge = None
+        self._native_encoder = None
+        self._native_pieces = None
         self._native_checked = False
-        self._byte_ranks = None
-        self._byte_pieces = None
+
+    def _build_native_encoder(self, encoder_cls):
+        known = {chr(byte) for byte in range(128)}
+        known.update(f"{chr(byte)}</w>" for byte in range(128))
+        rank_by_key = {}
+        for (left, right), rank in sorted(self.ranks.items(), key=lambda item: item[1]):
+            if not (left.isascii() and right.isascii()):
+                continue
+            if left not in known or right not in known:
+                continue
+            if "</w>" in left or ("</w>" in right and not right.endswith("</w>")):
+                continue
+            merged = left + right
+            known.add(merged)
+            if merged.endswith("</w>"):
+                # ``</w>`` becomes a sentinel byte that ASCII never produces.
+                piece = merged[:-4]
+                key = piece.encode("ascii") + b"\xff"
+            else:
+                piece = merged
+                key = merged.encode("ascii")
+            rank_by_key.setdefault(key, (rank + 1, piece))
+
+        max_rank = max((rank for rank, _ in rank_by_key.values()), default=0)
+        for byte in range(128):
+            ch = chr(byte)
+            # Rank 0 fuses the final character with the word-end sentinel before
+            # any learned merge (rank >= 1), matching ``[*word[:-1], word[-1] + "</w>"]``.
+            rank_by_key[bytes((byte, 0xFF))] = (0, ch)
+            rank_by_key.setdefault(bytes((byte,)), (max_rank + 1 + byte, ch))
+        rank_by_key.setdefault(b"\xff", (max_rank + 256, ""))
+
+        blob = bytearray()
+        offsets = array("I", [0])
+        ranks = array("I")
+        token_ids = array("I")
+        pieces = []
+        for token_id, (key, (rank, piece)) in enumerate(rank_by_key.items()):
+            blob += key
+            offsets.append(len(blob))
+            ranks.append(rank)
+            token_ids.append(token_id)
+            pieces.append(piece)
+
+        encoder = encoder_cls(r".+", bytes(blob), offsets, ranks, token_ids)
+        return encoder, tuple(pieces)
 
     def _native_kernel(self):
-        """The already-loaded JIT pair engine, or ``None``.
+        """The already-loaded native pair-ranked encoder, or ``None``.
 
         The engine is only used when another tokenizer has already built and
-        loaded it. Building it here would add a multi-second Cython compile to
-        the first word merge, which costs more than these vocabularies save.
+        loaded ``tokenicer._toknicer``. Building it here would add a C compile
+        to the first word merge, which costs more than these vocabularies save.
         """
 
         if not self._native_checked:
@@ -49,55 +95,32 @@ class EndOfWordBPE:
             try:
                 from tokenicer.engines import _jit
 
-                backend = getattr(_jit, "_backend", None)
-                merge = getattr(backend, "_byte_pair_merge_small", None)
-                if merge is not None and merge.__module__ != "tokenicer.engines._kernels":
-                    self._native_merge = merge
+                backend = getattr(_jit, "_native_backend", None)
+                encoder_cls = getattr(backend, "Encoder", None)
+                if encoder_cls is not None:
+                    self._native_encoder, self._native_pieces = self._build_native_encoder(
+                        encoder_cls
+                    )
             except Exception:  # pragma: no cover - optional accelerator
-                self._native_merge = None
-        return self._native_merge
-
-    def _prepare_bytes(self):
-        if self._byte_ranks is not None:
-            return
-        ranks = {}
-        for (left, right), rank in self.ranks.items():
-            merged = left + right
-            if merged.endswith("</w>"):
-                # ``</w>`` becomes a sentinel byte that UTF-8 never produces.
-                key = merged[:-4].encode() + b"\xff"
-            else:
-                key = merged.encode()
-            ranks[key] = rank
-        for byte in range(255):
-            # The last character starts merged with its word marker, exactly as
-            # the Python splitter builds ``last + "</w>"`` before any merge.
-            ranks.setdefault(bytes((byte, 0xFF)), -1)
-        pieces = {bytes((byte,)): bytes((byte,)) for byte in range(256)}
-        pieces.update({key: key for key in ranks})
-        self._byte_ranks, self._byte_pieces = ranks, pieces
+                self._native_encoder = None
+                self._native_pieces = None
+        return self._native_encoder
 
     def _native_split(self, word):
-        kernel = self._native_merge
-        if kernel is None:
+        encoder = self._native_encoder
+        if encoder is None:
             if not self._native_checked:
-                kernel = self._native_kernel()
-            if kernel is None or not word.isascii():
+                encoder = self._native_kernel()
+            if encoder is None or not word.isascii():
                 return None
         elif not word.isascii():
             return None
-        if self._byte_ranks is None:
-            self._prepare_bytes()
         try:
-            pieces = kernel(
-                word.encode() + b"\xff", self._byte_ranks, None, 1, self._byte_pieces
-            )
+            token_ids = encoder.encode_single_piece(word.encode("ascii") + b"\xff")
         except (KeyError, ValueError):
             return None
-        # The sentinel can only trail the final piece.
-        if pieces[-1].endswith(b"\xff"):
-            pieces[-1] = pieces[-1][:-1]
-        return tuple(piece.decode() for piece in pieces)
+        pieces = self._native_pieces
+        return tuple(pieces[token_id] for token_id in token_ids)
 
     def _split(self, word):
         if not word:
