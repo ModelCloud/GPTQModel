@@ -1280,12 +1280,13 @@ def decompose_blockfloat(
         usable = (candidate >= BLOCKFLOAT_EXPONENT_MIN) & (
             candidate <= BLOCKFLOAT_EXPONENT_MAX
         )
-        scale = torch.pow(2.0, candidate).repeat_interleave(block, dim=1)
-        codes = torch.round(w / scale * levels)
-        blocked_codes = codes.reshape(*blocked.shape)
-        block_scale = scale.reshape(*blocked.shape)
+        # Broadcast the per-block exponent over its 16 lanes instead of
+        # expanding it to a full matrix: the products are unchanged but the
+        # candidate scale stays one element per block (#8556).
+        scale = torch.pow(2.0, candidate).unsqueeze(-1)
+        blocked_codes = torch.round(blocked / scale * levels)
         in_range = blocked_codes.abs().amax(dim=-1) <= offset
-        exact = torch.eq(blocked_codes / levels * block_scale, blocked).all(dim=-1)
+        exact = torch.eq(blocked_codes / levels * scale, blocked).all(dim=-1)
         take = usable & in_range & exact & ~matched
         chosen = torch.where(take, candidate, chosen)
         matched = matched | take
@@ -1293,9 +1294,9 @@ def decompose_blockfloat(
             break
     if not bool(matched.all()):
         raise ValueError("weight is not exactly on the block-float grid")
-    scale = torch.pow(2.0, chosen).repeat_interleave(block, dim=1)
-    codes = torch.round(w / scale * levels)
-    packed = (codes + offset).to(torch.uint8)
+    scale = torch.pow(2.0, chosen).unsqueeze(-1)
+    blocked_codes = torch.round(blocked / scale * levels)
+    packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 
 
