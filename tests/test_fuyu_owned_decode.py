@@ -8,16 +8,27 @@ from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizer
 
 from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
+from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
 from gptqmodel.models.ports.persimmon import PersimmonConfig
 from gptqmodel.utils.hf import load_hf_tokenizer
-from gptqmodel_torch.tokenization import owned_serialized
+from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized
 
 
 def _checkpoint(path, config_cls):
     config = config_cls()
     config.save_pretrained(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "▁a", "b", "<0xC3>", "<0xA9>", "<0xFF>")]
-    backend = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))
+    if config_cls is Phi3Config:
+        pieces = [piece for piece, _ in vocab] + ["▁", "a"]
+        model = models.BPE(
+            {piece: index for index, piece in enumerate(pieces)},
+            [("▁", "a")],
+            unk_token="<unk>",
+            byte_fallback=True,
+        )
+    else:
+        model = models.Unigram(vocab, unk_id=0, byte_fallback=True)
+    backend = Tokenizer(model)
     backend.pre_tokenizer = pre_tokenizers.Metaspace(split=False)
     backend.decoder = decoders.Sequence([
         decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(), decoders.Strip(" ", 1, 0),
@@ -69,8 +80,9 @@ def _test_builders(monkeypatch, calls, owner):
 
 
 @pytest.mark.parametrize(
-    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized)],
-    ids=["fuyu", "persimmon"],
+    "config_cls, owner",
+    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized), (Phi3Config, owned_serialized)],
+    ids=["fuyu", "persimmon", "phi3"],
 )
 def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch, config_cls, owner):
     config = _checkpoint(tmp_path, config_cls)
@@ -132,8 +144,9 @@ def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_p
 
 
 @pytest.mark.parametrize(
-    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized)],
-    ids=["fuyu", "persimmon"],
+    "config_cls, owner",
+    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized), (Phi3Config, owned_serialized)],
+    ids=["fuyu", "persimmon", "phi3"],
 )
 def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch, config_cls, owner):
     config = _checkpoint(tmp_path, config_cls)
@@ -153,4 +166,16 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
+    assert calls == []
+
+
+def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypatch):
+    config = _checkpoint(tmp_path, Phi3Config)
+    calls = []
+    _test_builders(monkeypatch, calls, owned_serialized)
+    monkeypatch.setattr(owned_byte_fallback, "_MAX_BPE_VOCAB_SIZE", 1)
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+
+    assert type(tokenizer) is RustTokenizer
     assert calls == []
