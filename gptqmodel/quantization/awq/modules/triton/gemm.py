@@ -158,7 +158,10 @@ def awq_gemm_kernel(
     pid_m = pid // num_pid_n
     pid_n = pid % num_pid_n
 
-    if USE_FP32_ACCUM:
+    WIDE_SCALES: tl.constexpr = scales_ptr.dtype.element_ty == tl.float32
+    if WIDE_SCALES:
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float64)
+    elif USE_FP32_ACCUM:
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
     else:
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=c_ptr.type.element_ty)
@@ -227,18 +230,20 @@ def awq_gemm_kernel(
         masks_s = masks_sk[:, None] & masks_sn[None, :]
         scales_ptrs = scales_ptr + offsets_s
         scales = tl.load(scales_ptrs, mask=masks_s, other=0.0)
-        scales = tl.broadcast_to(scales, (BLOCK_SIZE_K, BLOCK_SIZE_N))
+        b = ((b >> shifts) & 0xF) - ((zeros >> shifts) & 0xF)
 
-        b = (b >> shifts) & 0xF
-        zeros = (zeros >> shifts) & 0xF
-        b = (b - zeros) * scales
-        b = b.to(a.dtype)
-
-        # Accumulate results.
-        if USE_FP32_ACCUM:
-            accumulator = tl.dot(a, b, accumulator, out_dtype=tl.float32)
+        if WIDE_SCALES:
+            # Each K tile has one scale per output column. The integer codes
+            # fit in FP16, and their unscaled dot fits in FP32. Apply the
+            # original FP32 scale after that dot and keep the group sum wide.
+            product = tl.dot(a, b.to(a.dtype), out_dtype=tl.float32)
+            accumulator += product.to(tl.float64) * scales.to(tl.float64)
         else:
-            accumulator = tl.dot(a, b, accumulator, out_dtype=c_ptr.type.element_ty)
+            b = (b * scales).to(a.dtype)
+            if USE_FP32_ACCUM:
+                accumulator = tl.dot(a, b, accumulator, out_dtype=tl.float32)
+            else:
+                accumulator = tl.dot(a, b, accumulator, out_dtype=c_ptr.type.element_ty)
 
         offsets_k += BLOCK_SIZE_K * SPLIT_K
         a_ptrs += BLOCK_SIZE_K * SPLIT_K
@@ -369,8 +374,8 @@ def awq_gemm_triton(
     group_size = K // qzeros.shape[0]
     if qzeros.shape[1] != N // 8 or scales.shape != (qzeros.shape[0], N):
         raise ValueError("AWQ Triton qzeros/scales shapes do not match packed weight")
-    if input.dtype != torch.float16 or scales.dtype != torch.float16:
-        raise ValueError("AWQ Triton GEMM requires float16 input and scales")
+    if input.dtype != torch.float16 or scales.dtype not in (torch.float16, torch.float32):
+        raise ValueError("AWQ Triton GEMM requires float16 input and float16 or float32 scales")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("AWQ Triton GEMM requires int32 packed weights and zeros")
     if any(t.device != input.device for t in (qweight, qzeros, scales)):
@@ -406,7 +411,10 @@ def awq_gemm_triton(
     if output_dtype is None:
         output_dtype = scales.dtype
 
-    accum_dtype = torch.float32 if fp32_accum else output_dtype
+    if scales.dtype == torch.float32:
+        accum_dtype = torch.float64
+    else:
+        accum_dtype = torch.float32 if fp32_accum else output_dtype
     # A single CTA owns every output element, so it can overwrite an
     # uninitialized buffer.  Atomic split-K needs a correctly initialized
     # accumulation target; do not turn this branch into ``empty``.

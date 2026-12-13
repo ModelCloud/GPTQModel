@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 import torch
 
 from ...adapter.adapter import Adapter, Lora
-from ...models._const import DEVICE, PLATFORM
+from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
 from ...nn_modules.qlinear._numerics import linear_wide_bias, matmul_fp32_reduce
 from ...quantization import FORMAT, METHOD
@@ -60,6 +60,7 @@ class AwqGemmTritonFn(torch.autograd.Function):
         ctx.save_for_backward(qweight, qzeros, scales)
         ctx.input_shape = tuple(x.shape)
         ctx.out_features = out_features
+        ctx.w_bit = w_bit
         ctx.bias_shape = None if bias is None else bias.shape
         ctx.bias_dtype = None if bias is None else bias.dtype
 
@@ -86,7 +87,8 @@ class AwqGemmTritonFn(torch.autograd.Function):
         requested_fp32_accum = request.get("fp32_accum")
         if requested_fp32_accum is None:
             requested_fp32_accum = get_kernel_config().fp32_accum
-        fp32_accum = bias is not None or bool(requested_fp32_accum)
+        wide_scales = scales.dtype != torch.float16
+        fp32_accum = bias is not None or wide_scales or bool(requested_fp32_accum)
         if qzeros.ndim != 2 or scales.ndim != 2 or qzeros.shape[0] <= 0:
             raise ValueError("AWQ Triton qzeros/scales must be non-empty rank-2 tensors")
         if K % qzeros.shape[0] or scales.shape[0] != qzeros.shape[0]:
@@ -114,23 +116,30 @@ class AwqGemmTritonFn(torch.autograd.Function):
             cuda_graph=capturing,
         )
         if not plan.fused:
-            weights = awq_dequantize_triton(qweight, scales, qzeros).to(x.dtype)
-            out = (
-                matmul_fp32_reduce(x_2d, weights, bias)
-                if bias is not None else torch.matmul(x_2d, weights)
-            )
+            if wide_scales:
+                weights = dequantize_gemm(qweight, qzeros, scales.float(), w_bit, group_size)
+                out = linear_wide_bias(x_2d, weights.t(), bias)
+            else:
+                weights = awq_dequantize_triton(qweight, scales, qzeros).to(x.dtype)
+                out = (
+                    matmul_fp32_reduce(x_2d, weights, bias)
+                    if bias is not None else torch.matmul(x_2d, weights)
+                )
         else:
+            output_dtype = torch.float32 if bias is not None else x.dtype
+            product_dtype = torch.float64 if wide_scales else output_dtype
             out = awq_gemm_triton(
                 x_2d,
                 qweight,
-                scales,
+                scales.float() if wide_scales else scales,
                 qzeros,
                 fp32_accum=fp32_accum,
-                output_dtype=torch.float32 if bias is not None else x.dtype,
+                output_dtype=product_dtype,
                 **plan.as_kwargs(),
             )
             if bias is not None:
-                out = (out + bias.float()).to(x.dtype)
+                out = out + bias.to(product_dtype)
+            out = out.to(x.dtype)
 
         # Never hand autograd a reshape view of this Function's own output: an
         # in-place update on such a view is forbidden (#4974). The 2-D result
@@ -169,10 +178,18 @@ class AwqGemmTritonFn(torch.autograd.Function):
                 return grad_input, None, None, None, None, None, grad_bias, None, None
             from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
 
-            weights = awq_dequantize_triton(qweight, scales, qzeros).to(grad_output.dtype)
+            if scales.dtype != torch.float16:
+                # Replay the same affine grid in FP32 for the input gradient.
+                group_size = qweight.shape[0] // scales.shape[0]
+                weights = dequantize_gemm(qweight, qzeros, scales.float(), ctx.w_bit, group_size)
+            else:
+                weights = awq_dequantize_triton(qweight, scales, qzeros).to(grad_output.dtype)
             # Mirror forward's flatten/restore so backward supports every rank.
             grad_output_2d = grad_output.reshape(-1, grad_output.shape[-1])
-            grad_input = torch.matmul(grad_output_2d, weights.transpose(-1, -2))
+            if weights.dtype != grad_output.dtype:
+                grad_input = linear_wide_bias(grad_output_2d, weights)
+            else:
+                grad_input = torch.matmul(grad_output_2d, weights.transpose(-1, -2))
             grad_input = grad_input.reshape(ctx.input_shape)
 
         return grad_input, None, None, None, None, None, grad_bias, None, None
@@ -335,7 +352,10 @@ class AwqGEMMTritonLinear(AWQuantLinear):
         )
         with device_context:
             with nullcontext() if self.training or needs_grad or self.adapter else torch.inference_mode():
-                if self.scales.dtype == torch.float16 or input_rows(x) == 0:
+                if (
+                    self.scales.dtype == torch.float16 or input_rows(x) == 0
+                    or normalize_device(x.device) == DEVICE.CUDA
+                ):
                     out = AwqGemmTritonFn.apply(
                         x,
                         self.qweight,
