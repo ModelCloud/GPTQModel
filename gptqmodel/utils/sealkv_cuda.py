@@ -64,6 +64,7 @@ if tl is not None:
         row = tl.program_id(0)
         states: tl.constexpr = 1 << (10 - B)
         branches: tl.constexpr = 1 << B
+        trace_states: tl.constexpr = states // 4 if B == 2 else states
         index = tl.arange(0, 1024)
         state_ids = tl.arange(0, states)
         book = tl.reshape(tl.load(BOOK + index), (branches, states))
@@ -80,14 +81,25 @@ if tl is not None:
             delta = book - tl.load(X + row * D + coord)
             transitions = _trellis_predecessors(errors, branches, states) + delta * delta
             errors, choice = tl.min(transitions, 0, return_indices=True)
-            tl.store(BACK + (row * D + coord) * states + state_ids, choice.to(tl.uint8))
+            if B == 2:
+                # Each predecessor choice occupies two bits.
+                shifts = tl.arange(0, 4) * 2
+                packed = tl.sum(tl.reshape(choice, (trace_states, 4)) << shifts[None, :], 1)
+                tl.store(BACK + (row * D + coord) * trace_states + tl.arange(0, trace_states), packed.to(tl.uint8))
+            else:
+                tl.store(BACK + (row * D + coord) * states + state_ids, choice.to(tl.uint8))
         tl.debug_barrier()
         state = boundary
         for group in range(D // 8):
             word = tl.full((), 0, tl.uint32)
             for lane in tl.static_range(8):
                 word |= (state.to(tl.uint32) & (branches - 1)) << (lane * B)
-                choice = tl.load(BACK + (row * D + group * 8 + lane) * states + state)
+                trace = BACK + (row * D + group * 8 + lane) * trace_states
+                if B == 2:
+                    packed = tl.load(trace + state // 4).to(tl.int32)
+                    choice = (packed >> ((state % 4) * 2)) & 3
+                else:
+                    choice = tl.load(trace + state)
                 state = (choice.to(tl.int32) * states + state) >> B
             for byte in tl.static_range(B):
                 tl.store(OUT + (row * (D // 8) + group) * B + byte, (word >> (8 * byte)).to(tl.uint8))
@@ -224,8 +236,9 @@ def encode(rows, bits, book):
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
     # Batch more rows when the trellis is smaller and keep scratch within 16 MiB.
     states = 1 << (10 - bits)
-    batch = min(len(flat), 256 if bits == 2 else 1024, (16 << 20) // (width * states))
-    back = rows.new_empty((batch, width, states), dtype=torch.uint8)
+    trace_states = states // 4 if bits == 2 else states
+    batch = min(len(flat), 512 if bits == 2 else 1024, (16 << 20) // (width * trace_states))
+    back = rows.new_empty((batch, width, trace_states), dtype=torch.uint8)
     # The 2-bit trellis has 256 predecessor states. Two warps give those
     # states more registers, while the smaller trellises fit in one warp.
     warps = 2 if bits == 2 else 1
