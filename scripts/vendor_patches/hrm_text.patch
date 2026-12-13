@@ -1,10 +1,18 @@
 --- a/hrm_text/configuration_hrm_text.py
 +++ b/hrm_text/configuration_hrm_text.py
-@@ -22,10 +22,12 @@
+@@ -15,17 +15,18 @@
+ # limitations under the License.
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+-from ...rope_parameters import RopeParameters
+ from transformers.utils import auto_docstring
  from transformers.utils.generic import is_flash_attention_requested
  from transformers.utils.type_validators import interval
  
 +from ...configuration import ModelingConfig
++from ...rope_parameters import RopeParameters
 +
  
  @auto_docstring(checkpoint="sapientinc/HRM-Text-1B")
@@ -14,7 +22,7 @@
      r"""
      H_cycles (`int`, *optional*, defaults to 2):
          Number of high-level cycles.
-@@ -51,17 +53,17 @@
+@@ -51,17 +52,17 @@
      model_type = "hrm_text"
  
      base_model_tp_plan = {

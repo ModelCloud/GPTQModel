@@ -33,9 +33,6 @@ from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -46,6 +43,12 @@ from gptqmodel_torch.activations import ACT2FN
 from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
 from ..native.llama.modeling_llama import eager_attention_forward, rotate_half
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+)
 from .configuration_deepseek import DeepseekV2Config
 
 

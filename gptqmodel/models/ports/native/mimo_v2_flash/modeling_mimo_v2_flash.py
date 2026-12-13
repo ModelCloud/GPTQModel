@@ -6,18 +6,17 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_outputs import MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ...rotary import PatternRotaryEmbedding
+from ...runtime import ALL_ATTENTION_FUNCTIONS, MoeModelOutputWithPast
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3DecoderLayer,
-    DeepseekV3MLP,
-    DeepseekV3RMSNorm,
     DeepseekV3Experts,
+    DeepseekV3MLP,
     DeepseekV3PreTrainedModel,
+    DeepseekV3RMSNorm,
     DeepseekV3TopkRouter,
 )
 from ..llama.modeling_llama import apply_rotary_pos_emb, repeat_kv

@@ -5,21 +5,57 @@
 from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+)
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
-from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
+from ...runtime import (
+    BaseModelOutputWithPooling,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
+from .._qwen_delta import (
+    GatedDeltaNet,
+    GatedRMSNorm,
+    OffsetRMSNorm,
+    l2norm,
+    torch_chunk_gated_delta_rule,
+    torch_recurrent_gated_delta_rule,
+)
+from .._qwen_hybrid import (
+    HybridAttention,
+    HybridDecoderLayer,
+    HybridMoE,
+    HybridMultimodalRotaryEmbedding,
+    HybridPreTrainedModel,
+    HybridRotaryEmbedding,
+    HybridTextModel,
+    apply_rotary_pos_emb,
+)
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
+from ..qwen3_moe.modeling_qwen3_moe import (
+    Qwen3MoeExperts,
+    Qwen3MoeForCausalLM,
+    Qwen3MoeTopKRouter,
+    load_balancing_loss_func,
+)
 from ..qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLVisionRotaryEmbedding, Qwen3VLVisionMLP, Qwen3VLForConditionalGeneration, Qwen3VLModel, Qwen3VLVisionModel,
-    Qwen3VLVisionAttention, Qwen3VLVisionBlock,
-    Qwen3VLVisionPatchEmbed, Qwen3VLVisionPatchMerger,
+    Qwen3VLForConditionalGeneration,
+    Qwen3VLModel,
+    Qwen3VLVisionAttention,
+    Qwen3VLVisionBlock,
+    Qwen3VLVisionMLP,
+    Qwen3VLVisionModel,
+    Qwen3VLVisionPatchEmbed,
+    Qwen3VLVisionPatchMerger,
+    Qwen3VLVisionRotaryEmbedding,
 )
 from .configuration_qwen3_5_moe import Qwen3_5MoeConfig, Qwen3_5MoeTextConfig, Qwen3_5MoeVisionConfig
 

@@ -3,20 +3,21 @@
 """MiniCPM3 decoder with scaled residuals and low-rank key/value attention."""
 
 from math import sqrt
+
 import torch
 from torch import nn
-from transformers.modeling_outputs import CausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
-from transformers.utils.generic import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils.generic import can_return_tuple
+
+from ...runtime import CausalLMOutputWithPast, slice_logits_to_keep
 from ..deepseek_v3 import modeling_deepseek_v3 as latent
 from ..granite import modeling_granite as granite
 from ..llama.modeling_llama import (
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
-    rotate_half,
-    repeat_kv,
     eager_attention_forward,
+    repeat_kv,
+    rotate_half,
 )
 from ..mistral.modeling_mistral import MistralForSequenceClassification
 from .configuration_minicpm3 import MiniCPM3Config

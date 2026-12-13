@@ -21,7 +21,7 @@ from transformers.utils import auto_docstring
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
 
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..classification_config import DefaultClassifierDropoutConfig
 
 

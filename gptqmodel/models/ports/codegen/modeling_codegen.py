@@ -26,7 +26,6 @@ from transformers.conversion_mapping import (
     get_checkpoint_conversion_mapping,
     register_checkpoint_conversion_mapping,
 )
-from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.codegen.modeling_codegen import (
@@ -48,6 +47,7 @@ from ..native.codegen.modeling_codegen import (
 from ..native.codegen.modeling_codegen import (
     CodeGenPreTrainedModel as NativeCodeGenPreTrainedModel,
 )
+from ..runtime import GradientCheckpointingLayer
 from .configuration_codegen import CodeGenConfig
 
 

@@ -10,8 +10,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
 from transformers.utils import logging
 from transformers.utils.output_capturing import capture_outputs
 
@@ -19,6 +17,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import BaseModelOutput, BaseModelOutputWithPooling, GradientCheckpointingLayer
 from .configuration_intern_vit import InternVisionConfig
 
 

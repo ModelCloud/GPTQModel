@@ -9,12 +9,11 @@ from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import (
     create_masks_for_generate,
 )
-from transformers.modeling_outputs import MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, MoeModelOutputWithPast
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from ..qwen3 import modeling_qwen3 as qwen

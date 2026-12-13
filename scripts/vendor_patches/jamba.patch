@@ -24,7 +24,7 @@
      r"""
      expert_layer_period (`int`, *optional*, defaults to 2):
          Once in this many layers, we will have an expert layer
-@@ -50,16 +52,19 @@
+@@ -50,17 +52,20 @@
          `test_associative_scan_matches_sequential`). Set to `False` to fall back to the sequential loop.
      """
  
@@ -43,12 +43,15 @@
 +        "layers.*.self_attn.out": "rowwise",
      }
      base_model_ep_plan = {
-         "layers.*.feed_forward.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.feed_forward.experts.gate_up_proj": "grouped_gemm",
 -        "layers.*.feed_forward.experts.down_proj": "grouped_gemm",
-+        "layers.*.feed_forward.experts.down": "grouped_gemm",
-         "layers.*.feed_forward.experts": "ep_dispatch_experts",
+-        "layers.*.feed_forward.experts": "ep_dispatch_experts",
++        "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
++        "layers.*.mlp.experts": "ep_dispatch_experts",
      }
      attribute_map = {
+         "num_local_experts": "num_experts",
 @@ -104,7 +109,6 @@
          if self.num_key_value_heads is None:
              self.num_key_value_heads = self.num_attention_heads

@@ -29,9 +29,6 @@ from torch import nn
 from torch.nn import CrossEntropyLoss
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation.utils import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -48,6 +45,12 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from ..model_entry import TypedPreTrainedModel
 from ..native.decoder_rotary import BatchedRotaryForward
 from ..rotary import RotaryEmbedding
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+)
 from .configuration_llada2_moe import LLaDA2MoeConfig
 
 

@@ -7,9 +7,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -19,6 +16,12 @@ from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ...rotary import INTERLEAVED, RotaryEmbedding
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativePreTrainedModel
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP

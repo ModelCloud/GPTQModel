@@ -20,9 +20,6 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -41,6 +38,14 @@ from ..native.solar_open.modeling_solar_open import (
     SolarOpenRotaryEmbedding,
     SolarOpenTopkRouter,
     eager_attention_forward,
+)
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    MoeModelOutputWithPast,
+    slice_logits_to_keep,
 )
 from .configuration_solar_open2 import SolarOpen2Config
 

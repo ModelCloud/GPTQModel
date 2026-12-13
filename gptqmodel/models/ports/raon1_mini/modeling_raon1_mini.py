@@ -30,12 +30,6 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPast,
-    CausalLMOutputWithPast,
-)
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -67,6 +61,7 @@ from gptqmodel_torch.raon1_mini_ops import (
 )
 
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer, slice_logits_to_keep
 from .configuration_raon1_mini import Raon1MiniConfig
 from .configuration_raon1_mini import normalize_presence_penalty as normalize_presence_penalty
 

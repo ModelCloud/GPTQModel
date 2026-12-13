@@ -12,9 +12,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithNoAttention
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
@@ -26,6 +23,7 @@ from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attention_forward
 from ..ovis2_5.vision_ovis2_5 import PackedVisionEncoder, Siglip2VisionEmbeddings
 from ..rotary import VisionRotaryEmbedding
+from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithNoAttention, GradientCheckpointingLayer
 from .configuration_ovis2_6 import Siglip2NavitConfig
 
 

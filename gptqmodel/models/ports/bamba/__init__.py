@@ -3,8 +3,6 @@
 import torch
 from torch import nn
 from transformers import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast
 
 from gptqmodel_torch.ssd_config import BambaMixerConfig
 
@@ -18,6 +16,7 @@ from ..native.granitemoehybrid.modeling_granitemoehybrid import (
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaPreTrainedModel, LlamaRMSNorm
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
+from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
 
 
 class BambaConfig(GroupedConfigMixin, LlamaConfig):

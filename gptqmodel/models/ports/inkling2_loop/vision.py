@@ -7,11 +7,11 @@
 from __future__ import annotations
 
 from transformers import initialization as init
-from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from gptqmodel_torch.inkling2_vision import Inkling2LoopVisionRotary, Inkling2VisionCore
 
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import BaseModelOutputWithPooling
 from .configuration import Inkling2LoopVisionConfig
 
 

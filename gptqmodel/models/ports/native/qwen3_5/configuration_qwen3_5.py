@@ -21,7 +21,7 @@ from gptqmodel_torch.deltanet_config import DeltaNetConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..classification_config import DefaultClassifierDropoutConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 

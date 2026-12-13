@@ -18,7 +18,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
 from ...configuration import ModelingConfig
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 from ..mlp_schedule import DensePrefixMLPConfig

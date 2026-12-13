@@ -30,11 +30,11 @@ from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
 from transformers import LogitsProcessor, TopKLogitsWarper, TopPLogitsWarper
 from transformers.cache_utils import DynamicCache
-from transformers.modeling_outputs import BaseModelOutputWithPast, ModelOutput
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.configuration_llama import LlamaConfig
+from ..runtime import BaseModelOutputWithPast, ModelOutput
 from .cache import cache_from_pairs, cache_pairs
 from .native import LlamaModel
 

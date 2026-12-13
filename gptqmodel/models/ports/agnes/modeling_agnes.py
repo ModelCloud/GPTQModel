@@ -31,9 +31,6 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
@@ -61,6 +58,13 @@ from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5VisionPatchEmbed,
     Qwen3_5VisionPatchMerger,
     l2norm,
+)
+from ..runtime import (
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    slice_logits_to_keep,
 )
 from .configuration_agnes import LAYER_DELTA, LAYER_GLOBAL, AgnesConfig, AgnesTextConfig, AgnesVisionConfig
 

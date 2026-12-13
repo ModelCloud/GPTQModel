@@ -5,8 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.modeling_layers import GenericForSequenceClassification
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -15,7 +14,8 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
-from ...rope_scaling import dynamic_rope_update
+from ...rope_parameters import dynamic_rope_update
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import CausalMaskDecoderForward528, PostNormDecoderForward

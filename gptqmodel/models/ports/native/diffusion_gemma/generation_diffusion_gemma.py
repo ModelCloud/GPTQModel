@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-
 from transformers.cache_utils import (
     Cache,
     DynamicCache,
@@ -47,9 +46,10 @@ from transformers.generation.configuration_utils import (
     STATIC_CACHE_IMPLEMENTATIONS,
 )
 from transformers.generation.streamers import BaseStreamer
-from transformers.modeling_outputs import ModelOutput
 from transformers.utils import logging
 from transformers.utils.deprecation import deprecate_kwarg
+
+from ...runtime import ModelOutput
 
 
 logger = logging.get_logger(__name__)

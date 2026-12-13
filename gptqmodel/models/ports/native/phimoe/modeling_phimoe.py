@@ -10,7 +10,7 @@ from transformers.utils.output_capturing import OutputRecorder
 from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.phimoe_ops import longrope_tables, sparsemixer
 
-from ...rope_scaling import dynamic_rope_update
+from ...rope_parameters import dynamic_rope_update
 from ..llama.modeling_llama import (
     LlamaAttention,
     LlamaRotaryEmbedding,

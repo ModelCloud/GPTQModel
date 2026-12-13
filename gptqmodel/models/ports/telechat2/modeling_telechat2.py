@@ -12,9 +12,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -26,6 +23,7 @@ from gptqmodel_torch.telechat import telechat_rotary
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer, slice_logits_to_keep
 from .configuration_telechat2 import Telechat2Config
 
 

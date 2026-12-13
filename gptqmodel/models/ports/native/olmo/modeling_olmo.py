@@ -5,8 +5,7 @@
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.modeling_layers import GenericForSequenceClassification
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
@@ -15,6 +14,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward

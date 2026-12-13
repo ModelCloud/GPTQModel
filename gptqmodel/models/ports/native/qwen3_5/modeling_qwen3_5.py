@@ -5,10 +5,10 @@
 
 from torch import nn
 from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
+from ...runtime import BaseModelOutputWithPooling
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_delta import l2norm as l2norm
 from .._qwen_hybrid import (

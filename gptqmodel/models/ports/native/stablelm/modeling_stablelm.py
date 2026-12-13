@@ -5,14 +5,10 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import (
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-    GradientCheckpointingLayer,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward

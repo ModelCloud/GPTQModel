@@ -10,22 +10,23 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.nn import rms_norm
 
-from ..glm5_next.modeling_glm5_next import chunked_delta
+from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3Attention,
     DeepseekV3Experts,
     DeepseekV3MLP,
     DeepseekV3PreTrainedModel,
-    DeepseekV3RMSNorm as KimiLinearRMSNorm,
     DeepseekV3TopkRouter,
 )
+from ..deepseek_v3.modeling_deepseek_v3 import (
+    DeepseekV3RMSNorm as KimiLinearRMSNorm,
+)
+from ..glm5_next.modeling_glm5_next import chunked_delta
 from ..llama.modeling_llama import eager_attention_forward
 from ..mixtral.modeling_mixtral import MixtralForCausalLM
 from .configuration_kimi_linear import KimiLinearConfig

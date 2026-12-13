@@ -9,11 +9,11 @@ from transformers.modeling_layers import (
     GenericForSequenceClassification,
     GenericForTokenClassification,
 )
-from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
+from ...runtime import MoeModelOutputWithPast
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_hybrid import (
     HybridAttention,

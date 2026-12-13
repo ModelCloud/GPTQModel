@@ -20,9 +20,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -36,6 +33,12 @@ from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balan
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+)
 from .configuration_grinmoe import GRINMoEConfig
 
 

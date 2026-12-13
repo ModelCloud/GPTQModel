@@ -11,8 +11,6 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import ModelOutput, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -21,6 +19,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
+from ...runtime import GradientCheckpointingLayer, slice_logits_to_keep
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm
 from .configuration_falcon_mamba import FalconMambaConfig

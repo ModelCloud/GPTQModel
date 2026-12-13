@@ -8,7 +8,6 @@ import torch
 from torch import nn
 from transformers import GenerationMixin
 from transformers import initialization as init
-from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
@@ -25,6 +24,7 @@ from ..native.falcon_mamba.modeling_falcon_mamba import (
     mamba_scan_forward,
 )
 from ..native.zamba2.modeling_zamba2 import Zamba2MambaMixer
+from ..runtime import GradientCheckpointingLayer
 
 
 class MambaConfig(FalconMambaConfig):

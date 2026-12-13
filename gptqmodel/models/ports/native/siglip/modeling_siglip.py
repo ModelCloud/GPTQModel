@@ -8,11 +8,10 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.masking_utils import create_bidirectional_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPooling, ImageClassifierOutput
 from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
+from ...runtime import BaseModelOutputWithPooling, GradientCheckpointingLayer, ImageClassifierOutput
 from ..auto import NativePreTrainedModel
 from ..clip.modeling_clip import (
     CLIPMLP,

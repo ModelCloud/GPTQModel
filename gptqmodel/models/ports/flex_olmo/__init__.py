@@ -4,7 +4,6 @@
 
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..native.olmo2.modeling_olmo2 import Olmo2Attention, Olmo2DecoderLayer, Olmo2RMSNorm, Olmo2RotaryEmbedding
@@ -16,6 +15,7 @@ from ..native.olmoe.modeling_olmoe import (
     OlmoeSparseMoeBlock,
     OlmoeTopKRouter,
 )
+from ..runtime import GradientCheckpointingLayer
 
 
 class FlexOlmoConfig(OlmoeConfig):

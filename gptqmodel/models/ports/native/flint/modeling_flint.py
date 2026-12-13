@@ -4,20 +4,20 @@
 
 import torch
 from torch import nn
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_gqa
 from gptqmodel_torch.mixtral import select_expert_scores
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, MoeCausalLMOutputWithPast
 from ..gpt_oss.modeling_gpt_oss import GptOssModel
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half
-from ..qwen3_moe import modeling_qwen3_moe as expert
 from ..mixtral import modeling_mixtral as mixtral
+from ..qwen3_moe import modeling_qwen3_moe as expert
 from .configuration_flint import FlintConfig
+
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
 

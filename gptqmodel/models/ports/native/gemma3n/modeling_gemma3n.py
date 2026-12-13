@@ -8,37 +8,63 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.gemma3n_layers import (
-    Gemma3nRMSNorm, Gemma3nTextAltUp, Gemma3nTextLaurelBlock, Gemma3nTextMLP, decoder_step, match_magnitude,
-)
-from gptqmodel_torch.gemma3n_media import (
-    AudioTower, Gemma3nAudioAttention, Gemma3nAudioConformerAttention as Gemma3nAudioConformerAttention,
-    Gemma3nAudioConformerBlock as Gemma3nAudioConformerBlock,
-    Gemma3nAudioConformerFeedForward as Gemma3nAudioConformerFeedForward,
-    Gemma3nAudioConformerLightConv1d as Gemma3nAudioConformerLightConv1d,
-    Gemma3nAudioCumulativeGroupNorm as Gemma3nAudioCumulativeGroupNorm, Gemma3nAudioRelativePositionEmbedding,
-    Gemma3nAudioSSCPConvBlock as Gemma3nAudioSSCPConvBlock,
-    Gemma3nAudioSubSampleConvProjection as Gemma3nAudioSubSampleConvProjection,
-    Gemma3nMultimodalEmbedder, MediaInputs, _ClippedAudioModule,
-)
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache, KVSharingDict
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPast,
-    BaseModelOutputWithPooling,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.gemma3n_layers import (
+    Gemma3nRMSNorm,
+    Gemma3nTextAltUp,
+    Gemma3nTextLaurelBlock,
+    Gemma3nTextMLP,
+    decoder_step,
+    match_magnitude,
+)
+from gptqmodel_torch.gemma3n_media import (
+    AudioTower,
+    Gemma3nAudioAttention,
+    Gemma3nAudioRelativePositionEmbedding,
+    Gemma3nMultimodalEmbedder,
+    MediaInputs,
+    _ClippedAudioModule,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerAttention as Gemma3nAudioConformerAttention,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerBlock as Gemma3nAudioConformerBlock,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerFeedForward as Gemma3nAudioConformerFeedForward,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioConformerLightConv1d as Gemma3nAudioConformerLightConv1d,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioCumulativeGroupNorm as Gemma3nAudioCumulativeGroupNorm,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioSSCPConvBlock as Gemma3nAudioSSCPConvBlock,
+)
+from gptqmodel_torch.gemma3n_media import (
+    Gemma3nAudioSubSampleConvProjection as Gemma3nAudioSubSampleConvProjection,
+)
+
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    slice_logits_to_keep,
+)
 from ..auto import AutoModel, NativePreTrainedModel
 from ..gemma3.modeling_gemma3 import (
     Gemma3ForCausalLM,
@@ -48,8 +74,6 @@ from ..gemma3.modeling_gemma3 import (
     rotate_half,
 )
 from .configuration_gemma3n import Gemma3nAudioConfig, Gemma3nConfig, Gemma3nTextConfig
-
-
 
 
 @dataclass

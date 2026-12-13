@@ -9,9 +9,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_recurrent_attention_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -34,6 +31,13 @@ from ..native._qwen4_components import (
     load_balancing_loss_func,
 )
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    slice_logits_to_keep,
+)
 from .configuration_qwen4 import Qwen4Config, Qwen4TextConfig, Qwen4VisionConfig
 
 

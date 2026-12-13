@@ -12,10 +12,7 @@ from transformers.modeling_layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
-    GradientCheckpointingLayer,
 )
-from transformers.modeling_outputs import MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -29,6 +26,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.nn import softmax_expert_topk
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, MoeModelOutputWithPast
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward

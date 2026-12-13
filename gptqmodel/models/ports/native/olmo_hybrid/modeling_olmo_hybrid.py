@@ -3,11 +3,10 @@
 """OLMo decoder alternating gated delta recurrence and post-normalized attention."""
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast
 
 from gptqmodel_torch.olmo_hybrid import OlmoGatedDeltaNet
 
+from ...runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
 from ..olmo2 import modeling_olmo2 as olmo

@@ -21,7 +21,7 @@ from transformers import initialization as init
 
 from gptqmodel_torch.nn import rotary_cos_sin
 
-from .rope_scaling import ROPE_INIT_FUNCTIONS, dynamic_rope_update
+from .rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 
 
 SPLIT_HALF = "split_half"

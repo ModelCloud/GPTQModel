@@ -1,11 +1,10 @@
 """GLM-4V mixture-of-experts vision-language model."""
 
-from transformers.modeling_outputs import (
+from ...runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
 )
-
 from .._qwen2_multimodal import ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
 from ..glm4_moe import modeling_glm4_moe as core
 from ..glm4_moe.modeling_glm4_moe import Glm4MoeDecoderLayer, Glm4MoePreTrainedModel

@@ -20,7 +20,7 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-8B")

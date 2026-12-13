@@ -22,7 +22,7 @@ from gptqmodel_torch.mla_config import LatentProjectionConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5")

@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 import torch
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple
 
@@ -25,6 +24,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
 )
 
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import CausalLMOutputWithPast
 from .configuration import DeepSeekV41FlashConfig
 
 

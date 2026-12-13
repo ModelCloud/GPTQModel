@@ -25,7 +25,7 @@ from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..decoder_geometry import DecoderGeometryOverrides
 
 

@@ -202,6 +202,7 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "decoder_forward.py",
     "decoder_geometry.py",
     "decoder_rotary.py",
+    "dense_attention.py",
     "dense_mlp.py",
     "expert_forward.py",
     "liquid_config.py",
@@ -281,6 +282,63 @@ AUTO = pcre.compile(r"from \.\.auto(?:\.[a-z_]+)? import")
 ABSOLUTE_MODELS = pcre.compile(r"\btransformers\.models\.([a-z0-9_]+)\.")
 
 
+# Framework helper modules that modeling code must not import. Their contents
+# live in the package-owned ``gptqmodel.models.ports.runtime`` module; a
+# ``None`` set moves every imported name.
+RUNTIME_MOVES = {
+    "transformers.modeling_outputs": (None, "runtime"),
+    "transformers.modeling_flash_attention_utils": (None, "runtime"),
+    "transformers.modeling_rope_utils": (None, "rope_parameters"),
+    "transformers.modeling_utils": ({"ALL_ATTENTION_FUNCTIONS", "slice_logits_to_keep"}, "runtime"),
+    "transformers.modeling_layers": ({"GradientCheckpointingLayer"}, "runtime"),
+}
+
+RUNTIME_IMPORT = pcre.compile(
+    r"^([ \t]*)from (transformers\.modeling_[a-z_]+) import (\([^)]*\)|[^\n]+)\n",
+    pcre.M | pcre.S,
+)
+
+
+def _import_names(block):
+    body = block.strip()
+    if body.startswith("("):
+        body = body[1:-1]
+    return [" ".join(part.split()) for part in body.split(",") if part.strip()]
+
+
+def _render_import(indent, module, names):
+    line = f"{indent}from {module} import " + ", ".join(names)
+    if len(line) <= 110:
+        return line + "\n"
+    body = "".join(f"{indent}    {name},\n" for name in names)
+    return f"{indent}from {module} import (\n{body}{indent})\n"
+
+
+def _move_runtime_imports(text):
+    """Route modeling helper imports to ``gptqmodel.models.ports.runtime``."""
+
+    def replace(match):
+        indent, module, block = match.group(1), match.group(2), match.group(3)
+        if module not in RUNTIME_MOVES:
+            return match.group(0)
+        moved_names, target = RUNTIME_MOVES[module]
+        names = _import_names(block)
+        if moved_names is None:
+            moved, remaining = names, []
+        else:
+            moved = [name for name in names if name.split()[0] in moved_names]
+            remaining = [name for name in names if name.split()[0] not in moved_names]
+        if not moved:
+            return match.group(0)
+        out = ""
+        if remaining:
+            out += _render_import(indent, module, remaining)
+        out += _render_import(indent, f"...{target}", moved)
+        return out
+
+    return RUNTIME_IMPORT.sub(replace, text)
+
+
 NATIVE_BASE = pcre.compile(r"^(class \w+\()PreTrainedModel(\):)", pcre.M)
 NATIVE_BASE_IMPORT = (
     "from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code\n"
@@ -337,6 +395,7 @@ def rewrite(text):
             text,
             count=1,
         )
+    text = _move_runtime_imports(text)
     return text
 
 

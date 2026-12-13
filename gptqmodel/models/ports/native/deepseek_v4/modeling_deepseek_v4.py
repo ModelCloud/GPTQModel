@@ -12,12 +12,6 @@ from transformers.masking_utils import (
     create_compression_mask,
     create_sliding_window_causal_mask,
 )
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
-    MoeCausalLMOutputWithPast,
-    MoeModelOutputWithPast,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -56,8 +50,15 @@ from gptqmodel_torch.deepseek_v4_ops import (
 )
 from gptqmodel_torch.nn import rotary_cos_sin
 
-from ...rope_scaling import dynamic_rope_update
+from ...rope_parameters import dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    slice_logits_to_keep,
+)
 from ..auto import NativePreTrainedModel
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_deepseek_v4 import DeepseekV4Config

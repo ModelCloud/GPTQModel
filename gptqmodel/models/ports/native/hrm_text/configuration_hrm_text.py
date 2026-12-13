@@ -21,7 +21,7 @@ from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.type_validators import interval
 
 from ...configuration import ModelingConfig
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="sapientinc/HRM-Text-1B")

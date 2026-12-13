@@ -11,11 +11,11 @@ pre-logit representation have independent muP gains. All three are preserved.
 import math
 
 from torch import nn
-from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.llama.modeling_llama import LlamaDecoderLayer, LlamaForCausalLM, LlamaModel
+from ..runtime import CausalLMOutputWithPast
 
 
 class MiniCPMDecoderLayer(LlamaDecoderLayer):

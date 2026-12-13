@@ -4,8 +4,7 @@
 
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForTokenClassification, GradientCheckpointingLayer
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.modeling_layers import GenericForTokenClassification
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.apertus_layers import ApertusMLP
@@ -15,6 +14,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 
 from ...rotary import RotaryEmbedding
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward

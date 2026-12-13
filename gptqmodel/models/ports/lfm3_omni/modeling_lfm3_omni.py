@@ -38,7 +38,6 @@ from transformers.generation.streamers import BaseStreamer
 from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.processing_utils import Unpack
 from transformers.utils import (
     ModelOutput,
@@ -56,6 +55,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
 from .modeling_lfm3 import Lfm3Model, create_masks_by_layer_type
 from .modeling_lfm3_vl import Lfm3VlVisionModel

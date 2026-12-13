@@ -26,9 +26,6 @@ from typing import Optional, Tuple, Union
 import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, MaskedLMOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
@@ -46,6 +43,13 @@ from ..native.qwen2.modeling_qwen2 import (
     Qwen2RotaryEmbedding,
     apply_rotary_pos_emb,
     repeat_kv,
+)
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    GradientCheckpointingLayer,
+    MaskedLMOutput,
+    slice_logits_to_keep,
 )
 from .configuration_dream import DreamConfig
 from .generation_utils import DreamGenerationConfig, DreamGenerationMixin

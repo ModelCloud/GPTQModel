@@ -22,7 +22,7 @@ from gptqmodel_torch.hunyuan_patch_grid import PatchGridConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..decoder_geometry import InferredHeadDim
 
 

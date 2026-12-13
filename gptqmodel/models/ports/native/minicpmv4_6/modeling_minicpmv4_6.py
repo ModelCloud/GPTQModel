@@ -6,17 +6,18 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import (
+from transformers.utils import can_return_tuple, torch_compilable_check
+
+from gptqmodel_torch.activations import ACT2FN
+
+from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPooling,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
+    slice_logits_to_keep,
 )
-from transformers.modeling_utils import slice_logits_to_keep
-from transformers.utils import can_return_tuple, torch_compilable_check
-
 from ..auto import AutoModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
 from ..siglip.modeling_siglip import SiglipAttention, SiglipEncoderLayer, SiglipMLP

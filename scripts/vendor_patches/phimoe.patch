@@ -1,14 +1,15 @@
 --- a/phimoe/configuration_phimoe.py
 +++ b/phimoe/configuration_phimoe.py
-@@ -18,14 +18,16 @@
+@@ -17,15 +17,16 @@
+ """PyTorch Phi-MoE model."""
  
  from huggingface_hub.dataclasses import strict
++from transformers.utils import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
- from transformers.modeling_rope_utils import RopeParameters
- from transformers.utils import auto_docstring
-+
 +from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from transformers.utils import auto_docstring
 +from ..decoder_geometry import InferredHeadDim
  
  
@@ -19,7 +20,7 @@
      r"""
      num_local_experts (`int`, *optional*, defaults to 16):
          Number of experts per Sparse MLP layer.
-@@ -48,14 +50,14 @@
+@@ -48,14 +49,14 @@
  
      model_type = "phimoe"
      base_model_tp_plan = {
@@ -39,7 +40,7 @@
          "layers.*.mlp.experts": "ep_dispatch_experts",
      }
  
-@@ -66,6 +68,7 @@
+@@ -66,6 +67,7 @@
      intermediate_size: int = 6400
      num_hidden_layers: int = 32
      num_attention_heads: int = 32

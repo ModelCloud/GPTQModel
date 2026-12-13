@@ -27,7 +27,7 @@ from transformers.utils.type_validators import interval
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 from gptqmodel.models.ports.native.decoder_geometry import InferredHeadDim
 
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="meta-llama/Llama-2-7b-hf")

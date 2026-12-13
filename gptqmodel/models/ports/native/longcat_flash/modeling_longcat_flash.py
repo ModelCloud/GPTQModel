@@ -4,11 +4,11 @@
 
 import torch
 from torch import nn
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.longcat_flash import _LongcatRouter, identity_expert_output
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from .configuration_longcat_flash import LongcatFlashConfig

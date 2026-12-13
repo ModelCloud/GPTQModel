@@ -17,9 +17,6 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -31,6 +28,12 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
 
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import (
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    slice_logits_to_keep,
+)
 from .configuration_hymba import HymbaConfig
 
 

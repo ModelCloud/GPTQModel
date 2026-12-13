@@ -23,7 +23,7 @@ from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..configuration_vision_geometry import AxialVisionConfig
 
 

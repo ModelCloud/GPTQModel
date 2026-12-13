@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from ..native.roberta.modeling_roberta import RobertaSelfAttention, eager_attention_forward
+from ..runtime import ALL_ATTENTION_FUNCTIONS
 
 
 def sinusoidal_positions(config):

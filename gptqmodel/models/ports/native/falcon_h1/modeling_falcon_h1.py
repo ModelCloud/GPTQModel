@@ -11,12 +11,6 @@ from transformers.masking_utils import (
     create_causal_mask,
     create_recurrent_attention_mask,
 )
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPast,
-    CausalLMOutputWithPast,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -24,6 +18,13 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    slice_logits_to_keep,
+)
 from ..auto import NativePreTrainedModel
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb

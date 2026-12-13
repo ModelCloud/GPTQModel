@@ -7,18 +7,19 @@ import math
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    slice_logits_to_keep,
+)
 from ..auto import NativePreTrainedModel
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attention_forward
 from ..lfm2.modeling_lfm2 import Lfm2MLP, Lfm2RMSNorm

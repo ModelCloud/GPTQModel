@@ -3,7 +3,6 @@
 """JAIS 2 decoder with affine layer normalization and a squared-ReLU MLP."""
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,6 +15,7 @@ from ..native.llama.modeling_llama import (
     LlamaPreTrainedModel,
     LlamaRotaryEmbedding,
 )
+from ..runtime import GradientCheckpointingLayer
 
 
 class Jais2Config(LlamaConfig):

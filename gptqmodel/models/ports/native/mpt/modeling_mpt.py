@@ -11,10 +11,6 @@ from transformers.modeling_layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
-    GradientCheckpointingLayer,
-)
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPastAndCrossAttentions,
 )
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -24,6 +20,7 @@ from gptqmodel_torch.mpt_layers import MptAttention, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
 from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
 
+from ...runtime import BaseModelOutputWithPastAndCrossAttentions, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import TransformerCausalLMForward
 from .configuration_mpt import MptConfig

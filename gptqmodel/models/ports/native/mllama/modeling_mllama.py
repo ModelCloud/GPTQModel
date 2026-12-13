@@ -4,32 +4,40 @@
 import torch
 from torch import nn
 from transformers import initialization as init
+from transformers.cache_utils import DynamicCache
+from transformers.generation import GenerationMixin
+from transformers.masking_utils import create_causal_mask
+from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
+from transformers.utils.output_capturing import capture_outputs
+
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mllama_layers import cross_qkv, gated_cross_residual, image_visibility
 from gptqmodel_torch.mllama_vision import (
     MllamaPrecomputedAspectRatioEmbedding,
     MllamaPrecomputedPositionEmbedding,
-    MllamaVisionAttention as SharedVisionAttention,
-    MllamaVisionEncoder as SharedVisionEncoder,
-    MllamaVisionEncoderLayer as SharedVisionEncoderLayer,
     encode_tiles,
     init_vision,
     prepend_class_token,
 )
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
+from gptqmodel_torch.mllama_vision import (
+    MllamaVisionAttention as SharedVisionAttention,
+)
+from gptqmodel_torch.mllama_vision import (
+    MllamaVisionEncoder as SharedVisionEncoder,
+)
+from gptqmodel_torch.mllama_vision import (
+    MllamaVisionEncoderLayer as SharedVisionEncoderLayer,
+)
+
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPast,
+    GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
+    slice_logits_to_keep,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs
-
 from ..auto import NativePreTrainedModel
 from ..clip.modeling_clip import CLIPMLP
 from ..llama.modeling_llama import (
