@@ -1354,23 +1354,17 @@ def prepare_calibration_dataset(
             max_positions_source = source_name
         return True
 
-    model_config = getattr(getattr(qmodel, "model", None), "config", None)
-    if model_config is not None:
-        primary_names = ("max_position_embeddings",)
-        fallback_names = (
-            "max_sequence_length",
-            "max_seq_len",
-            "n_positions",
-            "seq_length",
-        )
+    def _read_position_budget(config):
+        for name in ("max_position_embeddings", "max_sequence_length", "max_seq_len", "n_positions", "seq_length"):
+            if _maybe_resolve_length(getattr(config, name, None), name):
+                return
 
-        for attr_name in primary_names:
-            if _maybe_resolve_length(getattr(model_config, attr_name, None), attr_name):
-                break
-        if max_positions is None:
-            for attr_name in fallback_names:
-                if _maybe_resolve_length(getattr(model_config, attr_name, None), attr_name):
-                    break
+    model_config = getattr(getattr(qmodel, "model", None), "config", None)
+    _read_position_budget(model_config)
+    if max_positions is None:
+        get_text_config = getattr(model_config, "get_text_config", None)
+        if callable(get_text_config):
+            _read_position_budget(get_text_config())
 
     padding_side = getattr(tokenizer, "padding_side", "right") if tokenizer is not None else "right"
     if padding_side not in ("left", "right"):

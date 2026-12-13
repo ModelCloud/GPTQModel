@@ -233,3 +233,22 @@ def test_truncation_preserves_positions_masked_inside_the_caller_row(
 
     assert batch["input_ids"].tolist() == [expected_ids]
     assert batch["attention_mask"].tolist() == [expected_keep]
+
+
+@pytest.mark.parametrize("truncation_side", ["left", "right"])
+def test_composite_model_uses_native_text_position_budget(truncation_side):
+    from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3Config, Gemma3TextConfig
+
+    tokenizer = _Tokenizer("right", truncation_side)
+    text_config = Gemma3TextConfig(max_position_embeddings=4)
+    qmodel = SimpleNamespace(tokenizer=tokenizer, model=SimpleNamespace(
+        config=Gemma3Config(text_config=text_config),
+    ))
+    row = {"input_ids": [1, 2, 3, 4, 5, 6]}
+    batch, = prepare_calibration_dataset(qmodel, [row], calibration_data_min_length=0)
+
+    assert batch["input_ids"].tolist() == ([[3, 4, 5, 6]] if truncation_side == "left" else [[1, 2, 3, 4]])
+    with pytest.raises(ValueError, match="concat_size=5 exceeds"):
+        prepare_calibration_dataset(
+            qmodel, [row], calibration_dataset_concat_size=5, calibration_data_min_length=0,
+        )
