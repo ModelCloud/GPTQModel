@@ -150,6 +150,20 @@ def iter_hooks(hook: Optional[ModuleHook]):
             yield current
 
 
+def resident_execution_device(module: nn.Module) -> Optional[torch.device]:
+    """Resolve the last resident alignment hook that sends the module's input."""
+
+    for hook in reversed(tuple(iter_hooks(module_hook(module)))):
+        if isinstance(hook, AlignDevicesHook) and not hook.offload and hook.execution_device is not None:
+            try:
+                device = torch.device(hook.execution_device)
+            except (TypeError, RuntimeError):
+                continue
+            if device.type != "meta":
+                return device
+    return None
+
+
 def _is_graph_module_impl(module: nn.Module) -> bool:
     return "GraphModuleImpl" in str(type(module))
 
