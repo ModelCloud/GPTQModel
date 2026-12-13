@@ -4231,8 +4231,8 @@
         ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
-        ["mlp.w1", "mlp.w3"],
-        ["mlp.w2"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "LFM3VLQModel/gptq": {
