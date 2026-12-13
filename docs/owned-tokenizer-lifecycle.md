@@ -84,6 +84,35 @@ flowchart TD
 | Special-token overrides and mutable vocabulary | Existing CTRL provider rules | Existing CTRL provider rules |
 | Raw token strings and checkpoint saving | Existing CTRL provider rules | Existing CTRL provider rules |
 
+## BioGPT and original XLM
+
+The BioGPT and original XLM providers keep their Moses word-tokenization and
+language-specific normalization. When TokeNicer exposes the native pair engine,
+uncached words with spellings the engine can represent use native BPE and enter
+the existing word cache. Unseen Unicode scalars use the reference word
+segmenter so the raw spelling is preserved. GPT-QModel still converts the
+result against the provider’s current vocabulary and performs the model’s
+original decoding and detokenization.
+
+```mermaid
+flowchart TD
+    A["BioGPT or XLM text"] --> B["Moses or configured word tokenizer"]
+    B --> C{"Word cached?"}
+    C -->|Yes| F["Return saved word pieces"]
+    C -->|No| D{"Native pair engine supports the word?"}
+    D -->|Yes| E["TokeNicer pair BPE"]
+    D -->|No| G["Reference pair BPE"]
+    E --> H["Cache original word pieces"]
+    G --> H
+    H --> F
+```
+
+| Operation | Earlier provider | With TokeNicer pair BPE |
+| --- | --- | --- |
+| Uncached word segmentation | Reference BPE | TokeNicer C for representable words |
+| Cached words | Existing word cache | Existing word cache |
+| Moses and language processing | Existing provider | Existing provider |
+
 ## Upstream provenance
 
 Tokenicer 0.0.21 added
