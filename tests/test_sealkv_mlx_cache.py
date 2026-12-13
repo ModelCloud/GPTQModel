@@ -161,6 +161,8 @@ def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
      (3, "cptc-rate3", mx.bfloat16, 1)],
 )
 def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group):
+    from gptqmodel.utils.sealkv_mlx import replay
+
     mx.random.seed(305)
     cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=dtype)
     keys, values = (mx.random.normal((2, 2, 4096, 128), dtype=dtype) for _ in range(2))
@@ -178,9 +180,20 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     np.testing.assert_allclose(
         np.array(actual.astype(mx.float32)), np.array(expected.astype(mx.float32)), rtol=0.002, atol=0.002,
     )
+    dense = []
+    for name, bits in (("k", kb), ("v", 2)):
+        spans = []
+        for chunk in reference._chunks:
+            if name in chunk:
+                spans.append(chunk[name].astype(mx.float32))
+            else:
+                fields = [chunk[f"{name}_{field}"] for field in ("codes", "mean", "scale", "step")]
+                fp32 = replay(*fields, cache.book, cache.signs, bits=bits)
+                spans.append(fp32.reshape(2, 2, -1, 128))
+        dense.append(mx.concatenate(spans, axis=-2))
     grouped_q = q.astype(mx.float32).reshape(2, 2, group, 128)
-    scores = (grouped_q @ dk.astype(mx.float32).swapaxes(-1, -2)) * scale
-    oracle = (mx.softmax(scores, axis=-1) @ dv.astype(mx.float32)).reshape(q.shape)
+    scores = (grouped_q @ dense[0].swapaxes(-1, -2)) * scale
+    oracle = (mx.softmax(scores, axis=-1) @ dense[1]).reshape(q.shape)
     np.testing.assert_allclose(np.array(actual.astype(mx.float32)), np.array(oracle), rtol=0.002, atol=0.002)
     for observed, ref in zip(cache.keys_and_values(), (dk, dv)):
         np.testing.assert_array_equal(np.array(observed.astype(mx.float32)), np.array(ref.astype(mx.float32)))

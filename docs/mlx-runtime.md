@@ -612,7 +612,9 @@ would conflict with the model's own cache policy.
 For Qwen3 generation, GPT-QModel also supports packed Metal attention at
 4K or longer with a 128-wide head and K2V2 or K3V2. A generation-scoped view
 shares the Qwen3 weights and rotary modules. Eligible BF16 or FP16 decode
-steps reconstruct keys and values inside each attention tile. Prefill,
+steps rotate the query and compute attention on the FP32 coefficients read
+from packed rows. Metal includes the protected regions in the same tile
+launch and rotates the merged value back before projection. Prefill,
 explicit masks and other geometries use the original MLX attention path.
 See the [packed attention measurements](sealkv-k2v2-research.md#packed-metal-attention-on-qwen3).
 
