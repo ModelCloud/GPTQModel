@@ -550,7 +550,21 @@ class TurboQuantLayer(CacheLayerMixin):
             v_indices=_pack_codes(value_indices, self._value_bits),
             v_rms=value_rms,
         )
-        self._chunks.append(chunk)
+        # Coalesce suffix records no larger than the incoming logical block.
+        # Each merged token moves only when its block can grow geometrically.
+        # Publish a new list so failed readout can restore the previous cache.
+        start = len(self._chunks)
+        combined_length = length
+        while start:
+            previous_length = self._chunks[start - 1]["k_rms"].shape[-1]
+            if previous_length > combined_length:
+                break
+            combined_length += previous_length
+            start -= 1
+        if start != len(self._chunks):
+            suffix = (*self._chunks[start:], chunk)
+            chunk = {name: torch.cat([record[name] for record in suffix], dim=2) for name in chunk}
+        self._chunks = [*self._chunks[:start], chunk]
         self._seq_len += length
 
     def _empty(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -560,6 +574,11 @@ class TurboQuantLayer(CacheLayerMixin):
             torch.empty(shape, dtype=self.dtype, device=self.device),
         )
 
+    def _packed_field(self, name: str) -> torch.Tensor:
+        if len(self._chunks) == 1:
+            return self._chunks[0][name]
+        return torch.cat([chunk[name] for chunk in self._chunks], dim=2)
+
     def materialize(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the dense key/value cache for the current attention call."""
 
@@ -568,27 +587,25 @@ class TurboQuantLayer(CacheLayerMixin):
         if not self._chunks:
             return self._empty()
         key_indices = _unpack_codes(
-            torch.cat([chunk["k_indices"] for chunk in self._chunks], dim=-2),
+            self._packed_field("k_indices"),
             self._key_mse_bits,
             self.head_dim,
         )
-        key_rms = torch.cat([chunk["k_rms"] for chunk in self._chunks], dim=-1)
+        key_rms = self._packed_field("k_rms")
         scale = None
         if self._mu_k is not None and self.dtype != torch.float16:
             scale = torch.ones_like(key_rms).masked_fill_(key_rms < 0, 0.5).unsqueeze(-1)
-            key_rms.abs_()
+            key_rms = key_rms.abs()
         value_indices = _unpack_codes(
-            torch.cat([chunk["v_indices"] for chunk in self._chunks], dim=-2),
+            self._packed_field("v_indices"),
             self._value_bits,
             self.head_dim,
         )
-        value_rms = torch.cat([chunk["v_rms"] for chunk in self._chunks], dim=-1)
+        value_rms = self._packed_field("v_rms")
         if self._use_qjl:
-            key_residual_norm = torch.cat(
-                [chunk["k_residual_norm"] for chunk in self._chunks], dim=-1
-            ).to(torch.float32)
+            key_residual_norm = self._packed_field("k_residual_norm").to(torch.float32)
             key_qjl = _unpack_codes(
-                torch.cat([chunk["k_qjl"] for chunk in self._chunks], dim=-2),
+                self._packed_field("k_qjl"),
                 1,
                 self.head_dim,
             )
@@ -637,7 +654,7 @@ class TurboQuantLayer(CacheLayerMixin):
             self._validate_update(key_states, value_states)
         else:
             self.lazy_initialization(key_states, value_states)
-        chunk_count, seq_len = len(self._chunks), self._seq_len
+        chunks, seq_len = self._chunks, self._seq_len
         mu_k, center_applied = self._mu_k, self._center_applied
         try:
             self._append(key_states, value_states)
@@ -646,7 +663,7 @@ class TurboQuantLayer(CacheLayerMixin):
             # A readout can fail after packing, for example when dense scratch
             # does not fit. Leave the cache at the last successful update.
             if was_initialized:
-                del self._chunks[chunk_count:]
+                self._chunks = chunks
                 self._seq_len = seq_len
                 self._mu_k = mu_k
                 self._center_applied = center_applied
