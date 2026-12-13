@@ -112,11 +112,29 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
         self, hidden_states, position_embeddings=None, compression_mask=None, conv_mask=None,
         cache=None, ple_input_ids=None, packed_bounds=None, attention_mask=None, **kwargs,
     ):
+        segments = []
+        if packed_bounds is not None and len(packed_bounds) > 2:
+            for start, end in zip(packed_bounds, packed_bounds[1:]):
+                part = slice(start, end)
+                segments.append((part, None if conv_mask is None else conv_mask[:, part]))
         if self.ple is not None:
-            hidden_states = hidden_states + self.ple(hidden_states, ple_input_ids, cache, conv_mask=conv_mask, **kwargs)
+            if segments:
+                ple_update = torch.cat([
+                    self.ple(hidden_states[:, part], ple_input_ids[:, part], conv_mask=mask, **kwargs)
+                    for part, mask in segments
+                ], dim=1)
+            else:
+                ple_update = self.ple(hidden_states, ple_input_ids, cache, conv_mask=conv_mask, **kwargs)
+            hidden_states = hidden_states + ple_update
         activations, streams, gains = self.attn_hyper_connection(hidden_states)
         if self.layer_type == "linear_attention":
-            update = self.linear_attn(activations, cache=cache, attention_mask=conv_mask, **kwargs)
+            if segments:
+                update = torch.cat([
+                    self.linear_attn(activations[:, part], attention_mask=mask, **kwargs)
+                    for part, mask in segments
+                ], dim=1)
+            else:
+                update = self.linear_attn(activations, cache=cache, attention_mask=conv_mask, **kwargs)
         else:
             update, _ = self.self_attn(
                 activations, position_embeddings, compression_mask, cache=cache, packed_bounds=packed_bounds, **kwargs,

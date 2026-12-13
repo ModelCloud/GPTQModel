@@ -80,3 +80,29 @@ for bits in 0 2 3 4; do
     OMP_NUM_THREADS=12 python scripts/benchmark_qwen4_engrams.py "$CHECKPOINT" --device cpu --bits "$bits"
 done
 ```
+
+## Packed text prefill
+
+A cache-free packed forward uses the cumulative sequence lengths supplied in
+`cu_seq_lens_q`. Indexed attention masks its own segments. The decoder also
+slices PLE token IDs, hidden states and recurrent masks at the same boundaries
+before applying PLE or gated delta attention. Each recurrent call starts with
+empty history and its outputs are rejoined at the original sequence positions.
+
+| Consumer | Previous packed input | Current packed input |
+| --- | --- | --- |
+| PLE n-gram hashes and convolution | Concatenated documents | Each segment independently |
+| Gated delta convolution and recurrence | Concatenated documents | Each segment independently |
+| Indexed attention | Segment-aware mask | Segment-aware mask |
+| Residuals and feed-forward blocks | Concatenated tokens | Concatenated tokens |
+
+```mermaid
+flowchart TD
+    Q["Qwen4TextModel.forward"] --> D["Qwen4DecoderLayer.forward"]
+    D --> I["Indexed attention uses packed boundaries"]
+    D --> P["Slice PLE and gated delta inputs per segment"]
+    P --> H["Compute with independent recurrent history"]
+    H --> J["Rejoin outputs in token order"]
+    I --> F["Continue decoder residual and feed-forward updates"]
+    J --> F
+```
