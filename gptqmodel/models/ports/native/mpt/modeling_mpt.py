@@ -42,11 +42,11 @@ class MptPreTrainedModel(NativePreTrainedModel):
 class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.wpe = (
             nn.Embedding(config.max_seq_len, config.hidden_size)
             if not config.attn_config.alibi and config.learned_pos_emb else None
         )
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False

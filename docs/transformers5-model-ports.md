@@ -298,6 +298,13 @@ flowchart LR
     I --> A["Apply the indexed attention mask"]
 ```
 
+## MPT positional configuration
+
+Native MPT previously built an ALiBi table for every config. It now builds
+the table when ALiBi is enabled. Without ALiBi, its learned-position variant
+applies the checkpoint position embeddings to the input, and its
+position-free variant retains the normal causal and padding masks.
+
 ## MPT sequence IDs
 
 MPT previously built only a causal mask even when `attn_uses_sequence_id`
@@ -450,13 +457,6 @@ flowchart LR
     D --> S["Offset the three spatial axes"]
     T --> S
 ```
-
-## MPT positional configuration
-
-Native MPT previously built an ALiBi table for every config. It now builds
-the table when ALiBi is enabled. Without ALiBi, its learned-position variant
-applies the checkpoint position embeddings to the input, and its
-position-free variant retains the normal causal and padding masks.
 
 ## DBRX router query scope
 
