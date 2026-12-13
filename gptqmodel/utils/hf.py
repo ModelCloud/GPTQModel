@@ -865,6 +865,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
             return legacy
     native_decoder = None
     if provider.__module__ in {
+        "gptqmodel.models.ports.native.codegen.tokenization_codegen",
         "gptqmodel.models.ports.native.gpt2.tokenization_gpt2",
         "gptqmodel.models.ports.native.gpt_neox.tokenization_gpt_neox",
         "gptqmodel.models.ports.native.whisper.tokenization_whisper",
