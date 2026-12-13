@@ -299,3 +299,26 @@ def test_awq_clip_bound_fast_path_matches_derived(device_name: str, device_str: 
             f"Bound fast path diverged at shrink {shrink}: "
             f"max diff {(derived - provided).abs().max().item():.3e}"
         )
+
+
+@pytest.mark.parametrize("device", _GRID_DEVICES)
+def test_clip_token_budget_selects_rows_across_the_capture(device):
+    weight = torch.tensor([[1.0, 0.27]], device=device)
+    features = torch.zeros(9, 2, device=device)
+    features[:, 1] = 1
+    features[5] = torch.tensor([100.0, 0.0], device=device)
+    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
+    processor = _ClipTestAWQProcessor(config)
+
+    # With four rows across nine tokens the selected positions are 0, 2, 5, 8.
+    # Moving the large first-channel value between a selected and an omitted
+    # row changes the loss only when the selection honors the requested cap.
+    moved = features.clone()
+    moved[4], moved[5] = features[5], features[4]
+    expected = _sequential_clip_grid(config, weight, features[[0, 2, 5, 8]])
+    expected_moved = _sequential_clip_grid(config, weight, moved[[0, 2, 5, 8]])
+    assert not torch.equal(expected, expected_moved)
+    torch.testing.assert_close(processor._compute_best_clip(weight, features, n_sample_token=4),
+                               expected, rtol=0, atol=0)
+    torch.testing.assert_close(processor._compute_best_clip(weight, moved, n_sample_token=4),
+                               expected_moved, rtol=0, atol=0)

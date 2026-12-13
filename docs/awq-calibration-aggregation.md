@@ -149,6 +149,24 @@ the clip search on roughly 5x more rows per expert. That is the accuracy/latency
 trade-off of the bounded capture, and it dominates MoE AWQ quantize time
 (`_search_best_clip` 12.9 s -> 68.5 s in a contended run, #5284).
 
+The clip grid uses at most its 512-token budget by default. The previous
+floor-divided stride preserved all 906 rows in the example above. The scorer
+still uses the legacy stride when it meets the budget. If its row count exceeds
+the budget, the scorer selects exactly the requested count across the capture,
+including both endpoints when there is more than one selected token.
+
+```mermaid
+flowchart TD
+    C["AWQProcessor._compute_best_clip"] --> B{"Positive token budget?"}
+    B -- no --> E["ValueError"]
+    B -- yes --> S{"Does the strided sample fit?"}
+    S -- yes --> L["Keep the strided sample"]
+    S -- no --> I["Select evenly spaced rows within the cap"]
+    L --> G["Score the clipping grid"]
+    I --> G
+    style E fill:#ffe9b3,stroke:#b38600
+```
+
 A model that wants the smaller sample back can declare it per module through
 `awq_input_feature_aggregation`, which is already honoured by both the plan and
 the reservoir:
