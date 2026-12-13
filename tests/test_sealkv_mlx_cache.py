@@ -387,3 +387,51 @@ def test_mlx_qwen3_generate_sealkv(monkeypatch, config, bits, book):
     assert packed_calls == ([4096] if bits == 2 else [])
     assert original.layers[0].self_attn is source_attention
     assert source_attention.k_norm.weight is original_gain
+
+
+def test_value_contrast_scale_matches_double_precision_fit():
+    from gptqmodel.utils.sealkv_mlx import _window_codes
+    from gptqmodel.utils.sealkv_mlx_cache import _value_contrast_scale
+
+    rng = np.random.default_rng(36)
+    packed = mx.array(rng.integers(0, 256, (2, 16, 64), dtype=np.uint8))
+    cache = SealKVMlxCache(SealKVConfig.value_contrast_rate2(), 256, mx.bfloat16)
+    residual, values = [rng.normal(size=(2, 16, 256)).astype("float32") for _ in range(2)]
+    scale = mx.full((2, 16, 1), 0.5, dtype=mx.bfloat16)
+    actual = _value_contrast_scale(mx.array(residual), packed, scale, mx.array(values), cache.book)
+    codes = np.array(cache.book[_window_codes(packed, 2, 256) & 1023]).astype("float64")
+    centered = values.astype("float64") - values.astype("float64").mean(axis=1, keepdims=True)
+    basis = np.linalg.eigh(centered @ centered.transpose(0, 2, 1)).eigenvectors[:, :, -2:]
+    metric = np.eye(16) + 4 * (basis @ basis.transpose(0, 2, 1))
+    system = metric * (codes @ codes.transpose(0, 2, 1)) + np.eye(16) * (codes**2).sum(-1, keepdims=True)
+    rhs = ((metric @ (residual - 0.5 * codes)) * codes).sum(-1, keepdims=True)
+    expected = np.maximum(0, 0.5 + np.linalg.solve(system, rhs))
+    # Metal Gram products and the CPU eigensolver can shift the rounded
+    # scale across a BF16 rounding boundary. Allow one BF16 spacing.
+    fitted = np.array(actual.astype(mx.float32))
+    np.testing.assert_allclose(fitted, expected, rtol=2**-7, atol=1e-7)
+    error = residual - fitted * codes
+    initial = residual - 0.5 * codes
+    objective = (error * (metric @ error) + ((fitted - 0.5) * codes)**2).sum((1, 2))
+    assert np.all(objective <= (initial * (metric @ initial)).sum((1, 2)))
+
+
+def test_value_contrast_hybrid_preserves_recurrent_caches():
+    from mlx_lm.models.cache import ArraysCache
+    from mlx_lm.models.qwen3_5_moe import Model, ModelArgs
+
+    model = Model(ModelArgs("qwen3_5_moe", dict(
+        hidden_size=32, head_dim=16, num_attention_heads=2, num_key_value_heads=1,
+        num_hidden_layers=12, vocab_size=64, intermediate_size=64, num_experts=2,
+        num_experts_per_tok=1, moe_intermediate_size=32, shared_expert_intermediate_size=32,
+        linear_num_key_heads=1, linear_num_value_heads=2, linear_key_head_dim=16,
+        linear_value_head_dim=16,
+    )))
+    caches = make_sealkv_mlx_cache(model, SealKVConfig.value_contrast_rate2(), mx.float32)
+    assert len(caches) == 12
+    for i, cache in enumerate(caches):
+        if i % 4 == 3:
+            assert isinstance(cache, SealKVMlxCache)
+            assert cache.config.fit_value_contrast == (i in (3, 7))
+        else:
+            assert isinstance(cache, ArraysCache)

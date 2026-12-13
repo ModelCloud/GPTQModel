@@ -18,6 +18,30 @@ from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unr
 from .sealkv_mlx_attention import packed_attention
 
 
+def _value_contrast_scale(residual, packed, scale, values, book):
+    # Four 10-bit circular CPTC windows start in each packed byte.
+    words = packed.astype(mx.uint32) | (mx.roll(packed, -1, axis=-1).astype(mx.uint32) << 8)
+    offsets = mx.arange(4, dtype=mx.uint32) * 2
+    codes = book[((words[..., None] >> offsets) & 1023).reshape(residual.shape)]
+    values = values.astype(mx.float32)
+    centered = values - values.mean(axis=-2, keepdims=True)
+
+    def transpose(x):
+        return mx.swapaxes(x, -1, -2)
+
+    _, vectors = mx.linalg.eigh(centered @ transpose(centered), stream=mx.cpu)
+    basis = vectors[..., -2:]
+    identity = mx.eye(16)
+    metric = identity + 4 * (basis @ transpose(basis))
+    # Solve for a damped adjustment to each of the 16 existing row scales.
+    energy = mx.maximum(mx.sum(codes * codes, axis=-1, keepdims=True), 1e-12)
+    system = metric * (codes @ transpose(codes)) + identity * energy
+    error = residual - codes * scale.astype(mx.float32)
+    rhs = mx.sum((metric @ error) * codes, axis=-1, keepdims=True)
+    delta = mx.linalg.solve(system, rhs, stream=mx.cpu)
+    return mx.maximum(scale + delta, 0).astype(mx.bfloat16)
+
+
 class SealKVMlxCache:
     """Packed SealKV cache compatible with ``mlx_lm``'s ``KVCache`` API."""
 
@@ -52,6 +76,8 @@ class SealKVMlxCache:
             )
             scale = (rho / 2.0).astype(mx.bfloat16)
             record[name + "_codes"] = encode(residual, bits, self.book, rho=rho)
+            if self.config.fit_value_contrast and name == "k":
+                scale = _value_contrast_scale(residual, record["k_codes"], scale, block["v"], self.book)
             record[name + "_scale"] = scale
             record[name + "_mean"] = mean
             record[name + "_step"] = step
@@ -281,6 +307,22 @@ def make_sealkv_mlx_cache(model, config: SealKVConfig, dtype=None):
 
     if not isinstance(config, SealKVConfig):
         raise TypeError("SealKV MLX generation requires a SealKVConfig")
+    if config.fit_value_contrast:
+        from dataclasses import replace
+
+        from mlx_lm.models.qwen3_5_moe import Model as Qwen35Moe
+
+        if type(model) is Qwen35Moe:
+            language = model.language_model
+            width = language.args.head_dim
+            dtype = dtype or _model_dtype(model)
+            shared = replace(config, fit_value_contrast=False)
+            # Keep recurrent state for DeltaNet. Only layers 3 and 7 have
+            # paired quality measurements for the 35B hybrid checkpoint.
+            return [
+                original if layer.is_linear else SealKVMlxCache(config if i in (3, 7) else shared, width, dtype)
+                for i, (layer, original) in enumerate(zip(language.layers, language.make_cache(), strict=True))
+            ]
     layers = getattr(model, "layers", None)
     args = getattr(model, "args", None)
     if layers is None:

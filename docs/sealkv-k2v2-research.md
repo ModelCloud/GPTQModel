@@ -744,3 +744,27 @@ for head in 0 1 2 3 4 5 6 7; do
     python scripts/benchmark_sealkv_rope_pairs.py --head "$head"
 done
 ```
+
+## Value-Contrast Rate-2
+
+Select `kv=SealKVConfig.value_contrast_rate2()` for the experimental MLX
+two-direction fit. A directly constructed MLX SealKV cache fits every
+sealed block. On mlx-lm's Qwen3.5-MoE model class, which also loads
+Qwen3.6-35B-A3B, generation fits full-attention layers 3 and 7, uses
+plain shared rate-2 for other full-attention layers, and retains
+the model's recurrent caches for linear attention. Other supported
+dense MLX models fit every layer when this preset is selected.
+
+Center the values of each 16-token block and take the top two eigenvectors
+of their token Gram matrix as columns of U. For fixed trellis codes C and
+initial key reconstruction error E, fit scale adjustments d by minimizing
+
+    ||R||²_F + 4 ||UᵀR||²_F + ||diag(d) C||²_F,   R = E − diag(d) C.
+
+The encoder clamps the resulting scales to nonnegative values and stores them
+in the existing BF16 scale fields. Decoding uses the ordinary shared rate-2
+format. The MLX implementation runs the eigenproblem and linear solve on CPU.
+
+When citing the extensions, credit Qubitium, *SealKV QK-Balanced Rate and
+SealKV Value-Contrast Rate-2*, GPT-QModel (2026), alongside the
+[original SealKV paper](https://arxiv.org/abs/2612.02036).

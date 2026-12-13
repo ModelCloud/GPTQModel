@@ -729,6 +729,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [LeapQuant](docs/leapquant.md) | Yi Pan et al., UC Berkeley | [Paper](https://arxiv.org/abs/2609.38166) · [Code](https://github.com/leapquant/LeapQuant) |
 | [SealKV](docs/turboquant.md#sealkv) | Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed Fatih Balın | [SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference](https://arxiv.org/abs/2612.02036) |
 | [SealKV QK-Balanced Rate](docs/sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) | Qubitium | Experimental presets on `SealKVConfig`: `qk_balanced_rate2()`, `qk_balanced_rate3()`, and `qk_balanced_rate4()` for K2V2, K3V3, and K4V4 respectively. Available on MLX Qwen3 with head dimension 128. |
+| [SealKV Value-Contrast Rate-2](docs/sealkv-k2v2-research.md#value-contrast-rate-2) | Qubitium | Experimental MLX K2V2 preset. Select `kv=SealKVConfig.value_contrast_rate2()` to fit key scales using two directions from each 16-token value block. |
 | [TurboQuant](docs/turboquant.md) | Amir Zandieh et al. | [Paper](https://arxiv.org/abs/2504.19874) |
 | QTIP (trellis foundation for EXL3 and CPTC) | Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa | [Paper](https://arxiv.org/abs/2406.11235) · [Code](https://github.com/Cornell-RelaxML/qtip) |
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
