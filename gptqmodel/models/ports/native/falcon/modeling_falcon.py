@@ -18,6 +18,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPastAndCrossAttentions, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
@@ -46,6 +47,8 @@ class FalconLinear(nn.Linear):
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    key = expand_grouped_kv(key, module.num_key_value_groups)
+    value = expand_grouped_kv(value, module.num_key_value_groups)
     scores = (query @ key.transpose(-1, -2)) / module.head_dim**0.5
     if attention_mask is not None:
         scores = scores + attention_mask
@@ -65,6 +68,7 @@ class FalconAttention(nn.Module):
         self.num_kv_heads = (
             config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
         )
+        self.num_key_value_groups = self.num_heads // self.num_kv_heads if config.new_decoder_architecture else 1
         self.fused_qkv = FalconLinear(
             config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
         )
@@ -92,8 +96,6 @@ class FalconAttention(nn.Module):
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
             key, value = layer_past.update(key, value, self.layer_idx)
-        if self.config.new_decoder_architecture:
-            key, value = (tensor.repeat_interleave(groups, dim=1) for tensor in (key, value))
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         if output_attentions:
             backend = eager_attention_forward
