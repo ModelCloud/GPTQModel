@@ -114,6 +114,7 @@ class _OwnedDecode:
     def __init__(self, backend, build_decoder):
         self.backend = backend
         self.build_decoder = build_decoder
+        self.is_bpe = type(backend.model) is models.BPE
         self._decoder_keep = _UNSET
         self._decoder_skip = _UNSET
         self._build_locks = {False: Lock(), True: Lock()}
@@ -233,10 +234,28 @@ class OwnedByteLevelDecode:
         state.pop("_owned_decode", None)
         return state
 
+    def _warn_bpe_cleanup(self):
+        from transformers.tokenization_utils_tokenizers import logger
+
+        logger.warning_once(
+            "Ignoring clean_up_tokenization_spaces=True for BPE tokenizer"
+            f" {self.__class__.__name__}. The clean_up_tokenization post-processing"
+            " step is designed for WordPiece tokenizers and is destructive for BPE"
+            " (it strips spaces before punctuation). Set"
+            " clean_up_tokenization_spaces=False to suppress this warning, or set"
+            " clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output=True to"
+            " force cleanup anyway."
+        )
+
     def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
         state = self._owned_decode
         cleanup = self.clean_up_tokenization_spaces if clean_up_tokenization_spaces is None else clean_up_tokenization_spaces
-        if state is not None and cleanup is False and type(skip_special_tokens) is bool and not kwargs:
+        owned_cleanup = cleanup is True and state is not None
+        ignore_cleanup = (
+            owned_cleanup and state.is_bpe
+            and not self.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output
+        )
+        if state is not None and (cleanup is False or ignore_cleanup) and type(skip_special_tokens) is bool and not kwargs:
             ids = [token_ids] if type(token_ids) is int else token_ids
             if type(ids) in (list, tuple):
                 if self._tokenizer is not state.backend:
@@ -250,10 +269,24 @@ class OwnedByteLevelDecode:
                         allow_build=len(ids) >= _MIN_IDS_TO_BUILD,
                     )
                     if decode is not None and (text := decode(ids)) is not None:
+                        if ignore_cleanup:
+                            self._warn_bpe_cleanup()
                         return text
-        return super()._decode(
+        text = super()._decode(
             token_ids,
             skip_special_tokens=skip_special_tokens,
-            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            clean_up_tokenization_spaces=False if owned_cleanup else clean_up_tokenization_spaces,
             **kwargs,
         )
+        if owned_cleanup:
+            # Transformers checks the model via its public backend getter.
+            # Apply the same policy without exporting the live Rust backend.
+            if self._owned_decode is state and self._tokenizer is state.backend:
+                is_bpe = state.is_bpe
+            else:
+                is_bpe = type(self._tokenizer.model).__name__ == "BPE"
+            if is_bpe and not self.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output:
+                self._warn_bpe_cleanup()
+            else:
+                text = self.clean_up_tokenization(text)
+        return text

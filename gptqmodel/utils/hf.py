@@ -864,7 +864,14 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
         if legacy is not None:
             return legacy
     native_decoder = None
-    if model_type == "qwen2":
+    if provider.__module__ in {
+        "gptqmodel.models.ports.native.gpt2.tokenization_gpt2",
+        "gptqmodel.models.ports.native.gpt_neox.tokenization_gpt_neox",
+    }:
+        from ..models.ports.gpt_bytelevel import select_owned_provider
+
+        provider, native_decoder = select_owned_provider(provider, load_kwargs)
+    elif model_type == "qwen2":
         from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
 
         provider, native_decoder = select_owned_provider(provider, load_kwargs)
