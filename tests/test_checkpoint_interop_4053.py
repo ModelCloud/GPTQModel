@@ -586,20 +586,52 @@ def test_legacy_floor_width_qzeros_loads_and_pads(tmp_path):
     assert torch.equal(_logits(legacy.model), _logits(current.model))
 
 
-def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path):
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path, device):
     """Issue #6178: Transformers' bridge must accept the legacy width too."""
 
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
     current_dir, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
-    legacy = _hf_bridge_load(legacy_dir, "cpu")
-    current = _hf_bridge_load(current_dir, "cpu")
+    released = {
+        "token_embedding": "embed_tokens",
+        "q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj",
+        "gate": "gate_proj", "up": "up_proj", "down": "down_proj",
+    }
+    legacy_path = legacy_dir / "model.safetensors"
+    legacy_state = load_file(legacy_path)
+    save_file(
+        {".".join(released.get(part, part) for part in name.split(".")): tensor
+         for name, tensor in legacy_state.items()},
+        legacy_path,
+        metadata={"format": "pt"},
+    )
+    legacy = _hf_bridge_load(legacy_dir, device)
+    current = _hf_bridge_load(current_dir, device)
+
+    native = _load(str(current_dir), device=device)
+    expected = load_file(current_dir / "model.safetensors")["model.layers.0.self_attn.q.qweight"]
+    assert torch.equal(current.model.layers[0].self_attn.q_proj.qweight.cpu(), expected)
+    native_logits = _logits(native.model)
+    assert torch.isfinite(_logits(current)).all()
+    torch.testing.assert_close(_logits(current), native_logits, rtol=0, atol=0)
 
     gate = legacy.model.layers[0].mlp.gate_proj
     assert tuple(gate.qzeros.shape) == (1, 6)
     assert torch.equal(
-        gate.qzeros,
+        gate.qzeros.cpu(),
         torch.full((1, 6), -2004318072, dtype=torch.int32),
     )
     assert torch.equal(_logits(legacy), _logits(current))
+
+
+    config_path = current_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["quantization_config"]["meta"]["gptqmodel_export_id"] = "different-export"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="different GPT-QModel export"):
+        _hf_bridge_load(current_dir, device)
 
 
 def test_legacy_floor_width_asymmetric_qzeros_rejected(tmp_path):

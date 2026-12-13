@@ -18,6 +18,33 @@ state dict crosses a serialization boundary. It is idempotent and driven by the
 layout marker that travels with that same state dict. Checkpoints never persist
 the marker itself.
 
+## Canonical GPTQ exports in the Transformers bridge
+
+GPT-QModel's normal writer publishes canonical tensor names and keeps a
+save-specific identifier in both the config and the safetensors headers.
+While Optimum's Transformers bridge still owns its released module names,
+the package-owned GPTQ format hook reads the matching canonical payloads
+into its existing buffers before the qzero conversion. It compares the
+selected publication identifier before restoring any tensor and keeps
+ordinary released-name checkpoints on their normal load path.
+
+| Selected artifact | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Canonical GPTQ export and released Transformers model | Alias tensors stay unused and logits can be invalid | Restore aliased payloads before kernel initialization |
+| Released names that already match | Load existing weights | Load existing weights |
+| Canonical artifact without matching export metadata | Load can return uninitialized packed slots | Raise an actionable checkpoint error |
+
+```mermaid
+flowchart TD
+    H["Optimum calls hf_convert_gptq_v1_to_v2_format"] --> R["_restore_hf_bridge_canonical_weights"]
+    R --> I{"Matching config and shard publication identifier?"}
+    I -->|Canonical artifact requires confirmation| E["Raise and direct the caller to GPTQModel.load"]
+    I -->|Matching publication| M["Resolve canonical tensor names to existing Transformers slots"]
+    I -->|Released checkpoint and no aliases| C["Continue with existing weights"]
+    M --> C["Copy exact payloads before qzero conversion"]
+    C --> P["Continue standard Transformers kernel post-initialization"]
+```
+
 ## 1. Producer-declared module filters
 
 Third-party producers describe unquantized modules outside GPT-QModel's

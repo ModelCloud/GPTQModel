@@ -10,6 +10,7 @@ import csv
 import json
 import os
 import shutil
+import uuid
 from os.path import isfile, join
 from typing import Any, Dict, List, Optional, Union
 
@@ -34,6 +35,7 @@ from ..quantization.config import (
     META_FIELD_ACT_GROUP_AWARE,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
+    META_FIELD_EXPORT_ID,
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
     META_FIELD_JOINTQ_ENABLED,
@@ -2555,6 +2557,11 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
+        export_id = None
+        if quant_method == METHOD.GPTQ and runtime_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+            export_id = uuid.uuid4().hex
+            quantize_config.meta_set(META_FIELD_EXPORT_ID, export_id)
+
         # Fail before writing any config when a loaded checkpoint's format was
         # changed to a layout that cannot be converted exactly.
         if self.load_quantized_model:
@@ -2802,6 +2809,8 @@ def ModelWriter(cls):
         model_save_name = model_base_name + ".safetensors"
 
         metadata_dict["format"] = "pt"
+        if export_id is not None:
+            metadata_dict[META_FIELD_EXPORT_ID] = export_id
         if quant_method == METHOD.NVFP4:
             metadata_dict.update(
                 quant_method=METHOD.NVFP4.value,
