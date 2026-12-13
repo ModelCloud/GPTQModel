@@ -82,14 +82,12 @@ def test_package_owned_dream_tokenizer_ignores_checkpoint_python(tmp_path, monke
     assert not any(name == "tokenization_dream" for name in sys.modules)
 
 
-def test_package_owned_dream_bpe_tokenizer_loads_without_auto_map(tmp_path, monkeypatch):
-    """Released Dream-v0 checkpoints ship a slow BPE tokenizer and an ``auto_map``."""
-
+def _write_dream_bpe_checkpoint(tmp_path):
     payload = {"model_type": "Dream", "vocab_size": 8, "hidden_size": 16, "intermediate_size": 24,
                "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
                "pad_token_id": 0, "mask_token_id": 7, "max_position_embeddings": 32}
     (tmp_path / "config.json").write_text(json.dumps(payload))
-    (tmp_path / "vocab.json").write_text(json.dumps({"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 4}))
+    (tmp_path / "vocab.json").write_text(json.dumps({"<|endoftext|>": 0, "a": 1, "b": 2, "c": 3, "ab": 4}))
     (tmp_path / "merges.txt").write_text("#version: 0.2\na b\n")
     (tmp_path / "tokenization_dream.py").write_text("raise RuntimeError('checkpoint Python must not run')\n")
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({
@@ -99,6 +97,11 @@ def test_package_owned_dream_bpe_tokenizer_loads_without_auto_map(tmp_path, monk
         "eos_token": "<|endoftext|>",
         "unk_token": None,
     }))
+
+
+def test_package_owned_dream_bpe_tokenizer_loads_without_auto_map(tmp_path, monkeypatch):
+    """Released Dream-v0 checkpoints ship a slow BPE tokenizer and an ``auto_map``."""
+    _write_dream_bpe_checkpoint(tmp_path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     load_model_config(tmp_path)
 
@@ -107,6 +110,53 @@ def test_package_owned_dream_bpe_tokenizer_loads_without_auto_map(tmp_path, monk
     assert type(tokenizer).__name__ == "DreamBPETokenizer"
     assert tokenizer("ab", add_special_tokens=False).input_ids == [4]
     assert not any(name == "tokenization_dream" for name in sys.modules)
+
+
+def test_dream_native_bpe_keeps_framework_metadata_and_mutable_tables(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.dream import tokenization_dream
+
+    _write_dream_bpe_checkpoint(tmp_path)
+    calls = []
+
+    class NativeBPE:
+        def encode_single_piece(self, span):
+            calls.append(("encode", span))
+            assert span == b"ab"
+            return [4]
+
+        def decode_str(self, ids):
+            calls.append(("decode", tuple(ids)))
+            assert ids == [4]
+            return "ab"
+
+    monkeypatch.setattr(tokenization_dream, "_bind_native_bytelevel_bpe", lambda *args: NativeBPE(), raising=False)
+    tokenizer = DreamQModel.loader.load_tokenizer(tmp_path)
+
+    output = tokenizer("ab", padding="max_length", max_length=3)
+    assert output.input_ids == [4, 0, 0]
+    assert output.attention_mask == [1, 0, 0]
+    assert tokenizer.decode(output.input_ids, skip_special_tokens=True) == "ab"
+    assert calls == [("encode", b"ab"), ("decode", (4,))]
+
+    tokenizer.add_special_tokens({"additional_special_tokens": ["<new>"]})
+    added_id = tokenizer.convert_tokens_to_ids("<new>")
+    assert tokenizer.tokenize("<new>ab") == ["<new>", "ab"]
+    assert tokenizer.encode("<new>ab") == [added_id, 4]
+    assert tokenizer.decode([added_id, 4], skip_special_tokens=True) == "ab"
+
+    tokenizer.save_pretrained(tmp_path / "saved")
+    restored = DreamQModel.loader.load_tokenizer(tmp_path / "saved")
+    assert restored.encode("<new>ab") == [added_id, 4]
+    assert restored.decode([added_id, 4], skip_special_tokens=True) == "ab"
+
+    assert calls == [("encode", b"ab"), ("decode", (4,)), ("encode", b"ab"), ("encode", b"ab"),
+                     ("decode", (4,)), ("encode", b"ab"), ("decode", (4,))]
+    native_call_count = len(calls)
+    tokenizer.bpe_ranks.clear()
+    tokenizer.cache.clear()
+    assert tokenizer.tokenize("ab") == ["a", "b"]
+    assert tokenizer.encode("ab") == [1, 2]
+    assert len(calls) == native_call_count
 
 
 def tiny_config(**kwargs):

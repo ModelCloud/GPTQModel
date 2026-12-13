@@ -10,10 +10,17 @@ import pcre
 from transformers.tokenization_python import PythonBackend
 
 from .engines import SentencePieceProcessor
+from .engines.sentencepiece_model_pb2 import NORMAL, ModelProto
 from .legacy_bpe import copy_assets
 
 
 _LANG = pcre.compile(r"^>>[^<>]+<<")
+
+
+def _literal_decode_model(processor):
+    raw = processor.serialized_model_proto()
+    proto = ModelProto.FromString(raw)
+    return raw, () if proto.denormalizer_spec.precompiled_charsmap else proto.pieces
 
 
 class _TranslationTokenizer(PythonBackend):
@@ -27,6 +34,44 @@ class _TranslationTokenizer(PythonBackend):
 
     def save_vocabulary(self, save_directory, filename_prefix=None):
         return copy_assets(self.files, save_directory, filename_prefix)
+
+    def _decode(
+        self,
+        token_ids,
+        skip_special_tokens=False,
+        clean_up_tokenization_spaces=None,
+        **kwargs,
+    ):
+        if type(self) in (MarianTokenizer, PLBartTokenizer) and type(token_ids) is list:
+            skipped = set(self.all_special_ids) if skip_special_tokens else ()
+            added = self._added_tokens_decoder
+            ordinary = []
+            # Both families append control IDs. Check those first when callers
+            # retain them, so the legacy formatter starts without a full scan.
+            for index in reversed(token_ids):
+                if type(index) is not int:
+                    break
+                if index in skipped:
+                    continue
+                if index in added:
+                    break
+                ordinary.append(index)
+            else:
+                ordinary.reverse()
+                text = self._decode_ordinary_ids(ordinary)
+                if text is not None:
+                    cleanup = (
+                        self.clean_up_tokenization_spaces
+                        if clean_up_tokenization_spaces is None
+                        else clean_up_tokenization_spaces
+                    )
+                    return self.clean_up_tokenization(text) if cleanup else text
+        return super()._decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
 
 
 class MarianTokenizer(_TranslationTokenizer):
@@ -76,6 +121,32 @@ class MarianTokenizer(_TranslationTokenizer):
             sp_model_kwargs=sp_model_kwargs or {},
             **kwargs,
         )
+        vocabulary_pieces = {piece: piece for piece in self.by_id.values()}
+        decode_piece_ids = []
+        for processor in self.spms:
+            raw, pieces = _literal_decode_model(processor)
+            # Reuse the output vocabulary's spellings in the lookup table.
+            table = {
+                existing: index
+                for index, piece in enumerate(pieces)
+                if piece.type == NORMAL
+                and (existing := vocabulary_pieces.get(piece.piece)) is not None
+            }
+            decode_piece_ids.append((raw, table))
+        self._decode_piece_ids = tuple(decode_piece_ids)
+
+    def _decode_ordinary_ids(self, token_ids):
+        tokens = list(map(self.by_id.get, token_ids))
+        special = set(self.all_special_tokens)
+        if None in tokens or not special.isdisjoint(tokens):
+            return None
+        for processor, (raw, table) in zip(self.spms, self._decode_piece_ids):
+            if not table or raw is not processor.serialized_model_proto():
+                continue
+            native_ids = list(map(table.get, tokens))
+            if None not in native_ids:
+                return processor.DecodeIds(native_ids).strip()
+        return None
 
     @property
     def vocab_size(self):
@@ -113,8 +184,9 @@ class MarianTokenizer(_TranslationTokenizer):
 
     def convert_tokens_to_string(self, tokens):
         output, ordinary = [], []
+        special = set(self.all_special_tokens)
         for token in tokens:
-            if token in self.all_special_tokens:
+            if token in special:
                 output.extend(
                     ("".join(ordinary).replace("▁", " ").lstrip(), token, " ")
                 )
@@ -201,6 +273,20 @@ class PLBartTokenizer(_TranslationTokenizer):
             if mask_id is not None:
                 self._added_tokens_decoder.pop(mask_id, None)
                 self._update_total_vocab_size()
+        raw, pieces = _literal_decode_model(self.processor)
+        self._decode_piece_types = raw, bytes(piece.type == NORMAL for piece in pieces)
+
+    def _decode_ordinary_ids(self, token_ids):
+        raw, ordinary = self._decode_piece_types
+        if not ordinary or raw is not self.processor.serialized_model_proto():
+            return None
+        native_ids = []
+        for index in token_ids:
+            piece = index - 1
+            if not 0 <= piece < len(ordinary) or not ordinary[piece] or index in self.by_id:
+                return None
+            native_ids.append(piece)
+        return self.processor.DecodeIds(native_ids).strip()
 
     @staticmethod
     def _language_code(lang):

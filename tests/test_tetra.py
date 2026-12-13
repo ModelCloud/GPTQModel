@@ -4,6 +4,7 @@
 """Tetra quantizer, rotation and configuration coverage."""
 
 import math
+import sys
 
 import pytest
 import torch
@@ -264,6 +265,28 @@ def test_gain_centroid_fit_bounds_float64_scratch_for_wide_rows(monkeypatch):
     assert torch.equal(actual, expected)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_packs_little_endian_words_without_wide_shift_passes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    words = torch.tensor(
+        [[0xFEDCBA987654, -1, 0], [0x123456789ABC, 0x8000FFFF0001, -0x800000000000]],
+        device=device, dtype=torch.int64,
+    )
+    for layout in (words, words.T, words[:1, :1]):
+        expected = torch.tensor([
+            [list((int(word) & ((1 << 48) - 1)).to_bytes(6, "little")) for word in row]
+            for row in layout.tolist()
+        ], device=device, dtype=torch.uint8)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            packed = _pack_codes(layout)
+        torch.testing.assert_close(packed, expected, rtol=0, atol=0)
+        assert packed.is_contiguous()
+        assert packed.data_ptr() != layout.data_ptr()
+        if sys.byteorder == "little":
+            assert not any("right_shift" in event.key or "rshift" in event.key for event in profile.key_averages())
+
+
 def test_quantize_weight_shapes_and_tail():
     width, height = 120, 32
     layer = nn.Linear(width, height, bias=False)
@@ -363,6 +386,30 @@ def test_tetra_packed_quiet_row_uses_its_actual_scale(device):
 
     assert output[0].abs() > 0.5
     torch.testing.assert_close(output[1], output[0], atol=0, rtol=1e-6)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+def test_tetra_reconstruction_loss_scores_original_dead_column_weights(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9062)
+    weight = torch.randn((8, 64), generator=rng).to(device=device, dtype=dtype) * 0.1
+    weight[:, 7] += 8
+    source = weight.clone()
+    hessian = torch.eye(64, device=device)
+    hessian[7, 7] = 0
+    task = Tetra(nn.Linear(64, 8, bias=False, device=device), TetraConfig())
+    task.nsamples = 64
+    result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+    torch.testing.assert_close(weight, source, rtol=0, atol=0)
+    expected = (result.quantized_weight.double() - weight.double()).square().sum() / weight.double().square().sum()
+    assert expected > 0.9
+    assert loss == pytest.approx(expected.item(), rel=1e-14)
+    masked = weight.clone()
+    masked[:, 7] = 0
+    reference, _ = task.quantize_weight(masked, hessian, target_dtype=torch.float32)
+    torch.testing.assert_close(result.codes, reference.codes, rtol=0, atol=0)
 
 
 def test_dead_hessian_falls_back_to_identity():

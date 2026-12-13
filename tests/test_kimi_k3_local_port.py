@@ -1218,3 +1218,36 @@ def test_delta_settings_preserve_checkpoint_keys_and_live_edits(tmp_path):
     with pytest.raises(ValueError, match="Conflicting"):
         cfg.linear_attn_config = {"num_heads": 4, "attention_heads": 2}
     assert cfg.linear_attention_heads == 4
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_xtml_chat_truncation_follows_tokenizer_strategy(side):
+    assets = Path(__file__).parent / "fixtures/kimi_k25"
+    tokenizer = TikTokenTokenizer.from_pretrained(assets, local_files_only=True)
+    tokenizer.truncation_side = side
+    tokenizer.model_max_length = 6
+    chat = [{"role": "user", "content": "The final prompt must survive truncation."}]
+    options = {"tokenize": True, "thinking": False, "add_generation_prompt": True}
+    complete = tokenizer.apply_chat_template(chat, **options)
+    expected = complete[-6:] if side == "left" else complete[:6]
+    assert tokenizer.apply_chat_template(chat, truncation=True, max_length=6, **options) == expected
+    assert tokenizer.apply_chat_template(chat, truncation=True, **options) == expected
+    assert (
+        tokenizer.apply_chat_template(
+            chat,
+            truncation="do_not_truncate",
+            max_length=6,
+            **options,
+        )
+        == complete
+    )
+    batch = tokenizer.apply_chat_template(
+        [chat, chat],
+        truncation="only_first",
+        max_length=6,
+        return_dict=True,
+        return_tensors="pt",
+        **options,
+    )
+    assert batch["input_ids"].tolist() == [expected, expected]
+    assert batch["attention_mask"].tolist() == [[1] * 6, [1] * 6]

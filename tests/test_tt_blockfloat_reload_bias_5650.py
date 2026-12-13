@@ -15,6 +15,7 @@ from __future__ import annotations
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
+from gptqmodel import GPTQModel
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.tt_blockfloat_quant import (
@@ -102,3 +103,26 @@ def test_save_load_resave_keeps_fp32_bias_and_projection(tmp_path):
     _assert_saved_bias(resaved, RUNTIME_PROJ)
     again, _again_layers, _again_info = build_blockfloat_model(str(resaved))
     _assert_bias_and_projection(again, x, RUNTIME_PROJ)
+
+
+def test_reload_does_not_allocate_dense_weights_for_packed_owners(tmp_path, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import tt_blockfloat
+
+    model, x = _packed_attention()
+    save_blockfloat_model(model, str(tmp_path))
+    swap = tt_blockfloat.swap_blockfloat_modules
+    dense_bytes = []
+
+    def observe_swap(shell, *, bits_per_layer, **kwargs):
+        for name in bits_per_layer:
+            weight = shell.get_submodule(name).weight
+            if weight.device.type == "cpu":
+                dense_bytes.append(weight.untyped_storage().nbytes())
+        return swap(shell, bits_per_layer=bits_per_layer, **kwargs)
+
+    monkeypatch.setattr(tt_blockfloat, "swap_blockfloat_modules", observe_swap)
+    loaded = GPTQModel.load(str(tmp_path), backend=BACKEND.TT_BLOCKFLOAT, device="cpu")
+    assert not dense_bytes, f"allocated {sum(dense_bytes)} bytes for packed placeholders"
+    restored = loaded.model
+    _assert_bias_and_projection(restored, x, RUNTIME_PROJ)
+    assert torch.equal(restored.model.rotary_emb.inv_freq, model.model.rotary_emb.inv_freq)

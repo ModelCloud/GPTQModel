@@ -533,7 +533,7 @@ def twla_block_quantize(
 
     for block_index, start in enumerate(range(0, cols, blocksize)):
         end = min(start + blocksize, cols)
-        w1 = w[:, start:end].clone()
+        w1 = w[:, start:end]
         s = None if hessian is None else hessian[start:end, start:end]
         trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
         if metadata_dtype is not None:
@@ -683,6 +683,13 @@ def unpack_trits(qweight: torch.Tensor, in_features: int) -> torch.Tensor:
     return (codes - TERNARY_OFFSET).to(torch.int8)
 
 
+def _round_activation_groups(groups, minimum, scale, levels):
+    zero = torch.round(-minimum / scale).unsqueeze(-1)
+    scale = scale.unsqueeze(-1)
+    codes = torch.round(groups / scale + zero).clamp_(0.0, levels)
+    return (codes - zero) * scale
+
+
 @torch.no_grad()
 def quantize_activation(
     x: torch.Tensor,
@@ -707,6 +714,9 @@ def quantize_activation(
     has a negative offset, which keeps both endpoints representable; clamping
     the offset into the code range would silently compress such a group toward
     zero.
+
+    ``eps`` selects the FP64 path for small grid steps so nonconstant groups
+    can use their actual range.
 
     Infinities are saturated to the source dtype's finite range before the
     range fit, because an upstream rotation can overflow the activation dtype
@@ -739,12 +749,13 @@ def quantize_activation(
     pad = groups * group - cols
     if pad:
         work = torch.nn.functional.pad(wide, (0, pad))
-        # Padding must not win either extremum, so the min view pads with
-        # ``+inf`` and the max view with ``-inf``.
-        min_pad = wide.new_full((rows, pad), float("inf"))
-        max_pad = wide.new_full((rows, pad), float("-inf"))
-        grouped_min = torch.cat((wide, min_pad), dim=1).reshape(rows, groups, group).amin(-1)
-        grouped_max = torch.cat((wide, max_pad), dim=1).reshape(rows, groups, group).amax(-1)
+        # Only the quantization buffer needs padding. Reduce the actual tail
+        # separately so padded values cannot contribute either extremum.
+        prefix = (groups - 1) * group
+        full = wide[:, :prefix].reshape(rows, groups - 1, group)
+        tail = wide[:, prefix:]
+        grouped_min = torch.cat((full.amin(-1), tail.amin(1, keepdim=True)), dim=1)
+        grouped_max = torch.cat((full.amax(-1), tail.amax(1, keepdim=True)), dim=1)
     else:
         work = wide
         grouped_min = wide.reshape(rows, groups, group).amin(-1)
@@ -757,18 +768,22 @@ def quantize_activation(
     # widened dtype can hold, so the FP32 subtraction would become ``inf`` and
     # every reconstruction below would collapse to ``0 * inf = NaN``.  Compute
     # the per-group span in FP64 and narrow only the scale.
-    span = xmax.double() - xmin.double()
-    scale = (span / levels).clamp_min(eps).to(wide.dtype)
-    zero = torch.round(-xmin / scale)
-    codes = torch.round(grouped / scale.unsqueeze(-1) + zero.unsqueeze(-1)).clamp(0.0, levels)
-    dequant = (codes - zero.unsqueeze(-1)) * scale.unsqueeze(-1)
-    # A constant group has no span to resolve.  Dividing by ``eps`` would put
-    # ``x / scale`` and ``zero`` at the same huge magnitude, so the rounded sum
-    # loses every significant bit.  Reproduce the group directly instead.
-    degenerate = span <= eps
-    if bool(degenerate.any()):
-        fallback = xmin.unsqueeze(-1).expand_as(dequant)
-        dequant = torch.where(degenerate.unsqueeze(-1), fallback, dequant)
+    step = (xmax.double() - xmin.double()) / levels
+    scale = step.clamp_min(eps).to(wide.dtype)
+    dequant = _round_activation_groups(grouped, xmin, scale, levels)
+    small_step = step < eps
+    if bool(small_step.any()):
+        selected = small_step.nonzero(as_tuple=True)
+        minimum = xmin[selected].double()
+        precise_scale = step[selected]
+        constant = precise_scale == 0
+        # Keep the real nonzero step in FP64. An exactly constant group
+        # has no grid to resolve, so publish its clipped minimum directly.
+        precise = _round_activation_groups(
+            grouped[selected].double(), minimum, torch.where(constant, 1.0, precise_scale), levels,
+        )
+        precise = torch.where(constant.unsqueeze(-1), minimum.unsqueeze(-1), precise)
+        dequant[selected] = precise.to(dequant.dtype)
     # Rounding the integer offset to the nearest code can place an endpoint up
     # to half a step outside the source range.  At the dtype maximum that
     # reconstruction is not representable, so saturate it before narrowing.

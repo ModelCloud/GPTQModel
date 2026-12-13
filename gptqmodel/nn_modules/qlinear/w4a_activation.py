@@ -29,12 +29,15 @@ class W4AActivation:
     reference: torch.Tensor | None = None
 
     def rescale_tokens(self, factor: torch.Tensor) -> "W4AActivation":
+        return self._rescale_tokens(factor, validate_finiteness=True)
+
+    def _rescale_tokens(self, factor: torch.Tensor, *, validate_finiteness: bool) -> "W4AActivation":
         rows = self.codes.shape[0]
         if self.mode != "w4a_nvfp4" or factor.shape != (rows,):
             raise ValueError("Token rescaling requires an NVFP4 carrier and one scalar per token.")
         if factor.device != self.codes.device or factor.dtype != torch.float32:
             raise ValueError("Token multipliers must be FP32 on the carrier device.")
-        if not bool(torch.isfinite(factor).all()):
+        if validate_finiteness and not bool(torch.isfinite(factor).all()):
             raise ValueError("Token multipliers must be finite.")
         combined = factor if self.token_scale is None else self.token_scale * factor
         reference = self.reference
@@ -103,7 +106,14 @@ class W4AActivation:
         raise ValueError(f"Unknown W4A activation mode: {self.mode}")
 
 
-def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | None = None,
+@dataclass(frozen=True)
+class _CalibratedNVFP4Scale:
+    """A positive finite FP32 scale checked by the producer that owns it."""
+
+    value: torch.Tensor
+
+
+def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | _CalibratedNVFP4Scale | None = None,
                     model_dtype: torch.dtype | None = None,
                     recipe: str | None = None,
                     rotation_applied: bool = False,
@@ -129,20 +139,32 @@ def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | 
         return W4AActivation(mode, codes, scales, shape, model_dtype,
                              rotation_applied=rotation_applied, reference=reference)
     if mode == "w4a_nvfp4":
-        from ...quantization.activation_floatx import normalize_nvfp4_recipe, nvfp4_global_scale
+        from ...quantization.activation_floatx import _nvfp4_global_scale_from_amax, normalize_nvfp4_recipe
         from .w4a_nvfp4_triton import nvfp4_pack_and_swizzle
         recipe = normalize_nvfp4_recipe(recipe or "least_squares")
         if global_scale is None:
             if rows:
-                global_scale = nvfp4_global_scale(
-                    x2.abs().amax(), grid_dtype=x2.dtype, recipe=recipe or "least_squares"
-                )
+                maximum = x2.abs().amax().float()
+                scale = _nvfp4_global_scale_from_amax(maximum, grid_dtype=x2.dtype, recipe=recipe)
+                global_scale = torch.where(torch.isfinite(maximum), scale, float("nan"))
             else:
                 global_scale = torch.ones((), device=x.device, dtype=torch.float32)
         else:
-            global_scale = global_scale.to(device=x.device, dtype=torch.float32)
-        if global_scale.numel() != 1 or not bool(torch.isfinite(global_scale)) or not bool(global_scale > 0):
-            raise ValueError("NVFP4 activation global scale must be one positive finite FP32 scalar.")
+            calibrated = isinstance(global_scale, _CalibratedNVFP4Scale)
+            scale = global_scale.value if calibrated else global_scale
+            global_scale = scale.to(device=x.device, dtype=torch.float32)
+            if global_scale.numel() != 1:
+                raise ValueError("NVFP4 activation global scale must be one positive finite FP32 scalar.")
+            if not calibrated:
+                valid = torch.isfinite(global_scale) & (global_scale > 0)
+                with torch.cuda.device(x.device):
+                    capturing = torch.cuda.is_current_stream_capturing()
+                if capturing:
+                    # The caller can update the scale between replays. Keep
+                    # invalid values visible in the result without a host read.
+                    global_scale = torch.where(valid, global_scale, float("nan"))
+                elif not bool(valid):
+                    raise ValueError("NVFP4 activation global scale must be one positive finite FP32 scalar.")
         recipe = recipe or "least_squares"
         if recipe not in {
             "nvidia", "nvidia_headroom", "four_six", "least_squares", "least_squares_headroom", "least_squares_grid"

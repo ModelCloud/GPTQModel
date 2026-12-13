@@ -12,6 +12,7 @@ Columns that do not fill a whole block are kept exact.
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -229,6 +230,10 @@ def fit_gain_centroids(
 
 def _pack_codes(words: torch.Tensor) -> torch.Tensor:
     """Pack ``[out, nblocks]`` 48-bit words into ``[out, nblocks, 6]`` bytes."""
+
+    if sys.byteorder == "little" and words.dtype == torch.int64 and words.device.type in ("cpu", "cuda"):
+        octets = words.contiguous().view(-1).view(torch.uint8).view(*words.shape, 8)
+        return octets[..., :6].clone(memory_format=torch.contiguous_format)
 
     codes = torch.empty((*words.shape, 6), dtype=torch.uint8, device=words.device)
     for index in range(6):
@@ -470,6 +475,7 @@ class Tetra:
         fallback_requested = should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
         )
+        work_weight = weight.to(dtype=torch.float32, copy=True)
         if fallback_requested:
             self.fallback_used = True
             log.warn(
@@ -479,7 +485,6 @@ class Tetra:
             )
             factor = None
             used_damp = 0.0
-            weight = weight.clone().float()
         else:
             hessian = hessian.to(device=device, dtype=torch.float32)
             if not owns_hessian:
@@ -492,10 +497,9 @@ class Tetra:
                 hessian = torch.eye(columns, dtype=torch.float32, device=device)
                 self.fallback_used = True
 
-            weight = weight.clone().float()
-            _neutralize_dead_columns(hessian, weight)
+            _neutralize_dead_columns(hessian, work_weight)
 
-        weight_rot, rotation = self._prepare_rotation(weight)
+        weight_rot, rotation = self._prepare_rotation(work_weight)
         if not fallback_requested:
             hessian_rot = rotation.rotate_hessian(hessian)
 
@@ -504,7 +508,7 @@ class Tetra:
             row_scales = torch.ones(rows, dtype=torch.float32, device=device)
             centroids = torch.ones(2, dtype=torch.float32, device=device)
             tail_weight = weight_rot
-            quantized = weight.clone()
+            quantized = work_weight
             return (
                 TetraQuantResult(
                     codes=codes.cpu(),
@@ -588,7 +592,7 @@ class Tetra:
         )
         quantized = rotation.unrotate_rows(weight_rot_recon)
 
-        weight_fp64 = weight.to(torch.float64)
+        weight_fp64 = weight.to(torch.float64, copy=True)
         delta = quantized.to(torch.float64) - weight_fp64
         energy = weight_fp64.square_().sum().clamp_min(torch.finfo(torch.float64).tiny)
         loss = float(delta.square_().sum() / energy)

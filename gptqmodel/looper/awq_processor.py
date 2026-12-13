@@ -670,7 +670,7 @@ def _awq_symmetric_decode_dtype(
 
 
 @functools.lru_cache(maxsize=None)
-def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.Tensor:
+def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
     """Largest ``decode_dtype`` scale whose top code decodes finitely.
 
     A symmetric group decodes code ``c`` as ``c * scale``, so its checkpoint is
@@ -692,16 +692,15 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.
     than this bound, so it stays their fail-closed guard and no scale is
     lowered here on its behalf.
 
-    The limit is a 0-d CPU tensor computed without a host read, so the
-    pseudo-quantize exit guard stays the only scalar read whether or not this
-    cache is already warm. It is built outside inference mode so the cached
-    tensor stays usable by later autograd-enabled callers.
+    Compute the limit once on the CPU. The resulting scalar lets the CUDA
+    selection run directly on the scales' ordinal without a mixed-device
+    tensor operand or a device synchronization.
     """
 
     with torch.inference_mode(False):
-        zero = torch.zeros((), dtype=decode_dtype)
+        zero = torch.zeros((), dtype=decode_dtype, device="cpu")
         limit = torch.tensor(
-            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
+            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64, device="cpu"
         ).to(decode_dtype)
         # The float64 division can land one step above the bound and the narrow
         # cast can round up to it, so step down until the top product is finite.
@@ -709,7 +708,7 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.
             limit = torch.where(
                 torch.isfinite(limit * factor), limit, torch.nextafter(limit, zero)
             )
-    return limit
+    return float(limit)
 
 
 def _awq_symmetric_code_bound(
@@ -5711,14 +5710,15 @@ class AWQProcessor(LoopProcessor):
             device=device,
         )
 
+        def tail_view(workspace, rows):
+            candidates, full_rows, *rest = workspace.shape
+            elements = workspace.numel() // full_rows * rows
+            return workspace.view(-1)[:elements].view(candidates, rows, *rest)
+
         for i_b in range(0, org_w_shape[0], oc_batch_size):
-            # The final tile may be shorter than `oc_batch_size`. It gets its
-            # own exact-size set: cropping a full-size buffer to `co` rows
-            # leaves a non-contiguous slice whose `reshape` is a copy, so
-            # `_pseudo_quantize_tensor_into` wrote the quantized candidates
-            # into that copy and the error reduction read stale rows (#4540).
-            # A full tile takes the shared set, where `[:co]` is the whole
-            # extent and therefore still contiguous.
+            # A row slice across candidates is noncontiguous and can break the
+            # quantization write-through. Reinterpret a contiguous storage
+            # prefix at the tail geometry instead.
             w = w_all[i_b: i_b + oc_batch_size]
             co = w.shape[0]
             if co == oc_batch_size:
@@ -5728,13 +5728,11 @@ class AWQProcessor(LoopProcessor):
                 org_out = full_org_out
                 scratch_prod = full_scratch_prod
             else:
-                scratch_clamp, scratch_quant, scratch_out = alloc_scratch(co)
-                org_out = torch.empty_like(scratch_out[0])
-                scratch_prod = torch.empty(
-                    (cand_chunk, co, token_chunk, n_group, group_w),
-                    dtype=scratch_out.dtype,
-                    device=device,
-                )
+                scratch_clamp = tail_view(full_scratch_clamp, co)
+                scratch_quant = tail_view(full_scratch_quant, co)
+                scratch_out = tail_view(full_scratch_out, co)
+                org_out = full_org_out[:co]
+                scratch_prod = tail_view(full_scratch_prod, co)
 
             org_max_val = w.abs().amax(dim=-1, keepdim=True)  # [co_batch, 1, n_group, 1]
 

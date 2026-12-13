@@ -170,8 +170,22 @@ def balance_pre_scale_from_diag(
         w_std = weight.std(dim=0, correction=0)
     else:
         w_std = weight.std(dim=0)
-    if not torch.isfinite(w_std).all():
-        raise ValueError("MACaQ: weight standard deviation is non-finite; D1 balance pre-scale is undefined.")
+    invalid = ~torch.isfinite(w_std)
+    if bool(invalid.any()):
+        # The CUDA FP32 variance can overflow before taking its square root.
+        # Recompute only those columns and keep the recovered range through
+        # the balance formula and clamp.
+        columns = weight[:, invalid]
+        correction = int(weight.shape[0] > 1)
+        if weight.device.type in ("cpu", "cuda"):
+            recovered = columns.double().std(dim=0, correction=correction)
+            w_std = w_std.double()
+        else:
+            peak = columns.abs().amax(dim=0).clamp_min(torch.finfo(columns.dtype).tiny)
+            recovered = (columns / peak).std(dim=0, correction=correction) * peak
+        if not torch.isfinite(recovered).all():
+            raise ValueError("MACaQ: weight standard deviation is non-finite; D1 balance pre-scale is undefined.")
+        w_std[invalid] = recovered
     w_std = w_std.clamp_min(1e-8)
     act_rms = (sum_x2.float() / max(float(n_tokens), 1.0)).clamp_min(1e-12).sqrt()
     if not torch.isfinite(act_rms).all():
@@ -179,7 +193,7 @@ def balance_pre_scale_from_diag(
     pre_scale = (w_std.pow(alpha) / act_rms.pow(1.0 - alpha)).clamp(1e-4, 1e4)
     if not torch.isfinite(pre_scale).all():
         raise ValueError("MACaQ: D1 balance pre-scale is non-finite; refusing to emit NaN artifacts.")
-    return pre_scale
+    return pre_scale.float()
 
 
 def balance_pre_scale(
@@ -738,7 +752,17 @@ def macaq_quantize_weight(
     if do_flip or exp_screen:
         flip_hessian = rotated_hessian.clone()
         if ridge > 0:
-            flip_hessian.diagonal().add_(ridge * flip_hessian.diagonal().mean())
+            diagonal = flip_hessian.diagonal()
+            damping = ridge * diagonal.mean()
+            if diagonal.device.type in ("cpu", "cuda"):
+                # The sum inside a FP32 mean can overflow even when the
+                # mean and the final ridge are representable.
+                recovered = (ridge * diagonal.mean(dtype=torch.float64)).to(diagonal.dtype)
+            else:
+                peak = diagonal.abs().amax()
+                divisor = torch.where(torch.isfinite(peak) & (peak > 0), peak, 1.0)
+                recovered = (diagonal / divisor).mean() * ridge * divisor
+            diagonal.add_(torch.where(torch.isfinite(damping), damping, recovered))
     # `rotated_hessian` only seeds the flip metric; release it after the clone
     # so the sweep holds a single C^2 Hessian copy.
     del rotated_hessian

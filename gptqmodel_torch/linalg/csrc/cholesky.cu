@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <tuple>
+#include <type_traits>
 
 namespace {
 
@@ -27,7 +28,7 @@ __device__ double subtract_product(double value, double left, double right) {
 
 // The same right-looking factorization serves the batched small-matrix case
 // and the diagonal tile of a large matrix. A block owns its complete tile.
-template <typename scalar_t, int Tile>
+template <typename scalar_t, int Tile, bool DeferScale = false>
 __device__ void factor_tile(
     const scalar_t* input,
     scalar_t* factor,
@@ -39,7 +40,7 @@ __device__ void factor_tile(
     int batch) {
     __shared__ scalar_t tile[Tile][Tile + 1];
     __shared__ int32_t failed_pivot;
-    __shared__ scalar_t inverse_pivot;
+    __shared__ scalar_t reciprocal[DeferScale ? Tile : 1];
     const int tid = threadIdx.x;
     const int remaining = n - offset;
     const int width = remaining < Tile ? remaining : Tile;
@@ -58,29 +59,39 @@ __device__ void factor_tile(
         failed_pivot = pivot > 0 ? 0 : offset + 1;
         if (failed_pivot == 0) {
             tile[0][0] = root(pivot);
-            inverse_pivot = scalar_t(1) / tile[0][0];
+            reciprocal[0] = scalar_t(1) / tile[0][0];
         }
     }
     __syncthreads();
 
     for (int pivot = 0; pivot + 1 < width && failed_pivot == 0; ++pivot) {
         const int next = pivot + 1;
-        if (tid < width - next) {
-            tile[next + tid][pivot] *= inverse_pivot;
+        const scalar_t inverse_pivot = reciprocal[DeferScale ? pivot : 0];
+        if constexpr (!DeferScale) {
+            if (tid < width - next) {
+                tile[next + tid][pivot] *= inverse_pivot;
+            }
+            __syncthreads();
         }
-        __syncthreads();
         for (int item = tid; item < Tile * Tile; item += blockDim.x) {
             const int row = item / Tile;
             const int col = item % Tile;
             if (row < width && row >= col && col >= next) {
-                scalar_t updated =
-                    subtract_product(tile[row][col], tile[row][pivot], tile[col][pivot]);
+                scalar_t left = tile[row][pivot];
+                scalar_t right = tile[col][pivot];
+                // For small FP32 factors, scale both operands in registers
+                // instead of synchronizing a shared-memory column write.
+                if constexpr (DeferScale) {
+                    left *= inverse_pivot;
+                    right *= inverse_pivot;
+                }
+                scalar_t updated = subtract_product(tile[row][col], left, right);
                 if (row == next && col == next) {
                     if (!(updated > 0)) {
                         failed_pivot = offset + next + 1;
                     } else {
                         updated = root(updated);
-                        inverse_pivot = scalar_t(1) / updated;
+                        reciprocal[DeferScale ? next : 0] = scalar_t(1) / updated;
                     }
                 }
                 tile[row][col] = updated;
@@ -92,11 +103,18 @@ __device__ void factor_tile(
     if (tid == 0) {
         info[batch] = failed_pivot;
     }
+    const int factored = failed_pivot == 0 ? width : failed_pivot - offset - 1;
     for (int item = tid; item < Tile * Tile; item += blockDim.x) {
         const int row = item / Tile;
         const int col = item % Tile;
         if (row < width && col < width) {
-            factor[base + (offset + row) * n + offset + col] = row >= col ? tile[row][col] : 0;
+            scalar_t value = row >= col ? tile[row][col] : scalar_t(0);
+            if constexpr (DeferScale) {
+                if (row > col && col < factored) {
+                    value *= reciprocal[col];
+                }
+            }
+            factor[base + (offset + row) * n + offset + col] = value;
         }
     }
 }
@@ -107,6 +125,12 @@ __global__ void factor_diagonal(
     int n, int row_stride, int col_stride, int offset) {
     if (!Small && offset != 0 && info[0] != 0) {
         return;
+    }
+    if constexpr (Small && std::is_same_v<scalar_t, float>) {
+        if (n >= 12) {
+            factor_tile<scalar_t, Tile, true>(input, factor, info, n, row_stride, col_stride, offset, blockIdx.x);
+            return;
+        }
     }
     factor_tile<scalar_t, Tile>(input, factor, info, n, row_stride, col_stride, offset, blockIdx.x);
 }

@@ -2,15 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fast triangular solves for the quantization pipeline.
 
-Quantizers solve small triangular systems while building their block-feedback
-and compensator terms. Those calls are launch-bound rather than math-bound, so
-the compiled kernel in ``gptqmodel_torch.unit_lower_solve_cuda`` is several
-times faster than the library trsm. It also keeps FP64 systems in FP64, so the
-accuracy-critical paths (CPTC YAQA, NF57) are never narrowed to FP32.
-
-Every helper falls back to ``torch.linalg.solve_triangular`` when the operands
-are unsupported (CPU, other dtypes, systems above 32 rows), when the JIT build
-is unavailable, or when gradients are required.
+Quantizers solve small triangular systems while building block feedback.
+The CUDA/HIP linalg dispatcher can read sliced factors and dense RHS views
+directly. The general CUDA/HIP solver covers additional small systems.
+FP64 calls retain FP64 arithmetic for accuracy-critical paths such as CPTC
+YAQA and NF57. Other calls use the available Metal or Torch solver.
 """
 
 from __future__ import annotations
@@ -24,21 +20,10 @@ except ImportError:  # pragma: no cover - depends on the installation
     _native = None
 
 
-def _solve_triangular_fp64(system, rhs, *, upper, unit_diagonal):
-    """Try the CUDA/HIP kernel that reads the CPTC YAQA views directly."""
-
-    try:
-        from gptqmodel_torch.linalg._gpu_bridge import KernelBuildError
-        from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular, solve_triangular_supported
-    except ImportError:  # pragma: no cover - older standalone installation
-        return None
-
-    if solve_triangular_supported(system, rhs, upper=upper, unitriangular=unit_diagonal):
-        try:
-            return solve_triangular(system, rhs, upper=upper, unitriangular=unit_diagonal)
-        except KernelBuildError:  # pragma: no cover - toolchain dependent
-            pass
-    return None
+try:
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu as _try_gpu
+except ImportError:  # pragma: no cover - older standalone installation
+    _try_gpu = None
 
 
 def try_cptc_feedback(factor: torch.Tensor, rows: int) -> torch.Tensor | None:
@@ -68,8 +53,8 @@ def solve_triangular(
 
     needs_grad = torch.is_grad_enabled() and (system.requires_grad or rhs.requires_grad)
     use_native = not needs_grad and not torch.compiler.is_compiling()
-    if use_native and system.is_cuda and system.dtype == torch.float64:
-        solution = _solve_triangular_fp64(system, rhs, upper=upper, unit_diagonal=unit_diagonal)
+    if use_native and system.is_cuda and _try_gpu is not None and (system.ndim == 2 or system.dtype == torch.float64):
+        solution = _try_gpu("solve_triangular", system, rhs, upper=upper, unitriangular=unit_diagonal)
         if solution is not None:
             return solution
     if _native is not None and use_native:

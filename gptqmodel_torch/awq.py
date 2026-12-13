@@ -75,13 +75,13 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     pack_num = 32 // bits
     leading_shape = codes.shape[:-1]
     columns = codes.shape[-1] // pack_num
-    grouped = codes[..., : columns * pack_num].to(torch.int32) & ((1 << bits) - 1)
-    grouped = grouped.reshape(*leading_shape, columns, pack_num)
-    if order is not None:
-        grouped = grouped[..., order]
     packed = torch.zeros((*leading_shape, columns), dtype=torch.int32, device=codes.device)
-    for index in range(pack_num):
-        packed |= grouped[..., index] << (index * bits)
+    lanes = range(pack_num)
+    mask = (1 << bits) - 1
+    for index in lanes:
+        lane = index if order is None else lanes[order[index]]
+        fields = codes[..., lane : columns * pack_num : pack_num].to(torch.int32)
+        packed |= (fields & mask) << (index * bits)
     return packed
 
 
@@ -89,7 +89,7 @@ def awq_affine_codes(
     weight: torch.Tensor,
     scales: torch.Tensor,
     zeros: torch.Tensor,
-    group_index: torch.Tensor,
+    group_index: torch.Tensor | int,
     max_code: int,
     *,
     weight_dtype: torch.dtype = torch.float32,
@@ -97,10 +97,20 @@ def awq_affine_codes(
     """Round zero-centered integers on the stored AWQ scale grid.
 
     Weight is [out_features, in_features]. Scales and zeros are [out_features,
-    groups], with group_index mapping input columns to groups.
+    groups]. A group-index tensor maps input columns to groups. An integer
+    specifies the number of consecutive columns in each regular group.
     """
     dtype = torch.promote_types(torch.promote_types(weight_dtype, scales.dtype), torch.float32)
     codes = weight.to(dtype=dtype, copy=True)
+    if isinstance(group_index, int):
+        groups, tail = divmod(weight.shape[1], group_index)
+        if not tail and groups <= min(scales.shape[1], zeros.shape[1]):
+            grouped = codes.view(weight.shape[0], groups, group_index)
+            grouped.div_(scales[:, :groups].to(dtype).unsqueeze(-1)).round_()
+            grouped.add_(zeros[:, :groups].to(dtype).unsqueeze(-1)).clamp_(0, max_code)
+            return codes
+        group_index = torch.arange(weight.shape[1], device=weight.device) // group_index
+
     codes.div_(scales.to(dtype).index_select(1, group_index)).round_()
     return codes.add_(zeros.to(dtype).index_select(1, group_index)).clamp_(0, max_code)
 
@@ -344,6 +354,15 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         raise ValueError("Packed AWQ shapes do not match the bit width and scales")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("Expected packed int32 AWQ weights and zero points")
+    needs_grad = torch.is_grad_enabled() and (
+        x.requires_grad or scales.requires_grad or (bias is not None and bias.requires_grad)
+    )
+    if (
+        not x.numel() and not needs_grad and x.ndim > 0 and x.shape[-1] == rows
+        and x.is_floating_point() and x.device == qweight.device == qzeros.device == scales.device
+        and (bias is None or (bias.shape == (columns,) and bias.device == x.device))
+    ):
+        return x.new_empty((*x.shape[:-1], columns))
     if decode_dtype is None:
         decode_dtype = awq_decode_dtype(scales, bits)
     if x.device.type == "mps" and decode_dtype == torch.float64:
@@ -363,9 +382,6 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         # CUDA can split the reduction and round each partial sum in the output dtype.
         # The FP32-output operators have no autograd formula, so keep the existing
         # linear path when a caller differentiates through an operand.
-        needs_grad = torch.is_grad_enabled() and (
-            x.requires_grad or weight.requires_grad or (bias is not None and bias.requires_grad)
-        )
         if not needs_grad:
             flat = x.reshape(-1, rows)
 

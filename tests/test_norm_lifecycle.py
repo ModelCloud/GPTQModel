@@ -176,7 +176,11 @@ def test_layer_norm_tuning_through_requantize_on_quantized_gpt2(tmp_path, monkey
     model = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
 
     names = model.norm_module_names((NormType.LAYERNORM,))
-    assert names == ["transformer.h.0.ln_1", "transformer.h.0.ln_2", "transformer.ln_f"]
+    assert names == [
+        "transformer.h.0.input_layernorm",
+        "transformer.h.0.post_attention_layernorm",
+        "transformer.final_layernorm",
+    ]
     # The first-release default stays RMSNorm-only, so this definition has nothing to tune.
     with pytest.raises(ValueError, match="declares no `:norm` modules matching"):
         model.requantize(

@@ -162,6 +162,8 @@ The `dream` route recognizes the published `Dream` checkpoint type and `DreamMod
 
 Pass a rank-two token-ID tensor to `model.diffusion_generate(input_ids, max_new_tokens=32, steps=16, alg="entropy")`. The result includes the original prompt followed by the completed canvas. The converter copies the checkpoint's generation settings and tokenizer assets. Prepare token IDs with a tokenizer that understands the publisher's `vocab.json` and `merges.txt` assets.
 
+The standard `GPTQModel.load` tokenizer uses TokeNicer's native BPE for the original Dream-v0 assets when the installed TokeNicer build can represent their vocabulary and merges. The Dream tokenizer owns pre-tokenization, added tokens, padding, and attention masks. Older builds and tokenizers whose legacy tables have been exposed for mutation use the Python BPE path.
+
 ```mermaid
 flowchart LR
     A[Prompt token IDs] --> B[Append mask tokens]

@@ -510,6 +510,34 @@ def test_twla_block_quantize_rejects_blocksize_mismatch():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("calibrated", (False, True))
+def test_twla_borrows_blocks_from_owned_feedback_storage(device, calibrated):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(8964)
+    weight = torch.randn((43, 65), generator=rng).to(device)
+    original = weight.clone()
+    hessian = inverse = None
+    if calibrated:
+        tokens = torch.randn((137, 65), generator=rng).to(device)
+        hessian = tokens.T @ tokens + torch.eye(65, device=device) * 0.25
+        inverse = torch.linalg.cholesky(torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result = twla_block_quantize(
+            weight, hessian, inverse, group_size=16, blocksize=16, e2m_iters=3, metadata_dtype=torch.bfloat16,
+        )
+
+    groups = torch.arange(65, device=device) // 16
+    expected = result["trits"].float() * result["scales"][:, groups] + result["shifts"][:, groups]
+    torch.testing.assert_close(result["reconstruction"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(weight, original, rtol=0, atol=0)
+    assert all(
+        event.key != "aten::clone" or event.input_shapes[0] != [43, 16]
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
+
+
 def test_pack_unpack_exact_roundtrip():
     generator = torch.Generator(device="cpu").manual_seed(16)
     trits = torch.randint(-1, 2, (7, 64), generator=generator).to(torch.int8)
@@ -576,9 +604,45 @@ def test_activation_quantizer_constant_row():
     torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_forward_preserves_finite_tiny_activation_span(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    layer = nn.Linear(32, 1, bias=False, device=device, dtype=torch.bfloat16)
+    kernel = _make_kernel(in_features=32, out_features=1, group_size=32, dtype=torch.bfloat16, bias=False)
+    codes = torch.zeros((1, 32), device=device, dtype=torch.int8)
+    codes[0, 0] = -1
+    codes[0, 2] = 1
+    left, right = kotms_factorize(32)
+    _pack_kernel(
+        kernel, layer, codes, torch.ones((1, 1), device=device), torch.zeros((1, 1), device=device),
+        torch.zeros(32, device=device, dtype=torch.int32), torch.eye(left, device=device), torch.eye(right, device=device),
+        kotms_enabled=False, act_bits=4,
+    )
+    kernel = kernel.to(device)
+    x = torch.full((2, 32), 2.0**-40, device=device, dtype=torch.bfloat16)
+    x[0, 2] = 2.0**-39
+    expected = (x.double() @ codes.double().T).bfloat16()
+    assert expected[0, 0] == 2.0**-40
+    assert expected[1, 0] == 0
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_activation_quantizer_identity_at_16_bits():
     x = torch.randn(3, 8)
     assert quantize_activation(x, 16) is x
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_activation_quantizer_preserves_subnormal_fp32_endpoints(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    step = torch.nextafter(torch.tensor(0.0, device=device), torch.tensor(1.0, device=device))
+    x = torch.stack((step, 2 * step)).reshape(1, 2)
+    assert x[0, 0] > 0
+    torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
 
 
 def test_activation_quantizer_uses_per_group_ranges():
@@ -603,6 +667,25 @@ def test_activation_quantizer_handles_a_partial_last_group():
     assert out.shape == x.shape
     torch.testing.assert_close(out[0, :4], x[0, :4], rtol=0, atol=1e-3)
     torch.testing.assert_close(out[0, 4], x[0, 4], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_activation_tail_extrema_use_compact_storage(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    group = 32
+    offsets = torch.arange(3 * group + 16, device=device, dtype=torch.float32) // group * 16
+    entries = torch.arange(offsets.numel(), device=device, dtype=torch.float32).remainder(16)
+    x = torch.stack((entries + offsets, -entries - offsets)).repeat(64, 1)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True) as profile:
+        out = quantize_activation(x, 4, group_size=group)
+    # Every group spans 15 consecutive integer steps, with either sign.
+    torch.testing.assert_close(out, x, rtol=0, atol=0)
+    cat_bytes = sum(
+        event.self_cpu_memory_usage + event.self_device_memory_usage
+        for event in profile.key_averages() if event.key == "aten::cat"
+    )
+    assert cat_bytes <= 2 * x.shape[0] * 4 * x.element_size()
 
 
 def test_activation_quantizer_clip_shrinks_range():
