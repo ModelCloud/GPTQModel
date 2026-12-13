@@ -36,7 +36,6 @@ _HOOKED_LINEAR_RUNTIME_ATTRIBUTES = (
     "online_full_had",
     "online_partial_had",
     "had_dim",
-    "had_K",
     "K",
     "groups",
     "module_name",
@@ -86,6 +85,11 @@ def copy_hooked_linear_runtime(
     for name in _HOOKED_LINEAR_RUNTIME_ATTRIBUTES:
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
+    factor = getattr(source, "had_K", None)
+    if factor is not None:
+        if "had_K" not in target._buffers and hasattr(target, "had_K"):
+            del target.had_K
+        target.register_buffer("had_K", factor, persistent=False)
     if copy_registered_hooks:
         for name in _REGISTERED_HOOK_ATTRIBUTES:
             value = getattr(source, name, None)

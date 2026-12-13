@@ -68,6 +68,24 @@ flowchart TD
     D --> E
 ```
 
+## Placement of the replay factor
+
+A mixed-width source projection prepares its small signed Hadamard factor in
+the source weight dtype. The calibration wrapper owns that factor as a
+nonpersistent buffer. Device placement and offload restoration move it with
+the projection before any replay forward.
+
+```mermaid
+flowchart TD
+    A["rotate_mlp_output prepares had_K"] --> B["copy_hooked_linear_runtime registers had_K"]
+    B --> C["Place or restore the replay projection and buffer"]
+    C --> D["apply_online_hadamard consumes the on-device factor"]
+```
+
+Previously the wrapper kept the factor as a plain CPU attribute and every
+mixed-width CUDA replay moved it again. The saved checkpoint inventory is
+unchanged.
+
 ## Wide accumulation for range-risky Walsh inputs
 
 | Stage | Before | After |

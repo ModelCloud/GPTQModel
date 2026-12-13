@@ -440,6 +440,8 @@ def restore_source_module(
             module,
             copy_registered_hooks=True,
         )
+        if module.had_K is not None:
+            module.had_K = module.had_K.to(device=target)
         module.bias = None
         if spec.bias:
             module.bias = nn.Parameter(packed.bias.detach().to(target).clone(), requires_grad=False)
