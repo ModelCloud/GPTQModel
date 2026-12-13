@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
@@ -846,7 +846,7 @@ def recover_damped_hessian_factor(
 
             # ``cholesky_ex`` reports a non positive-definite input through
             # ``info`` instead of raising, so failed probes stay cheap.
-            H2, info = gpu_or_torch("cholesky_ex", H, check_errors=False)
+            H2, info = linalg_dispatch("cholesky_ex", H, check_errors=False)
             info_value = int(info.item())
             if info_value != 0:
                 last_error = f"torch.linalg.cholesky_ex info={info_value}"
@@ -875,9 +875,9 @@ def recover_damped_hessian_factor(
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
-            torch.cholesky_inverse(cholesky_result, out=cholesky_result)
+            linalg_dispatch("cholesky_inverse", cholesky_result, out=cholesky_result)
             return cholesky_upper(cholesky_result)
-        return cholesky_upper(torch.cholesky_inverse(cholesky_result))
+        return cholesky_upper(linalg_dispatch("cholesky_inverse", cholesky_result))
 
     def try_factor(current_diag: torch.Tensor, mean: torch.Tensor, damp: float):
         """Return the finished inverse factor for one grid value, or ``None``.
@@ -2131,8 +2131,8 @@ class GPTQ:
         for start in range(0, rows, step):
             stop = min(start + step, rows)
             block = matrix[start:stop] if row_dim == 0 else matrix[:, start:stop]
-            norms[start:stop] = torch.linalg.vector_norm(
-                block, ord=2, dim=feature_dim, dtype=torch.float32
+            norms[start:stop] = linalg_dispatch(
+                "vector_norm", block, ord=2, dim=feature_dim, dtype=torch.float32
             )
         return norms
 

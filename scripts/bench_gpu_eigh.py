@@ -11,7 +11,7 @@ from time import perf_counter
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 from gptqmodel_torch.linalg._gpu_eigh import eigh_supported
 
 
@@ -44,7 +44,7 @@ def main():
         parser.error("--calls and --samples must be positive")
     device = torch.device("cuda", torch.cuda.current_device())
     stream = torch.cuda.current_stream(device)
-    eigh = partial(gpu_or_torch, "eigh")
+    eigh = partial(linalg_dispatch, "eigh")
     print(f"{torch.cuda.get_device_name(device)} | torch {torch.__version__}")
     print("dtype  n  input       torch(us)  native(us)  wall ratio  stream ratio")
     for dtype in (torch.float32, torch.float64):

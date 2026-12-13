@@ -21,7 +21,7 @@ def _matrix_supported(matrix: torch.Tensor) -> bool:
         and not matrix.is_neg()
         and matrix.ndim >= 2
         and matrix.shape[-2] == matrix.shape[-1]
-        and 1 <= matrix.shape[-1] <= 32
+        and 1 <= matrix.shape[-1] <= 64
         and (matrix.ndim <= 3 or matrix.is_contiguous())
     )
 
@@ -55,6 +55,14 @@ def solve_ex_supported(
     batch = math.prod(matrix.shape[:-2])
     if not 1 <= batch <= 512:
         return False
+    if n > 32:
+        # The larger kernel wins on these measured JointQ row chunks.
+        return (
+            rhs.shape[-1] == 1
+            and n in (48, 64)
+            and batch in (256, 512)
+            and (matrix.dtype == torch.float32 or torch.version.hip is not None or batch == 256)
+        )
     if rhs.shape[-1] == 1:
         # Small batches do not amortize FP64 division throughput on RDNA 4.
         return not (torch.version.hip and matrix.dtype == torch.float64 and n > 16 and batch < 256)
@@ -106,7 +114,7 @@ def inv_ex_supported(matrix: torch.Tensor, *, check_errors: bool = False, out=No
     if out is not None or not _matrix_supported(matrix) or matrix.dtype != torch.float32:
         return False
     max_batch = 1024 if matrix.shape[-1] <= 16 else 512
-    return 1 <= math.prod(matrix.shape[:-2]) <= max_batch
+    return matrix.shape[-1] <= 32 and 1 <= math.prod(matrix.shape[:-2]) <= max_batch
 
 
 def _unchecked_inv_ex(matrix, *, check_errors=False, out=None):
@@ -122,3 +130,23 @@ def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
     if not inv_ex_supported(matrix):
         raise ValueError("native inv_ex requires supported FP32 GPU matrices")
     return _unchecked_inv_ex(matrix, check_errors=check_errors)
+
+
+def inv_supported(matrix: torch.Tensor, *, out=None) -> bool:
+    """Return whether the native inverse covers the supplied matrix."""
+
+    return inv_ex_supported(matrix, out=out)
+
+
+def _unchecked_inv(matrix, *, out=None):
+    inverse, info = load_kernel("lu").inv_ex(matrix)
+    torch._linalg_check_errors(info, "linalg.inv", is_matrix=matrix.ndim == 2)
+    return inverse
+
+
+def inv(matrix: torch.Tensor) -> torch.Tensor:
+    """Invert matrices, checking for singularity."""
+
+    if not inv_supported(matrix):
+        raise ValueError("native inv requires supported FP32 GPU matrices")
+    return _unchecked_inv(matrix)

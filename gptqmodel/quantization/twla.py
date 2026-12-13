@@ -37,7 +37,7 @@ from typing import Dict, Optional, Sequence, Tuple
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from .gptq import GPTQ
@@ -77,7 +77,7 @@ def _cayley(skew: torch.Tensor) -> torch.Tensor:
     """Return the Cayley transform ``(I + A)^-1 (I - A)`` of a skew matrix."""
 
     eye = torch.eye(skew.shape[-1], device=skew.device, dtype=skew.dtype)
-    return gpu_or_torch("solve", eye + skew, eye - skew)
+    return linalg_dispatch("solve", eye + skew, eye - skew)
 
 
 def apply_kronecker(x: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:

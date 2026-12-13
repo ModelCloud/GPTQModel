@@ -158,3 +158,25 @@ flowchart TD
     B --> C["CheckpointSession.names_with_prefix returns matching leaves"]
     C --> D["CheckpointSession.read reuses per-shard indexes"]
 ```
+
+### Bulk sync reuse
+
+`CheckpointSource.sync_all_meta` shares direct parameters or buffers only when
+their source selections and destination conversions agree. The cache identity
+includes the target shape and dtype, the transpose intent for a direct read,
+the zero-padding policy for assembly, and the gradient flag for parameters.
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Same source and conversion | Decode again and discard the duplicate | Register the existing tensor without a second read |
+| Same source, different target layout | The first cached layout can replace the decoded result | Decode and register each layout separately |
+
+```mermaid
+flowchart TD
+    S["CheckpointSource.sync_all_meta"] --> D["_materialize_direct_meta_tensors resolves source and target layout"]
+    D --> K{"Matching conversion in cache?"}
+    K -->|Yes| P["Register cached tensor"]
+    K -->|No| R["Read and transform checkpoint payload"]
+    R -->|Success| C["Cache and register owned tensor"]
+    R -->|Invalid source or shape| E["Report materialization error"]
+```
