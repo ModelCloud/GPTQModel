@@ -108,6 +108,12 @@ its own Hessian for damping and activation ordering.
    family's RTN quantization for that layer. The run continues; only a
    non-finite RTN fallback is an error.
 
+Both grid starts share the configured Hessian damping. The FP32 diagonal
+mean supplies the ordinary damping value. If its internal sum overflows,
+`ADMMQ._admm_weight_solve` recovers the damping from a FP64 diagonal mean.
+The solve still receives FP32 Hessian storage. Previously the initial
+reduction could introduce infinity before either grid reached eigensolve.
+
 ### Grid preparation and retry
 
 | Stage | Before | After |
@@ -568,6 +574,23 @@ by Transformers, vLLM and SGLang as a standard GPTQ artifact.
   accepted (see [Bit-width support](#bit-width-support)).
 - Definitions with their own projection quantizer (for example DeepSeek V4.1
   Flash) keep their existing GPTQ/EXL3 gate.
+
+### PairSwap host decision
+
+For each batch, `ADMMQ._pairswap` selects the winning pair ordinal on the
+device and returns it together with the rejection decision as one scalar.
+An applied batch then reads the original column IDs from the seeded CPU
+draw. Previously acceptance and the column IDs required separate
+device-to-host transfers.
+
+```mermaid
+flowchart LR
+    A["Seeded CPU column pairs"] --> B["Score batches on device"]
+    B --> C["Read winning ordinal or rejection sentinel"]
+    C --> D{"Accepted?"}
+    D -->|yes| E["Read original CPU column pair and update codes"]
+    D -->|no| F["Continue with next batch"]
+```
 
 ### PairSwap grid workspace
 

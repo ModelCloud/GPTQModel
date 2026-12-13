@@ -196,6 +196,9 @@ def move_module_to_device(
     return module
 
 
+LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
+
+
 def move_nested_to_device(value, device: torch.device | str):
     """Move a nested input structure, using runtime peer copies when possible."""
 
@@ -205,14 +208,22 @@ def move_nested_to_device(value, device: torch.device | str):
     return nested_move_to(value, device=device)
 
 
+def move_replay_kwarg_to_device(key: str, value, device: torch.device):
+    # The model selects the current attention type before transferring its payload.
+    if key == LAYER_TYPE_REPLAY_KWARGS_KEY:
+        return value
+    return move_nested_to_device(value, device=device)
+
+
 def find_last_quantized_layer_index(
     quantize_config: "BaseQuantizeConfig",
     *,
     layer_modules: List[List[str]],
     layer_names: Optional[List[str]],
     layer_count: int,
+    layers: Optional[Sequence[torch.nn.Module]] = None,
 ) -> Optional[int]:
-    """Return the final layer containing a module not excluded by dynamic config."""
+    """Return the final layer containing a live module eligible for quantization."""
 
     if quantize_config.lm_head or not layer_names:
         return None
@@ -226,16 +237,22 @@ def find_last_quantized_layer_index(
     if not layer_module_names:
         return None
 
-    last_quantized_layer_index = -1
-    for candidate_layer_index in range(layer_count):
+    if layers is not None and not getattr(quantize_config, "dynamic", None):
+        return layer_count - 1
+
+    for candidate_layer_index in range(layer_count - 1, -1, -1):
         layer_name = get_layer_name(layer_names, candidate_layer_index)
+        candidates = layer_module_names
+        if layers is not None:
+            module_names = {name for name, _ in layers[candidate_layer_index].named_modules()}
+            candidates = layer_module_names & module_names
         if any(
             quantize_config.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
-            for module_name in layer_module_names
+            for module_name in candidates
         ):
-            last_quantized_layer_index = candidate_layer_index
+            return candidate_layer_index
 
-    return last_quantized_layer_index
+    return -1
 
 
 def plan_layer_count(
@@ -868,7 +885,7 @@ def forward_batch_worker(
         additional_inputs["position_ids"] = move_nested_to_device(position_ids, device=module_device)
 
     for key, value in layer_input_kwargs.items():
-        additional_inputs[key] = move_nested_to_device(value, device=module_device)
+        additional_inputs[key] = move_replay_kwarg_to_device(key, value, module_device)
 
     keep_mask = replay_keep_mask(captured_keep_mask, attn_tensor, inputs, module_device)
 

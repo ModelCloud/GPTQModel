@@ -6346,6 +6346,17 @@ def _validate_offload_sources_outside_save_dir(
         )
 
 
+def _physical_shard_identity(path: str) -> Optional[tuple[int, int, int, int]]:
+    """Recognize unchanged files across generation authentication and staging."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def streaming_state_dict_to_shards(
     state_dict: Dict[str, TensorSource],
     save_dir: str,
@@ -6353,6 +6364,9 @@ def streaming_state_dict_to_shards(
     single_file_name: str,
     metadata: Dict[str, str],
     max_shard_size: Optional[int],
+    *,
+    staging_dir: Optional[str] = None,
+    authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> Tuple[List[str], Dict[str, str], int]:
     _validate_offload_sources_outside_save_dir(state_dict, save_dir)
     entries = list(state_dict.values())
@@ -6368,11 +6382,17 @@ def streaming_state_dict_to_shards(
         else:
             filename = f"{model_base_name}-{idx:05d}-of-{num_shards:05d}.safetensors"
 
-        path = os.path.join(save_dir, filename)
-        if _existing_shard_matches(path, shard_entries, metadata):
+        path = os.path.abspath(os.path.join(save_dir, filename))
+        authenticated = authenticated_shards is not None and authenticated_shards.get(path) == (
+            tuple(entry.name for entry in shard_entries), _physical_shard_identity(path),
+        )
+        if authenticated or _existing_shard_matches(path, shard_entries, metadata):
             log.info(f"Reusing authenticated safetensors shard: {filename}")
         else:
-            _write_shard_file(path, shard_entries, metadata)
+            write_path = path if staging_dir is None else os.path.join(staging_dir, filename)
+            if staging_dir is not None:
+                os.makedirs(staging_dir, exist_ok=True)
+            _write_shard_file(write_path, shard_entries, metadata)
         # Hugging Face's index describes the tensor payload, not the on-disk
         # file size. The latter includes the safetensors header and padding and
         # made `metadata.total_size` disagree with every other writer.

@@ -204,6 +204,16 @@ flowchart LR
     C -->|no| E["Factor the symmetric Fisher"]
 ```
 
+### Live Fisher diagonal recovery
+
+A calibration-live column can have zero Fisher weight. The solver repairs
+that column with the mean of the positive diagonal before factorization.
+If the FP32 live sum overflows, it computes the same mean from values
+normalized by the diagonal peak, then factors the affected group in
+power-of-two-scaled units. The published inverse-Cholesky factor is restored
+to the original units. Previously the placeholder received infinity and
+could force the entire layer to RTN even with finite calibration input.
+
 ## Failure contracts
 
 The normal trust-region path uses the solver's FP32 statistics. If its

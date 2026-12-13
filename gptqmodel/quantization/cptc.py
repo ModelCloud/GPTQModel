@@ -560,7 +560,7 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native, s
     # the stream: ``finite`` reports a non-finite source and ``overflow`` a
     # decoded value outside FP32. The owning caller observes them once after
     # the last wave (#8574).
-    peak = decoded_values.abs().amax()
+    peak = torch.linalg.vector_norm(decoded_values, ord=math.inf)
     overflow = finite & ~torch.isfinite(peak)
     return scale, paths, finite, overflow, peak, decoded_values
 

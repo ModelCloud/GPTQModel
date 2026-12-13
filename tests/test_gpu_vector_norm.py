@@ -44,6 +44,30 @@ def test_range_safe_row_norm_keeps_native_path_for_mixed_magnitudes(device, dtyp
     torch.testing.assert_close(actual, expected, rtol=1e-7, atol=0, equal_nan=True)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("layout", ["row_major", "column_major", "padded_columns"])
+def test_range_safe_norm_preserves_mixed_subnormal_square_energy(device, dtype, layout):
+    rows, width = 1025, 2051
+    values = torch.ones((rows, width), dtype=dtype)
+    values[1].fill_(2.0**-75)
+    values[1, 0] = 2.0**-63
+    values[2].fill_(2.0**-100)
+    values[3].fill_(2.0**70)
+    values[4, -1] = torch.nan
+    values[5, -1] = torch.inf
+    expected = torch.linalg.vector_norm(values.double(), dim=1)
+    if layout == "row_major":
+        operand = values.to(device)
+    else:
+        padding = 5 if layout == "padded_columns" else 0
+        backing = torch.empty((width, rows + 2 * padding), device=device, dtype=dtype)
+        operand = backing[:, padding:padding + rows].mT
+        operand.copy_(values)
+    result = range_safe_vector_norm_rows(operand)
+    assert result.dtype == torch.float64 and result.device == device
+    torch.testing.assert_close(result.cpu(), expected, rtol=1e-7, atol=0, equal_nan=True)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("order", [2, math.inf])
 def test_row_norm_matches_torch_and_wide_oracle(device, dtype, order):

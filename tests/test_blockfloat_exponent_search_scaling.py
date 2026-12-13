@@ -204,3 +204,28 @@ def test_pack_path_carries_the_corrected_exponent():
 
     got_codes = _unpack_codes(layer.codes, 4, (16, 16))
     assert torch.equal(got_codes[0].to(torch.int64), expected_codes + 7)
+
+
+@pytest.mark.parametrize("lane_steps", [6, 7, 8, 9])
+def test_cpu_bf4_exponent_score_preserves_one_step_around_a_true_tie(lane_steps):
+    block = torch.tensor(
+        [1.875] * 14 + [1.875 + 2**-23, 0.125 + lane_steps * 2**-26],
+        dtype=torch.float32,
+    )
+    expected_exp, expected_codes, tied, expected_values = oracle_block(block, 4)
+    assert not tied.any()
+    assert expected_exp == (1 if lane_steps < 8 else 0)
+
+    layer = torch.nn.Linear(16, 1, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(block)
+    packed = TTBlockfloatLinear(
+        bits=4, in_features=16, out_features=1, bias=False,
+        backend=BACKEND.TT_BLOCKFLOAT, dtype=torch.float32,
+    ).pack(layer)
+
+    stored = expected_codes.to(torch.uint8) + 7
+    expected_bytes = stored[::2] + 16 * stored[1::2]
+    assert packed.exponents.item() == expected_exp
+    assert torch.equal(packed.codes, expected_bytes)
+    assert torch.equal(packed(torch.eye(16)).flatten(), expected_values.float())

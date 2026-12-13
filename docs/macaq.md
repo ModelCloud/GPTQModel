@@ -581,9 +581,9 @@ and `pre_mode` from the quant config: it registers `BH` only for
 `rotation="hadamard"` and `pre_scale` only for `pre_mode="balance"`, so with
 both off a layer stores just `W_packed` (E2M1 nibbles), `W_scales` (E8M0
 bytes) and an optional `bias`. The W4A16 forward is then a plain MXFP4
-dequantize-matmul with no extra activation pass. Triton W4A4 rotates by an
-in-memory identity so it keeps its fused rotate+quantize kernel, which is
-cheaper than the unfused path.
+dequantize-matmul with no extra activation pass. When neither rotation nor
+D1 prescaling is requested, Triton W4A4 packs the BF16 activation grid directly.
+A prescale without a rotation still uses the fused kernel with an identity.
 
 The checkpoint format follows the stored tensors:
 

@@ -1739,3 +1739,42 @@ def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
     for tensor, expected in zip(actual[:4], reference[:4]):
         torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
     assert actual[5] == pytest.approx(4.0 * reference[5], rel=5e-7)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_g2ptq_replaces_zero_fisher_with_finite_live_mean(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    torch.manual_seed(5601)
+    layer = nn.Linear(32, 8, bias=False, device=device)
+    fisher = torch.eye(32, dtype=torch.float64, device=device)
+    fisher[:8, 8:16] = 0.0625
+    fisher[8:16, :8] = 0.0625
+    fisher[-1, -1] = 0
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
+    )
+
+    def solve(curvature):
+        task = G2PTQ(layer, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(torch.eye(32, device=device), None)
+        task.set_block_statistics(
+            group_hessians=curvature.unsqueeze(0),
+            weight_gradient=torch.zeros_like(layer.weight),
+        )
+        return task.quantize(blocksize=8)
+
+    actual_fisher = (fisher * 2.0**124).float()
+    expected_fisher = fisher.clone()
+    diagonal = expected_fisher.diagonal()
+    diagonal[-1] = diagonal[diagonal > 0].mean()
+    assert torch.isfinite(actual_fisher + actual_fisher.mT).all()
+
+    reference = solve(expected_fisher.float())
+    actual = solve(actual_fisher)
+    assert actual[6] == reference[6] == config.damp_percent
+    for tensor, expected in zip(actual[:4], reference[:4]):
+        torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+    assert actual[5] == pytest.approx(2.0**124 * reference[5], rel=5e-7)

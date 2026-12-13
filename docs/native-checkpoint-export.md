@@ -97,6 +97,33 @@ flowchart TD
     V -->|Yes| P["Publish metadata and packed checkpoint"]
 ```
 
+### Staging and reusing a sharded publication
+
+The quantized writer stages replacement shards, configuration and the new
+index before it updates an existing destination. If a publication rename
+fails, the previous files are restored from their retained copies. A GPTQ
+export retains its existing ID only when the complete previous tensor
+inventory and shard metadata authenticate against the current tensor plan.
+
+| Save operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| A later shard write fails | Earlier shards could replace the existing generation | Existing checkpoint files retain their original bytes |
+| A destination rename fails | Prior renames could leave mixed ownership | Restore the previously published files |
+| Unchanged GPTQ export | Allocate a fresh ID and rewrite identical payloads | Reuse authenticated shard payloads and the existing ID |
+| Changed packed payload | Allocate a fresh ID | Allocate a fresh ID |
+
+```mermaid
+flowchart TD
+    P["Resolve the export tensor plan"] --> A{"Previous generation authenticates?"}
+    A -->|Yes| E["Reuse its identity and matching shard files"]
+    A -->|No| N["Stage replacement shards"]
+    E --> M["Stage metadata and index"]
+    N --> M
+    M --> C["Publish files and index"]
+    C -->|Rename fails| R["Restore previous files"]
+    C -->|Success| D["Retire superseded shards"]
+```
+
 ### Replacing a layer-split export with a flat export
 
 During a flat save, `save_quantized` snapshots the old model index's payload

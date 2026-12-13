@@ -1822,12 +1822,11 @@ class TorchQuantEmbeddings(TorchLinear):
         return anchor.dtype if anchor is not None else self.scales.dtype
 
     def _embedding_row_decode_state(self):
-        """Per-vocabulary index metadata for row decode, derived from packed tensors.
+        """Keep the group and zero-point metadata used by row decode.
 
-        Everything here is indexing metadata (word row per token, intra-word
-        shift, group per token) plus the decoded zero-point table; no unpacked
-        weight is retained. The state is keyed on the packed tensors so a
-        replaced or mutated checkpoint invalidates it.
+        Accelerators also keep word and shift tables. CPU derives these offsets
+        from the queried IDs. Packed-tensor cache keys detect replacement and
+        mutation of the checkpoint state.
         """
         if dynamo_is_compiling():
             # `tensor_cache_key` reads `is_inference()`/`_version`/`data_ptr()`,
@@ -1854,10 +1853,10 @@ class TorchQuantEmbeddings(TorchLinear):
         if self.g_idx.numel() != self.in_features:
             return None
 
-        tokens = torch.arange(self.in_features, device=device, dtype=torch.int32)
         word_rows = None
         shifts = None
-        if not self.planar:
+        if device.type != "cpu" and not self.planar:
+            tokens = torch.arange(self.in_features, device=device, dtype=torch.int32)
             if self.bits in (2, 4, 8):
                 # One storage word holds `pack_factor` consecutive codes, so the
                 # word row and the intra-word shift follow the actual
@@ -1909,16 +1908,24 @@ class TorchQuantEmbeddings(TorchLinear):
         if self.planar:
             return planar_decode_rows(qweight, rows, self.bits)
 
-        word_rows = state["word_rows"].index_select(0, rows)
+        packed_rows = state["word_rows"]
         if self.bits in (2, 4, 8):
+            if packed_rows is None:
+                # These widths divide the storage word into a power-of-two
+                # number of consecutive codes.
+                word_rows = rows >> (self.pack_factor.bit_length() - 1)
+                shifts = (rows & (self.pack_factor - 1)) * self.bits
+            else:
+                word_rows = packed_rows.index_select(0, rows)
+                shifts = state["shifts"].index_select(0, rows)
             words = qweight.index_select(0, word_rows)
-            shifts = state["shifts"].index_select(0, rows).view(-1, 1)
-            codes = torch.bitwise_and(words >> shifts, self.maxq)
+            codes = torch.bitwise_and(words >> shifts.view(-1, 1), self.maxq)
             return codes.to(self.dequant_dtype)
 
         # Continuous 3-bit: 32 codes per 3-word block in the 10-1-10-1-10
         # layout, so a handful of codes straddle two words. Only the requested
         # rows are read; the neighbouring word is fetched per row.
+        word_rows = (rows >> 5) * 3 if packed_rows is None else packed_rows.index_select(0, rows)
         base = qweight.index_select(0, word_rows)
         word1 = qweight.index_select(0, word_rows + 1)
         word2 = qweight.index_select(0, word_rows + 2)
@@ -1930,7 +1937,9 @@ class TorchQuantEmbeddings(TorchLinear):
         codes = torch.where(idx >= 22, (word2 >> (2 + (idx - 22) * 3)) & 0x7, codes)
         return codes.to(self.dequant_dtype)
 
-    def _dequantize_embedding_rows(self, input_ids: torch.Tensor) -> torch.Tensor:
+    def _dequantize_embedding_rows(
+        self, input_ids: torch.Tensor, decode_dtype: torch.dtype
+    ) -> torch.Tensor:
         """Dequantize only the requested embedding rows.
 
         The result is transient scratch for this forward: only the packed
@@ -1941,7 +1950,6 @@ class TorchQuantEmbeddings(TorchLinear):
         self._init_wf_unsqueeze_buffers()
         state = self._embedding_row_decode_state()
         rows = input_ids.reshape(-1).to(device=self.qweight.device, dtype=torch.int32)
-        decode_dtype = self._decode_dtype()
         chunk = (
             int(self.EMBEDDING_CPU_ROW_DECODE_CHUNK)
             if self.qweight.device.type == "cpu"
@@ -2012,13 +2020,16 @@ class TorchQuantEmbeddings(TorchLinear):
                 dtype=output_dtype,
                 device=self.scales.device,
             )
+        # Preserve the stored scale while allowing a single round to the
+        # embedding's output dtype when storage and compute precision differ.
+        decode_dtype = torch.promote_types(self._decode_dtype(), output_dtype)
         if (
             self._embedding_row_decode_eligible(input_ids)
             and self._embedding_row_decode_state() is not None
         ):
-            rows = self._dequantize_embedding_rows(input_ids)
+            rows = self._dequantize_embedding_rows(input_ids, decode_dtype)
             return rows.to(output_dtype).reshape(*input_ids.shape, self.out_features)
-        return F.embedding(input_ids, self.dequantize_weight()).to(output_dtype)
+        return F.embedding(input_ids, self.dequantize_weight(dtype=decode_dtype)).to(output_dtype)
 
 
 __all__ = ["TorchLinear", "TorchQuantEmbeddings", "dequantize_model"]

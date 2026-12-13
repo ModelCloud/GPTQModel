@@ -984,6 +984,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     def native_vector_norm() -> None:
         """Check independent row and full reductions on per-worker streams."""
         from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+        from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 
         nonlocal norm_worker_count
         if not hasattr(norm_thread, "device"):
@@ -1003,9 +1004,17 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError("native vector norm did not dispatch")
             actual_global = global_norm.cpu()
             actual_row = row_norm.cpu()
+            padded = torch.full((1024, 521), norm_thread.value, device="cuda", dtype=torch.float32)
+            operand = padded[:, 3:-3].mT
+            operand[0].zero_()
+            operand[0, 0] = 2.0**70
+            actual_transposed = range_safe_vector_norm_rows(operand).cpu()
         norm_thread.stream.synchronize()
         torch.testing.assert_close(actual_global, torch.tensor(norm_thread.value * 4096.0), rtol=0, atol=0)
         torch.testing.assert_close(actual_row, torch.full((4096,), float(norm_thread.value)), rtol=0, atol=0)
+        expected = torch.full((515,), 32.0 * norm_thread.value, dtype=torch.float64)
+        expected[0] = 2.0**70
+        torch.testing.assert_close(actual_transposed, expected, rtol=0, atol=0)
 
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""

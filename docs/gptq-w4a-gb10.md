@@ -200,6 +200,23 @@ policy pins the W4A kernel, so the checkpoint is refused rather than silently
 reloaded with another kernel; re-export the weights without a W4A activation
 policy to load them with `backend=BACKEND.TORCH`.
 
+### Packed W4AFP8 decode on Ada
+
+On Ada, W4AFP8 forwards with up to 16 rows and K and N of at least 4096
+load INT4 tiles directly. Each tile expands into E4M3 in registers before
+the existing tensor-core dot. The former path staged a full E4M3 operand
+for every forward. Larger prefills and other GPU generations retain the
+staged route.
+
+```mermaid
+flowchart LR
+    A["W4AFP8 activation and packed INT4 weights"] --> B{"Short, wide Ada decode?"}
+    B -- Yes --> C["Expand each tile in the GEMM"]
+    B -- No --> D["Stage E4M3 weight operand"]
+    C --> E["FP8 tensor-core dot and original GPTQ scales"]
+    D --> E
+```
+
 ## Activation stream boundaries
 
 Within a selected Llama decoder layer, `W4AActivation` carries codes, scales,

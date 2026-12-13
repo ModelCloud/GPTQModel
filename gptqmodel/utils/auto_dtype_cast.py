@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.compile_state import dynamo_is_compiling
+
 from ..nn_modules.hooked_linear import (
     HookedLinear,
     StopForward,
@@ -223,6 +225,22 @@ class AutoNF12Embedding(nn.Module):
             self.embedding_dim,
         ).to(dtype)
 
+    def _gather_cpu_tiles(self, ids: torch.Tensor) -> torch.Tensor:
+        """Decode only the canonical 16-row NF12 tiles touched by the lookup."""
+        k = self.embedding_dim
+        if ids.numel() == 0:
+            return self.nf12_packed.new_empty((*ids.shape, k), dtype=self.output_dtype)
+        flat = ids.reshape(-1).long()
+        valid = (flat >= 0) & (flat < self.num_embeddings)
+        safe = flat.where(valid, 0)
+        tiles, inverse = torch.unique(safe // 16, return_inverse=True)
+        packed = self.nf12_packed.reshape(-1, 16, k * 3 // 2)
+        selected = packed.index_select(0, tiles).reshape(-1, packed.shape[-1])
+        # Escape indices in the selected tiles still refer to the original table.
+        rows = nf12_codec.decode(selected, self.nf12_escapes, self._exp_base)
+        output = rows[inverse * 16 + safe % 16].where(valid.unsqueeze(-1), 0)
+        return output.reshape(*ids.shape, k).to(self.output_dtype)
+
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         if self.row_major:
             output = self._rowmajor_embedding_op(
@@ -234,6 +252,13 @@ class AutoNF12Embedding(nn.Module):
             return output.to(self.output_dtype) if self._cast_embedding_output else output
         if ids.device != self.nf12_packed.device:
             raise ValueError("AUTO_NF12 embedding indices and packed weight must share a device")
+        if (
+            ids.device.type == "cpu"
+            and ids.dtype in (torch.int32, torch.int64)
+            and ids.numel() * 16 <= self.num_embeddings
+            and not dynamo_is_compiling()
+        ):
+            return self._gather_cpu_tiles(ids)
         base = self._exp_base
         if ids.is_cuda and torch.version.hip is not None:
             from . import nf12_hip

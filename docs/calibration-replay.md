@@ -135,6 +135,22 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Source token IDs for embedding requantization
+
+The input-embedding pseudo-layer reads normalized source IDs from
+`InputCache.src_inputs`. `BaseQModel.input_capture_source_ids` keeps the
+prepared CPU tensor when the base capture path only changes its placement or
+batch rank. Custom capture preparation and accelerator-originated rows use
+the staged tensor. Before this choice, the wrapper copied IDs back from the
+accelerator even when it already held the exact normalized source on CPU.
+
+```mermaid
+flowchart TD
+    C["StageInputsCapture prepares the decoder example"] --> S{"Base preparation and CPU source IDs?"}
+    S -- "yes" --> H["Retain the CPU token tensor in InputCache.src_inputs"]
+    S -- "no" --> D["Copy the staged source IDs to CPU if needed"]
+```
+
 ## Sharing masks within full looped capture
 
 A full looped calibration forward can pass one mask to several layers and
@@ -317,6 +333,23 @@ end-to-end 2-layer tiny PanGu run the max absolute difference against a resident
 HF reference is `0.0` on CPU and `7.15e-7` on CUDA for the `ln_f` output
 (float32 device rounding); `custom_query` is exactly equal in both cases.
 
+## Trailing dynamically excluded decoder layers
+
+The production looper computes the final quantized layer from the live
+owners in each decoder layer. A hybrid definition can declare projections
+for several layer types. The union alone cannot distinguish a projection
+excluded by the caller from a projection that was never present in that
+layer. Endpoint requantization still plans any additional replay it needs.
+
+```mermaid
+flowchart TD
+    P["ModuleLooper plans the decoder extent"] --> L["Inspect layers from last to first"]
+    L --> M["Intersect declared projections with live module owners"]
+    M --> D{"Any remaining projection passes dynamic exclusions?"}
+    D -- "yes" --> E["plan_layer_count uses this last quantized layer"]
+    D -- "no" --> L
+```
+
 ## Extension points
 
 `prepare_layer_replay_kwargs` remains the per-definition hook. Definitions whose
@@ -355,6 +388,22 @@ flowchart TD
   Layer["Decoder layer replays the captured sample"]
   Capture --> Serial --> Rewrite --> Layer
   Capture --> Worker --> Rewrite
+```
+
+## Moving replay metadata for one layer type
+
+Mixed-attention models capture a bank of masks and position metadata keyed by
+layer type. Previously both replay executors moved the full bank to each
+worker before the model selected one entry. Both executors now hand the
+bank to the model on its capture device. The model selects the current
+layer type, then transfers the tensors for that entry to the worker.
+
+```mermaid
+flowchart LR
+    Old["Before: captured bank"] --> CopyAll["Transfer every entry"]
+    CopyAll --> PickOld["Select current layer type"]
+    New["After: captured bank"] --> Pick["Select current layer type"]
+    Pick --> Copy["Transfer the selected entry"]
 ```
 
 ## Reusing captured token validity

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+from queue import SimpleQueue
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
@@ -19,6 +20,7 @@ from ..utils.looper_helpers import (
     clone_module_for_devices,
     forward_batch_worker,
     move_nested_to_device,
+    move_replay_kwarg_to_device,
     rehome_module_to_device,
     release_module_replicas,
     replay_keep_mask,
@@ -517,7 +519,7 @@ class ForwardExecutor:
                     for key, value in cached_layer_kwargs.items():
                         if key in ["cache", "past_key_values", "past_key_value"]:
                             continue
-                        additional_inputs[key] = move_nested_to_device(value, device=exec_device)
+                        additional_inputs[key] = move_replay_kwarg_to_device(key, value, exec_device)
 
                     if reuse_kv and prev_kv is not None:
                         additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=exec_device)
@@ -843,84 +845,78 @@ class ForwardExecutor:
                         ]
                         pending_start = segment_end
 
-                max_segment_length = 0
-                for indices in device_segments.values():
-                    if len(indices) > max_segment_length:
-                        max_segment_length = len(indices)
+                batches_by_device = {device: iter(indices) for device, indices in device_segments.items()}
+                ready_futures = SimpleQueue()
+                pending_futures = {}
 
-                for position in range(max_segment_length):
-                    futures = []
+                def submit_next(device: torch.device) -> None:
+                    batch_idx = next(batches_by_device[device], None)
+                    if batch_idx is None:
+                        return
+                    replica = module_replicas[device]
+                    cached_layer_inputs = layer_inputs[batch_idx]
+                    cached_layer_kwargs = layer_input_kwargs[batch_idx]
+                    cached_attention_mask = attention_masks[batch_idx]
+                    cached_position_ids = position_ids_for_batch(
+                        position_ids, batch_idx
+                    )
+                    input_devices[batch_idx] = (
+                        cached_layer_inputs[0].device
+                        if cached_layer_inputs
+                        else cur_layer_device
+                    )
+                    submitter = (
+                        device_thread_pool.submit_serial
+                        if device.type in ("cuda", "xpu", "npu", "mps")
+                        else device_thread_pool.submit
+                    )
+                    prev_kv = (
+                        shared_kv_cache_dict.get(
+                            self._shared_kv_key(layer_index - 1, batch_idx)
+                        )
+                        if reuse_kv
+                        else None
+                    )
+
+                    future = submitter(
+                        device,
+                        forward_batch_worker_fn,
+                        replica,
+                        processor,
+                        batch_idx,
+                        cached_layer_inputs,
+                        cached_layer_kwargs,
+                        cached_attention_mask,
+                        cached_position_ids,
+                        gptq_model=self.looper.gptq_model,
+                        support_batch_quantize=self.looper.support_batch_quantize,
+                        is_lm_head_module=is_lm_head_module,
+                        need_output=need_outputs,
+                        reuse_kv=reuse_kv,
+                        prev_kv=prev_kv,
+                        write_shared_kv_cache=write_shared_kv_cache,
+                        captured_keep_mask=CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                    )
+                    pending_futures[future] = device
+                    add_callback = getattr(future, "add_done_callback", None)
+                    if callable(add_callback):
+                        add_callback(ready_futures.put)
+                    else:
+                        # Direct callers can supply a synchronous result handle.
+                        ready_futures.put(future)
+
+                try:
                     for device in forward_devices:
-                        segment_indices = device_segments.get(device, [])
-                        if position >= len(segment_indices):
-                            continue
-                        batch_idx = segment_indices[position]
-                        replica = module_replicas[device]
-                        cached_layer_inputs = layer_inputs[batch_idx]
-                        cached_layer_kwargs = layer_input_kwargs[batch_idx]
-                        cached_attention_mask = attention_masks[batch_idx]
-                        cached_position_ids = position_ids_for_batch(
-                            position_ids, batch_idx
-                        )
-                        input_devices[batch_idx] = (
-                            cached_layer_inputs[0].device
-                            if cached_layer_inputs
-                            else cur_layer_device
-                        )
-                        submitter = (
-                            device_thread_pool.submit_serial
-                            if device.type in ("cuda", "xpu", "npu", "mps")
-                            else device_thread_pool.submit
-                        )
-                        prev_kv = (
-                            shared_kv_cache_dict.get(
-                                self._shared_kv_key(layer_index - 1, batch_idx)
-                            )
-                            if reuse_kv
-                            else None
-                        )
+                        if device in batches_by_device:
+                            submit_next(device)
 
-                        futures.append(
-                            submitter(
-                                device,
-                                forward_batch_worker_fn,
-                                replica,
-                                processor,
-                                batch_idx,
-                                cached_layer_inputs,
-                                cached_layer_kwargs,
-                                cached_attention_mask,
-                                cached_position_ids,
-                                gptq_model=self.looper.gptq_model,
-                                support_batch_quantize=self.looper.support_batch_quantize,
-                                is_lm_head_module=is_lm_head_module,
-                                need_output=need_outputs,
-                                reuse_kv=reuse_kv,
-                                prev_kv=prev_kv,
-                                write_shared_kv_cache=write_shared_kv_cache,
-                                captured_keep_mask=CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
-                            )
-                        )
-
-                    resolved = []
-                    worker_error = None
-                    for fut in futures:
-                        try:
-                            resolved.append(fut.result())
-                        except BaseException as exc:
-                            # Drain all submitted workers before propagating any
-                            # failure, including KeyboardInterrupt and SystemExit.
-                            # Pending workers may still use replicas that the
-                            # caller is about to release.
-                            if worker_error is None:
-                                worker_error = exc
-                    if worker_error is not None:
-                        raise worker_error
-
-                    for batch_idx, module_output, kv_next in resolved:
+                    while pending_futures:
+                        future = ready_futures.get()
+                        device = pending_futures.pop(future)
+                        batch_idx, module_output, kv_next = future.result()
+                        input_device = input_devices.pop(batch_idx, cur_layer_device)
                         if need_outputs:
                             if module_output is not None:
-                                input_device = input_devices.pop(batch_idx, cur_layer_device)
                                 target_device = input_device if calib_device_cfg is not None else cur_layer_device
                                 # Move each batch result to its final target device as
                                 # soon as the worker finishes.
@@ -960,6 +956,17 @@ class ForwardExecutor:
                             # Every worker for this batch has resolved, so the
                             # cached activation is no longer read.
                             self._release_consumed_input(layer_inputs, batch_idx)
+                        submit_next(device)
+                except BaseException:
+                    # Workers can still own replica state after any failure, including an
+                    # interrupt or an error while producing an output on the caller thread.
+                    # Wait for all submitted work before the outer teardown releases it.
+                    for future in pending_futures:
+                        try:
+                            future.result()
+                        except BaseException:
+                            continue  # Preserve the first failure that initiated teardown.
+                    raise
             finally:
                 for ctx in moe_contexts:
                     try:

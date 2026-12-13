@@ -57,6 +57,10 @@ class MptPreTrainedModel(NativePreTrainedModel):
 class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
+        self.wpe = (
+            nn.Embedding(config.max_seq_len, config.hidden_size)
+            if not config.attn_config.alibi and config.learned_pos_emb else None
+        )
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.embedding_dropout = nn.Dropout(config.emb_pdrop)
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
@@ -101,10 +105,14 @@ class MptModel(MptPreTrainedModel):
             prefix_mask = kwargs.pop("prefix_mask", None)
             attention_mask = _mpt_causal_mask(self.config, hidden, attention_mask, cache, position_ids, prefix_mask)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
-        key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
-        bias = build_mpt_alibi_tensor(
-            self.config.attention_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
-        )
+        if self.wpe is not None:
+            hidden = hidden + self.wpe(position_ids)
+        bias = None
+        if self.config.attn_config.alibi:
+            key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
+            bias = build_mpt_alibi_tensor(
+                self.config.attention_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
+            )
         if self.config.attn_config.attn_uses_sequence_id:
             if token_type_ids is None and self.training:
                 raise ValueError("token_type_ids are required when attn_uses_sequence_id is enabled during training.")

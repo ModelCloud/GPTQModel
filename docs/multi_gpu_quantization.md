@@ -511,6 +511,23 @@ accumulation), not from using two GPUs. Use
 `auto_forward_data_parallel=False` when a checkpoint must be bit-identical to
 the single-GPU result.
 
+## Completing replay batches independently
+
+Forward replay keeps one active batch per device. Previously the dispatcher
+waited for the slowest worker in a group before submitting another batch.
+Each completed result now releases its own device for further replay. The
+dispatcher still writes each result to its original batch slot and drains
+every active worker before returning from a failed pass.
+
+```mermaid
+flowchart LR
+    Old["Before: one batch per device"] --> Barrier["Wait for every device"]
+    Barrier --> NextGroup["Dispatch the next group"]
+    New["After: one batch per device"] --> Completion["Receive one device result"]
+    Completion --> Store["Store by original batch index"]
+    Store --> NextBatch["Dispatch next batch on that device"]
+```
+
 ## GPTAQ/FOEM per-device Hessian reduction
 
 `GPTAQ` and `FOEM` (with `alpha > 0`) accumulate a Hessian `H` and a native

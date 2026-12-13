@@ -55,7 +55,7 @@ def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
     x_sum = torch.zeros(num_channels, dtype=torch.float32, device=x.device)
     for start in range(0, num_rows, chunk_rows):
         end = min(start + chunk_rows, num_rows)
-        x_sum += x_flat[start:end].abs().to(torch.float32).sum(dim=0)
+        x_sum += x_flat[start:end].abs().sum(dim=0, dtype=torch.float32)
 
     if x.dtype in (torch.bfloat16, torch.float32) and bool(torch.isinf(x_sum).any()):
         # Finite magnitudes can overflow their FP32 sum while the mean is

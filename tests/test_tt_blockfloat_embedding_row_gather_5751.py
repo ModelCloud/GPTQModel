@@ -138,17 +138,27 @@ def test_wider_block_geometry_still_gathers():
     torch.testing.assert_close(result, _oracle(module, ids), rtol=0, atol=0)
 
 
-def test_block_axis_out_keeps_the_whole_table_path():
-    # Stored W^T means a token id selects a column of the packed stream, not a
-    # contiguous row slice.
-    module = _module(block_axis="out")
-    ids = torch.tensor([[63, 2]])
+@pytest.mark.parametrize("bits", [2, 4, 8])
+@pytest.mark.parametrize("id_dtype", [torch.int32, torch.int64])
+def test_block_axis_out_gathers_packed_columns_on_cpu(bits, id_dtype):
+    module = _module(bits=bits, block_axis="out", dtype=torch.bfloat16)
+    ids = torch.tensor([[63, 15, 16, 15, 0]], dtype=id_dtype)
     calls = _count_dequantize(module)
 
     result = module(ids)
 
-    assert len(calls) == 1, "a column gather must fall back to the dense table"
-    torch.testing.assert_close(result, module.dequantize()[ids], rtol=0, atol=0)
+    flat = ids.flatten().long()
+    packed = module.codes.reshape(module.in_features, module.out_features * bits // 8)
+    offsets = flat * bits
+    words = packed[:, offsets // 8].int()
+    codes = (words >> (offsets % 8)) & ((1 << bits) - 1)
+    exponent = module.exponents[:, flat // module.block].int()
+    levels = 1 << (bits - 2)
+    oracle = torch.ldexp((codes.double() - (2 * levels - 1)) / levels, exponent)
+    assert torch.equal(result, oracle.T.reshape_as(result).to(result.dtype))
+    assert result.dtype == torch.bfloat16
+    assert result.is_contiguous()
+    assert calls == []
 
 
 def test_non_byte_aligned_rows_keep_the_whole_table_path():
@@ -163,6 +173,17 @@ def test_non_byte_aligned_rows_keep_the_whole_table_path():
     torch.testing.assert_close(result, module.dequantize()[ids], rtol=0, atol=0)
 
 
+def test_non_byte_aligned_output_axis_keeps_the_whole_table_path():
+    module = _module(vocab=6, dim=8, bits=2, block=2, block_axis="out")
+    ids = torch.tensor([5, 0])
+    calls = _count_dequantize(module)
+
+    result = module(ids)
+
+    assert len(calls) == 1
+    assert torch.equal(result, module.dequantize()[ids])
+
+
 def test_query_wider_than_the_table_keeps_the_whole_table_path():
     module = _module(vocab=8)
     ids = torch.arange(16) % 8
@@ -175,8 +196,9 @@ def test_query_wider_than_the_table_keeps_the_whole_table_path():
 
 
 @pytest.mark.parametrize("ids", [[64], [0, 64], [-1], [3, -1]])
-def test_out_of_range_ids_raise_the_same_error_as_the_dense_path(ids):
-    module = _module()
+@pytest.mark.parametrize("block_axis", ["in", "out"])
+def test_out_of_range_ids_raise_the_same_error_as_the_dense_path(ids, block_axis):
+    module = _module(block_axis=block_axis)
     input_ids = torch.tensor(ids)
 
     with pytest.raises(IndexError) as dense:

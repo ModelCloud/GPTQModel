@@ -133,3 +133,25 @@ def test_gpu_model_forward_parity():
         )
     assert tokens.shape == (1, 10)
     assert torch.isfinite(tokens).all()
+
+
+@pytest.mark.cuda
+@torch.inference_mode()
+def test_incremental_turboquant_uses_bounded_packed_chunks():
+    from gptqmodel.utils.turboquant import TurboQuantLayer, _TurboQuantState
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    tokens = 65
+    state = _TurboQuantState(TurboQuantConfig(center_keys=False))
+    key = torch.randn((1, 2, tokens, 64), dtype=torch.bfloat16, device="cuda")
+    value = torch.randn_like(key)
+    bulk = TurboQuantLayer(state)
+    expected = bulk.update(key, value)
+    incremental = TurboQuantLayer(state)
+    for i in range(tokens):
+        actual = incremental.update(key[..., i:i + 1, :], value[..., i:i + 1, :])
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
+    chunk_count = len(incremental._chunks)
+    assert chunk_count <= tokens.bit_length()

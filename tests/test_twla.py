@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import apply_ila_amp
@@ -318,6 +319,31 @@ def test_e2m_stage_two_matches_fp64_normal_equations():
             rtol=0,
             atol=2e-4,
         )
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_e2m_stage_two_ridge_keeps_only_the_owned_metric(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9164)
+    weight = torch.randn(5, 32, generator=generator).to(device)
+    samples = torch.randn(13, 32, generator=generator).double().to(device)
+    moment = samples.mT @ samples
+    original = moment.clone()
+    ridge = 0.05
+    expected_metric = moment + ridge * torch.diag(moment).mean() * torch.eye(32, device=device, dtype=torch.float64)
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        trits, alpha, mu, replay = e2m_atq(weight, moment, ridge=ridge, iters=3)
+
+    for t, w, a, m, reconstructed in zip(trits, weight, alpha, mu, replay, strict=True):
+        design = torch.stack((t.double(), torch.ones_like(t, dtype=torch.float64)), dim=1)
+        normal = design.mT @ expected_metric
+        expected = torch.linalg.solve(normal @ design, normal @ w.double())
+        torch.testing.assert_close(torch.stack((a, m)).double(), expected, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(reconstructed.double(), design @ expected, rtol=1e-5, atol=1e-6)
+    assert torch.equal(moment, original)
+    assert not any(event.key == "aten::eye" for event in profile.key_averages())
 
 
 def test_e2m_handles_zero_weight():
@@ -774,6 +800,34 @@ def test_activation_quantizer_saturates_infinite_endpoints(device):
 
     x[0, 0] = float("nan")
     assert torch.isnan(quantize_activation(x, 4, group_size=16)).any()
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_activation_saturation_uses_owned_buffers(dtype, device):
+    x = torch.linspace(-2.0, 2.0, 32, device=device, dtype=dtype).reshape(2, 16)
+    x[0, 0] = -torch.inf
+    x[0, 1] = torch.inf
+    x[1, 0] = torch.nan
+    original = x.clone()
+
+    limit = torch.finfo(dtype).max
+    saturation_allocations = []
+
+    class RecordSaturation(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten.clamp.default and args[1:] == (-limit, limit):
+                saturation_allocations.append(args[0].shape)
+            return func(*args, **(kwargs or {}))
+
+    with RecordSaturation():
+        actual = quantize_activation(x, 4, group_size=16)
+
+    assert torch.isfinite(actual[0]).all()
+    assert torch.isnan(actual[1]).all()
+    torch.testing.assert_close(x, original, rtol=0, atol=0, equal_nan=True)
+    # FP32 conversion aliases the input, so its initial clamp must allocate.
+    assert saturation_allocations == ([x.shape] if dtype == torch.float32 else [])
 
 
 # ---------------------------------------------------------------------------

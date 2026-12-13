@@ -314,6 +314,11 @@ def test_standalone_awq_keeps_large_decoded_weights_finite(device, dtype, scale,
     "dtype,bits,endpoints",
     [
         (torch.bfloat16, 2, (-2.9774707105582116e38, 4.619067285352583e37)),
+        (torch.bfloat16, 3, (-2456721293312.0, 54425825574912.0)),
+        (torch.bfloat16, 4, (-0.026123046875, 1.75)),
+        (torch.bfloat16, 6, (-26.375, 2848.0)),
+        (torch.float32, 5, (0, torch.finfo(torch.float32).max)),
+        (torch.float32, 7, (0, torch.finfo(torch.float32).max)),
         (torch.float16, 2, (0, 65504)),
         (torch.float16, 5, (0, 65504)),
         (torch.float16, 4, (-23840, 65504)),
@@ -404,3 +409,38 @@ def test_affine_endpoint_repair_keeps_decode_precision_with_wide_metadata():
     scales = torch.tensor([5956, 4368], dtype=torch.float32)
     expected = torch.tensor([15, 14], dtype=torch.float16)
     torch.testing.assert_close(_awq_bound_affine_codes(codes, zeros, scales, 15), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dense_repair", [False, True])
+def test_standalone_awq_affine_repair_limits_sparse_endpoint_checks(device, dense_repair):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class DecodeChecks(TorchDispatchMode):
+        def __init__(self):
+            self.elements = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.eq.Scalar and abs(args[1]) == float("inf"):
+                self.elements.append(args[0].numel())
+            return func(*args, **(kwargs or {}))
+
+    weights = torch.tensor([-1.75, 2.0], device=device, dtype=torch.float16).repeat(8, 64)
+    weights[:8 if dense_repair else 1] = weights.new_tensor([-1, 65504]).repeat(64)
+    with DecodeChecks() as probe:
+        packed = quantize_awq_weight(weights, bits=4, group_size=-1)
+
+    code_word = -286331154 if dense_repair else -2
+    zero_word = 0 if dense_repair else 0x77777770
+    assert packed["qweight"][::2].eq(0).all()
+    assert packed["qweight"][1::2].eq(code_word).all()
+    assert packed["qzeros"].item() == zero_word
+    scales = [4368] * 8 if dense_repair else [4368] + [0.25] * 7
+    assert packed["scales"].tolist() == [scales]
+    if not dense_repair:
+        assert probe.elements and max(probe.elements) <= weights.shape[1]

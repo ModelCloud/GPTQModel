@@ -2317,3 +2317,79 @@ def test_awq_best_scale_all_nan_losses_raise_scale_group_error():
     message = str(excinfo.value)
     assert "_NaNLinear" in message
     assert "no finite reconstruction loss" in message
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_awq_activation_mean_reduces_without_explicit_fp32_tile(device, dtype):
+    from gptqmodel_torch.awq_search import activation_mean
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class WidenedTiles(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self):
+            self.copies = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func.overloadpacket in (torch.ops.aten.to, torch.ops.aten._to_copy)
+                and isinstance(result, torch.Tensor)
+                and result.ndim == 2
+                and result.dtype == torch.float32
+            ):
+                self.copies += 1
+            return result
+
+    gen = torch.Generator(device=device).manual_seed(4212)
+    values = torch.randn(99, 64, device=device, dtype=dtype, generator=gen)
+    expected = values.double().abs_().mean(dim=0).to(dtype)
+    with WidenedTiles() as probe:
+        result = activation_mean(values, 31)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert probe.copies == 0
+
+
+@torch.inference_mode()
+def test_awq_host_master_replays_without_new_cuda_weight_storage():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    torch.manual_seed(732)
+    processor = _make_scale_search_processor(sym=True, chunked=True)
+    linear = nn.Linear(128, 128, device="cuda", dtype=torch.float16, bias=False).eval()
+    original = linear.weight.detach().cpu()
+    x = torch.randn(5, 128, device="cuda", dtype=torch.float16)
+    w_mean = original.float().abs().mean(0).cuda()
+    x_mean = x.float().abs().mean(0)
+    args = (x, w_mean, x_mean, linear, [linear], linear(x), {})
+    kwargs = {"replay_batch_size": 2, "prepared_forward": (x, {})}
+
+    processor.max_chunk_memory = original.nbytes
+    resident_scales, resident_loss = processor._compute_best_scale(*args, **kwargs)
+
+    class CUDAMasterCopies(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self):
+            self.copies = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func.overloadpacket in (torch.ops.aten.to, torch.ops.aten._to_copy)
+                and isinstance(result, torch.Tensor)
+                and result.shape == original.shape
+                and result.dtype == args[0].dtype == original.dtype
+                and result.device.type == "cuda"
+                and result.data_ptr() != args[0].data_ptr()
+            ):
+                self.copies += 1
+            return result
+
+    processor.max_chunk_memory = original.nbytes // 2
+    with CUDAMasterCopies() as probe:
+        host_scales, host_loss = processor._compute_best_scale(*args, **kwargs)
+
+    torch.testing.assert_close(host_scales, resident_scales, rtol=0, atol=0)
+    assert host_loss == resident_loss
+    torch.testing.assert_close(linear.weight.cpu(), original, rtol=0, atol=0)
+    assert probe.copies == 0

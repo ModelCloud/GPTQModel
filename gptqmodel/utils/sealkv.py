@@ -362,12 +362,17 @@ class SealKVLayer(TurboQuantLayer):
             incoming = {n: x[..., count:, :] for n, x in incoming.items()}
         elif len(chunks) > 1 and "k" in chunks[-1]:
             tail = chunks.pop()
-            if (
-                self.cuda_backend and self.batch_size > 1
-                and 0 < key_states.shape[-2] <= self.window - tail["k"].shape[-2]
-            ):
-                chunks.append(self._extend_dense_tail(tail, incoming))
-                return chunks
+            if self.cuda_backend:
+                tokens = key_states.shape[-2]
+                remaining = self.window - tail["k"].shape[-2]
+                if self.batch_size > 1 and 0 < tokens <= remaining:
+                    chunks.append(self._extend_dense_tail(tail, incoming))
+                    return chunks
+                if remaining == 0 and tokens == 1:
+                    # Seal directly from the old tail and copy only the retained rows.
+                    chunks.append(self._seal({n: x[..., :self.block_size, :] for n, x in tail.items()}))
+                    chunks.append({n: torch.cat((tail[n][..., self.block_size:, :], x), -2) for n, x in incoming.items()})
+                    return chunks
             incoming = {n: torch.cat((tail[n], x), -2) for n, x in incoming.items()}
             if incoming["k"].shape[-2] <= self.window:
                 chunks.append(incoming)
@@ -431,6 +436,16 @@ class SealKVLayer(TurboQuantLayer):
             capacity = max(count, used + max(1, used // 8))
             if capacity >= 16:
                 capacity = (capacity + 15) // 16 * 16
+            first = chunks[1]
+            if arena is None and capacity == count and isinstance(first, _PackedBlock):
+                packed = first.group
+                if (
+                    packed is not None and packed["k_codes"].shape[0] == count
+                    and _packed_group_view(chunks[1:-1], tuple(packed)) is packed
+                ):
+                    # The entire prefill group already has the arena layout.
+                    chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
+                    return packed
             grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
             if used:
                 for n, t in grown.items():
