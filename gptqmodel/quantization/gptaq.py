@@ -66,13 +66,17 @@ class GPTAQ(GPTQ):
         self._gptaq_active_device = None
         self._gptaq_active_count = 0
 
-        self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
-        # Routed experts receive a different token subset on the quantized path
-        # than they did on the full-precision pass, so `native_inps` cannot be
-        # paired by call order. Fall back to dXXT = 0 (plain GPTQ) for them;
-        # the structural mark comes from the model's module plan.
-        self._use_native_delta = not bool(module.state.get("is_routed_expert", False))
-        if not self._use_native_delta:
+        # Routed experts get different token subsets in the pristine and
+        # replay passes, and alpha zero has no native correction to fit.
+        self._use_native_delta = (
+            self.qcfg.gptaq is not None
+            and self.qcfg.gptaq.alpha > 0
+            and not module.state.get("is_routed_expert", False)
+        )
+        if self._use_native_delta:
+            self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
+        else:
+            module.state.pop(NATIVE_INPUTS_STATE_KEY, None)
             self.native_inps = []
 
     def add_batch(

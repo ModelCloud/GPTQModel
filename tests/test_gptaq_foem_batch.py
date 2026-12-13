@@ -386,3 +386,18 @@ def test_native_correction_capture_matches_fp64_oracle(kind, device, autocast):
         assert actual.dtype == torch.float32
         error = (actual.cpu().double() - expected).norm() / expected.norm()
         assert error <= 1e-6
+
+
+def test_zero_alpha_gptaq_uses_the_replay_hessian_without_native_capture():
+    generator = torch.Generator().manual_seed(8286)
+    replay = torch.randn(1, 29, 16, generator=generator)
+    layer = nn.Linear(16, 8, bias=False)
+    named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+    cfg = QuantizeConfig(bits=4, group_size=8, gptaq=GPTAQConfig(alpha=0.0))
+    task = GPTAQ(named, cfg)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(replay, None)
+    assert task.dXXT is None
+    x = replay[0].double()
+    torch.testing.assert_close(task.H.double(), 2 * x.T @ x, rtol=1e-6, atol=1e-5)
+    assert torch.isfinite(task.quantize()[0]).all()

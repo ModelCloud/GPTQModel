@@ -4866,37 +4866,26 @@ class ResolvedModuleConfig:
 def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     """Report whether the run needs the native activation capture pass.
 
-    GPTAQ (any alpha) and FOEM with ``alpha > 0`` consume captured module
-    inputs. The global options decide most runs, but a ``dynamic`` rule can
-    enable the correction for only some projections; the capture pass runs for
-    the whole model, so one such rule is enough to require it (#5762).
+    GPTAQ and FOEM consume native inputs only when the correction has
+    positive alpha. A dynamic rule can enable it for one projection, which
+    is sufficient to schedule the capture pass.
     """
 
-    if getattr(config, "gptaq", None) is not None:
-        return True
-    foem = getattr(config, "foem", None)
-    if foem is not None and getattr(foem, "alpha", 0.0) > 0:
-        return True
-
-    dynamic = getattr(config, "dynamic", None)
-    if not dynamic:
-        return False
-    for values in dynamic.values():
-        if not isinstance(values, dict):
-            continue
-        # GPTAQ always consumes a native entry, even when alpha is 0.
-        if values.get("gptaq") is not None:
+    for option, default_alpha in (("gptaq", GPTAQConfig.alpha), ("foem", FOEMConfig.alpha)):
+        correction = getattr(config, option, None)
+        if correction is not None and correction.alpha > 0:
             return True
-        override = values.get("foem")
-        if override is None:
-            continue
-        alpha = (
-            override.get("alpha", 0.0)
-            if isinstance(override, dict)
-            else getattr(override, "alpha", 0.0)
-        )
-        if alpha is not None and float(alpha) > 0:
-            return True
+        for values in (getattr(config, "dynamic", None) or {}).values():
+            if not isinstance(values, dict):
+                continue
+            override = values.get(option)
+            alpha = (
+                override.get("alpha", default_alpha)
+                if isinstance(override, dict)
+                else getattr(override, "alpha", 0.0)
+            )
+            if alpha is not None and float(alpha) > 0:
+                return True
     return False
 
 

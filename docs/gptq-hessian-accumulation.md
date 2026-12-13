@@ -141,6 +141,27 @@ regression is `tests/test_descact_cap_sync_4950.py`; the quality contract stays
 
 ## Native GPTAQ and FOEM input pairing
 
+Native correction is scheduled when a static or dynamic configuration requests
+a positive effective alpha. A dynamic dictionary without an alpha uses the
+default for its correction. Each GPTAQ task consumes native inputs only when
+its own effective alpha enables the correction and the module is eligible.
+Zero-alpha GPTAQ still uses its usual Hessian accumulation and normalization.
+
+| Decision | Before | After |
+| --- | --- | --- |
+| Run plan | A GPTAQ configuration or dynamic correction stanza could schedule native replay at alpha zero | Native replay requires a positive effective alpha |
+| GPTAQ task | The constructor required native inputs before deciding whether the module used them | The effective configuration and module decide whether native input state is needed |
+
+```mermaid
+flowchart TD
+  A["QuantizationRunPlan.build"] --> B{"Any positive effective correction alpha?"}
+  B -- Yes --> C["Schedule NativeProcessor"]
+  B -- No --> D["Proceed with replay Hessian only"]
+  C --> E{"GPTAQ module uses native correction?"}
+  E -- Yes --> F["Accumulate Hessian and native correction"]
+  E -- No --> D
+```
+
 | Mechanism | Before | After |
 | --- | --- | --- |
 | Tagged capture lookup | Both solvers scanned the remaining list for each replay sample | GPTQ's shared consumer builds the batch index once |
