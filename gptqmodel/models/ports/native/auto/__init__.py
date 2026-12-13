@@ -516,6 +516,32 @@ def _tokenizer_by_name(name):
     return None
 
 
+def _prefer_fast_tokenizer(tokenizer_class, use_fast):
+    """Apply ``AutoTokenizer``'s default slow-to-fast upgrade.
+
+    AutoTokenizer builds the ``*TokenizerFast`` counterpart when ``use_fast``
+    is not disabled. The package selection previously returned the declared
+    slow class, which tokenizes some SentencePiece assets differently (#9266).
+    """
+
+    if tokenizer_class is None or use_fast is False:
+        return tokenizer_class
+    name = getattr(tokenizer_class, "__name__", "")
+    if not name.endswith("Tokenizer"):
+        return tokenizer_class
+    fast = _tokenizer_by_name(name + "Fast")
+    if fast is not None and fast is not tokenizer_class and fast.__name__.endswith("Fast"):
+        return fast
+    if name == "LlamaTokenizer":
+        # The package alias for ``LlamaTokenizerFast`` is the slow class, while
+        # Transformers builds its tokenizer backend from the SentencePiece
+        # model. Match AutoTokenizer's default for these checkpoints (#9266).
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+        return TokenizersBackend
+    return tokenizer_class
+
+
 class NativeTokenizer:
     """Vendored or framework tokenizer class; checkpoint Python is never imported."""
 
@@ -581,12 +607,12 @@ class NativeTokenizer:
             if registered_name.removesuffix("Fast") not in _GENERIC_TOKENIZER_NAMES:
                 found = registered if overridden else _tokenizer_by_name(hub_class) or registered
                 if found is not None and found.__name__ not in _GENERIC_TOKENIZER_NAMES:
-                    return found
+                    return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             return TokenizersBackend
         if hub_class is not None:
             found = _tokenizer_by_name(hub_class)
             if found is not None:
-                return found
+                return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             auto_map = tokenizer_config.get("auto_map")
             if isinstance(auto_map, (list, tuple)) or (isinstance(auto_map, dict) and "AutoTokenizer" in auto_map):
                 import transformers
