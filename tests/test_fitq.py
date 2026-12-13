@@ -555,11 +555,35 @@ def _constant_linear(value, size=32):
     return lin
 
 
-@pytest.mark.parametrize("bits,value", ((4, 1e-6), (4, 1e-8), (4, 1e-12), (3, 1e-6)))
-def test_constant_weight_below_scale_floor_is_rejected(bits, value):
-    # s_row is fp16; a row below 2^-14 would be clamped to the floor and its
-    # decoded values amplified far beyond the source weight. Reject it instead.
-    lin = _constant_linear(value)
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("refit", [False, True])
+def test_fitq_subnormal_scale_round_trips_packed_weight(device, refit):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    source = _constant_linear(1e-6).to(device)
+    config = FITQConfig(bits=4, keep=32, refit_scales=refit, offload_to_disk=False)
+    solver = FITQ(source, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, loss = solver.quantize()
+    assert loss < 0.02
+    assert ((result.s_row > 0) & (result.s_row < torch.finfo(torch.float16).tiny)).all()
+
+    packed = FITQLinear(bits=4, in_features=32, out_features=32, bias=False)
+    packed.pack(source, fitq_result=result)
+    packed.to(device)
+    x = torch.full((1, 32), 2.0**15, device=device)
+    actual = packed(x)
+    expected_dense = x.double() @ source.weight.double().mT
+    expected_packed = x.double() @ result.quantized_weight.double().mT
+    torch.testing.assert_close(actual.double(), expected_packed, rtol=1e-5, atol=1e-7)
+    assert (actual.double() - expected_dense).norm() / expected_dense.norm() < 0.05
+    assert torch.equal(packed.s_row_f16().cpu(), result.s_row)
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+def test_constant_weight_below_scale_floor_is_rejected(bits):
+    # A row below the smallest FP16 subnormal is still subject to the error guard.
+    lin = _constant_linear(1e-12)
     q = FITQ(lin, FITQConfig(bits=bits, keep=32), bits=bits)
     q.add_batch(torch.eye(32, dtype=torch.float32))
     with pytest.raises(RuntimeError, match="fp16 scale floor"):
@@ -567,7 +591,7 @@ def test_constant_weight_below_scale_floor_is_rejected(bits, value):
 
 
 def test_constant_weight_below_scale_floor_is_rejected_with_refit():
-    lin = _constant_linear(1e-6)
+    lin = _constant_linear(1e-12)
     q = FITQ(lin, FITQConfig(bits=4, keep=32, refit_scales=True), bits=4)
     q.add_batch(torch.eye(32, dtype=torch.float32))
     with pytest.raises(RuntimeError, match="fp16 scale floor"):

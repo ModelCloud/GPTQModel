@@ -46,10 +46,8 @@ log = setup_logger()
 MAX_ROT_IN = 4096
 MAX_ROT_OUT = 128
 
-# FP16's smallest normal value. ``s_row`` is stored as fp16, so a row whose
-# scaled RMS falls below this cannot be represented by the format; clamping the
-# scale up would amplify the decoded row instead of encoding it.
-_FP16_MIN_NORMAL = 2.0 ** -14
+# The checkpoint stores the FP16 bits, including positive subnormal scales.
+_FP16_MIN_POSITIVE = 2.0 ** -24
 
 # Beam width used to rank a ``scale_grid`` before the full-width encode. The
 # proxy keeps the code and the block LDLQ error feedback, which a closed-form
@@ -237,10 +235,10 @@ def refit_row_scales(
     refit = torch.where(refit > 0, refit, s_row.to(torch.float64))
     # Do not clamp the upper end: a refit above the fp16 maximum is not
     # representable in the stored format, and the caller must drop that
-    # candidate instead of accepting a silently saturated scale. fp16 also has
-    # no normal value below 2^-14; the caller validates the final relative
-    # error so a refit scale that the floor dominated cannot pass as useful.
-    refit = refit.clamp_min(_FP16_MIN_NORMAL).to(torch.float16)
+    # candidate instead of accepting a silently saturated scale. At the lower
+    # end use the smallest positive FP16 value to keep the decoder's scale
+    # positive. The final error check rejects inappropriate reconstruction.
+    refit = refit.clamp_min(_FP16_MIN_POSITIVE).to(torch.float16)
     return refit
 
 
@@ -428,7 +426,7 @@ class FITQ(Tetra):
         candidates = []
         rejected = []
         for gamma in qcfg.scale_grid:
-            scaled = (rms * gamma).clamp_min(_FP16_MIN_NORMAL)
+            scaled = (rms * gamma).clamp_min(_FP16_MIN_POSITIVE)
             s_row = scaled.to(torch.float16)
             if bool(torch.isfinite(s_row).all()):
                 candidates.append((gamma, s_row))
@@ -553,13 +551,13 @@ class FITQ(Tetra):
         delta = quantized.to(torch.float64) - weight64
         loss = float(delta.square().sum() / weight64.square().sum().clamp_min(1e-300))
         del weight64, delta
-        underflow_rows = int(((rms * gamma) < _FP16_MIN_NORMAL).sum())
+        underflow_rows = int(((rms * gamma) < _FP16_MIN_POSITIVE).sum())
         max_weight_error = float(qcfg.max_weight_relative_error)
         if not math.isfinite(loss) or loss > max_weight_error:
             if underflow_rows:
                 detail = (
                     f"{underflow_rows} of {rows} rows have an RMS below the fp16 scale floor "
-                    "2^-14, so FITQ cannot represent them without amplifying the weight. "
+                    "2^-24, so FITQ cannot represent them without amplifying the weight. "
                     "Prune or zero those rows, or use another quantization method."
                 )
             else:

@@ -233,6 +233,39 @@ def _foem_quantize(blocksize, *, group_size=-1, beta=0.2, columns=512, rows=16):
     return Q.clone(), avg_loss
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_foem_omits_raw_weight_clone_at_zero_beta(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rows, columns = 16, 32
+    layer = nn.Linear(columns, rows, bias=False, device=device)
+    generator = torch.Generator(device=device).manual_seed(8663)
+    replay = torch.randn(1, 96, columns, device=device, generator=generator)
+    native = replay + 0.1 * torch.randn(replay.shape, device=device, generator=generator)
+
+    def solve(beta):
+        named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native]
+        config = QuantizeConfig(
+            bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+            foem=FOEMConfig(alpha=0.25, beta=beta),
+        )
+        task = FOEM(named, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(replay, None)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True,
+        ) as profile:
+            result = task.quantize(blocksize=8)
+        assert torch.isfinite(result[0]).all()
+        return sum(
+            event.name == "aten::clone" and event.input_shapes[0] == [rows, columns]
+            for event in profile.events()
+        )
+
+    assert solve(0.0) + 1 == solve(0.2)
+
+
 def test_foem_block_boundary_beta_correction_is_blocksize_invariant():
     """The beta correction must reach the first column of every block.
 
