@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
 def sampling_schedule(step, total_steps, *, temperature=(2., .5), multiplier=(10., 50.)):
@@ -1350,7 +1350,7 @@ def prepare_qk_calibration_factor(inputs, *, damp_percent=.01, device=None, tran
     dead = gram.diagonal() == 0
     gram.diagonal()[dead] = 1
     gram.diagonal().add_(damp_percent*gram.diagonal().mean())
-    return gpu_or_torch("cholesky", gram), dead
+    return linalg_dispatch("cholesky", gram), dead
 
 
 def fit_qk_projection(quantizer, teacher, inputs=None, *, factor=None, dead=None, steps=2000,

@@ -17,7 +17,7 @@ def test_dispatch_ignores_cpu_and_preserves_autograd(monkeypatch):
 
     monkeypatch.setattr(_gpu_dispatch, "supported_device", lambda _matrix: True)
     monkeypatch.setattr(_gpu_dispatch, "_implementation", unexpected_import)
-    factor = _gpu_dispatch.gpu_or_torch("cholesky", matrix, upper=True)
+    factor = _gpu_dispatch.linalg_dispatch("cholesky", matrix, upper=True)
     factor.sum().backward()
     assert matrix.grad is not None
 
@@ -44,9 +44,9 @@ def test_dispatch_fallback_and_numerical_errors(monkeypatch, mode):
     monkeypatch.setattr(_gpu_dispatch, "_implementation", lambda _name: (kernel, supported))
     if mode == "numerical_error":
         with pytest.raises(torch.linalg.LinAlgError):
-            _gpu_dispatch.gpu_or_torch("cholesky", matrix, upper=True)
+            _gpu_dispatch.linalg_dispatch("cholesky", matrix, upper=True)
         return
-    result = _gpu_dispatch.gpu_or_torch("cholesky", matrix, upper=True)
+    result = _gpu_dispatch.linalg_dispatch("cholesky", matrix, upper=True)
     if mode == "native":
         assert result is native_result
     else:
@@ -61,5 +61,5 @@ def test_svd_retries_with_torch_when_jacobi_cannot_converge(monkeypatch):
 
     monkeypatch.setattr(_gpu_dispatch, "supported_device", lambda _matrix: True)
     monkeypatch.setattr(_gpu_dispatch, "_implementation", lambda _name: (jacobi, lambda _matrix: True))
-    result = _gpu_dispatch.gpu_or_torch("svd", matrix)
+    result = _gpu_dispatch.linalg_dispatch("svd", matrix)
     torch.testing.assert_close(result.S, torch.ones(3))

@@ -1992,6 +1992,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
+                source_tensor_resolver=getattr(
+                    getattr(self.gptq_model, "checkpoint_source", None), "resolve_tensor_source", None
+                ),
             )
 
         for processor in self.processors:

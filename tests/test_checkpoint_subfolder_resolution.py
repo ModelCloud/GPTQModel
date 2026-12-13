@@ -378,7 +378,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     model.save(str(first))
     expected = _shard_tensors(first)
     assert any(key.endswith(".qweight") and value[1].any() for key, value in expected.items())
-    assert "model.embed_tokens.weight" in expected
+    assert "model.token_embedding.weight" in expected
     assert "model.norm.weight" in expected
 
     for generation in range(2):
@@ -1034,8 +1034,8 @@ def test_direct_child_and_root_subfolder_load_the_same_quantized_checkpoint(tmp_
     assert selected.processor.image_seq_length == 4
     assert Path(direct.model_local_path) == child
     assert Path(selected.model_local_path) == child
-    assert type(direct.model.model.language_model.layers[0].self_attn.q_proj) is type(
-        selected.model.model.language_model.layers[0].self_attn.q_proj
+    assert type(direct.model.model.language_model.layers[0].self_attn.q) is type(
+        selected.model.model.language_model.layers[0].self_attn.q
     )
 
     direct_state = direct.model.state_dict()

@@ -41,10 +41,14 @@ flowchart TD
     D --> E["local_model_loader_for_config(selected config)"]
     E -->|package-owned| L["LocalModelLoader.from_pretrained"]
     E -->|no local binding| N["AutoModelForCausalLM.from_pretrained"]
-    L --> P["Pass selected config, student dtype and embedding device"]
+    L --> P["Load on CPU with selected config and student dtype"]
     N --> P
     P -->|missing or invalid payload| X
-    P --> T
+    P --> Q{"Combined with embedding quantization?"}
+    Q -->|yes| R["Requantize embeddings after checkpoint load"]
+    Q -->|no| S["Place teacher on student embedding device"]
+    R --> S
+    S --> T
     T --> U["tune_norm_params: update tagged student norms only"]
     U --> V["Release loader-owned teacher in finally"]
     V --> W["Publish tuned-module replacement prefixes after success"]
@@ -58,6 +62,19 @@ For unsupported remote teachers, `GPTQ_BYPASS_SAFETY_CHECKS=1` is necessary but
 not sufficient: the existing explicit `trust_remote_code` policy must also be
 true. Neither permission is inherited from the teacher's `auto_map`. There is
 no new environment switch or implicit student-family fallback.
+
+## Combined embedding and norm updates
+
+When a request includes both operations and the teacher is a checkpoint
+path, `BaseQModel.requantize` loads the teacher before the first embedding
+replacement. The loaded teacher remains on CPU while embedding quantization
+runs. `_requantize_norm` places it on the student's current embedding device
+before tuning, and the combined request releases it on exit.
+
+| Event | Previous order | Current order |
+| --- | --- | --- |
+| Teacher configuration is readable | Replace embeddings, then try to load teacher weights | Load teacher weights on CPU, then replace embeddings |
+| Teacher weight load fails | Cancel after the embedding was replaced | Raise with the original embeddings intact |
 
 ## Retry and ownership
 

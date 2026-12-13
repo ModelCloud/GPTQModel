@@ -3,6 +3,7 @@ import json
 import os
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torch.nn as nn
 
@@ -276,3 +277,46 @@ def test_per_layer_layout_detection_and_load_log(tmp_path, monkeypatch):
     assert "split_by='layer'" in recorder.infos[0]
     assert "SGLang" in recorder.infos[0]
     assert "loading bug" in recorder.infos[0]
+
+
+@pytest.mark.parametrize("shard_size", [None, "8KB"])
+def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
+    from safetensors.torch import load_file
+    from test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _tiny_source
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization.config import QuantizeConfig
+    from gptqmodel.reshard import ShardLayout, reshard
+
+    source = _tiny_source(tmp_path / "source")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+
+    destination = tmp_path / "checkpoint"
+    model.save(str(destination), split_by="layer", max_shard_size=None)
+    index = json.loads((destination / "model.safetensors.index.json").read_text())
+    old_weights = {destination / name for name in index["weight_map"].values()}
+    assert any(path.parent != destination for path in old_weights)
+    assert all(path.is_file() for path in old_weights)
+    independent = destination / "keep.txt"
+    independent.write_text("independent metadata")
+
+    model.save(str(destination), max_shard_size=shard_size)
+    assert independent.read_text() == "independent metadata"
+    reshaped = tmp_path / "reshard"
+    reshard(destination, reshaped, ShardLayout.SINGLE)
+    current_files = set(destination.rglob("*.safetensors"))
+    assert current_files.isdisjoint(old_weights)
+    if shard_size is None:
+        assert current_files == {destination / "model.safetensors"}
+    else:
+        updated_index = json.loads((destination / "model.safetensors.index.json").read_text())
+        assert current_files == {destination / name for name in updated_index["weight_map"].values()}
+        assert len(current_files) > 1
+    before = {name: tensor for path in current_files for name, tensor in load_file(path).items()}
+    after = load_file(reshaped / "model.safetensors")
+    assert before
+    assert before.keys() == after.keys()
+    for name in before:
+        torch.testing.assert_close(after[name], before[name], rtol=0, atol=0)

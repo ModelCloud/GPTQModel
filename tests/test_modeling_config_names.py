@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 
 import pytest
-from huggingface_hub.errors import StrictDataclassFieldValidationError
+from huggingface_hub.errors import StrictDataclassClassValidationError, StrictDataclassFieldValidationError
 
 from gptqmodel.models.ports.moss_transcribe_diarize import MossTranscribeDiarizeAudioConfig
 from gptqmodel.models.ports.native.bart.configuration_bart import BartConfig
@@ -170,3 +171,37 @@ def test_nested_count_override_resolves_legacy_model_type_first():
         assert config.text_config.model_type == current
         assert config.text_config.key_value_heads == 4
         assert config.to_dict()["text_config"]["num_attention_heads"] == 8
+
+
+@pytest.mark.parametrize("field", ["layers_hidden", "num_hidden_layers"])
+def test_nested_geometry_override_precedes_qwen_schedule_construction(tmp_path, field):
+    from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5Config
+    from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration
+
+    fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / "qwen3_5.json"
+    payload = json.loads(fixture.read_text())["config"]
+    text = payload["text_config"]
+    text["num_hidden_layers"] = 4
+    text.pop("layer_types", None)
+    (tmp_path / "config.json").write_text(json.dumps(payload))
+
+    original = Qwen3_5Config.from_pretrained(tmp_path)
+    assert len(original.text_config.layer_types) == 4
+
+    overridden = Qwen3_5Config.from_pretrained(tmp_path, text_config={field: 2})
+    expected = Qwen3_5Config.from_dict({**payload, "text_config": {**text, "num_hidden_layers": 2}})
+    assert overridden.text_config.to_dict() == expected.text_config.to_dict()
+    model = Qwen3_5ForConditionalGeneration(overridden)
+    assert len(model.model.language_model.layers) == 2
+
+
+def test_nested_geometry_override_keeps_explicit_checkpoint_schedule():
+    from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5Config
+
+    saved = {"text_config": {"num_hidden_layers": 4, "layer_types": ["linear_attention"] * 4}}
+    with pytest.raises(StrictDataclassClassValidationError, match="num_hidden_layers"):
+        Qwen3_5Config.from_dict(saved, text_config={"layers_hidden": 2})
+    schedule = ["linear_attention", "full_attention"]
+    config = Qwen3_5Config.from_dict(saved, text_config={"layers_hidden": 2, "layer_types": schedule})
+    assert config.text_config.layer_types == schedule
+    assert saved["text_config"]["layer_types"] == ["linear_attention"] * 4

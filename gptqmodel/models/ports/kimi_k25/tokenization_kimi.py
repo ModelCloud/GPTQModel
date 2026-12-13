@@ -14,6 +14,7 @@ from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend as PreTrainedTokenizer
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
 from .tool_declaration_ts import encode_tools_to_typescript_style
 
@@ -22,7 +23,7 @@ logger = getLogger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tiktoken.model"}
 
 
-class TikTokenTokenizer(PreTrainedTokenizer):
+class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
     """
     Tokenizing and encoding/decoding text using the Tiktoken tokenizer. See megatron/tokenizer/tiktoken_tokenizer.py.
 

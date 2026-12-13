@@ -16,7 +16,7 @@
 import torch
 from torch import Tensor
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from ..utils.metal_linalg import svd as _metal_svd
@@ -79,7 +79,7 @@ def eora_compute_lora(
         original_backend = torch.backends.cuda.preferred_linalg_library()
         torch.backends.cuda.preferred_linalg_library(backend="magma")
 
-    L, Q = gpu_or_torch("eigh", raw_scaling_diag_matrix)
+    L, Q = linalg_dispatch("eigh", raw_scaling_diag_matrix)
 
     if not torch.isfinite(L).all():
         raise FloatingPointError(f"EoRA covariance eigensolve produced non-finite eigenvalues for `{name}`.")

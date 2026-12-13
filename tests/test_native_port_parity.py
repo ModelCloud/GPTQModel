@@ -846,3 +846,27 @@ def test_olmo_hybrid_without_rope_matches_transformers():
         assert len(actual) == len(expected), f"{name}: output structure differs"
         for want, got in zip(expected, actual):
             assert torch.equal(want, got), f"{name}: output differs without RoPE"
+
+
+def test_bailing_hybrid_shared_forward_preserves_unscaled_token_embeddings():
+    family = "bailing_hybrid"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_bailing_hybrid", "BailingHybridForCausalLM")
+    oracle, port = _build_pair(
+        oracle_class,
+        port_class,
+        oracle_config.from_dict(spec["config"]),
+        port_config.from_dict(spec["config"]),
+        attn_implementation="eager",
+    )
+    inputs = _inputs(family, spec)
+    with torch.no_grad():
+        expected = oracle(**inputs, use_cache=False).logits
+        torch.testing.assert_close(port(**inputs, use_cache=False).logits, expected)
+        ids = inputs["input_ids"]
+        embedded = {**inputs, "inputs_embeds": port.get_input_embeddings()(ids)}
+        del embedded["input_ids"]
+        torch.testing.assert_close(port(**embedded, use_cache=False).logits, expected)
+        decode = {"max_new_tokens": 2, "do_sample": False}
+        assert torch.equal(port.generate(**inputs, **decode), oracle.generate(**inputs, **decode))

@@ -106,15 +106,22 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
     if not sealkv_cuda.supported(x):
         pytest.skip("requires NVIDIA SM80+ and Triton")
     cfg = LlamaConfig(head_dim=64, num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=1)
-    layer = make_kv_quant_cache(cfg, SealKVConfig(3, 3)).layers[0]
+    layer = make_kv_quant_cache(cfg, SealKVConfig(3, 2)).layers[0]
     layer.lazy_initialization(x, x)
-    chunks = [layer._seal({"k": rows, "v": rows}) for rows in x.split(3, dim=-2)]
+    chunks = [layer._seal({"k": rows, "v": -rows}) for rows in x.split(3, dim=-2)]
     packed = {name: torch.stack([chunk[name] for chunk in chunks]) for name in chunks[0]}
     expected = torch.cat([layer._read(chunk, "k", 3) for chunk in chunks], dim=-2)
     out = torch.full((1, 1, 11, 64), -7, **opts)
     sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1, tiled=True)
     torch.testing.assert_close(out[..., 1:-1, :], expected, rtol=0, atol=0)
     assert (out[..., ::10, :] == -7).all()
+
+    outputs = (torch.full_like(out, -7), torch.full_like(out, -7))
+    sealkv_cuda.replay_pair(packed, 3, 2, layer.book, layer.signs, layer.dtype, out=outputs, token_offset=1)
+    for name, bits, actual in zip(("k", "v"), (3, 2), outputs):
+        expected = torch.cat([layer._read(chunk, name, bits) for chunk in chunks], dim=-2)
+        torch.testing.assert_close(actual[..., 1:-1, :], expected, rtol=0, atol=0)
+        assert (actual[..., ::10, :] == -7).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -374,8 +381,7 @@ def test_batched_prefill_preserves_individual_seal_records():
     "batch, heads, blocks, atol, rtol",
     [
         pytest.param(1, 1, 2049, 0.002, 0.002, id="1-1-2049"),
-        # This geometry rotates the output only. Retain its existing tolerance.
-        pytest.param(1, 8, 232, 0.004, 0.015, id="1-8-232"),
+        pytest.param(1, 8, 232, 0.002, 0.002, id="1-8-232"),
         pytest.param(8, 8, 232, 0.002, 0.002, id="8-8-232"),
     ],
 )

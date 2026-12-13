@@ -1187,13 +1187,10 @@ def prepare_calibration_dataset(
 
         mask_tensor = keep_mask.to(dtype=torch.long)
         if mask_tensor.shape != ids_tensor.shape:
-            if mask_tensor.numel() == ids_tensor.numel():
-                mask_tensor = mask_tensor.reshape(ids_tensor.shape)
-            else:
-                raise ValueError(
-                    f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
-                    f"{tuple(ids_tensor.shape)} for calibration item {idx}."
-                )
+            raise ValueError(
+                f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
+                f"{tuple(ids_tensor.shape)} for calibration item {idx}."
+            )
         return mask_tensor
 
     def _pack_ids(ids_value: Any, mask_value: Any, idx: int) -> Dict[str, torch.Tensor]:

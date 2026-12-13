@@ -30,10 +30,10 @@ def scale_to_storage_dtype(
     return converted
 
 
-def scaled_zero_offset(scales: torch.Tensor, zeros: torch.Tensor) -> torch.Tensor:
+def scaled_zero_offset(scales: torch.Tensor, zeros: torch.Tensor, *, validate: bool = True) -> torch.Tensor:
     """Build an affine offset for backends that store it in the scale dtype."""
     offset = (-scales.float() * zeros.float()).to(scales.dtype)
-    if not torch.isfinite(offset).all():
+    if validate and not torch.isfinite(offset).all():
         raise ValueError(
             f"Scaled zero-point offset is not finite in {scales.dtype}; "
             "use a wider compute dtype or a backend that stores integer zero points."

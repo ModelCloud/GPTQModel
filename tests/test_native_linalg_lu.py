@@ -126,3 +126,27 @@ def test_inv_ex_singular_pivot_info(device):
     torch.testing.assert_close(native.inv_ex(matrix).info, expected)
     with pytest.raises(torch.linalg.LinAlgError):
         native.inv_ex(matrix, check_errors=True)
+
+
+def test_inv_matches_oracle_and_checks_singularity(device):
+    matrix = _system(128, 16, torch.float32, device)
+    blocks = _exl3_diagonal_blocks(matrix)
+    _assert_relative(native.inv(blocks), torch.linalg.inv(matrix.double()))
+    blocks[0, 4].zero_()
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.inv(blocks)
+
+
+@pytest.mark.parametrize("n,batch,dtype", [(48, 512, torch.float32), (64, 256, torch.float64)])
+def test_large_jointq_solve_matches_oracle_and_reports_singular_rows(device, n, batch, dtype):
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, 1, dtype=dtype, device=device)
+    _assert_relative(native.solve(matrix, rhs), torch.linalg.solve(matrix.double(), rhs.double()))
+
+    matrix[::2].copy_(torch.eye(n, dtype=dtype, device=device))
+    matrix[::2, n // 2, n // 2] = 0
+    result = native.solve_ex(matrix, rhs)
+    expected_info = torch.zeros(batch, dtype=torch.int32, device=device)
+    expected_info[::2] = n // 2 + 1
+    torch.testing.assert_close(result.info, expected_info)
+    _assert_relative(result.result[1::2], torch.linalg.solve(matrix[1::2].double(), rhs[1::2].double()))
