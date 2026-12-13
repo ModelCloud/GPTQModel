@@ -539,13 +539,15 @@ def twla_block_quantize(
         if metadata_dtype is not None:
             alpha_meta = alpha.to(metadata_dtype)
             mu_meta = mu.to(metadata_dtype)
-            if not bool(torch.isfinite(alpha_meta).all()) or not bool(torch.isfinite(mu_meta).all()):
+            finite = torch.isfinite(alpha_meta).all() & torch.isfinite(mu_meta).all()
+            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
+            status = int((~finite).int().mul_(2).add_(underflowed.any()))
+            if status & 2:
                 raise ValueError(
                     "TWLA scale/shift overflowed the metadata dtype; "
                     "the layer needs a wider scale/shift storage type."
                 )
-            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
-            if bool(underflowed.any()):
+            if status & 1:
                 raise ValueError(
                     f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
                     "the layer needs a wider scale/shift storage type."
