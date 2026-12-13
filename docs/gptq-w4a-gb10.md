@@ -239,6 +239,30 @@ operands, and direct codes/scales handoff between selected layers. Full decoder
 coverage is required by default; the commands above explicitly opt out for
 those partial-model checkpoints.
 
+### NVFP4 runtime activation global scale
+
+`pack_activation` receives a producer-validated calibrated scale, derives one
+from the current activation, or validates an explicit caller-supplied tensor.
+The calibrated owner validates the FP32 value when it sets or loads the scale.
+The runtime derives dynamic scales on the activation device. Eager explicit
+inputs keep a `ValueError` for invalid scales. A graph rechecks an explicit
+scale on every replay and emits a NaN scale for invalid values, so the output
+exposes the invalid value and replay can recover after the scale is corrected.
+
+```mermaid
+flowchart TD
+    A["pack_activation with NVFP4 mode"] --> B{"Scale source?"}
+    B -->|Calibrated owner| C["Read validated FP32 scale"]
+    B -->|Input-derived| D["Device amax and finite scale selection"]
+    B -->|Explicit tensor| E{"Capturing?"}
+    E -->|Yes| F["Select scale or NaN on device"]
+    E -->|No| G["Validate scale and raise on invalid input"]
+    C --> H["nvfp4_pack_and_swizzle"]
+    D --> H
+    F --> H
+    G --> H
+```
+
 ### Packed Llama projection binding
 
 The stream installer resolves each projection role to a registered child name
