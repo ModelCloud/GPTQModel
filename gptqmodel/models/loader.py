@@ -24,6 +24,7 @@ from itertools import chain
 from types import MethodType
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
+import pcre
 import torch
 
 from .. import _model_global_state
@@ -354,6 +355,48 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         return renamed
 
     return convert
+
+
+def _canonicalize_cptc_checkpoint_dynamic(owner, model, qcfg, checkpoint):
+    """Resolve legacy CPTC rules against the modules that own the stored tensors."""
+    from ..weight_loader import CheckpointIndex, checkpoint_files
+
+    runtime_modules = find_modules(model)
+    index = CheckpointIndex(checkpoint_files(checkpoint))
+    source_modules = {
+        key.rsplit(".", 1)[0]
+        for key in index.keys()
+        if key.endswith((".cptc_packed", ".weight"))
+    }
+    convert = _checkpoint_key_converter(owner, model, to_runtime=True)
+    changes = {}
+    for source in sorted(source_modules.difference(runtime_modules)):
+        # At this point the shell still owns dense weights. Translate the
+        # source module through its weight slot just as the packed loader will
+        # translate its buffers after installing the quantized shell.
+        runtime = convert(f"{source}.weight").removesuffix(".weight")
+        if runtime not in runtime_modules or runtime in source_modules:
+            continue
+        rule = qcfg.dynamic_get(source)
+        if rule != qcfg.dynamic_get(runtime):
+            changes[runtime] = rule
+    if not changes:
+        return
+
+    # Snapshot each module's effective rule. The old regexes can overlap in
+    # the new vocabulary, so ordered appending is insufficient. Emit exact
+    # rules for the canonical names the writer will store on re-save.
+    converted = {}
+    for runtime in runtime_modules:
+        rule = changes[runtime] if runtime in changes else qcfg.dynamic_get(runtime)
+        if rule is None:
+            continue
+        pattern = f"^{pcre.escape(runtime)}$"
+        if rule is False:
+            converted[f"-:{pattern}"] = {}
+        else:
+            converted[f"+:{pattern}"] = rule
+    qcfg.dynamic = converted
 
 
 def _native_quantized_loader_enabled(policy: Optional[KernelConfig] = None) -> bool:
@@ -4296,6 +4339,8 @@ def ModelLoader(cls):
             if native_gguf_qspec is not None:
                 gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
 
+            if format_code == FORMAT.CPTC and qcfg.dynamic:
+                _canonicalize_cptc_checkpoint_dynamic(cls, model, qcfg, model_save_name)
             dynamic_cache_stats_before = dynamic_override_cache_stats(qcfg.dynamic) if qcfg.dynamic else None
             _apply_requested_module_tree(
                 cls, model, module_tree, qcfg, allow_auto=False
