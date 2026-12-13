@@ -1440,10 +1440,10 @@ class _GGMLBridge:
             0,
             x.numel() * x.element_size(),
         )
+        # The synchronous compute API waits on the backend before returning.
         status = self._ggml_base.ggml_backend_graph_compute(backend, plan.graph)
         if status != 0:
             raise RuntimeError(f"{kernel_name} GGML graph compute failed with status={status}.")
-        self._ggml_base.ggml_backend_synchronize(backend)
 
         output = torch.empty((plan.rows, plan.out_features), dtype=plan.output_dtype, device=x.device)
         expected_nbytes = output.numel() * output.element_size()

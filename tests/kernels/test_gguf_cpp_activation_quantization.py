@@ -332,3 +332,30 @@ def test_zero_bias_does_not_change_the_cpu_matmul_path(monkeypatch):
             cpp.bias.fill_(1.0)
             cpp(x.clone())
     assert calls["native"] == 2
+
+
+@pytest.mark.cuda
+def test_unbiased_native_cuda_plan_does_not_repeat_graph_wait(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    bridge = _bridge()
+    _, reference, _, gpu = _kernels("Q4_0", cuda=True)
+    weight = _ggml_dequantized_weight(bridge, reference)
+    x = torch.randn(4, IN_FEATURES)
+    stream = torch.cuda.Stream()
+    synchronize = bridge._ggml_base.ggml_backend_synchronize
+    explicit_waits = []
+
+    def observe(backend):
+        explicit_waits.append(True)
+        return synchronize(backend)
+
+    with torch.inference_mode(), torch.cuda.stream(stream):
+        device_input = x.to("cuda", non_blocking=True)
+        gpu(device_input)
+        monkeypatch.setattr(bridge._ggml_base, "ggml_backend_synchronize", observe)
+        actual = gpu(device_input)
+    stream.synchronize()
+    expected = _oracle(weight, x)
+    assert _relative(actual.float().cpu(), expected) <= _CUDA_BOUND
+    assert not explicit_waits
