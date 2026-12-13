@@ -123,6 +123,11 @@ __device__ Acc accumulate_row(const T* data, int width, int64_t stride) {
   return sum;
 }
 
+// The absolute error of FP32 subnormal squares grows with row width.
+__device__ bool needs_wide_sum(float sum, int width) {
+  return isinf(sum) || sum < static_cast<float>(width) * 0x1p-126f;
+}
+
 template <typename T, bool Vectorized>
 __global__ void range_safe_row_norm(
     const T* input, double* output, int width, int64_t row_stride, int64_t column_stride) {
@@ -133,13 +138,82 @@ __global__ void range_safe_row_norm(
     row_sum = sum;
   }
   __syncthreads();
-  if (isinf(row_sum) || row_sum < 0x1p-126f) {
+  if (needs_wide_sum(row_sum, width)) {
     const double wide = reduce_block<false>(accumulate_row<T, double, Vectorized>(row, width, column_stride));
     if (threadIdx.x == 0) {
       output[blockIdx.x] = sqrt(wide);
     }
   } else if (threadIdx.x == 0) {
     output[blockIdx.x] = static_cast<double>(sqrtf(row_sum));
+  }
+}
+
+// Adjacent lanes load adjacent rows of a transposed or column-padded
+// matrix. Each team reduces one row across distributed column partitions.
+template <typename T, typename Acc, int Partitions>
+__device__ Acc accumulate_column_major(
+    const T* row, int width, int64_t stride, int first, bool active) {
+  Acc sum = 0;
+  if (active) {
+    Acc second = 0;
+    int64_t col = first;
+    for (; col + Partitions < width; col += Partitions * 2) {
+      const Acc a = static_cast<Acc>(row[col * stride]);
+      const Acc b = static_cast<Acc>(row[(col + Partitions) * stride]);
+      sum += a * a;
+      second += b * b;
+    }
+    if (col < width) {
+      const Acc a = static_cast<Acc>(row[col * stride]);
+      sum += a * a;
+    }
+    sum += second;
+  }
+  return sum;
+}
+
+template <typename T, int RowsPerBlock>
+__global__ void range_safe_column_major_norm(
+    const T* input, double* output, int rows, int width, int64_t column_stride) {
+  constexpr int Partitions = kThreads / RowsPerBlock;
+  __shared__ float partial[Partitions][RowsPerBlock];
+  __shared__ double wide_partial[Partitions][RowsPerBlock];
+  __shared__ bool exceptional[RowsPerBlock];
+  const int local_row = threadIdx.x % RowsPerBlock;
+  const int partition = threadIdx.x / RowsPerBlock;
+  const int row = blockIdx.x * RowsPerBlock + local_row;
+  const bool active = row < rows;
+  const T* data = input + (active ? row : 0);
+
+  partial[partition][local_row] = accumulate_column_major<T, float, Partitions>(
+      data, width, column_stride, partition, active);
+  __syncthreads();
+  bool retry = false;
+  if (partition == 0) {
+    float sum = 0;
+#pragma unroll
+    for (int p = 0; p < Partitions; ++p) {
+      sum += partial[p][local_row];
+    }
+    retry = active && needs_wide_sum(sum, width);
+    exceptional[local_row] = retry;
+    if (active && !retry) {
+      output[row] = static_cast<double>(sqrtf(sum));
+    }
+  }
+
+  if (__syncthreads_or(retry)) {
+    wide_partial[partition][local_row] = accumulate_column_major<T, double, Partitions>(
+        data, width, column_stride, partition, exceptional[local_row]);
+    __syncthreads();
+    if (partition == 0 && retry) {
+      double sum = 0;
+#pragma unroll
+      for (int p = 0; p < Partitions; ++p) {
+        sum += wide_partial[p][local_row];
+      }
+      output[row] = sqrt(sum);
+    }
   }
 }
 
@@ -280,7 +354,21 @@ void launch_range_safe_rows(const at::Tensor& x, at::Tensor& out, cudaStream_t s
   double* output = out.data_ptr<double>();
   const bool aligned = column_stride == 1 && row_stride % kVector == 0 && width % kVector == 0 &&
       reinterpret_cast<uintptr_t>(input) % alignof(Vector<T>) == 0;
-  if (aligned) {
+#ifdef USE_ROCM
+  const bool coalesced = rows >= 384 && width >= 384;
+#else
+  const bool coalesced = (rows >= 64 && width >= 4096) || (rows >= 128 && width >= 2048) ||
+      (rows >= 256 && width >= 1024) || (rows >= 1024 && width >= 384);
+#endif
+  if (coalesced && row_stride == 1 && column_stride >= rows) {
+    if (rows >= 1024) {
+      range_safe_column_major_norm<T, 8><<<1 + (rows - 1) / 8, kThreads, 0, stream>>>(
+          input, output, rows, width, column_stride);
+    } else {
+      range_safe_column_major_norm<T, 4><<<1 + (rows - 1) / 4, kThreads, 0, stream>>>(
+          input, output, rows, width, column_stride);
+    }
+  } else if (aligned) {
     range_safe_row_norm<T, true><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
   } else {
     range_safe_row_norm<T, false><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
