@@ -114,6 +114,16 @@ feedback to form the tile targets for Viterbi. The tiles are 8 × 16 with
 128-weight blocks and 16 × 16 with 256-weight blocks. The default codebook
 fit uses the rotated projection before the two-sided feedback pass.
 The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
+It uses the same decoded tile for validation and two-sided feedback.
+
+```mermaid
+flowchart LR
+    A["Before: select E2M5 trellis path"] --> B["Decode and check the tile"]
+    A --> C["Decode the tile again for feedback"]
+    D["Now: select E2M5 trellis path"] --> E["Decode and check the tile"]
+    E --> F["Reuse the checked tile for feedback"]
+```
+
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
 width and must be divisible by their tile dimensions. The [CUDA/HIP
