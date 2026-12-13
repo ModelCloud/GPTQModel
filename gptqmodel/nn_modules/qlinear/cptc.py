@@ -34,7 +34,7 @@ from ...utils.cptc import native_ops
 from ...utils.torch import as_torch_device
 from . import COMPILE_LEVEL, WeightOnlyQuantLinear
 from ._checkpoint_layout import cptc_tensor_rules
-from ._numerics import linear_wide_bias
+from ._numerics import linear_wide_bias, tensor_device_context
 
 
 class CPTCPackJob(NamedTuple):
@@ -367,16 +367,27 @@ class CPTCLinear(WeightOnlyQuantLinear):
             return self.empty_linear_output(x)
         if x.dtype not in self.SUPPORTS_DTYPES:
             raise TypeError(f"CPTCLinear does not support input dtype {x.dtype}")
-        activations = hadamard(x.float() * self.cptc_input_signs.to(x.device)).to(x.dtype) if self.yaqa else x
+        activations = hadamard(x.float() * self.cptc_input_signs.to(x.device)) if self.yaqa else x
         bias = None if self.yaqa else self.bias
         ops = native_ops(x.device)
-        if (ops is not None and self.cptc_packed.device == x.device and rows <= 16
-                and self.codebook_format != CPTC_CODEBOOK_INSTREAM
-                and x.dtype in (torch.float16, torch.bfloat16)
-                and (x.dtype == torch.bfloat16 or self._fp16_table_exact)
-                and not (torch.is_grad_enabled() and x.requires_grad)):
+        use_mma = (ops is not None and self.cptc_packed.device == x.device and rows <= 16
+                   and self.codebook_format != CPTC_CODEBOOK_INSTREAM
+                   and x.dtype in (torch.float16, torch.bfloat16)
+                   and (x.dtype == torch.bfloat16 or self._fp16_table_exact)
+                   and not (torch.is_grad_enabled() and x.requires_grad))
+        if use_mma and self.yaqa and x.dtype == torch.float16:
+            # A finite FP16 row can rotate beyond FP16 before its weights
+            # scale the product. Captured or compiled calls cannot branch
+            # on a device scalar, so they use the wide decode directly.
+            if torch.compiler.is_compiling():
+                use_mma = False
+            else:
+                with tensor_device_context(x):
+                    use_mma = (not torch.cuda.is_current_stream_capturing()
+                               and bool(activations.abs().amax() <= torch.finfo(x.dtype).max))
+        if use_mma:
             output = ops.mma(
-                activations.reshape(rows, self.in_features).contiguous(), self.cptc_packed, self.cptc_table,
+                activations.to(x.dtype).reshape(rows, self.in_features).contiguous(), self.cptc_packed, self.cptc_table,
                 self.cptc_coeffs, self._scale_values(), self.bits,
                 self.spec.trellis_depth, self.spec.shift, self.tile_rows,
             )
@@ -388,13 +399,12 @@ class CPTCLinear(WeightOnlyQuantLinear):
             # only holds a bounded dense FP32 weight scratch tile at a time.
             tile_values = (1 << 22) if ops is not None else (1 << 18)
             tile_rows = max(1, tile_values // (self.in_features * self.tile_rows)) * self.tile_rows
-            wide = activations.float() if self.yaqa else activations
             tiles = []
             for start in range(0, self.out_features, tile_rows):
                 end = min(start + tile_rows, self.out_features)
                 weight = self._decode_rows(start, end, x.device, ops)
                 tile_bias = bias[start:end] if bias is not None else None
-                tiles.append(linear_wide_bias(wide, weight, tile_bias))
+                tiles.append(linear_wide_bias(activations, weight, tile_bias))
                 del weight
             output = tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-1)
         if self.yaqa:
