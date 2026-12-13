@@ -36,15 +36,10 @@ def _awq_affine_qparams(
     minimum = torch.minimum(minimum, zero)
     max_code = (1 << bits) - 1
     limits = torch.finfo(w.dtype)
-    # Strategy bounds are selected in a wide dtype so a finite FP16 range can
-    # neither overflow `center + sigma * deviation` nor its subtraction. Narrow
-    # only the resulting scale: even STDCLIP's widest FP16 interval (6 * std,
-    # and std <= 65504) gives 393024 / 15 = 26202, which is representable. RTN
-    # bounds arrive in `w.dtype` and keep the original expression exactly.
-    wide = torch.promote_types(minimum.dtype, maximum.dtype)
-    scales = (maximum.to(wide) - minimum.to(wide)).clamp(min=1e-5) / max_code
-    if wide != w.dtype:
-        scales = scales.to(w.dtype)
+    # Fit the range and divide before rounding the scale to checkpoint precision.
+    wide = torch.promote_types(torch.promote_types(minimum.dtype, maximum.dtype), torch.float32)
+    span = maximum.to(wide) - minimum.to(wide)
+    scales = span.clamp_(min=1e-5).div_(max_code).to(w.dtype)
 
     # A finite input range can overflow its low-precision subtraction. The
     # maximum code can also decode outside the dtype even when the scale itself
