@@ -29,12 +29,15 @@ class W4AActivation:
     reference: torch.Tensor | None = None
 
     def rescale_tokens(self, factor: torch.Tensor) -> "W4AActivation":
+        return self._rescale_tokens(factor, validate_finiteness=True)
+
+    def _rescale_tokens(self, factor: torch.Tensor, *, validate_finiteness: bool) -> "W4AActivation":
         rows = self.codes.shape[0]
         if self.mode != "w4a_nvfp4" or factor.shape != (rows,):
             raise ValueError("Token rescaling requires an NVFP4 carrier and one scalar per token.")
         if factor.device != self.codes.device or factor.dtype != torch.float32:
             raise ValueError("Token multipliers must be FP32 on the carrier device.")
-        if not bool(torch.isfinite(factor).all()):
+        if validate_finiteness and not bool(torch.isfinite(factor).all()):
             raise ValueError("Token multipliers must be finite.")
         combined = factor if self.token_scale is None else self.token_scale * factor
         reference = self.reference
