@@ -448,6 +448,24 @@ codebooks, QJL on/off and key centering on/off.
 Measured at head width 128, 2 KV heads, 4-bit keys and values with QJL. See
 [MLX runtime](mlx-runtime.md#turboquant-cache-on-metal).
 
+### SealKV CUDA residual scale range
+
+The CUDA codec computes the residual deviation in FP32 and passes it to
+`normalize_residual`. Ordinary rows use the same scale and encoder operand
+as the Torch arithmetic. If the variance exceeds FP32 range, the CUDA kernel
+first divides the residual by its peak and recomputes the centered deviation.
+It restores the units for the stored BF16 scale. The normalized trellis input
+stays in the bounded units.
+
+```mermaid
+flowchart LR
+    Residual["SealKVLayer._seal residual"] --> Std["Torch FP32 standard deviation"]
+    Std --> Normalizer{"normalize_residual sees a finite deviation"}
+    Normalizer -->|yes| Store["Pack encoder operand and BF16 scale"]
+    Normalizer -->|no| Bounded["Center residual divided by its peak"]
+    Bounded --> Store
+```
+
 ### SealKV quality versus BF16
 
 GPT-QModel scored the same 1,024 next tokens at each prompt length on WikiText-2
