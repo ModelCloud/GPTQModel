@@ -975,3 +975,21 @@ calibration and evaluation windows; the applied ratios are collected from
 - [AFPQ](https://arxiv.org/abs/2311.01792): the 3-bit asymmetric
   floating-point codebook used by `codebook="nf3"`.
 - [Transformers SINQ documentation](https://huggingface.co/docs/transformers/main/quantization/sinq).
+
+### Folding replay scales with partial output tiles
+
+Before this change, a partial final output tile caused replay to repeat every
+tile's FP32 column scale for each row, then multiply the whole projection and
+round to its replay dtype.
+
+```mermaid
+flowchart LR
+    A[2D scales and replay rows] --> B[View full row tiles and final short tile]
+    B --> C[Broadcast scales over full tiles]
+    B --> D[Broadcast final scale over short tile]
+    C --> E[Write replay dtype result]
+    D --> E
+```
+
+With gradients enabled, replay combines the two broadcast products before the
+final cast so both inputs retain their gradient paths.

@@ -80,17 +80,33 @@ def apply_sinq_scale(
             f"{expected_rows} rows for {out_features} output channels in tiles "
             f"of {tile_rows}, got {sinq_scale.shape[0]}."
         )
-    if out_features % tile_rows == 0:
+    full_rows = out_features // tile_rows * tile_rows
+    columns = replay.shape[1]
+    if full_rows == out_features:
         effective = (
-            replay.reshape(-1, tile_rows, replay.shape[1])
-            * sinq_scale.reshape(sinq_scale.shape[0], 1, sinq_scale.shape[1])
+            replay.reshape(-1, tile_rows, columns)
+            * sinq_scale.unsqueeze(1)
         ).reshape(replay.shape)
-    else:
-        # Repeat each block's scale over its rows, then trim the final
-        # partial block. One broadcast replaces the per-tile Python loop.
-        scale_rows = sinq_scale.repeat_interleave(tile_rows, dim=0)[:out_features]
-        effective = replay * scale_rows
-    return effective.to(replay.dtype) if effective.dtype != replay.dtype else effective
+        return effective.to(replay.dtype)
+
+    full_tiles = full_rows // tile_rows
+    full_replay = replay[:full_rows].reshape(full_tiles, tile_rows, columns)
+    full_scale = sinq_scale[:full_tiles].unsqueeze(1)
+    tail_replay = replay[full_rows:]
+    tail_scale = sinq_scale[full_tiles]
+    if not full_tiles:
+        return (tail_replay * tail_scale).to(replay.dtype)
+
+    if torch.is_grad_enabled() and (replay.requires_grad or sinq_scale.requires_grad):
+        full = (full_replay * full_scale).reshape(full_rows, columns)
+        return torch.cat((full, tail_replay * tail_scale)).to(replay.dtype)
+
+    # Multiply each broadcast directly into the replay dtype to avoid
+    # allocating either expanded scale rows or a full promoted product.
+    effective = torch.empty_like(replay, memory_format=torch.contiguous_format)
+    torch.mul(full_replay, full_scale, out=effective[:full_rows].view_as(full_replay))
+    torch.mul(tail_replay, tail_scale, out=effective[full_rows:])
+    return effective
 
 
 #: NormalFloat codebooks used by the SINQ paper's NF4/NF3 variants.  The
