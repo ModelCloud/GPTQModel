@@ -102,7 +102,7 @@ class StandaloneJev(nn.Module, metaclass=StandaloneConfigBoundary):
 
     @property
     def calibration_decoder(self):
-        return getattr(self.backbone, "calibration_decoder", self.backbone)
+        return self.backbone.calibration_decoder
 
     @property
     def processor_options(self):
@@ -112,13 +112,12 @@ class StandaloneJev(nn.Module, metaclass=StandaloneConfigBoundary):
         return self.backbone.calibration_media(ids, **media)
 
     def initialize_runtime_buffers(self, device):
-        initialize = getattr(self.backbone, "initialize_runtime_buffers", None)
-        if initialize is not None:
-            initialize(device)
+        self.backbone.initialize_runtime_buffers(device)
 
     def allows_nonfinite_dense(self, name, value):
-        validate = getattr(self.backbone, "allows_nonfinite_dense", None)
-        return validate is not None and name.startswith("backbone.") and validate(name.removeprefix("backbone."), value)
+        return name.startswith("backbone.") and self.backbone.allows_nonfinite_dense(
+            name.removeprefix("backbone."), value
+        )
 
     def get_input_embeddings(self):
         return self.backbone.get_input_embeddings()
