@@ -846,3 +846,52 @@ def test_olmo_hybrid_without_rope_matches_transformers():
         assert len(actual) == len(expected), f"{name}: output structure differs"
         for want, got in zip(expected, actual):
             assert torch.equal(want, got), f"{name}: output differs without RoPE"
+
+
+def _glm5_next_indexed_attention_pair():
+    family = "glm5_next"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    config = spec["config"]
+    config["text_config"].update(
+        num_hidden_layers=1, layer_types=["indexed_attention"], indexer_types=["full"], mlp_layer_types=["dense"]
+    )
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_glm5_next", "Glm5NextForConditionalGeneration")
+    oracle, port = _build_pair(
+        oracle_class, port_class, oracle_config.from_dict(config), port_config.from_dict(config),
+        attn_implementation="sdpa",
+    )
+    return oracle, port
+
+
+@pytest.mark.parametrize("lengths", [(4, 4), (2, 5, 3)])
+def test_glm5_next_indexed_attention_isolates_packed_samples(lengths):
+    oracle, port = _glm5_next_indexed_attention_pair()
+    ids = torch.tensor([[22, 32, 42, 52, 19, 29, 39, 49, 17, 27]])[:, : sum(lengths)]
+    boundaries = torch.tensor([0, *lengths], dtype=torch.int32).cumsum(0, dtype=torch.int32)
+    packed_options = {
+        "cu_seq_lens_q": boundaries, "cu_seq_lens_k": boundaries,
+        "max_length_q": max(lengths), "max_length_k": max(lengths), "use_cache": False,
+    }
+    with torch.no_grad():
+        expected = torch.cat([oracle(part, use_cache=False).logits for part in ids.split(lengths, dim=1)], dim=1)
+        torch.testing.assert_close(oracle(ids, **packed_options).logits, expected, atol=2e-7, rtol=1e-6)
+        actual = port(ids, **packed_options).logits
+        torch.testing.assert_close(actual, expected, atol=2e-7, rtol=1e-6)
+
+        changed = ids.clone()
+        changed[0, 0] = 63
+        isolated = port(changed, **packed_options).logits[:, lengths[0]:]
+        torch.testing.assert_close(isolated, actual[:, lengths[0]:], atol=0, rtol=0)
+
+
+
+def test_glm5_next_indexed_attention_keeps_padded_cache_positions():
+    oracle, port = _glm5_next_indexed_attention_pair()
+    ids = torch.tensor([[0, 0, 22, 32, 42, 52, 19, 29], [11, 21, 31, 41, 51, 61, 71, 81]])
+    mask = ids != 0
+    with torch.no_grad():
+        reference = oracle(ids, attention_mask=mask, use_cache=False).logits
+        initial = port(ids[:, :4], attention_mask=mask[:, :4], use_cache=True)
+        continuation = port(ids[:, 4:], attention_mask=mask, cache=initial.cache, use_cache=True)
+        torch.testing.assert_close(continuation.logits, reference[:, 4:], atol=2e-7, rtol=1e-6)

@@ -360,10 +360,14 @@ class Glm5NextTextIndexer(nn.Module):
         k = self.k_norm(self.wk(x))
         gate = F.linear(x, self.index_kpool_compress_gate)
         raw = torch.cat((k, gate), dim=-1)
+        # Packed masks reserve candidate slots between samples for group alignment.
+        packed = attention_mask.ndim == 1
+        capacity = attention_mask.size(-1) - 1 if packed else length
+        attention_mask = torch.atleast_2d(attention_mask)
         counts = attention_mask[:, -(length + 1) :]
         start = counts[:, 0] % group
         # Cached decoding can complete the partial group left by the previous update.
-        max_groups = (length + group - 1) // group + int(
+        max_groups = (capacity + group - 1) // group + int(
             cache is not None and cache.get_compression_tail(self.layer_idx) is not None
         )
         slots = x.new_zeros(batch, max_groups * group + group, raw.size(-1))
@@ -372,7 +376,8 @@ class Glm5NextTextIndexer(nn.Module):
             if old is not None:
                 slots[:, :group] = old
         offset = (counts[:, 1:] - counts[:, :1] + start[:, None] - 1).long()
-        live = counts.diff(dim=1) > 0
+        increments = counts.diff(dim=1)
+        live = increments > 0
         batch_idx = torch.arange(batch, device=x.device)
         bi, ti = torch.where(live)
         slots[bi, offset[bi, ti]] = raw[bi, ti]
@@ -391,7 +396,10 @@ class Glm5NextTextIndexer(nn.Module):
         dot = torch.einsum("bqhd,bkd->bqhk", q.float(), pooled.float()).relu()
         scores = (dot * self.weights_proj(x).unsqueeze(-1)).sum(-2)
         group_ids = torch.arange(pooled.size(1), device=x.device)
-        valid = (group_ids < (counts[:, 1:, None] // group)) & live[:, :, None]
+        valid = (group_ids < counts[:, 1:, None] // group) & live[:, :, None]
+        if packed:
+            first_group = torch.where(increments > 1, counts[:, 1:] - 1, 0).cummax(dim=1).values // group
+            valid = valid & (group_ids >= first_group[:, :, None])
         scores = scores.masked_fill(~valid, -torch.inf)
         n = cfg.index_topk // group
         vals, ids = scores.topk(min(n, scores.size(-1)), -1)
@@ -403,14 +411,11 @@ class Glm5NextTextIndexer(nn.Module):
             ix = torch.cat(
                 (ix, tail_ids.masked_fill((tail_ids >= counts[:, 1:, None]) | ~live[:, :, None], -1)), dim=-1
             )
-        logical = attention_mask[:, 1:] - 1
-        physical = torch.arange(logical.size(1), device=x.device).expand_as(logical)
-        inverse = torch.zeros_like(physical)
-        bi, ti = torch.where(attention_mask.diff(dim=1) > 0)
-        inverse[bi, logical[bi, ti].long()] = ti
-        return (
-            inverse[:, None, :].expand(-1, length, -1).gather(-1, ix.clamp_min(0).long()).masked_fill(ix < 0, -1).int()
-        )
+        # Cumulative ranks include alignment gaps; convert them back to physical positions.
+        ranks = ix.clamp_min(0).flatten(1)
+        positions = torch.searchsorted(attention_mask, ranks, right=True, out_int32=True) - 1
+        positions = positions + attention_mask[:, :1].clamp_max(0).int()
+        return positions.reshape_as(ix).masked_fill(ix < 0, -1)
 
 
 class Glm5NextTextAttention(nn.Module):
@@ -563,7 +568,10 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
             cache = make_leapquant_cache(self.config, state_quant)
         if state_quant is not None or getattr(cache, "state_quant", None) is not None:
             validate_leapquant_inputs(attention_mask, kwargs)
-        mask = create_compression_mask(self.config, x, attention_mask, cache)
+        mask = create_compression_mask(
+            self.config, x, attention_mask, cache, group_size=self.config.index_kpool,
+            cu_seq_lens_q=kwargs.get("cu_seq_lens_q"),
+        )
         linear_mask = attention_mask
         if attention_mask is None or attention_mask.all() or x.size(1) == 1:
             linear_mask = None
