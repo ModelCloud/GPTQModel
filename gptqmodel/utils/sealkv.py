@@ -285,12 +285,31 @@ class SealKVLayer(TurboQuantLayer):
 
     @torch.no_grad()
     def _decode_attention(self, query, key, value, mask, scale):
-        chunks = self._stage(key, value)
-        arena = self._stage_arena(chunks)
+        chunks = self._chunks
+        tail = chunks[-1]
+        append = ()
+        if (
+            query.shape[0] == 1 and query.shape[1] >= 16 and self.head_dim == 128
+            and self._arena is not None and self._arena_used == len(chunks) - 2
+            and key.shape[-2] == 1
+            and "k" in tail and tail["k"].shape[-2] < self.window
+            and self.cuda_backend.uses_grouped_tiles(query, self.num_heads)
+        ):
+            self._validate_update(key, value)
+            batch, heads, tokens, dim = tail["k"].shape
+            scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
+            next_key, next_value = scratch.unbind()
+            new_tail = {"k": next_key, "v": next_value}
+            append = (key, value, next_key, next_value, key.stride(1), key.stride(3), value.stride(1), value.stride(3))
+            arena = self._arena
+        else:
+            chunks = self._stage(key, value)
+            arena = self._stage_arena(chunks)
+            tail = chunks[-1]
         output = self.cuda_backend._packed_attention(
             query,
             chunks[0],
-            chunks[-1],
+            tail,
             arena,
             len(chunks) - 2,
             self.book,
@@ -300,7 +319,11 @@ class SealKVLayer(TurboQuantLayer):
             mask,
             scale,
             workspace=self._attention_workspace,
+            append=append,
         )
+        if append:
+            # Publish only after attention has successfully dispatched.
+            chunks[-1] = new_tail
         self._arena = arena
         self._arena_used = len(chunks) - 2
         self._chunks = chunks

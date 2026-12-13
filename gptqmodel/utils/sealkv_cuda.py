@@ -333,6 +333,7 @@ if tl is not None:
         G: tl.constexpr,
         STRIP: tl.constexpr,
         QTYPE: tl.constexpr,
+        APPEND,
     ):
         if G > 1:
             g = tl.arange(0, G)
@@ -347,8 +348,28 @@ if tl is not None:
             valid = t < tail
             pos = 128 + blocks * 16 + t
             offset = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
-            k = tl.load(TK + offset, valid[:, None], 0).to(tl.float32)
-            v = tl.load(TV + offset, valid[:, None], 0).to(tl.float32)
+            if len(APPEND):
+                # Each grouped CTA owns its tail tile and can publish both
+                # copies to the next tail while the values are in registers.
+                new_k, new_v, out_k, out_v, kh, kd, vh, vd = APPEND
+                old = t < tail - 1
+                added = (t == tail - 1)[:, None]
+                offset = ((kvrow.to(tl.int64) * (tail - 1) + t) * D)[:, None] + col[None, :]
+                k = tl.load(TK + offset, old[:, None], 0)
+                v = tl.load(TV + offset, old[:, None], 0)
+                if (split - 128 // T) == (tail - 1) // T:
+                    key = tl.load(new_k + kvrow.to(tl.int64) * kh + col * kd)
+                    value = tl.load(new_v + kvrow.to(tl.int64) * vh + col * vd)
+                    k = tl.where(added, key[None, :], k)
+                    v = tl.where(added, value[None, :], v)
+                dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+                tl.store(out_k + dest, k, valid[:, None])
+                tl.store(out_v + dest, v, valid[:, None])
+            else:
+                k = tl.load(TK + offset, valid[:, None], 0)
+                v = tl.load(TV + offset, valid[:, None], 0)
+            k = k.to(tl.float32)
+            v = v.to(tl.float32)
         else:
             t = ((split - 384 // T) * STRIP + sub) * T + lane
             pos = 128 + t
@@ -430,6 +451,7 @@ if tl is not None:
         QUERY_ROTATED: tl.constexpr,
         ROTATED_OUTPUT: tl.constexpr,
         STRIP: tl.constexpr,
+        APPEND,
     ):
         split = tl.program_id(0)
         if G > 1:
@@ -489,6 +511,7 @@ if tl is not None:
             G,
             STRIP,
             Q.dtype.element_ty,
+            APPEND,
         )
         if STRIP > 1 and split >= 384 // T:
             for sub in range(1, STRIP):
@@ -531,6 +554,7 @@ if tl is not None:
                     G,
                     STRIP,
                     Q.dtype.element_ty,
+                    APPEND,
                 )
                 maximum = tl.maximum(m, tile_m)
                 safe = tl.where(maximum == -float("inf"), 0.0, maximum)
@@ -588,7 +612,14 @@ def rotate_for_sealing(rows, signs):
     return out
 
 
-def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None):
+def uses_grouped_tiles(query, heads):
+    group = query.shape[1] // heads
+    return query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and query.shape[-1] >= 16
+
+
+def _packed_attention(
+    query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None, append=(),
+):
     batch, qheads, _, dim = query.shape
     heads = sink["k"].shape[1]
     context = 384 + blocks * 16
@@ -626,8 +657,7 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
             lse = query.new_empty(entries * 2, dtype=torch.float32)
             if reusable:
                 workspace[:] = (stream, partials, lse)
-        group = qheads // heads
-        grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
+        grouped = uses_grouped_tiles(query, heads)
         # Larger grouped batches amortize separate query and output rotations
         # at shorter contexts, where repeating the rotation per split costs more.
         rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
@@ -656,7 +686,7 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
             partials,
             lse,
             blocks,
-            tail["k"].shape[-2],
+            tail["k"].shape[-2] + bool(append),
             splits,
             batch * heads,
             qheads,
@@ -673,6 +703,7 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
             rotated,
             rotated or merge_rotates,
             strip,
+            append,
         )
         split_width = 1 << (splits - 1).bit_length()
         columns = dim if merge_rotates else min(16, dim, 65536 // split_width)

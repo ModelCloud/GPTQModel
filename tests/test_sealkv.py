@@ -209,6 +209,47 @@ def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_decode_appends_strided_tail_in_attention(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(32)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(1, 16, 1, 128, **options)
+    if not sealkv_cuda.supported(q):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(4, 2)).layers[0]
+    states = torch.randn(1, 4, 400, 128, **options)
+    layer.update(states, -states)
+    layer._decode_attention(q, states[..., :1, :], -states[..., :1, :], None, 128**-0.5)
+    chunks = layer._chunks
+    old_tail = chunks[-1]
+    key, value = (torch.randn(1, 4, 1, 256, **options)[..., ::2] for _ in range(2))
+    packed_attention = sealkv_cuda._packed_attention
+
+    def fail_after_dispatch(*args, **kwargs):
+        packed_attention(*args, **kwargs)
+        raise RuntimeError("attention failed after dispatch")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sealkv_cuda, "_packed_attention", fail_after_dispatch)
+        with pytest.raises(RuntimeError, match="attention failed after dispatch"):
+            layer._decode_attention(q, key, value, None, 128**-0.5)
+        assert layer.get_seq_length() == 401
+        assert layer._chunks[-1] is old_tail
+
+    out = layer._decode_attention(q, key, value, None, 128**-0.5)
+    assert layer._chunks is chunks
+    assert layer.get_seq_length() == 402
+    for name, token in (("k", key), ("v", value)):
+        torch.testing.assert_close(chunks[-1][name], torch.cat((old_tail[name], token), dim=-2), rtol=0, atol=0)
+    keys, values = layer.materialize()
+    expected = torch.nn.functional.scaled_dot_product_attention(q.float(), keys.float(), values.float(), enable_gqa=True)
+    torch.testing.assert_close(out.float(), expected, rtol=0.01, atol=0.002)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (1, 8, 232), (8, 8, 232)])
 @torch.inference_mode()
 def test_fused_attention_with_rotated_query(batch, heads, blocks):

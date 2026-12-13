@@ -387,6 +387,8 @@ for both paths and includes K4V2 when both 2 and 4 are selected. Pass
 Model layers and cache updates are outside this attention timing. Run
 `python scripts/benchmark_sealkv_attention.py --seal-latency --batch 1 8 --bits 2 4`
 to time cache append and arena staging on steps with and without sealing.
+Use `--decode-step` to time one decode step that appends to the dense tail
+without sealing a new block.
 
 CUDA prefill seals up to eight complete 16-token blocks per `_seal` call.
 Each block keeps its own mean and scale and is appended as an individual
