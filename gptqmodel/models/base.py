@@ -127,6 +127,7 @@ from ..utils.calibration import (
     _message_template,
     _messages_char_count,
     auto_batch_size,
+    calibration_masked_input_width,
     prepare_calibration_dataset,
 )
 from ..utils.device import get_device
@@ -848,6 +849,10 @@ def _calibration_tokens_per_row(qmodel, calibration) -> int:
         ids = row.get("input_ids") if isinstance(row, Mapping) else row
         length = _sequence_length(ids) if ids is not None else 0
         if length:
+            if isinstance(row, Mapping) and row.get("attention_mask") is not None:
+                actual_width = calibration_masked_input_width(ids, row["attention_mask"])
+                if actual_width is not None:
+                    length = actual_width
             longest = max(longest, length)
             continue
         messages = row.get("messages") if isinstance(row, Mapping) else None
