@@ -5,13 +5,12 @@
 
 import json
 import unicodedata
-from array import array
 from functools import lru_cache
 from pathlib import Path
 
 from transformers.tokenization_python import PythonBackend
 
-from .legacy_bpe import _NativeWordBPE, copy_assets
+from .legacy_bpe import _native_bpe_decoder, _NativeWordBPE, copy_assets
 
 
 @lru_cache(maxsize=64)
@@ -41,7 +40,7 @@ class _MosesBPE(PythonBackend):
         self._bpe = _NativeWordBPE(merges_file, self.encoder)
         super().__init__(**kwargs)
         self._native_decoder = (
-            _native_moses_decoder(self._decoder)
+            _native_bpe_decoder(self._decoder)
             if type(self) in (BioGptTokenizer, XLMTokenizer)
             else None
         )
@@ -133,33 +132,6 @@ class _MosesBPE(PythonBackend):
     def save_vocabulary(self, save_directory, filename_prefix=None):
         return copy_assets(self.files, save_directory, filename_prefix)
 
-
-def _native_moses_decoder(decoder):
-    try:
-        from tokenicer import EngineConfig
-        from tokenicer.engines._jit import native
-    except ImportError:
-        return None
-    backend = native(EngineConfig())
-    encoder = getattr(backend, "Encoder", None)
-    if encoder is None or not decoder:
-        return None
-    if any(type(token_id) is not int or not 0 <= token_id < 0xFFFFFFFF for token_id in decoder):
-        return None
-    if max(decoder) >= len(decoder) * 16 + 4096:
-        return None
-
-    blob = bytearray()
-    offsets = array("I", [0])
-    token_ids = array("I")
-    try:
-        for token_id, token in decoder.items():
-            blob.extend(token.encode())
-            offsets.append(len(blob))
-            token_ids.append(token_id)
-    except (UnicodeEncodeError, OverflowError):
-        return None
-    return encoder(r"(?!)", bytes(blob), offsets, token_ids, token_ids)
 
 
 class BioGptTokenizer(_MosesBPE):

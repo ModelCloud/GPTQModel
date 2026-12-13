@@ -9,6 +9,7 @@ from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
 from pathlib import Path
+from threading import Lock
 
 import pcre
 from transformers.tokenization_python import PythonBackend
@@ -136,6 +137,34 @@ class _NativeWordBPE(EndOfWordBPE):
                     return tuple(spellings[piece] for piece in pieces)
         return super()._split(word)
 
+
+def _native_bpe_decoder(decoder, *, token_prefix=b""):
+    try:
+        from tokenicer import EngineConfig
+        from tokenicer.engines._jit import native
+    except ImportError:
+        return None
+    backend = native(EngineConfig())
+    encoder = getattr(backend, "Encoder", None)
+    if encoder is None or not decoder:
+        return None
+    if any(type(token_id) is not int or not 0 <= token_id < 0xFFFFFFFF for token_id in decoder):
+        return None
+    if max(decoder) >= len(decoder) * 16 + 4096:
+        return None
+
+    blob = bytearray()
+    offsets = array("I", [0])
+    token_ids = array("I")
+    try:
+        for token_id, token in decoder.items():
+            blob.extend(token_prefix)
+            blob.extend(token.encode())
+            offsets.append(len(blob))
+            token_ids.append(token_id)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+    return encoder(r"(?!)", bytes(blob), offsets, token_ids, token_ids)
 
 def copy_assets(assets, directory, prefix=None):
     target = Path(directory)
@@ -332,6 +361,8 @@ class BlenderbotSmallTokenizer(CTRLTokenizer):
         unk_token="__unk__",
         **kwargs,
     ):
+        self._joined_decoder = None if type(self) is BlenderbotSmallTokenizer else False
+        self._joined_decoder_lock = Lock()
         super().__init__(
             vocab_file,
             merges_file,
@@ -341,6 +372,80 @@ class BlenderbotSmallTokenizer(CTRLTokenizer):
             pad_token=pad_token,
             **kwargs,
         )
+
+    def __getstate__(self):
+        with self._joined_decoder_lock:
+            state = self.__dict__.copy()
+        state.pop("_joined_decoder_lock")
+        if state["_joined_decoder"] is not False:
+            state["_joined_decoder"] = None
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._joined_decoder_lock = Lock()
+
+    @CTRLTokenizer.decoder.getter
+    def decoder(self):
+        with self._joined_decoder_lock:
+            self._joined_decoder = False
+            return super().decoder
+
+    @decoder.setter
+    def decoder(self, value):
+        with self._joined_decoder_lock:
+            self._joined_decoder = False
+            CTRLTokenizer.decoder.fset(self, value)
+
+    def _decode_joined_pieces(self, token_ids, skip_special_tokens):
+        decoder = self._joined_decoder
+        if (
+            decoder is False
+            or type(token_ids) not in (list, tuple)
+            or len(token_ids) < (32 if decoder is None else 8)
+            or any(
+                method in self.__dict__
+                for method in ("convert_ids_to_tokens", "_convert_id_to_token", "convert_tokens_to_string")
+            )
+            or any(
+                self._decoder.get(token_id) != token.content
+                for token_id, token in self._added_tokens_decoder.copy().items()
+            )
+        ):
+            return None
+        if decoder is None:
+            with self._joined_decoder_lock:
+                if self._joined_decoder is None:
+                    # Prefix the separator so the complete original decode
+                    # can remove continuations before trimming the outer space.
+                    self._joined_decoder = _native_bpe_decoder(self._decoder, token_prefix=b" ") or False
+                decoder = self._joined_decoder
+            if decoder is False:
+                return None
+        if skip_special_tokens:
+            special_ids = set(self.all_special_ids)
+            token_ids = [token_id for token_id in token_ids if token_id not in special_ids]
+        try:
+            raw = decoder.decode_str(token_ids)
+        except (KeyError, OverflowError, TypeError):
+            return None
+        return self.convert_tokens_to_string([raw])
+
+    def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
+        text = self._decode_joined_pieces(token_ids, skip_special_tokens)
+        if text is None:
+            return super()._decode(
+                token_ids,
+                skip_special_tokens=skip_special_tokens,
+                clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+                **kwargs,
+            )
+        cleanup = (
+            self.clean_up_tokenization_spaces
+            if clean_up_tokenization_spaces is None
+            else clean_up_tokenization_spaces
+        )
+        return self.clean_up_tokenization(text) if cleanup else text
 
     def _words(self, text):
         for word in _WORDS.findall(text):
