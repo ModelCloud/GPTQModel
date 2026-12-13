@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 ModelCloud.ai
+// SPDX-License-Identifier: Apache-2.0
+#include <torch/extension.h>
+
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAStream.h>
+
+#include <cstdint>
+#include <tuple>
+
+namespace {
+
+constexpr int kTile = 32;
+constexpr int kThreads = 256;
+
+__device__ float root(float value) { return sqrtf(value); }
+__device__ double root(double value) { return sqrt(value); }
+
+__device__ float subtract_product(float value, float left, float right) {
+    return fmaf(-left, right, value);
+}
+
+__device__ double subtract_product(double value, double left, double right) {
+    return fma(-left, right, value);
+}
+
+// The same right-looking factorization serves the batched small-matrix case
+// and the diagonal tile of a large matrix. A block owns its complete tile.
+template <typename scalar_t, int Tile, bool Small>
+__global__ void factor_diagonal(
+    const scalar_t* input,
+    scalar_t* factor,
+    int32_t* info,
+    int n,
+    int row_stride,
+    int col_stride,
+    int offset) {
+    __shared__ scalar_t tile[Tile][Tile + 1];
+    __shared__ int32_t failed_pivot;
+    __shared__ scalar_t inverse_pivot;
+    const int tid = threadIdx.x;
+    const int batch = blockIdx.x;
+    const int remaining = n - offset;
+    const int width = remaining < Tile ? remaining : Tile;
+
+    if (!Small && offset != 0 && info[batch] != 0) {
+        return;
+    }
+    const int base = batch * n * n;
+    for (int item = tid; item < Tile * Tile; item += blockDim.x) {
+        const int row = item / Tile;
+        const int col = item % Tile;
+        if (row < width && row >= col) {
+            tile[row][col] = input[base + (offset + row) * row_stride +
+                                   (offset + col) * col_stride];
+        }
+    }
+    if (tid == 0) {
+        const scalar_t pivot = tile[0][0];
+        failed_pivot = pivot > 0 ? 0 : offset + 1;
+        if (failed_pivot == 0) {
+            tile[0][0] = root(pivot);
+            inverse_pivot = scalar_t(1) / tile[0][0];
+        }
+    }
+    __syncthreads();
+
+    for (int pivot = 0; pivot + 1 < width && failed_pivot == 0; ++pivot) {
+        const int next = pivot + 1;
+        if (tid < width - next) {
+            tile[next + tid][pivot] *= inverse_pivot;
+        }
+        __syncthreads();
+        for (int item = tid; item < Tile * Tile; item += blockDim.x) {
+            const int row = item / Tile;
+            const int col = item % Tile;
+            if (row < width && row >= col && col >= next) {
+                scalar_t updated =
+                    subtract_product(tile[row][col], tile[row][pivot], tile[col][pivot]);
+                if (row == next && col == next) {
+                    if (!(updated > 0)) {
+                        failed_pivot = offset + next + 1;
+                    } else {
+                        updated = root(updated);
+                        inverse_pivot = scalar_t(1) / updated;
+                    }
+                }
+                tile[row][col] = updated;
+            }
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        info[batch] = failed_pivot;
+    }
+    for (int item = tid; item < Tile * Tile; item += blockDim.x) {
+        const int row = item / Tile;
+        const int col = item % Tile;
+        if (row < width && col < width) {
+            factor[base + (offset + row) * n + offset + col] = row >= col ? tile[row][col] : 0;
+        }
+    }
+}
+
+template <typename scalar_t>
+__global__ void copy_triangle(
+    const scalar_t* input, scalar_t* output, int n, int row_stride, int col_stride) {
+    const int item = blockIdx.x * blockDim.x + threadIdx.x;
+    if (item < n * n) {
+        const int row = item / n;
+        const int col = item % n;
+        output[item] = row >= col ? input[row * row_stride + col * col_stride] : 0;
+    }
+}
+
+// Forward substitution on transposed panel rows. Each thread solves one row.
+// Shared memory stores the solved panel transposed for coalesced access
+// across rows in the next substitution step.
+template <typename scalar_t>
+__global__ void solve_panel(scalar_t* matrix, const int32_t* info, int n, int offset) {
+    if (*info != 0) {
+        return;
+    }
+    __shared__ scalar_t diagonal[kTile][kTile + 1];
+    __shared__ scalar_t panel[kTile][kTile + 1];
+    __shared__ scalar_t reciprocal[kTile];
+    const int lane = threadIdx.x;
+    const int first_row = offset + (blockIdx.x + 1) * kTile;
+    const int rhs_row = first_row + lane;
+    reciprocal[lane] = scalar_t(1) / matrix[(offset + lane) * n + offset + lane];
+    for (int row = 0; row < kTile; ++row) {
+        diagonal[row][lane] = matrix[(offset + row) * n + offset + lane];
+        panel[row][lane] = first_row + row < n
+                               ? matrix[(first_row + row) * n + offset + lane]
+                               : 0;
+    }
+    __syncthreads();
+
+    // Load the row before any thread reuses the shared panel as transposed storage.
+    scalar_t rhs[kTile];
+    #pragma unroll
+    for (int col = 0; col < kTile; ++col) {
+        rhs[col] = panel[lane][col];
+    }
+    __syncthreads();
+    if (rhs_row < n) {
+        #pragma unroll
+        for (int pivot = 0; pivot < kTile; ++pivot) {
+            rhs[pivot] *= reciprocal[pivot];
+            #pragma unroll
+            for (int col = pivot + 1; col < kTile; ++col) {
+                rhs[col] = subtract_product(rhs[col], rhs[pivot], diagonal[col][pivot]);
+            }
+            panel[pivot][lane] = rhs[pivot];
+        }
+    }
+    __syncthreads();
+    for (int row = 0; row < kTile; ++row) {
+        if (first_row + row < n) {
+            matrix[(first_row + row) * n + offset + lane] = panel[lane][row];
+        }
+    }
+}
+
+// Each block updates one tile of the lower trailing triangle. Each thread
+// accumulates a 4x4 output patch in FP32 or FP64, matching the input dtype.
+template <typename scalar_t>
+__global__ void update_trailing(scalar_t* matrix, const int32_t* info, int n, int offset) {
+    if (*info != 0) {
+        return;
+    }
+    const int tile = blockIdx.x;
+    const int tile_row = static_cast<int>((sqrtf(8.0f * tile + 1.0f) - 1.0f) * 0.5f);
+    const int tile_col = tile - tile_row * (tile_row + 1) / 2;
+    const int first_row = offset + (tile_row + 1) * kTile;
+    const int first_col = offset + (tile_col + 1) * kTile;
+    constexpr int kLanes = 8;
+    constexpr int kPatch = kTile / kLanes;
+    __shared__ scalar_t lhs[kTile][kTile + 1];
+    __shared__ scalar_t rhs[kTile][kTile + 1];
+    const int tid = threadIdx.x;
+    const int row_lane = tid / kLanes;
+    const int col_lane = tid % kLanes;
+
+    for (int item = tid; item < kTile * kTile; item += blockDim.x) {
+        const int row = item / kTile;
+        const int col = item % kTile;
+        lhs[col][row] = first_row + row < n
+                            ? matrix[(first_row + row) * n + offset + col]
+                            : 0;
+        rhs[col][row] = first_col + row < n
+                            ? matrix[(first_col + row) * n + offset + col]
+                            : 0;
+    }
+    __syncthreads();
+
+    scalar_t result[kPatch][kPatch];
+    #pragma unroll
+    for (int i = 0; i < kPatch; ++i) {
+        #pragma unroll
+        for (int j = 0; j < kPatch; ++j) {
+            result[i][j] = 0;
+        }
+    }
+    #pragma unroll
+    for (int inner = 0; inner < kTile; ++inner) {
+        #pragma unroll
+        for (int i = 0; i < kPatch; ++i) {
+            const scalar_t left = lhs[inner][row_lane + kLanes * i];
+            #pragma unroll
+            for (int j = 0; j < kPatch; ++j) {
+                result[i][j] =
+                    subtract_product(result[i][j], left, rhs[inner][col_lane + kLanes * j]);
+            }
+        }
+    }
+
+    #pragma unroll
+    for (int i = 0; i < kPatch; ++i) {
+        const int row = first_row + row_lane + kLanes * i;
+        #pragma unroll
+        for (int j = 0; j < kPatch; ++j) {
+            const int col = first_col + col_lane + kLanes * j;
+            if (row < n && col <= row) {
+                matrix[row * n + col] += result[i][j];
+            }
+        }
+    }
+}
+
+std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) {
+    TORCH_CHECK(matrix.is_cuda() && (matrix.scalar_type() == at::kFloat ||
+                                   matrix.scalar_type() == at::kDouble),
+                "expected an FP32 or FP64 CUDA/ROCm matrix");
+    TORCH_CHECK(matrix.dim() >= 2, "expected matrices with at least two dimensions");
+    const int64_t n64 = matrix.size(-1);
+    TORCH_CHECK(n64 > 0 && n64 <= 2048 && matrix.size(-2) == n64,
+                "expected square matrices of order 1 through 2048");
+    const int n = static_cast<int>(n64);
+    const int64_t batch64 = matrix.numel() / (n64 * n64);
+    TORCH_CHECK(batch64 > 0 && batch64 <= 128, "expected a nonempty batch of up to 128 matrices");
+    TORCH_CHECK(matrix.dim() == 2 || n <= kTile, "large matrices must be unbatched");
+    const bool contiguous = matrix.is_contiguous();
+    TORCH_CHECK(contiguous || (matrix.dim() == 2 && matrix.stride(-2) == 1 &&
+                              matrix.stride(-1) == n),
+                "expected contiguous or column-major operands");
+    const c10::cuda::CUDAGuard device_guard(matrix.device());
+    const auto stream = c10::cuda::getCurrentCUDAStream(matrix.get_device());
+    at::Tensor output = at::empty(matrix.sizes(), matrix.options());
+    at::Tensor info = at::empty(
+        matrix.sizes().slice(0, matrix.dim() - 2), matrix.options().dtype(at::kInt));
+    const int row_stride = matrix.stride(upper ? -1 : -2);
+    const int col_stride = matrix.stride(upper ? -2 : -1);
+    const int batch = static_cast<int>(batch64);
+
+    AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "gptqmodel_cholesky", [&] {
+        const auto* source = matrix.const_data_ptr<scalar_t>();
+        auto* destination = output.mutable_data_ptr<scalar_t>();
+        auto* status = info.mutable_data_ptr<int32_t>();
+        if (n <= 16) {
+            factor_diagonal<scalar_t, 16, true><<<batch, 64, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride, 0);
+        } else if (n <= kTile) {
+            factor_diagonal<scalar_t, kTile, true><<<batch, kThreads, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride, 0);
+        } else {
+            copy_triangle<<<(n * n + kThreads - 1) / kThreads, kThreads, 0, stream>>>(
+                source, destination, n, row_stride, col_stride);
+            for (int start = 0; start < n; start += kTile) {
+                factor_diagonal<scalar_t, kTile, false><<<1, kThreads, 0, stream>>>(
+                    destination, destination, status, n, n, 1, start);
+                const int tiles = (n - start - 1) / kTile;
+                if (tiles != 0) {
+                    solve_panel<<<tiles, kTile, 0, stream>>>(destination, status, n, start);
+                    update_trailing<<<tiles * (tiles + 1) / 2, 64, 0, stream>>>(
+                        destination, status, n, start);
+                }
+            }
+        }
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+    });
+    return {upper ? output.transpose(-1, -2) : output, info};
+}
+}  // namespace
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, module, pybind11::mod_gil_not_used()) {
+    module.def("factor", &factor, pybind11::call_guard<pybind11::gil_scoped_release>());
+}

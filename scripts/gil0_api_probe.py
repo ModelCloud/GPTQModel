@@ -866,6 +866,40 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             raise AssertionError("concurrent AWQ FP32 dequantization changed checkpoint scales")
         return True
 
+    cholesky_thread = threading.local()
+    cholesky_lock = threading.Lock()
+    next_cholesky_device = 0
+
+    def gpu_cholesky() -> None:
+        """Run native Cholesky across independent GPU streams."""
+        nonlocal next_cholesky_device
+
+        from gptqmodel_torch.linalg._gpu_cholesky import cholesky_ex, cholesky_ex_supported
+
+        if not hasattr(cholesky_thread, "device"):
+            with cholesky_lock:
+                cholesky_thread.device = next_cholesky_device % 2
+                next_cholesky_device += 1
+            cholesky_thread.stream = torch.cuda.Stream(device=cholesky_thread.device)
+
+        device = cholesky_thread.device
+        stream = cholesky_thread.stream
+        torch.cuda.set_device(device)
+        with torch.cuda.stream(stream):
+            # This order exercises diagonal, panel, and update launches.
+            # A known bidiagonal factor supplies an independent oracle.
+            size = 512
+            eye = torch.eye(size, dtype=torch.float64, device=device)
+            lower = 2 * eye + 0.25 * eye.roll(1, dims=0).tril(-1)
+            matrix = lower @ lower.mT
+            tiny = matrix[:16, :16].contiguous()
+            assert cholesky_ex_supported(tiny, check_errors=True) and cholesky_ex_supported(matrix)
+            actual, info = cholesky_ex(matrix)
+            torch.testing.assert_close(actual, lower, atol=1e-14, rtol=1e-14)
+            assert info.item() == 0
+            torch.testing.assert_close(cholesky_ex(tiny, check_errors=True).L, lower[:16, :16], atol=1e-14, rtol=1e-14)
+        stream.synchronize()
+
     awq_tiled_thread = threading.local()
     awq_tiled_next_device = [0]
     awq_tiled_lock = threading.Lock()
@@ -1302,6 +1336,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Native GPU eigh": native_gpu_eigh,
         "AWQ FP32 dequantize_gemm": awq_fp32_dequantize,
         "AWQ tiled dequantize_gemm": awq_tiled_dequantize,
+        "GPTQ native GPU Cholesky": gpu_cholesky,
         "GPTQ FP16 scale storage guard": gptq_scale_storage_guard,
         "GPTQ weight scale floor": gptq_weight_scale_floor,
         "Paro affine fit": paro_affine_fit,
@@ -1431,6 +1466,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "Native GPU eigh",
                 "AWQ FP32 dequantize_gemm",
                 "AWQ tiled dequantize_gemm",
+                "GPTQ native GPU Cholesky",
                 "GPTQ FP16 scale storage guard",
                 "GPTQ weight scale floor",
                 "Paro affine fit",

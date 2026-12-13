@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Numerical and stream contracts for CUDA/HIP Cholesky."""
+
+import pytest
+import torch
+
+from gptqmodel_torch.linalg import _gpu_cholesky as gpu
+from gptqmodel_torch.linalg._gpu_bridge import KernelBuildError, load_kernel, supported_device
+
+
+@pytest.fixture(scope="module")
+def accelerator():
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA/ROCm GPU")
+    device = torch.device("cuda")
+    if not supported_device(torch.empty((), device=device)):
+        pytest.skip("requires RTX 4090 or R9700")
+    try:
+        load_kernel("cholesky")
+    except KernelBuildError as error:
+        pytest.skip(str(error))
+    return device
+
+
+@pytest.mark.parametrize("n,dtype,batch", [(7, torch.float32, 2), (16, torch.float64, 1), (512, torch.float64, 1)])
+@pytest.mark.parametrize("upper", [False, True])
+def test_cholesky_ex_against_fp64_factor(accelerator, n, dtype, batch, upper):
+    generator = torch.Generator("cpu").manual_seed(4491)
+    shape = (n, n) if batch == 1 else (batch, n, n)
+    inputs = torch.randn(shape, generator=generator, dtype=torch.float64)
+    matrix = (inputs @ inputs.mT + torch.eye(n, dtype=torch.float64) * (n * 0.01)).to(dtype)
+    oracle = torch.linalg.cholesky(matrix.double(), upper=upper)
+    unused = torch.ones((n, n), dtype=torch.bool).tril(-1) if upper else torch.ones((n, n), dtype=torch.bool).triu(1)
+    matrix.masked_fill_(unused, float("nan"))
+    reference_input = matrix.to(accelerator)
+    # Exercise the column-major path independently of the requested triangle.
+    if batch == 1 and upper:
+        reference_input = reference_input.mT.contiguous().mT
+    assert gpu.cholesky_ex_supported(reference_input, upper=upper)
+    output = gpu.cholesky_ex(reference_input, upper=upper)
+    assert output.info.dtype == torch.int32 and output.info.device == reference_input.device
+    assert output.info.shape == matrix.shape[:-2]
+    assert not output.info.any().item()
+    assert output.L.dtype == dtype and output.L.device == reference_input.device
+    torch.testing.assert_close(reference_input.cpu(), matrix, atol=0, rtol=0, equal_nan=True)
+    relative = (output.L.cpu().double() - oracle).norm() / oracle.norm()
+    assert relative < (1e-6 if dtype == torch.float32 else 1e-14)
+    assert not output.L.cpu().masked_select(unused).any().item()
+
+
+def test_cholesky_ex_batch_failure_status(accelerator):
+    matrix = torch.eye(8, device=accelerator).expand(3, -1, -1).clone()
+    matrix[1, 3, 3] = -1
+    matrix[2, 5, 5] = float("nan")
+    result = gpu.cholesky_ex(matrix)
+    expected = torch.linalg.cholesky_ex(matrix)
+    torch.testing.assert_close(result.info, expected.info, rtol=0, atol=0)
+    assert result.info.tolist() == [0, 4, 6]
+    with pytest.raises(torch.linalg.LinAlgError, match="Batch element 1.+order 4"):
+        gpu.cholesky_ex(matrix, check_errors=True)
+
+
+def test_cholesky_ex_blocked_failure_status(accelerator):
+    matrix = torch.eye(512, dtype=torch.float64, device=accelerator)
+    matrix[477, 477] = 0
+    result = gpu.cholesky_ex(matrix)
+    assert result.info.item() == torch.linalg.cholesky_ex(matrix).info.item() == 478
+
+
+def test_cholesky_ex_on_calling_stream(accelerator):
+    stream = torch.cuda.Stream(device=accelerator)
+    with torch.cuda.stream(stream):
+        matrix = 4 * torch.eye(8, device=accelerator)
+        result = gpu.cholesky_ex(matrix)
+        event = stream.record_event()
+    event.synchronize()
+    assert result.info.item() == 0
+    torch.testing.assert_close(result.L.cpu(), 2 * torch.eye(8), rtol=0, atol=0)
+
+
+def test_cholesky_ex_rejects_cpu():
+    assert not gpu.cholesky_ex_supported(torch.eye(8))
+
+
+def test_cholesky_ex_rejects_autograd_and_invalid_layout(accelerator):
+    matrix = torch.eye(8, device=accelerator)
+    assert not gpu.cholesky_ex_supported(matrix.requires_grad_())
+    assert not gpu.cholesky_ex_supported(torch.empty((2, 0, 0), device=accelerator))
+    assert not gpu.cholesky_ex_supported(torch.empty((2, 3), device=accelerator))
+    assert not gpu.cholesky_ex_supported(torch.empty((8, 16), device=accelerator)[:, ::2])
+    assert not gpu.cholesky_ex_supported(matrix.detach().half())
