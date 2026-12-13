@@ -276,7 +276,7 @@ def test_standalone_rtn_checkpoint_matches_processor_grid(dtype, bits):
     not torch.cuda.is_available(), reason="requires CUDA",
 ))])
 def test_awq_affine_codes_use_the_stored_grid_before_rounding(device):
-    from gptqmodel_torch.awq import unpack_awq
+    from gptqmodel_torch.awq import reverse_awq_order, unpack_awq
     from gptqmodel_torch.awq_quantize import quantize_awq_weight
 
     weight = torch.tensor(
@@ -289,6 +289,7 @@ def test_awq_affine_codes_use_the_stored_grid_before_rounding(device):
     weight[4:] = torch.stack((weight.new_tensor(0), below, center, above, weight.new_tensor(15)))
     packed = quantize_awq_weight(weight, group_size=-1)
     codes, zeros = unpack_awq(packed["qweight"], packed["qzeros"], 4, weight.shape[0])
+    codes, zeros = reverse_awq_order(codes, zeros, 4)
     scales = packed["scales"].T
     expected = (weight.double() / scales.double()).round().clamp(0, 15)
     assert not any(zeros.flatten().tolist())
