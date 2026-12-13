@@ -2364,6 +2364,54 @@ def _translate_blockfloat_checkpoint(model, definition, state, widths):
     return runtime_state, {prefixes[name]: width for name, width in widths.items()}
 
 
+def _build_blockfloat_shell(model_class, config):
+    """Avoid dense weight allocation while recovering constructor-owned buffers."""
+    from ..models.loader import _is_meta_shell_build_error, model_load_lock
+    from .structure import _build_module_init_template
+
+    with model_load_lock():
+        try:
+            with torch.device("meta"):
+                model = model_class._from_config(config)
+        except (RuntimeError, NotImplementedError) as exc:
+            if not _is_meta_shell_build_error(exc) and "Cannot copy out of meta tensor" not in str(exc):
+                raise
+            return model_class._from_config(config)
+
+        for module in model.modules():
+            buffers = {
+                name: buffer
+                for name, buffer in module.named_buffers(recurse=False, remove_duplicate=False)
+                if buffer.is_meta and name in module._non_persistent_buffers_set
+            }
+            if not buffers:
+                continue
+            template = _build_module_init_template(module, target_model=model)
+            if template is None:
+                return model_class._from_config(config)
+            for name in buffers:
+                source = template._buffers.get(name)
+                if source is None or source.is_meta:
+                    return model_class._from_config(config)
+                module.register_buffer(name, source, persistent=False)
+        return model
+
+
+def _materialize_dense_blockfloat_slots(model, state):
+    from ..weight_loader.loader import _retie
+    from ..weight_loader.tensors import find_tied_parameters, set_module_tensor_to_device
+
+    tied = find_tied_parameters(model)
+    placed = set()
+    for name, target in model.state_dict(keep_vars=True).items():
+        if target.is_meta and name in state:
+            empty = torch.empty_like(target, device="cpu")
+            set_module_tensor_to_device(model, name, empty.device, value=empty)
+            placed.add(name)
+    if placed:
+        _retie(model, tied, placed)
+
+
 def build_blockfloat_model(
     checkpoint_dir: str, *, dtype=None
 ) -> "tuple":
@@ -2410,10 +2458,7 @@ def build_blockfloat_model(
     # ``from_pretrained`` deliberately leaves alone. ``_from_config`` mutates the
     # process-global default dtype, so it must share the model-construction lock
     # (issue #4204).
-    from ..models.loader import model_load_lock
-
-    with model_load_lock():
-        model = model_class._from_config(config)
+    model = _build_blockfloat_shell(model_class, config)
     _cast_model_dtype(model, dtype)
     _sync_config_dtype(model.config, dtype)
     state, widths = _translate_blockfloat_checkpoint(model, MODEL_MAP.get(config.model_type), state, widths)
@@ -2446,6 +2491,9 @@ def build_blockfloat_model(
         bias_dtypes=bias_dtypes,
     )
 
+    # Packed owners are already CPU modules. Allocate only surviving
+    # checkpoint-owned dense slots before the ordinary copy/shape checks.
+    _materialize_dense_blockfloat_slots(model, state)
     missing, unexpected = model.load_state_dict(state, strict=False)
     tied = bool(getattr(config, "tie_word_embeddings", False))
     unexpected = [
