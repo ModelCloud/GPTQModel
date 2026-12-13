@@ -167,8 +167,8 @@ def search(
         history.append(loss)
         if best_error is None:
             best_error = torch.full((), float("inf"), dtype=loss.dtype, device=loss.device)
-            # Later replacements write through `where` into this candidate tensor.
-            best_scales = scales
+            # Later replacements update only the search-owned winner.
+            best_scales = scales.clone()
             improved = loss < best_error
             torch.where(improved, loss, best_error, out=best_error)
         else:
