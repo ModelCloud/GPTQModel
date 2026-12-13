@@ -18,6 +18,7 @@ from .cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
     CPTC_CODEBOOK_INSTREAM,
+    _check_encode_errors,
     _codebook_limits,
     _encode_block_batch,
     _indices,
@@ -239,7 +240,7 @@ def quantize_calibrated_weight(
     native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     shape = (n // tile_rows, k // TILE_COLUMNS)
     packed = torch.empty((*shape, spec.block_bytes), dtype=torch.uint8, device=device)
-    valid = torch.ones((), dtype=torch.bool, device=device)
+    invalid, overflow = torch.zeros(2, dtype=torch.bool, device=device).unbind()
     with tf32_high_precision_guard(), torch.autocast(device_type=device.type, enabled=False):
         rotated = rotate_matrix(weight.to(device=device, dtype=torch.float32), input_signs, output_signs)
         indices = _indices(spec, device)
@@ -254,7 +255,7 @@ def quantize_calibrated_weight(
             scales = None
 
             def encode(target, rows, cols):
-                valid.logical_and_(torch.isfinite(target).all())
+                invalid.logical_or_(~torch.isfinite(target).all())
                 paths = encode_absolute_blocks(target.flatten(1), decoded, spec, native, units)
                 packed[rows, cols] = pack_states(paths, spec)
                 return values[paths.long()].reshape_as(target)
@@ -274,7 +275,7 @@ def quantize_calibrated_weight(
                     paths, reconstructed, finite = encode_scaled_parity(
                         target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales,
                     )
-                    valid.logical_and_(finite)
+                    invalid.logical_or_(~finite)
                     packed[rows, cols] = pack_states(paths, spec)
                     return reconstructed.reshape_as(target)
             else:
@@ -282,17 +283,16 @@ def quantize_calibrated_weight(
 
                 def encode(target, rows, cols):
                     blocks = target.flatten(1)
-                    scale, paths, finite = _encode_block_batch(
-                        blocks, spec.block_size, table_loading, limits, decoded, spec, native
+                    scale, paths, reconstructed = _encode_block_batch(
+                        blocks, spec.block_size, table_loading, limits, decoded, spec, native,
+                        invalid, overflow,
                     )
-                    valid.logical_and_(finite)
                     packed[rows, cols] = pack_states(paths, spec)
                     scales[rows, cols] = scale
-                    return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
+                    return reconstructed.reshape_as(target)
 
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)
         _wavefront_tiles(rotated, input_feedback, output_feedback, tile_rows, encode)
-    if not bool(valid):
-        raise ValueError("CPTC YAQA cannot encode non-finite weights or feedback")
+    _check_encode_errors(invalid, overflow, "CPTC YAQA cannot encode non-finite weights or feedback")
     return packed, table, coefficients, scales, input_signs, output_signs

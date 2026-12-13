@@ -491,33 +491,26 @@ def _encode_scaled_blocks(blocks, scales, decoded, spec, native):
     return viterbi_encode(targets, decoded, spec, native=native)
 
 
-def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
-    """Encode a batch of blocks without letting a decoded code overflow FP32.
+def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native, invalid, overflow):
+    """Record input and reconstructed range failures without reading CUDA scalars."""
 
-    The RMS scale is a codebook loading heuristic; it can exceed the scale
-    that keeps the block's extremes in the codebook. Clamping it back to that
-    range scale would either truncate the block or, for blocks near the FP32
-    limit, still leave the decoded values unrepresentable. Reject the block
-    instead of emitting silently distorted weights.
-    """
     scale, finite = _block_scales(blocks, count, loading, limits)
     paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
-    if bool(finite):
-        # ``paths`` is int32; indexing accepts it directly, and the gathered
-        # values are a fresh tensor we can scale in place.
-        decoded_values = decoded[paths]
-        if decoded_values.dtype == scale.dtype:
-            decoded_values.mul_(scale.unsqueeze(-1))
-        else:
-            decoded_values = decoded_values * scale.unsqueeze(-1)
-        if not bool(torch.isfinite(decoded_values).all()):
-            peak = decoded_values.abs().max()
-            raise ValueError(
-                f"CPTC cannot encode this weight: a decoded block value reaches {float(peak):.6g}, "
-                "which exceeds the float32 range; use a method with a wider scale format or keep "
-                "the layer dense"
-            )
-    return scale, paths, finite
+    reconstructed = decoded[paths].float().mul_(scale.unsqueeze(-1))
+    invalid.logical_or_(~finite)
+    overflow.logical_or_(finite & ~torch.isfinite(reconstructed).all())
+    return scale, paths, reconstructed
+
+
+def _check_encode_errors(invalid, overflow, invalid_message):
+    invalid_input, decoded_overflow = torch.stack((invalid, overflow)).tolist()
+    if decoded_overflow:
+        raise ValueError(
+            "CPTC cannot encode this weight: a decoded block value exceeds the float32 range; "
+            "use a method with a wider scale format or keep the layer dense"
+        )
+    if invalid_input:
+        raise ValueError(invalid_message)
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -612,7 +605,7 @@ def quantize_weight(
         counts = torch.full((blocks_per_row,), spec.block_size, device=device, dtype=torch.float32)
         counts[-1] -= padding
         counts_all = counts.repeat(out_features)
-    invalid = torch.zeros((), device=device, dtype=torch.bool)
+    invalid, overflow = torch.zeros(2, device=device, dtype=torch.bool).unbind()
     rows_per_batch = max(1, batch_size // blocks_per_row)
     for start in range(0, out_features, rows_per_batch):
         end = min(start + rows_per_batch, out_features)
@@ -628,12 +621,12 @@ def quantize_weight(
             )
             invalid |= ~finite
         else:
-            scale, path, finite = _encode_block_batch(
+            scale, path, reconstructed = _encode_block_batch(
                 blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
+                invalid, overflow,
             )
-            invalid |= ~finite
+            del reconstructed
             scales[start:end].copy_(scale.view(end - start, blocks_per_row))
         packed[start:end].copy_(pack_states(path, spec).view(end - start, blocks_per_row, spec.block_bytes))
-    if bool(invalid):
-        raise ValueError("CPTC cannot encode non-finite weights")
+    _check_encode_errors(invalid, overflow, "CPTC cannot encode non-finite weights")
     return packed, table.to(storage_device).contiguous(), coeffs, scales

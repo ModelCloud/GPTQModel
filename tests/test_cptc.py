@@ -1138,6 +1138,37 @@ def test_yaqa_block_feedback_does_not_mutate_the_sketch():
     assert torch.equal(sketch, original)
 
 
+@pytest.mark.parametrize("device_type", ("cpu", "cuda"))
+def test_yaqa_e2m5_checks_weight_range_once_after_tile_waves(device_type):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
+    device = torch.device(device_type)
+    width = 256
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    rng = torch.Generator().manual_seed(8574)
+    weight = torch.randn(width, width, generator=rng).to(device=device, dtype=torch.bfloat16)
+    identity = torch.eye(width, device=device)
+    sketch = HessianSketch(identity.clone(), identity)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        packed, table, coeffs, scales, signs_in, signs_out = quantize_calibrated_weight(
+            weight, spec, sketch, device=device, seed=42, name="wavefront",
+            codebook_format=CPTC_CODEBOOK_E2M5,
+        )
+
+    tile_rows = spec.block_size // 16
+    expected = _decode_oracle(
+        packed.cpu(), table.cpu(), coeffs.cpu(), scales.cpu(), spec, width * tile_rows,
+    ).view(width // tile_rows, width // 16, tile_rows, 16).transpose(1, 2).reshape(width, width).double()
+    u = _walsh(width) * signs_in.cpu()
+    v = _walsh(width) * signs_out.cpu()
+    reference = v.T @ expected @ u
+    assert torch.isfinite(reference).all()
+    assert (reference - weight.cpu().double()).square().mean() < 0.08
+    reads = sum(item.count for item in profile.key_averages() if item.key == "aten::_local_scalar_dense")
+    assert reads <= 12
+
+
 @pytest.mark.parametrize("bits", (3, 4))
 @pytest.mark.parametrize("block_size", (128, 256))
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))

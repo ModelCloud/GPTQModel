@@ -213,6 +213,26 @@ positive and negative extremes into the reachable codebook range. If the RMS
 scale would make a decoded code overflow FP32, the block is rejected instead of
 silently clamping the scale below the codebook range.
 
+### E2M5 block validation
+
+Previously, each ordinary encoding batch and each YAQA tile wave read the
+input and decoded finiteness checks separately on the host. YAQA then
+reconstructed the same tile again for feedback.
+
+```mermaid
+flowchart LR
+    A[Encode batch or tile wave] --> B[Decode selected values once]
+    B --> C[Accumulate input and decoded range flags on device]
+    B --> D[Feed reconstructed tile to YAQA feedback]
+    C --> E[Read both flags at projection completion]
+    E -->|Both valid| F[Return packed weights]
+    E -->|Either invalid| G[Raise the corresponding error]
+```
+
+Only projection completion observes the two status flags. Ordinary packing
+drops the reconstructed tile after validation.
+
+
 | Tensor | Checkpoint representation |
 | --- | --- |
 | `cptc_packed` | `uint8`, `[out_features, blocks, block_bytes]` |
