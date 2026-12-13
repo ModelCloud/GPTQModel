@@ -1,13 +1,15 @@
 # CUDA and HIP linear algebra
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
-GeForce RTX 4090 and AMD Radeon AI PRO R9700. Both platforms compile the same
-CUDA source at first use, with HIP translation for AMD. The integrated and
-standalone wheels both include the source.
+GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky inverse also has measured
+coverage on the RTX 5090. Each backend compiles the same CUDA source at first
+use, with HIP translation for AMD. The integrated and standalone wheels both
+include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
+| RTX 5090 Cholesky inverse | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -423,9 +425,8 @@ kernel. An unaligned output uses scalar accesses. All merge levels use
 packed workspace. At order 5632, peak temporary allocation with a
 preallocated output fell from 244 MiB to 146 MiB on R9700.
 
-The diagonal kernel also handles FP64 orders 1–32 on RTX 4090 and 17–32
-on R9700, as well as FP32 orders 1–32 on RTX 4090. Dispatch remains gated
-by dtype, size, layout, GPU, and output compatibility.
+This revision also introduced a single-tile diagonal kernel for FP64 orders
+1–32 on RTX 4090 and 17–32 on R9700, as well as FP32 orders 1–32 on RTX 4090.
 
 ```mermaid
 flowchart TD
@@ -466,6 +467,66 @@ across the full sweep, and previously native cases were bitwise equal.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 128 16 1536)
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes $(seq 17 32)
+```
+
+## Cholesky inverse on RTX 5090 and factors through order 64
+
+Cholesky inverse selects a JIT extension from the input tensor's GPU. The
+extension cache distinguishes `sm_89`, `sm_120`, and `gfx1201`. One CUDA
+process can call the RTX 4090 and RTX 5090 extensions with either GPU current.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| RTX 5090 Cholesky inverse | PyTorch | Measured FP32 and FP64 cases use the `sm_120` extension |
+| Small FP32 factors | Single-tile kernel through 32 on RTX 4090 | Orders 1–63 on RTX 4090 and RTX 5090, and 47–64 on R9700 |
+| Small FP64 factors | Orders 1–32 on RTX 4090 and 17–32 on R9700 | Orders 1–64 on RTX 4090 and RTX 5090, and 17–64 on R9700 |
+| First FP32 merge | Fuse only complete diagonal pairs | Fuse a trailing pair with a shorter second tile when present |
+
+The small kernel stages the selected triangle in shared memory. The grouped
+path broadcasts each solved pivot to later rows and keeps their residuals in
+registers. Each path writes the transposed inverse into the unused half of the
+shared tile, then forms the symmetric Gram output after all readers finish.
+The input is fully staged before any output is written, including with in-place
+`out=`. CUDA FP64 uses a thread per inverse column at orders 33–64, where it
+benchmarked faster than the grouped path.
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{cholesky_inverse_supported on input GPU?}
+    B -- no --> T[torch.cholesky_inverse]
+    B -- yes --> C[load_kernel selects extension by input GPU target]
+    C -- build unavailable --> T
+    C -- loaded --> D{Order at most 64?}
+    D -- yes --> E[Invert the factor and form the Gram output in one block]
+    D -- no --> F[Invert diagonal tiles and fuse eligible pairs including partial tails]
+    F --> G[Merge remaining levels and form the symmetric Gram]
+    E --> H[Return result or report the first zero pivot]
+    G --> H
+```
+
+Both triangles, both dense factor layouts, and allocated and preallocated
+outputs were measured. The small sweep covered every eligible order. The FP32
+medium sweep used 16-order increments from 128 through 1536 and additional
+orders through 3072. Large samples covered 3072 through 8192.
+
+| Shape family | Reference | RTX 4090 | RTX 5090 | R9700 |
+| --- | --- | ---: | ---: | ---: |
+| FP32 orders 33–63 on CUDA and 47–64 on R9700 | PyTorch | 1.35× | 1.31× | 1.17× |
+| FP64 orders 33–64 | PyTorch | 1.72× | 1.66× | 1.57× |
+| 112 medium FP32 cases with a partial diagonal pair | Previous native kernel | 1.03× | Previously on PyTorch | 1.02× |
+| 800 medium FP32 cases | PyTorch | 2.44× | 2.58× | 3.69× |
+| 38 large FP32 cases | PyTorch | 3.05× | 3.05× | 5.78× |
+
+Values are warmed medians. On RTX 5090, the slowest medium case measured
+1.11× versus PyTorch and the slowest large case measured 2.59×. Previously
+native FP32 cases in the medium and large sweeps stayed bitwise equal to the
+previous kernel. Relative Frobenius error was below `2.7e-7` for FP32
+against an FP64 PyTorch reference and below `5.9e-16` for small FP64 factors.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 17 64)
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes $(seq 17 64)
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 128 16 1536)
 ```
 
 ## Cholesky batches and blocked FP64 factors

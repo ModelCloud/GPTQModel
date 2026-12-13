@@ -65,7 +65,7 @@ def _cholesky_inverse_devices(torch: Any) -> list:
     from gptqmodel_torch.linalg._gpu_bridge import supported_device
 
     devices = [torch.device("cuda", index) for index in range(_gpu_count())]
-    return [device for device in devices if supported_device(torch.empty(0, device=device))]
+    return [device for device in devices if supported_device(torch.empty(0, device=device), kernel="cholesky_inverse")]
 
 
 def build_probes() -> Dict[str, Callable[[], Any]]:
@@ -652,7 +652,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             with torch.cuda.stream(stream):
                 for iteration in range(ITERS):
                     scale = float(2 ** (rank % 2 + iteration))
-                    size = (24, 272, 1536, 3584)[iteration]
+                    size = (56, 176, 1536, 3584)[iteration]
                     dtype = torch.float64 if iteration == 0 else torch.float32
                     identity = torch.eye(size, dtype=dtype, device=device)
                     factor = identity * scale
@@ -662,6 +662,9 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                     assert cholesky_inverse(factor, out=out) is out
                     assert out._version == version + 1
                     assert torch.equal(out, identity / (scale * scale))
+                small = torch.eye(63, device=device)
+                assert cholesky_inverse(small, out=small) is small
+                assert torch.equal(small, torch.eye(63, device=device))
 
         with ThreadPoolExecutor(max_workers=THREADS) as pool:
             list(pool.map(worker, range(THREADS)))
@@ -1759,7 +1762,7 @@ def run_child(name: str) -> int:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 2 GPUs"}))
         return 0
     if name == "CUDA/HIP Cholesky inverse out" and len(_cholesky_inverse_devices(torch)) < 2:
-        print(json.dumps({"status": "SKIP", "detail": "needs two supported RTX 4090 or R9700 GPUs"}))
+        print(json.dumps({"status": "SKIP", "detail": "needs two supported Cholesky inverse GPUs (RTX 4090, RTX 5090, or R9700)"}))
         return 0
     if name in _REQUIRES_GPU_PROBES and _gpu_count() < 1:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 1 GPU"}))
