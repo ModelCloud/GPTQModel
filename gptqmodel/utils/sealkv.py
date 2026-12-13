@@ -476,8 +476,10 @@ class SealKVLayer(TurboQuantLayer):
         chunks = self._chunks
         tail = chunks[-1]
         append = ()
+        reserved = tail.storage if isinstance(tail, _DenseTail) else None
         if (
-            query.shape[0] == 1 and query.shape[1] >= 16 and self.head_dim == 128
+            (query.shape[0] == 1 or reserved is not None)
+            and query.shape[1] >= 16 and self.head_dim == 128
             and self._arena is not None and self._arena_used == len(chunks) - 2
             and key.shape[-2] == 1
             and "k" in tail and tail["k"].shape[-2] < self.window
@@ -485,10 +487,18 @@ class SealKVLayer(TurboQuantLayer):
         ):
             self._validate_update(key, value)
             batch, heads, tokens, dim = tail["k"].shape
-            scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
-            next_key, next_value = scratch.unbind()
-            new_tail = {"k": next_key, "v": next_value}
-            append = (key, value, next_key, next_value, key.stride(1), key.stride(3), value.stride(1), value.stride(3))
+            if reserved is None:
+                scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
+                next_key, next_value = scratch.unbind()
+                new_tail = {"k": next_key, "v": next_value}
+            else:
+                new_tail = _DenseTail(reserved, tokens + 1)
+            append = (
+                key, value, new_tail["k"], new_tail["v"],
+                key.stride(0), key.stride(1), key.stride(3),
+                value.stride(0), value.stride(1), value.stride(3),
+                reserved is not None,
+            )
             arena = self._arena
         else:
             chunks = self._stage(key, value)

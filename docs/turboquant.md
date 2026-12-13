@@ -381,19 +381,20 @@ Eligible batch-one grouped decode writes the next dense tail from the split
 attention kernel when appending the token leaves the tail within its window.
 The layer publishes the new tail after dispatch. On CUDA with multiple
 sequences, a non-sealing append reserves a dense tail up to the configured
-window, copies the incoming slice into unused slots, and passes its batch
-stride to attention. Earlier appends concatenated and copied the live tail
-on each step. The layer continues to publish the logical length after
+window. The grouped attention kernel writes the new token directly into
+that reserve. Other non-sealing updates copy their incoming slices into
+unused slots. Earlier appends concatenated and copied the live tail on
+each step. The layer continues to publish the logical length after
 successful dispatch, and beam reordering discards the reserved storage.
 
 ```mermaid
 flowchart TD
     A[SealKVLayer._decode_attention] --> B{Eligible non-sealing grouped step?}
-    B -- Yes --> C[Allocate next dense tail]
+    B -- Yes --> C[Reuse reserved tail or allocate the batch-one destination]
     B -- No --> Q{Batched CUDA append fits window?}
-    Q -- Yes --> R[Write new slots in bounded dense tail]
+    Q -- Yes --> R[Reserve bounded tail and copy the incoming slice]
     Q -- No --> D[SealKVLayer._stage and _stage_arena]
-    C --> E[_packed_attention and _attention_split]
+    C --> E[Split attention with inline append]
     R --> E
     D --> E
     E --> F{Dispatch succeeds?}

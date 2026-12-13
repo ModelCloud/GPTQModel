@@ -580,7 +580,7 @@ def test_batched_decode_appends_without_copying_the_protected_tail(monkeypatch):
 
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
         result = layer._decode_attention(query, key, value, None, 128**-0.5)
-    assert not any(event.key == "aten::cat" for event in profile.key_averages())
+    assert not any(event.key in {"aten::cat", "aten::copy_"} for event in profile.key_averages())
     for name, token in (("k", key), ("v", value)):
         tail = layer._chunks[-1][name]
         torch.testing.assert_close(tail[..., :length, :], old_tail[name], rtol=0, atol=0)
