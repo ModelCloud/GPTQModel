@@ -8,6 +8,8 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
+from gptqmodel_torch.attention import alibi_key_padding
+
 from ...runtime import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -225,15 +227,7 @@ class FalconModel(FalconPreTrainedModel):
             mask = hidden.new_zeros(mask.shape).masked_fill_(~mask, torch.finfo(hidden.dtype).min)
         rotations = self.rotary_emb(hidden, position_ids) if self.rotary_emb is not None else None
         if self.config.alibi:
-            capacity = mask.size(-1)
-            if attention_mask is None:
-                live_keys = torch.arange(capacity, device=hidden.device) < hidden.size(1) + offset
-                padding = live_keys.expand(hidden.size(0), -1)
-            elif attention_mask.ndim == 2:
-                padding = F.pad(attention_mask[:, :capacity], (0, max(0, capacity - attention_mask.size(1))))
-            else:
-                # Static generation supplies the prepared causal mask, including unwritten K/V slots.
-                padding = (mask > torch.finfo(mask.dtype).min).any(dim=(1, 2))
+            padding = alibi_key_padding(attention_mask, mask, hidden.size(0), hidden.size(1) + offset)
             bias = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
             mask = (
                 bias.reshape(hidden.size(0), self.config.attention_heads, 1, -1) * self.h[0].self_attn.scaling

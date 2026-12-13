@@ -188,6 +188,13 @@ flowchart LR
     R --> P["Return position IDs and rotary deltas to the input device"]
 ```
 
+## BLOOM key validity in static generation
+
+BLOOM previously computed ALiBi directly from the input padding tensor,
+which mismatched the full allocated static key axis and could misread an
+already-prepared attention mask. BLOOM and Falcon now use the same
+key-validity normalization before constructing their own ALiBi biases.
+
 ## Vendored Transformers families
 
 The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
