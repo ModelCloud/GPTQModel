@@ -693,6 +693,9 @@ The kernel assigns each pair of rotations directly to a distinct
 upper 2×2 tile and precomputes its pair indices. A round with no active
 rotation skips the matrix and eigenvector updates. The rotation order,
 pivot cutoff, FP64 arithmetic, and status check continue to apply.
+On R9700 at orders 9–20, a square pair traversal with a triangular
+predicate is faster. The same kernel specializes the traversal and
+barrier sequence for those orders.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
@@ -706,11 +709,13 @@ flowchart TD
     D[linalg_dispatch] --> E{eigh_supported}
     E -- Outside measured range --> T[torch.linalg.eigh]
     E -- Eligible --> K[symmetric_eigh]
-    K --> A{Any active rotation in this round?}
+    K --> H{R9700 order 9 through 20?}
+    H -- Yes --> R[Update distinct matrix tiles and basis]
+    H -- No --> A{Any active rotation in this round?}
     A -- Yes --> R[Update distinct matrix tiles and basis]
     R --> S[Finish round]
     A -- No --> S
-    S -- More rounds --> A
+    S -- More rounds --> H
     S -- Converged --> F[Sort and return eigenpairs]
     S -- Failure status --> T
 ```
@@ -731,7 +736,10 @@ native dispatch at the median. On R9700, existing dense FP32 and FP64
 orders 22–44 ran 1.17× faster at the median. The new solver matched the
 previous kernel's eigenvalues and eigenvectors exactly in the sweeps.
 Maximum normalized reconstruction error was `9.52e-8` and maximum
-orthogonality residual was `5.96e-8`.
+orthogonality residual was `5.96e-8`. An additional R9700 sweep covered
+every order 9–20, both dtypes, and unbatched and batched systems through
+64 matrices. The tuned traversal was 1.05× faster at the median than the
+initial compact traversal in both dtypes, with identical eigenpairs.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
