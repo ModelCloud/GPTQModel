@@ -42,7 +42,7 @@ def _assert_inverse(actual, reference):
     assert (actual.double() - reference).norm() <= 1e-6 * reference.norm()
 
 
-@pytest.mark.parametrize("n", [16, 256, 288, 768, 1568, 4096], indirect=True)
+@pytest.mark.parametrize("n", [16, 144, 224, 256, 272, 288, 768, 1184, 1568, 4096], indirect=True)
 @pytest.mark.parametrize("upper", [False, True])
 def test_cholesky_inverse_matches_float64(device, n, upper):
     factor = _factor(device, n)
@@ -63,7 +63,7 @@ def test_cholesky_inverse_matches_float64(device, n, upper):
     assert factor[unused].isnan().all()
 
 
-@pytest.mark.parametrize("n", [256, 288, 768, 1568], indirect=True)
+@pytest.mark.parametrize("n", [144, 256, 272, 768, 1568], indirect=True)
 @pytest.mark.parametrize("alias", [False, True])
 def test_out_storage_and_current_stream(device, n, alias):
     source = _factor(device, n)
@@ -116,7 +116,7 @@ def test_unsupported_inputs(device):
         cholesky_inverse(factor.unsqueeze(0))
 
 
-@pytest.mark.parametrize("n", [448, 1152, 1568], indirect=True)
+@pytest.mark.parametrize("n", [144, 272, 448, 1152, 1568], indirect=True)
 def test_singular_factor_reports_first_zero_across_tiles(device, n):
     factor = torch.eye(n, device=device)
     factor[63, 63] = 0.0
@@ -124,3 +124,45 @@ def test_singular_factor_reports_first_zero_across_tiles(device, n):
     factor[-1, -1] = 0.0
     with pytest.raises(torch.linalg.LinAlgError, match="diagonal element 64 is zero"):
         cholesky_inverse(factor)
+
+
+@pytest.mark.parametrize("order", [19, 24, 32])
+@pytest.mark.parametrize("upper", [False, True])
+def test_small_fp64_inverse_preserves_dtype_and_inplace_output(device, order, upper):
+    factor = _factor(device, order).double()
+    if upper:
+        factor = factor.mT
+    other_triangle = torch.ones_like(factor, dtype=torch.bool)
+    factor.masked_fill_(other_triangle.tril(-1) if upper else other_triangle.triu(1), float("nan"))
+    reference = torch.cholesky_inverse(factor.cpu(), upper=upper)
+    assert cholesky_inverse_supported(factor, upper=upper, out=factor)
+    initial_version = factor._version
+    result = cholesky_inverse(factor, upper=upper, out=factor)
+    assert result is factor and result.dtype == torch.float64
+    assert result._version == initial_version + 1
+    assert torch.equal(result, result.mT)
+    assert (result.cpu() - reference).norm() <= 1e-13 * reference.norm()
+
+
+def test_unaligned_output_uses_the_same_gram_arithmetic(device):
+    order = 1568
+    factor = _factor(device, order)
+    expected = cholesky_inverse(factor)
+    allocation = torch.full((order * order + 2,), float("nan"), device=device)
+    output = allocation[1:-1].view(order, order)
+    assert output.data_ptr() % 16 != 0
+    assert cholesky_inverse(factor, out=output) is output
+    assert torch.equal(output, expected)
+    assert allocation[0].isnan() and allocation[-1].isnan()
+
+
+def test_small_inverse_shape_limits(device):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    f32 = torch.eye(21, device=device)
+    f64 = torch.eye(13, dtype=torch.float64, device=device)
+    ada = torch.version.hip is None
+    assert (try_gpu("cholesky_inverse", f32) is not None) == ada
+    assert (try_gpu("cholesky_inverse", f64) is not None) == ada
+    assert not cholesky_inverse_supported(torch.eye(33, device=device, dtype=torch.float64))
+    assert not cholesky_inverse_supported(torch.eye(273, device=device))

@@ -362,13 +362,13 @@ PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major --up
 
 ## Packed Cholesky inverse workspace and aligned Hessians
 
-The CUDA/HIP FP32 Cholesky inverse accepts measured multiples of 32 from
+The first packed CUDA/HIP Cholesky inverse added FP32 multiples of 32 from
 256 through 8192. Intervening orders have a shorter trailing block in
 one or more merge levels. At each level the right product writes only
 the rectangles consumed by the left product. The packed path reuses
 one allocation sized for the largest level.
 
-| Stage | Previous | Current |
+| Stage | Original kernel | First packed kernel |
 | --- | --- | --- |
 | Merge workspace | Reserve a square matrix and write each product into its original lower-left coordinates | Pack products by block pair and reuse the largest level's buffer |
 | Product depth on R9700 | Load 16 elements at each depth step | Load 32 at measured orders 1536–3072 and distribute shared reads across banks |
@@ -410,6 +410,62 @@ resulting upper factors differed from the previous dispatch by at most
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 288 64 8192)
+```
+
+## Narrow update tiles and vectorized Cholesky inverse
+
+On RTX 4090 and R9700, the native FP32 inverse covers multiples of 16 from
+128 through 1536 and multiples of 32 through 8192. The merge products and
+symmetric Gram use 32×32 output tiles through order 1280 on RTX 4090 and
+1152 on R9700, giving each GPU more independent blocks at these orders.
+Larger aligned outputs use vector loads and stores in the 64×64 Gram
+kernel. An unaligned output uses scalar accesses. All merge levels use
+packed workspace. At order 5632, peak temporary allocation with a
+preallocated output fell from 244 MiB to 146 MiB on R9700.
+
+The diagonal kernel also handles FP64 orders 1–32 on RTX 4090 and 17–32
+on R9700, as well as FP32 orders 1–32 on RTX 4090. Dispatch remains gated
+by dtype, size, layout, GPU, and output compatibility.
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{cholesky_inverse_supported?}
+    B -- no --> T[torch.cholesky_inverse]
+    B -- yes --> C{Order at most 32?}
+    C -- yes --> D[invert_diagonal_tiles writes the inverse and pivot status]
+    C -- no --> E[Invert diagonal tiles and merge eligible pairs]
+    E --> F{Within the GPU's 32-tile range?}
+    F -- yes --> G[multiply_tiles uses 32 by 32 tiles]
+    F -- no --> H[multiply_tiles uses 64 by 64 tiles and vectorizes aligned Gram outputs]
+    G --> I[Merge blocks in packed workspace and form the symmetric Gram]
+    H --> I
+    D --> J[Return the inverse or report the first zero pivot]
+    I --> J
+```
+
+The sweep covered both triangles, row-major and column-major factors, and
+allocated and preallocated outputs. Each row reports the warmed median.
+
+| Orders and dtype | Reference | Cases per GPU | RTX 4090 | R9700 |
+| --- | --- | ---: | ---: | ---: |
+| Previously native FP32, 256–1152 | Previous native | 232 | 1.21× | 1.37× |
+| Newly native FP32, 128–1536 | PyTorch | 384 | 2.41× | 3.86× |
+| Sampled FP32, 3840–8192 | Previous native | 24 | 1.04× | 1.09× |
+| Small FP64, RTX 4090 1–32 and R9700 17–32 | PyTorch | 256 / 128 | 1.75× | 1.46× |
+
+Previously native FP32 cases in the medium and large sweeps were bitwise
+equal to the previous kernel. FP32 relative Frobenius error stayed below
+`2.7e-7` against the FP64 PyTorch oracle. Small FP64 error stayed below
+`3.7e-16` against PyTorch.
+
+The full GPT-QModel Hessian recovery sequence improved 1.05× at the median on
+both GPUs for 22 previously native FP32 cases from orders 256 through 1152.
+The recovered upper factor changed by at most `4.8e-7` in relative norm
+across the full sweep, and previously native cases were bitwise equal.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 128 16 1536)
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes $(seq 17 32)
 ```
 
 ## Cholesky batches and blocked FP64 factors
