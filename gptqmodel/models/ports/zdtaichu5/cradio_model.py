@@ -402,10 +402,12 @@ class InnerRADIOModel(nn.Module):
         summary_idxs: Optional[torch.Tensor] = None,
         feature_normalizer: Optional[nn.Module] = None,
         window_size: Optional[int] = None,
+        has_cpe: bool = False,
     ) -> None:
         super().__init__()
         self.model = model
         self.input_conditioner = input_conditioner
+        self.has_cpe = has_cpe
         if summary_idxs is not None:
             self.register_buffer("summary_idxs", summary_idxs)
         else:
@@ -418,31 +420,22 @@ class InnerRADIOModel(nn.Module):
 
     @property
     def num_summary_tokens(self) -> int:
-        patch_gen = getattr(self.model, "patch_generator", None)
-        if patch_gen is not None:
-            return patch_gen.num_skip
-        if getattr(self.model, "global_pool", None) == "avg":
-            return 0
+        if self.has_cpe:
+            return self.model.patch_generator.num_skip
         return 1
 
     @property
     def num_cls_tokens(self) -> int:
-        patch_gen = getattr(self.model, "patch_generator", None)
-        if patch_gen is not None:
-            return patch_gen.num_cls_tokens
-        if getattr(self.model, "global_pool", None) == "avg":
-            return 0
+        if self.has_cpe:
+            return self.model.patch_generator.num_cls_tokens
         return 1
 
     @property
     def patch_size(self) -> int:
         if self._patch_size is not None:
             return self._patch_size
-        if hasattr(self.model, "patch_size"):
-            return self.model.patch_size
-        patch_gen = getattr(self.model, "patch_generator", None)
-        if patch_gen is not None:
-            return patch_gen.patch_size
+        if self.has_cpe:
+            return self.model.patch_generator.patch_size
         raise AttributeError("Unable to infer patch_size from RADIO vision model")
 
     @property
@@ -466,7 +459,7 @@ class InnerRADIOModel(nn.Module):
 
     @property
     def blocks(self) -> Iterable[nn.Module]:
-        return getattr(self.model, "blocks", None)
+        return self.model.blocks
 
     @property
     def embed_dim(self) -> int:
@@ -489,11 +482,6 @@ class InnerRADIOModel(nn.Module):
         width = int(round(width / self.min_resolution_step) * self.min_resolution_step)
         return Resolution(max(height, self.min_resolution_step), max(width, self.min_resolution_step))
 
-    def switch_to_deploy(self) -> None:
-        fn = getattr(self.model, "switch_to_deploy", None)
-        if fn is not None:
-            fn()
-
     def cpe_video_mode(self, t: int):
         return self.model.cpe_video_mode(t)
 
@@ -510,15 +498,11 @@ class InnerRADIOModel(nn.Module):
         return self._extract_final(x, y, feature_fmt=feature_fmt)
 
     def _extract_final(self, x: torch.Tensor, y: torch.Tensor, feature_fmt: str = "NLC") -> RadioOutput:
-        patch_gen = getattr(self.model, "patch_generator", None)
-        if patch_gen is not None:
+        if self.has_cpe:
+            patch_gen = self.model.patch_generator
             all_summary = y[:, : patch_gen.num_cls_tokens]
             bb_summary = all_summary[:, self.summary_idxs] if self.summary_idxs is not None else all_summary
             all_feat = y[:, patch_gen.num_skip :]
-        elif getattr(self.model, "global_pool", None) == "avg":
-            all_summary = y[:, self.model.num_prefix_tokens :].mean(dim=1)
-            bb_summary = all_summary
-            all_feat = y
         else:
             all_summary = y[:, 0]
             bb_summary = all_summary
@@ -539,7 +523,7 @@ class InnerRADIOModel(nn.Module):
         return RadioOutput(bb_summary.flatten(1), fmt_feat)
 
 
-def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
+def create_vit_from_config(config: RADIOConfig) -> Tuple[VisionTransformer, bool]:
     args = config.args
     model_name = args["model"] or "vit_huge_patch16_224"
     if model_name != "vit_huge_patch16_224":
@@ -564,11 +548,12 @@ def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
 
     # The ZDTaichu checkpoint was exported after RADIO removed the final ViT norm/head
     # and replaced patch embedding, cls token, and absolute pos embedding with CPE.
-    if hasattr(model, "norm") and not args["model_norm"]:
+    if not args["model_norm"]:
         model.norm = nn.Identity()
     model.head = nn.Identity()
 
     cpe_max_size = args["cpe_max_size"] or config.max_resolution
+    has_cpe = cpe_max_size is not None
     if cpe_max_size is not None:
         teachers = args["teachers"] or []
         teacher_names = {t.get("name") for t in teachers if isinstance(t, dict) and t.get("name")}
@@ -580,7 +565,7 @@ def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
             register_multiple=args["register_multiple"],
             num_registers=args["cpe_num_registers"],
         )
-    return model
+    return model, has_cpe
 
 
 class RADIOModel(TypedPreTrainedModel):
@@ -596,7 +581,7 @@ class RADIOModel(TypedPreTrainedModel):
         super().__init__(config)
         args = config.args
         dtype = config.compute_dtype
-        vit = create_vit_from_config(config)
+        vit, has_cpe = create_vit_from_config(config)
 
         summary_idxs = None
         if args["cls_token_per_teacher"]:
@@ -623,6 +608,7 @@ class RADIOModel(TypedPreTrainedModel):
             summary_idxs=summary_idxs,
             feature_normalizer=feature_normalizer,
             window_size=config.vitdet_window_size,
+            has_cpe=has_cpe,
         )
         if dtype is not torch.float32:
             self.radio_model = self.radio_model.to(dtype=dtype)
@@ -670,7 +656,7 @@ class RADIOModel(TypedPreTrainedModel):
         return self.radio_model.get_nearest_supported_resolution(height, width)
 
     def switch_to_deploy(self) -> None:
-        self.radio_model.switch_to_deploy()
+        """No-op: the timm ViT tower has no reparameterized deploy form."""
 
     def forward(self, pixel_values: torch.Tensor, feature_fmt: str = "NLC", **kwargs) -> RadioOutput:
         return self.radio_model(pixel_values, feature_fmt=feature_fmt)
