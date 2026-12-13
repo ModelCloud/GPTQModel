@@ -354,10 +354,23 @@ every worker busy and lets the large projections overlap the small ones.
 module-level `encode_cptc_pack` worker entry point, and `install_pack_tensors`.
 `CPTCLinear.pack_original` is now those three steps back to back.
 
-The workers are started before calibration (`prewarm_cpu_process_pool` in
-`BaseQModel.quantize_weight_only`), which loads the CPTC CPU extension once in
-the parent so the workers reuse the cached binary instead of racing to build
-it. The pool is terminated when the run ends.
+`BaseQModel._quantize_weight_only` prewarms workers before calibration. The
+parent loads the CPTC CPU extension so the workers can reuse the cached
+binary. `shutdown_cpu_process_pool` runs when quantization returns or raises,
+including a rejection before packing. Shutdown clears the prewarm owner
+under the publication lock and terminates an already-published pool. A
+prewarm that finishes loading the extension later observes its expired owner
+and exits without publishing.
+
+```mermaid
+flowchart TD
+    Start["_quantize_weight_only"] --> Warm["prewarm_cpu_process_pool"]
+    Warm --> Calibrate["Validate calibration and capture sketches"]
+    Calibrate -->|valid| Pack["Run WeightOnlyLooper"]
+    Calibrate -->|raises| Exit["shutdown_cpu_process_pool"]
+    Pack -->|returns or raises| Exit
+    Exit --> Revoke["Revoke publication and terminate an existing pool"]
+```
 
 | Situation | Before | After |
 | --- | --- | --- |
