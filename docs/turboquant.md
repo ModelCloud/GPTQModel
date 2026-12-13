@@ -393,6 +393,28 @@ Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
 
+### SealKV update failure and retry
+
+`SealKVLayer.update` publishes new chunks and advances the sequence length
+only after staging and any dense readout succeed. A failed first ordinary
+update releases the layer's initial metadata. If an update fails after a
+previous commit, the previously published chunks remain available for retry.
+
+| Failure | Previous flow | Current flow |
+| --- | --- | --- |
+| First seal raises after lazy initialization | Record remains initialized at zero tokens | Roll back the uncommitted initialization |
+| Later update raises | Previously published chunks stay in place | Previously published chunks stay in place |
+
+```mermaid
+stateDiagram-v2
+    [*] --> Empty
+    Empty --> StagingFirst: update and lazy initialization
+    StagingFirst --> Empty: staging fails and reset clears metadata
+    StagingFirst --> Committed: publish chunks
+    Committed --> StagingNext: update
+    StagingNext --> Committed: stage and publish or retain prior commit on failure
+```
+
 ### TurboQuant on Apple Silicon
 
 With `backend="mlx"`, `kv=TurboQuantConfig(...)` installs

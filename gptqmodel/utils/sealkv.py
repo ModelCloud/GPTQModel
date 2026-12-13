@@ -198,8 +198,16 @@ class SealKVLayer(TurboQuantLayer):
 
     @torch.no_grad()
     def update(self, key_states, value_states, *args, **kwargs):
-        chunks = self._stage(key_states, value_states)
-        output = self._materialize(chunks) if self._seq_len else (key_states, value_states)
+        was_initialized = self.is_initialized
+        try:
+            chunks = self._stage(key_states, value_states)
+            output = self._materialize(chunks) if self._seq_len else (key_states, value_states)
+        except BaseException:
+            if not was_initialized:
+                # Ordinary update has not used the shared packed-attention
+                # workspace. Roll back only this layer's initialization.
+                super().reset()
+            raise
         self._chunks = chunks
         self._seq_len += key_states.shape[-2]
         return output
