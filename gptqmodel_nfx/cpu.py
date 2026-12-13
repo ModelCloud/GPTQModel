@@ -30,6 +30,7 @@ from .device import NativeLinear, pack_native_weight
 
 
 _DEFAULT_MTILE = 16
+_BUILD_NAMES = ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp")
 _loader = _ExtensionLoader()
 
 
@@ -106,19 +107,30 @@ def _find_ninja() -> str | None:
     return None
 
 
+def _artifact_candidates(directory: Path):
+    """Find binaries under the actual names of the JIT modules that built them."""
+
+    suffix = ".pyd" if os.name == "nt" else ".so"
+    for name in _BUILD_NAMES:
+        artifact = directory / (name + suffix)
+        if artifact.is_file():
+            yield artifact
+        # PyTorch versions a module if its JIT build inputs change in one
+        # process. The suffix is also part of the binary's PyInit symbol.
+        prefix = name + "_v"
+        for artifact in directory.glob(prefix + "*" + suffix):
+            if artifact.stem.removeprefix(prefix).isdigit() and artifact.is_file():
+                yield artifact
+
+
 def _published_artifact() -> Path | None:
     """Return an already-built CPU extension, if this host has one."""
 
-    suffix = ".pyd" if os.name == "nt" else ".so"
     try:
         directory = _published_directory()
     except Exception:
         return None
-    for name in ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp"):
-        artifact = directory / (name + suffix)
-        if artifact.is_file():
-            return artifact
-    return None
+    return next(_artifact_candidates(directory), None)
 
 
 def _cache_root() -> Path:
@@ -219,26 +231,24 @@ def _build_module():
     build_directory = _cache_directory()
     published_directory = _published_directory()
     suffix = ".pyd" if os.name == "nt" else ".so"
-    names = ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp")
     for directory in (published_directory, build_directory):
-        for name in names:
-            artifact = directory / (name + suffix)
-            if artifact.is_file():
-                try:
-                    spec = importlib.util.spec_from_file_location(name, artifact)
-                    module = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(module)
-                    return module
-                except (ImportError, OSError):
-                    # Use the normal builder to recover a damaged published copy.
-                    pass
+        for artifact in _artifact_candidates(directory):
+            try:
+                spec = importlib.util.spec_from_file_location(artifact.stem, artifact)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+            except (ImportError, OSError):
+                # Use the normal builder to recover a damaged published copy.
+                pass
 
     # PyTorch and Ninja serialize compilation in the variant's build directory.
     # Publish only a completely linked and successfully imported binary.
+    omp_name, scalar_name = _BUILD_NAMES
     try:
-        module = _build(names[0], True, build_directory / names[0])
+        module = _build(omp_name, True, build_directory / omp_name)
     except Exception:
-        module = _build(names[1], False, build_directory / names[1])
+        module = _build(scalar_name, False, build_directory / scalar_name)
     published_directory.mkdir(parents=True, exist_ok=True)
     artifact = published_directory / (module.__name__ + suffix)
     with tempfile.NamedTemporaryFile(dir=published_directory, delete=False) as output:
