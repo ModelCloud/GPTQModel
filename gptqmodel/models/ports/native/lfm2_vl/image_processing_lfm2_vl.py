@@ -475,6 +475,16 @@ class Lfm2VlImageProcessor(TorchvisionBackend):
         image_sizes = [[new_height, new_width]] * batch_size
         return images, num_rows, num_cols, image_sizes
 
+    @staticmethod
+    def validate_unresized_size(height, width, encoder_patch_size, downsample_factor):
+        multiple = encoder_patch_size * downsample_factor
+        if height <= 0 or width <= 0 or height % multiple or width % multiple:
+            raise ValueError(
+                f"Unresized LFM2-VL image dimensions must be positive multiples of {multiple}; "
+                f"got {height}x{width}."
+            )
+
+
     def _preprocess(
         self,
         images: list["torch.Tensor"],
@@ -501,7 +511,7 @@ class Lfm2VlImageProcessor(TorchvisionBackend):
         disable_grouping: bool | None,
         **kwargs,
     ) -> BatchFeature:
-        if not do_image_splitting:
+        if not do_image_splitting or not do_resize:
             min_tiles = 1
             max_tiles = 1
             logger.debug(
@@ -527,8 +537,6 @@ class Lfm2VlImageProcessor(TorchvisionBackend):
             num_cols = [1] * stacked_images.shape[0]
             height, width = stacked_images.shape[-2:]
             image_sizes = [[height, width]] * stacked_images.shape[0]
-            do_resize = True
-
             if do_resize:
                 stacked_images, num_rows, num_cols, image_sizes = self.resize_and_split(
                     stacked_images,
@@ -543,6 +551,10 @@ class Lfm2VlImageProcessor(TorchvisionBackend):
                     max_pixels_tolerance=max_pixels_tolerance,
                     resample=resample,
                 )
+            else:
+                self.validate_unresized_size(height, width, encoder_patch_size, downsample_factor)
+                stacked_images = [[image] for image in stacked_images]
+                max_num_patches = max(max_num_patches, (height // encoder_patch_size) * (width // encoder_patch_size))
 
             rows_grouped[shape] = num_rows
             cols_grouped[shape] = num_cols

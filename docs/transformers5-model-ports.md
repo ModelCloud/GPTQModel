@@ -435,6 +435,14 @@ flowchart TD
     Sequential --> State
 ```
 
+## LFM2-VL unresized inputs
+
+LFM2-VL previously resized every input shape group even when image resizing
+was disabled. The processor now preserves aligned input dimensions and
+treats each unresized image as one crop. Placeholder planning uses the same
+dimensions as patch extraction. Requests that enable resize use the existing
+resize and tiling path.
+
 ## CohereCompass generation from an image prefix
 
 A text continuation of an existing multimodal cache previously used text
