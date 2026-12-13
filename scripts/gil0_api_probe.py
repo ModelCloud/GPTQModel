@@ -941,20 +941,18 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         torch.cuda.set_device(device)
         for shape in ((3, 8, 8), (4, 16, 224)):
             matrix = torch.randn(shape, generator=svd_thread.generator)
-            square = shape[-2] == shape[-1]
-            if square:
+            if shape[-2] == shape[-1]:
                 matrix += 8.0 * torch.eye(shape[-1])
+            expected = torch.linalg.pinv(matrix.double()).float()
             with torch.cuda.stream(svd_thread.stream):
                 gpu_matrix = matrix.to(device)
                 factors = _gpu_svd.svd(gpu_matrix, full_matrices=False)
+                inverse = _gpu_svd.pinv(gpu_matrix)
                 rebuilt = (factors.U.double() * factors.S[..., None, :]) @ factors.Vh.double()
                 actual = rebuilt.float().cpu()
-                if square:
-                    actual_inverse = _gpu_svd.pinv(gpu_matrix).cpu()
+                actual_inverse = inverse.cpu()
             torch.testing.assert_close(actual, matrix, rtol=1e-6, atol=1e-6)
-            if square:
-                expected = torch.linalg.pinv(matrix.double()).float()
-                torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
+            torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
         if sys._is_gil_enabled():
             raise AssertionError("native Jacobi extension enabled the GIL")
 

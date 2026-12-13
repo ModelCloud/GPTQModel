@@ -77,7 +77,6 @@ def pinv_supported(
             for tolerance in (atol, rtol)
         )
         and svd_supported(matrix, full_matrices=False)
-        and max(matrix.shape[-2:]) <= 128
     )
 
 
