@@ -14,8 +14,13 @@ import os
 from abc import abstractmethod
 
 import torch
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as _framework_attention
 from transformers.modeling_utils import PreTrainedModel
 
+
+def get_framework_attention_interface(name, default):
+    """Resolve the backend validated by the framework model base."""
+    return _framework_attention.get_interface(name, default)
 
 class PreTrainedAudioTokenizerBase(PreTrainedModel):
     """Audio-tokenizer model base: encode raw audio and decode its codes."""

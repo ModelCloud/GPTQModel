@@ -181,6 +181,32 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
 
 
+@torch.no_grad()
+def test_application_registered_attention_backend(monkeypatch):
+    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS as masks
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as backends
+
+    # Keep the application's registration local to this test.
+    for registry in (backends, masks):
+        monkeypatch.setattr(type(registry), "_global_mapping", registry._global_mapping.copy())
+    calls = []
+
+    def custom_sdpa(*args, **kwargs):
+        calls.append(1)
+        return backends["sdpa"](*args, **kwargs)
+
+    name = "exaone_test_sdpa"
+    backends.register(name, custom_sdpa)
+    masks.register(name, masks["sdpa"])
+    tokens = torch.tensor([[1, 3, 7, 8, 9]])
+    expected = tiny_model(attn_implementation="sdpa")(tokens, use_cache=False).logits
+    model = tiny_model(attn_implementation=name)
+    assert model.config._attn_implementation == name
+    actual = model(tokens, use_cache=False).logits
+    assert len(calls) == model.config.num_hidden_layers
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def write_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
