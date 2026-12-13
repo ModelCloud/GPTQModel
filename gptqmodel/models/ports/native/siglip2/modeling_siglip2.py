@@ -88,8 +88,11 @@ class Siglip2VisionModel(SiglipVisionModel, Siglip2PreTrainedModel):
     head_type = Siglip2MultiheadAttentionPoolingHead
 
     @capture_outputs(tie_last_hidden_states=False)
-    def forward(self, pixel_values, pixel_attention_mask, spatial_shapes, **kwargs):
-        return self._encode_patches(self.embeddings(pixel_values, spatial_shapes), pixel_attention_mask, **kwargs)
+    def forward(self, pixel_values, pixel_attention_mask, spatial_shapes, *, use_pooling_head=True, **kwargs):
+        return self._encode_patches(
+            self.embeddings(pixel_values, spatial_shapes), pixel_attention_mask,
+            use_pooling_head=use_pooling_head, **kwargs,
+        )
 
 
 class Siglip2Model(SiglipModel, Siglip2PreTrainedModel):
