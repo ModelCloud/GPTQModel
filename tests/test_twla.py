@@ -1122,6 +1122,39 @@ def test_solver_with_hessian_learns_rotation():
     assert result[0].shape == (5, 32)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_solver_kotms_preserves_packed_codes_and_replay_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(201)
+    layer = nn.Linear(64, 32, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(32, 64, generator=generator) * 0.08)
+    inputs = torch.randn(128, 64, generator=generator)
+    inputs[:, :8] += 1.3 * inputs[:, 8:16]
+    cfg = TWLAConfig(
+        group_size=32, kotms=True, kotms_iters=4, kotms_guard=False, offload_to_disk=False,
+    )
+
+    def run(enabled):
+        solver = TWLA(layer, cfg)
+        solver.add_batch(inputs.to(device), None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            replay, *_ = solver.quantize()
+        return solver.twla_result, replay
+
+    expected, reference_replay = run(False)
+    actual, replay = run(True)
+    for name in ("qweight", "scales", "shifts", "g_idx", "left", "right"):
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+    torch.testing.assert_close(replay, reference_replay, rtol=0, atol=0)
+
+    group_ids = actual["g_idx"].long()
+    trits = unpack_trits(actual["qweight"], 64).double()
+    rotated = trits * actual["scales"].double()[group_ids].mT + actual["shifts"].double()[group_ids].mT
+    rotation = _row_major_kronecker(actual["left"].double(), actual["right"].double())
+    torch.testing.assert_close(replay.cpu().double(), rotated @ rotation, rtol=2e-6, atol=1e-7)
+
+
 def test_solver_rejects_metadata_underflow():
     """The production TWLA path fixes FP16 metadata; it must not zero a layer."""
 
