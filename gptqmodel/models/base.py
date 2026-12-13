@@ -3778,12 +3778,6 @@ class BaseQModel(nn.Module):
 
         # rotate model
         if rotation:
-            if self.model.config.tie_word_embeddings:
-                log.info("Rotation requires word embeddings to be untied. Untying.")
-                self.model.config.tie_word_embeddings = False
-                lm_head, _ = get_module_by_name_prefix(self.model, self.lm_head)
-                lm_head.weight = nn.Parameter(lm_head.weight.data.clone())
-
             module_name_args = {
                 "layers_node": self.extract_layers_node(),
                 "lm_head_name": self.lm_head
@@ -3791,6 +3785,7 @@ class BaseQModel(nn.Module):
             self.model = fuse_layer_norms(model=self.model,
                                             pre_lm_head_norm_module_name=self.pre_lm_head_norm_module,
                                             plan=self.module_plan(),
+                                            untie_output_head=True,
                                             **module_name_args)
 
             # MPS does not support float64.
