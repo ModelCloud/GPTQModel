@@ -91,5 +91,8 @@ def fused_gate_up_layers(config, index, prefix="model.layers"):
     # A packed gate/up operand may share AWQ words or a GPTQ group map.
     return [
         i for i in range(config["layers_hidden"])
-        if f"{prefix}.{i}.mlp.gate_up_proj.qweight" in index.refs
+        if any(
+            f"{prefix}.{i}.mlp.{name}.qweight" in index.refs
+            for name in ("gate_up_proj", "fused_gate_up")
+        )
     ]
