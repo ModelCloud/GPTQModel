@@ -87,6 +87,11 @@ and link any corresponding repository issues.
   For expert banks, trace one nonzero expert index from source rows to
   standalone weights and back from a canonical lazy leaf to its source.
   Check whether the fixture represents direct parameters or child linears.
+  For renamed modules, check which model receives each oracle state dict
+  and which names the local equations read. Trace inherited properties,
+  wrapper setters and the next forward to the registered owner. A getter
+  can agree with a setter that created a stray module. Look for a
+  [token-ID forward after replacement](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
 
 - For measurement changes, check that padding reaches the scorer in a
   separate test from row trimming. For overlap workspace, inspect allocations
