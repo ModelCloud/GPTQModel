@@ -411,6 +411,7 @@ def tune_norm_params(
             from ..models.ports.native.auto import NativePreTrainedModel
 
             reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
+            share_inputs = reuse_target and teacher_device == student_device
             targets: OrderedDict[int, torch.Tensor] = OrderedDict()
             target_bytes = 0
             for step, batch_index in enumerate(batch_schedule, 1):
@@ -419,12 +420,15 @@ def tune_norm_params(
                 attention_mask = batch.get("attention_mask")
                 if attention_mask is None:
                     attention_mask = torch.ones_like(input_ids)
-
                 target = targets.get(batch_index)
                 if target is not None:
                     targets.move_to_end(batch_index)
                 else:
                     with torch.no_grad():
+                        # Package-owned teachers on the student device read the staged batch.
+                        if share_inputs:
+                            input_ids = input_ids.to(student_device)
+                            attention_mask = attention_mask.to(student_device)
                         target = F.log_softmax(
                             _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)).float(),
                             dim=-1,
@@ -436,8 +440,9 @@ def tune_norm_params(
                             del evicted
                         targets[batch_index] = target
                         target_bytes += target.nbytes
-                mask = attention_mask.to(student_device).float()
-                student_logits = _logits(model, input_ids.to(student_device), attention_mask.to(student_device))
+                student_mask = attention_mask.to(student_device)
+                mask = student_mask.float()
+                student_logits = _logits(model, input_ids.to(student_device), student_mask)
                 if target.shape != student_logits.shape:
                     raise ValueError(
                         "Norm tuning: teacher and student logits must have the same shape, "
