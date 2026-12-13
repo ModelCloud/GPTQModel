@@ -122,3 +122,32 @@ def test_released_7b_shapes_and_tied_head():
     assert model.lm_head.weight is model.transformer.token_embedding.weight
     assert shapes["transformer.blocks.31.attn.fused_qkv.weight"] == (12288, 4096)
     assert shapes["transformer.blocks.31.ffn.up.weight"] == (16384, 4096)
+
+
+def test_native_mpt_builds_alibi_only_for_live_keys_or_static_capacity():
+    from transformers import StaticCache
+
+    from gptqmodel.models.ports.native.mpt.configuration_mpt import MptConfig
+    from gptqmodel.models.ports.native.mpt.modeling_mpt import MptForCausalLM
+
+    torch.manual_seed(19)
+    config = MptConfig(d_model=32, n_heads=4, n_layers=2, vocab_size=96, max_seq_len=256)
+    model = MptForCausalLM(config).eval()
+    short = MptForCausalLM(MptConfig.from_dict({**config.to_dict(), "max_seq_len": 12})).eval()
+    short.load_state_dict(model.state_dict(), strict=True)
+    ids = torch.tensor([[10, 11, 12, 13]])
+    lengths = []
+    hook = model.transformer.blocks[0].self_attn.register_forward_pre_hook(
+        lambda _, args: lengths.append(args[1].size(-1))
+    )
+    try:
+        with torch.inference_mode():
+            initial = model(ids[:, :3], use_cache=True)
+            decoded = model(ids[:, 3:], cache=initial.cache, use_cache=True)
+            fixed = model(ids, cache=StaticCache(config=config, max_cache_len=12), use_cache=True)
+            expected = short(ids, use_cache=False).logits
+        torch.testing.assert_close(decoded.logits[:, -1], expected[:, -1], atol=2e-7, rtol=1e-5)
+        torch.testing.assert_close(fixed.logits, expected, atol=2e-7, rtol=1e-5)
+        assert lengths == [3, 4, 12]
+    finally:
+        hook.remove()
