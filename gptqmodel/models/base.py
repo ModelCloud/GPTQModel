@@ -5180,6 +5180,18 @@ class BaseQModel(nn.Module):
                     )
         return example
 
+    def input_capture_source_ids(self, original_ids, staged_ids) -> torch.Tensor:
+        # The base preparation changes only device and batch rank. Definitions
+        # that customize preparation keep using the IDs their forward receives.
+        if (
+            getattr(self.move_input_capture_example, "__func__", None) is BaseQModel.move_input_capture_example
+            and getattr(self.finalize_input_capture_example, "__func__", None) is BaseQModel.finalize_input_capture_example
+            and torch.is_tensor(original_ids)
+            and original_ids.device.type == "cpu"
+        ):
+            return original_ids.unsqueeze(0) if original_ids.ndim == 1 else original_ids
+        return move_to(staged_ids, device=CPU)
+
     def finalize_input_capture_example(
         self,
         example: Dict[str, Any],
