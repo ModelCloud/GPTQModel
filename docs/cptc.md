@@ -147,6 +147,14 @@ with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
 order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 ```mermaid
+flowchart LR
+    A["Before: finite positive projection RMS"] --> B["Use direct norm"]
+    C["Now: finite projection RMS"] --> D{"RMS stays above the square-underflow boundary?"}
+    D -->|Yes| E["Use direct norm"]
+    D -->|No| F["Normalize by the peak and accumulate energy"]
+```
+
+```mermaid
 flowchart TD
     A["GPTQModel.quantize"] --> B{"CPTCConfig.yaqa"}
     B -->|False| C["Choose codebook and encode source rows"]

@@ -371,7 +371,8 @@ def gaussian_table(spec: CPTCSpec, device) -> torch.Tensor:
 def _projection_rms(weight):
     dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
     rms = (linalg_dispatch("vector_norm", weight, dtype=dtype) / math.sqrt(weight.numel())).float()
-    if bool(torch.isfinite(rms) & (rms > 0)):
+    # A positive FP32 norm can still lose energy to subnormal squares.
+    if bool(torch.isfinite(rms) & (rms >= math.sqrt(torch.finfo(dtype).tiny))):
         return rms
     low, high = torch.aminmax(weight)
     peak = torch.maximum(low.abs(), high.abs()).float()
