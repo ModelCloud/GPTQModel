@@ -150,3 +150,30 @@ def test_large_jointq_solve_matches_oracle_and_reports_singular_rows(device, n, 
     expected_info[::2] = n // 2 + 1
     torch.testing.assert_close(result.info, expected_info)
     _assert_relative(result.result[1::2], torch.linalg.solve(matrix[1::2].double(), rhs[1::2].double()))
+
+
+@pytest.mark.parametrize("n,batch,dtype", [
+    (6, 257, torch.float64),
+    (11, 31, torch.float32),
+    (15, 257, torch.float64),
+    (33, 64, torch.float64),
+    (44, 192, torch.float32),
+    (56, 320, torch.float32),
+])
+def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+
+    gen = torch.Generator(device=device).manual_seed(221)
+    x = torch.randn((batch, n, n), dtype=dtype, device=device, generator=gen) * .02
+    x.diagonal(dim1=-2, dim2=-1).add_(2)
+    x = x.roll(1, dims=-2).mT.contiguous().mT
+    rhs = torch.randn((batch, n, 1), dtype=dtype, device=device, generator=gen)
+    expected = torch.linalg.solve(x.double(), rhs.double())
+    result = try_gpu("solve_ex", x, rhs)
+    assert result is not None and not result.info.any()
+    _assert_relative(result.result, expected)
+    _assert_relative(linalg_dispatch("solve", x, rhs), expected)
+    x[-1].zero_()
+    failed = linalg_dispatch("solve_ex", x, rhs)
+    assert failed.info[-1].item() == 1
+    assert not failed.info[:-1].any()

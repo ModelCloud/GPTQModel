@@ -2321,7 +2321,12 @@ class GPTQ:
                     out.addmm_(mat32.T, mat32)
                     xtx = out
                 else:
-                    xtx = torch.matmul(mat32.T, mat32)
+                    # A first capture has no destination yet. Like the
+                    # in-place accumulation, its product must bypass autocast.
+                    xtx = torch.empty(
+                        (self.columns, self.columns), dtype=torch.float32, device=mat32.device,
+                    )
+                    torch.mm(mat32.T, mat32, out=xtx)
             del mat32
             return xtx
 

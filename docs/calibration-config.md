@@ -219,3 +219,22 @@ Tests: `tests/test_calibration_config.py` (validation, the signatures,
 `TypeError` for every removed keyword and for a bare dataset, a tiny-Llama
 `quantize()` that records the exact `prepare_dataset` arguments, sink
 provenance through save/reload, and the EoRA adapter samples).
+
+## Shape limits used for automatic batches
+
+For ordinary token preparation, automatic sizing caps the estimated width
+at the same model position budget used by truncation. With concatenation
+enabled, it uses the requested window width and allows for an individual
+source document to emit several windows. Collation applies the resulting
+batch cap to the number of windows actually available.
+
+```mermaid
+flowchart TD
+    A["Estimate calibration batch size"] --> B{"Packing enabled?"}
+    B -- "yes" --> C["Use concat_size and the automatic row ceiling"]
+    B -- "no" --> D["Estimate source width and row count"]
+    D --> E["Apply the model position budget for standard token preparation"]
+    C --> F["Select a power-of-two batch cap from available memory"]
+    E --> F
+    F --> G["Collate only the prepared decoder rows"]
+```

@@ -11,6 +11,7 @@ import os
 import shutil
 import uuid
 import weakref
+from functools import cache
 from typing import Callable, Iterable, List, Optional, Set, Tuple
 
 import torch
@@ -766,6 +767,7 @@ def _module_source_reference_index(
     source_root: Optional[str],
     source_checkpoint: Optional[str],
     offload_dir: str,
+    source_inventory: Optional[Callable[[], Optional[dict]]] = None,
     source_tensor_resolver: Optional[Callable] = None,
 ) -> Optional[dict]:
     """Build an offload-store index that points at untouched checkpoint tensors.
@@ -778,7 +780,10 @@ def _module_source_reference_index(
     """
 
     try:
-        tensor_map = _source_checkpoint_tensor_map(source_root, source_checkpoint)
+        tensor_map = (
+            source_inventory() if source_inventory is not None
+            else _source_checkpoint_tensor_map(source_root, source_checkpoint)
+        )
     except (OSError, ValueError):
         return None
     if not tensor_map:
@@ -917,6 +922,15 @@ def _offload_to_disk_impl(
     assert module is not None
     assert model is not None
 
+    @cache
+    def source_inventory():
+        # A single invocation may offload several base modules. Keep one
+        # inventory for this source and defer reads until a module needs it.
+        try:
+            return _source_checkpoint_tensor_map(source_root, source_checkpoint)
+        except (OSError, ValueError):
+            return None
+
     #with _lock:
     if isinstance(module, List):
         if module_name is not None:
@@ -940,6 +954,7 @@ def _offload_to_disk_impl(
                 source_checkpoint=source_checkpoint,
                 source_tensor_resolver=source_tensor_resolver,
                 root=model,
+                source_inventory=source_inventory,
             )
     else:
         source_module = module
@@ -959,6 +974,7 @@ def _offload_to_disk_impl(
             source_checkpoint=source_checkpoint,
             source_tensor_resolver=source_tensor_resolver,
             root=model,
+            source_inventory=source_inventory,
         )
 
     if hasattr(module, "config") and hasattr(module, "tie_weights"):
@@ -985,6 +1001,7 @@ def _offload_disk(
     source_checkpoint: Optional[str] = None,
     source_tensor_resolver: Optional[Callable] = None,
     root: Optional[nn.Module] = None,
+    source_inventory: Optional[Callable[[], Optional[dict]]] = None,
 ):
     with parent_module_lock(name):
         _offload_disk_locked(
@@ -996,6 +1013,7 @@ def _offload_disk(
             source_checkpoint=source_checkpoint,
             source_tensor_resolver=source_tensor_resolver,
             root=root,
+            source_inventory=source_inventory,
         )
 
 
@@ -1009,6 +1027,7 @@ def _offload_disk_locked(
     source_checkpoint: Optional[str] = None,
     source_tensor_resolver: Optional[Callable] = None,
     root: Optional[nn.Module] = None,
+    source_inventory: Optional[Callable[[], Optional[dict]]] = None,
 ):
     # Finalizers are threads, protected by the parent-module lock above.
     # Checkpoint runs additionally hold a run lease and use private attempt
@@ -1069,6 +1088,7 @@ def _offload_disk_locked(
                 source_checkpoint=source_checkpoint,
                 source_tensor_resolver=source_tensor_resolver,
                 offload_dir=module_offload_dir,
+                source_inventory=source_inventory,
             )
         except Exception as exc:  # pragma: no cover - defensive
             log.debug("Offload: source reference unavailable for `%s`: %s", name, exc)

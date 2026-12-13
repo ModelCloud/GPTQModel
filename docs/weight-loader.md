@@ -386,3 +386,23 @@ flowchart TD
     B --> P["Copy an available parent quantization policy"]
     P --> M["Construct or load the selected text task"]
 ```
+
+### Beam split expert checkpoint ingress
+
+Beam's released per-expert `gate_proj`, `up_proj`, and `down_proj`
+tensors pass through a scoped checkpoint rename before the existing
+`WeightConverter` operations. The runtime owns canonical expert projections
+and keeps the named router weight in FP32 during half-precision loads.
+
+| Checkpoint layout | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Released split expert weights | Report split weights unused and packed banks missing | Assemble the released weights in expert index order |
+| Canonical or already fused weights | Existing direct or assembly path | Existing direct or assembly path |
+
+```mermaid
+flowchart TD
+    L["BeamPreTrainedModel._load_pretrained_model"] --> R["Scoped WeightRenaming for released expert projection leaves"]
+    R --> C["WeightConverter assembles expert matrices"]
+    C --> O["Canonical packed expert banks"]
+    O --> Q["Native forward or per-expert AWQ planning"]
+```

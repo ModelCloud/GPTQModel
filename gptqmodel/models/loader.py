@@ -4448,6 +4448,7 @@ def ModelLoader(cls):
                     tensor_storage=qcfg.tensor_storage,
                     module_cls=exl3_module_cls,
                     kernel=kernel_policy,
+                    key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
                 )
                 preload_qlinear_kernel = exl3_module_cls
             else:
