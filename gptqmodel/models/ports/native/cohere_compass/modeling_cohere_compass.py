@@ -543,8 +543,18 @@ class CohereCompassForConditionalGeneration(CohereCompassPreTrainedModel, Genera
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
         text = super()._prepare_position_ids_for_generation(inputs_tensor, model_kwargs)
         types = model_kwargs.get("mm_token_type_ids")
-        if types is None:
-            spatial = text.unsqueeze(0).expand(3, -1, -1)
+        cache = model_kwargs.get("cache")
+        past_length = cache.get_seq_length() if cache is not None else 0
+        current_types = types
+        if types is not None and past_length and types.size(-1) == text.size(-1):
+            current_types = types[:, past_length:]
+        if types is None or (past_length and not current_types.any()):
+            spatial = text
+            if past_length and self.model.rope_deltas is not None:
+                spatial = spatial + self.model.rope_deltas.to(text.device)
+            else:
+                self.model.rope_deltas = None
+            spatial = spatial.unsqueeze(0).expand(3, -1, -1)
         else:
             spatial, self.model.rope_deltas = self.model.get_rope_index(
                 inputs_tensor,
