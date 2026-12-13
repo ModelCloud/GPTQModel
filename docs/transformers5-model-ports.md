@@ -190,6 +190,13 @@ decode step, the loss and greedy `generate`. A rewrite that cannot reproduce
 native tuple semantics stays verbatim, with an exact
 `STALE_PATTERN_EXCEPTIONS` entry in `tests/test_model_port_policy.py`.
 
+## MPT output logit scaling
+
+The shared causal head previously returned the raw MPT projection even when
+the checkpoint supplied `logit_scale`. MPT now resolves the numeric scale
+at construction, including `inv_sqrt_d_model`, and applies it to the projected
+logits before computing loss or returning scores to generation.
+
 ## Qwen2-Audio placeholder expansion
 
 Qwen2-Audio previously read two CUDA scalars and wrote embeddings for each
