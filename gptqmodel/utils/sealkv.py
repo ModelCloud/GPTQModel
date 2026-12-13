@@ -325,6 +325,11 @@ class SealKVLayer(TurboQuantLayer):
             incoming = {n: x[..., count:, :] for n, x in incoming.items()}
         elif len(chunks) > 1 and "k" in chunks[-1]:
             tail = chunks.pop()
+            if self.cuda_backend and tail["k"].shape[-2] == self.window and key_states.shape[-2] == 1:
+                # Seal directly from the old tail and copy only the retained rows.
+                chunks.append(self._seal({n: x[..., :self.block_size, :] for n, x in tail.items()}))
+                chunks.append({n: torch.cat((tail[n][..., self.block_size:, :], x), -2) for n, x in incoming.items()})
+                return chunks
             incoming = {n: torch.cat((tail[n], x), -2) for n, x in incoming.items()}
             if incoming["k"].shape[-2] <= self.window:
                 chunks.append(incoming)
