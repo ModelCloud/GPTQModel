@@ -177,11 +177,15 @@ class KimiDynamicCache(LeapQuantCacheMixin, Cache):
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         self._check_leapquant_reorder(beam_idx)
-        for name in ("multimodal_attention_mask", "multimodal_input_mask"):
-            mask = getattr(self, name)
-            if mask is not None:
-                setattr(self, name, mask.index_select(0, beam_idx.to(mask.device)))
+        self.multimodal_attention_mask = self._reorder_mask(self.multimodal_attention_mask, beam_idx)
+        self.multimodal_input_mask = self._reorder_mask(self.multimodal_input_mask, beam_idx)
         super().reorder_cache(beam_idx)
+
+    @staticmethod
+    def _reorder_mask(mask, beam_idx):
+        if mask is None:
+            return None
+        return mask.index_select(0, beam_idx.to(mask.device))
 
     def reset(self):
         super().reset()
