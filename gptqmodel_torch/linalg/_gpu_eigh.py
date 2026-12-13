@@ -7,24 +7,36 @@ from __future__ import annotations
 
 import torch
 
-from ._gpu_bridge import load_kernel, supported_device
+from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
-def _max_rows(dtype: torch.dtype, batch: int) -> int:
-    if torch.version.hip:
+def _max_rows(dtype: torch.dtype, batch: int, target: str | None) -> int:
+    if target == "gfx1201":
         if dtype == torch.float64:
             return 48
-        return 44 if batch >= 8 else 36
+        if batch >= 16:
+            return 48
+        return 44 if batch >= 8 else 40
+    if target == "sm_120":
+        if dtype == torch.float64:
+            return 22
+        return 6 if batch == 1 else 2
     if dtype == torch.float64:
         return 24 if batch >= 32 else 22
     return 6
 
 
-def eigh_supported(matrix: torch.Tensor, *, UPLO: str = "L") -> bool:
+def eigh_supported(
+    matrix: torch.Tensor,
+    *,
+    UPLO: str = "L",
+    out: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> bool:
     """Whether the validated forward-only kernel can handle the matrix."""
     if not (
-        UPLO in ("L", "U")
-        and supported_device(matrix)
+        out is None
+        and UPLO in ("L", "U")
+        and supported_device(matrix, kernel="eigh")
         and matrix.layout == torch.strided
         and not matrix.is_neg()
         and matrix.dtype in (torch.float32, torch.float64)
@@ -35,11 +47,12 @@ def eigh_supported(matrix: torch.Tensor, *, UPLO: str = "L") -> bool:
         return False
     rows = matrix.size(-1)
     batch = matrix.size(0) if matrix.ndim == 3 else 1
+    target = _device_target(matrix.device)
     return (
         matrix.size(-2) == rows
-        and 1 <= rows <= _max_rows(matrix.dtype, batch)
+        and 1 <= rows <= _max_rows(matrix.dtype, batch, target)
         and 1 <= batch <= 64
-        and (torch.version.hip is None or rows > 1 or batch == 1)
+        and (target != "gfx1201" or rows > 1 or batch == 1)
     )
 
 
@@ -50,10 +63,13 @@ def eigh(matrix: torch.Tensor, *, UPLO: str = "L") -> torch.return_types.linalg_
     return _unchecked_eigh(matrix, UPLO=UPLO)
 
 
-def _unchecked_eigh(matrix: torch.Tensor, *, UPLO: str = "L") -> torch.return_types.linalg_eigh:
-    values, vectors, status = load_kernel("eigh").eigh(matrix, UPLO == "L")
-    # Torch eigh synchronizes for solver status. Let torch handle non-finite
-    # input or any failure to converge within the bounded Jacobi iteration.
-    if (status if status.numel() == 1 else status.any()).item():
+def _unchecked_eigh(
+    matrix: torch.Tensor,
+    *,
+    UPLO: str = "L",
+    out: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> torch.return_types.linalg_eigh:
+    values, vectors, failed = load_kernel("eigh", matrix.device).eigh(matrix, UPLO == "L")
+    if failed:
         return torch.linalg.eigh(matrix, UPLO=UPLO)
     return torch.return_types.linalg_eigh((values, vectors))

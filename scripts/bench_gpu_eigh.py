@@ -11,28 +11,33 @@ from time import perf_counter
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_eigh import eigh_supported
 
 
-def _measure(call, calls, samples, stream):
-    for _ in range(10):
-        call()
-    stream.synchronize()
-    wall_times = []
-    stream_times = []
-    for _ in range(samples):
-        start = torch.cuda.Event(enable_timing=True)
-        end = torch.cuda.Event(enable_timing=True)
-        before = perf_counter()
-        start.record()
-        for _ in range(calls):
+def _measure(native, reference, calls, samples, stream):
+    functions = (native, reference)
+    for call in functions:
+        for _ in range(10):
             call()
-        end.record()
-        end.synchronize()
-        wall_times.append((perf_counter() - before) * 1e6 / calls)
-        stream_times.append(start.elapsed_time(end) * 1e3 / calls)
-    return median(wall_times), median(stream_times)
+    stream.synchronize()
+    wall_times = ([], [])
+    stream_times = ([], [])
+    for sample in range(samples):
+        for offset in range(len(functions)):
+            index = (sample + offset) % len(functions)
+            call = functions[index]
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            before = perf_counter()
+            start.record()
+            for _ in range(calls):
+                call()
+            end.record()
+            end.synchronize()
+            wall_times[index].append((perf_counter() - before) * 1e6 / calls)
+            stream_times[index].append(start.elapsed_time(end) * 1e3 / calls)
+    return tuple((median(wall), median(elapsed)) for wall, elapsed in zip(wall_times, stream_times))
 
 
 def main():
@@ -41,7 +46,8 @@ def main():
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--sweep-batches", action="store_true", help="Include batched inputs through 64 systems")
     parser.add_argument("--triangle", choices=("L", "U"), default="L")
-    parser.add_argument("--matrix", choices=("all", "covariance", "symmetric", "diagonal"), default="all")
+    parser.add_argument("--matrix", choices=("all", "covariance", "symmetric", "diagonal", "clustered"), default="all")
+    parser.add_argument("--strided", action="store_true", help="Use padded views with a non-unit stride")
     args = parser.parse_args()
     if min(args.calls, args.samples) <= 0:
         parser.error("--calls and --samples must be positive")
@@ -50,31 +56,45 @@ def main():
     eigh = partial(linalg_dispatch, "eigh", UPLO=args.triangle)
     print(f"{torch.cuda.get_device_name(device)} | torch {torch.__version__}")
     print("dtype  n  batch  input       torch(us)  native(us)  wall ratio  stream ratio")
-    batches = (0, 1, 2, 5, 17, 33, 64) if args.sweep_batches else (0,)
+    batches = (0, 1, 2, 5, 8, 15, 16, 17, 32, 64) if args.sweep_batches else (0,)
     for dtype in (torch.float32, torch.float64):
         for rows in range(1, 49):
             generator = torch.Generator().manual_seed(rows)
             for batch in batches:
                 shape = (batch, rows, rows) if batch else (rows, rows)
                 samples = torch.randn(shape, dtype=torch.float64, generator=generator)
-                inputs = (
-                    ("covariance", samples @ samples.mT),
-                    ("symmetric", samples + samples.mT),
-                    ("diagonal", torch.diag_embed(samples.diagonal(dim1=-2, dim2=-1))),
-                )
-                for kind, source in inputs:
+                if not eigh_supported(torch.empty(shape, dtype=dtype, device=device), UPLO=args.triangle):
+                    continue
+                inputs = {
+                    "covariance": samples @ samples.mT,
+                    "symmetric": samples + samples.mT,
+                    "diagonal": torch.diag_embed(samples.diagonal(dim1=-2, dim2=-1)),
+                }
+                if args.matrix in ("all", "clustered"):
+                    basis = torch.linalg.qr(samples).Q
+                    levels = torch.linspace(1e-7, 1.0, rows, dtype=torch.float64)
+                    levels[::3] = 0.5
+                    inputs["clustered"] = (basis * levels) @ basis.mT
+                for kind, source in inputs.items():
                     if args.matrix not in ("all", kind):
                         continue
-                    if args.triangle == "U":
-                        source = source.triu().mT.contiguous().mT
-                    else:
-                        source = source.tril()
                     matrix = source.to(device=device, dtype=dtype)
-                    if not eigh_supported(matrix, UPLO=args.triangle):
-                        continue
-                    native_wall, native_stream = _measure(lambda: eigh(matrix), args.calls, args.samples, stream)
-                    torch_wall, torch_stream = _measure(
-                        lambda: torch.linalg.eigh(matrix, UPLO=args.triangle), args.calls, args.samples, stream
+                    unused = torch.ones(rows, rows, dtype=torch.bool, device=device)
+                    unused = unused.triu(1) if args.triangle == "L" else unused.tril(-1)
+                    matrix.masked_fill_(unused, float("nan"))
+                    if args.strided:
+                        storage = torch.empty((*shape[:-2], rows * 2, rows * 3), dtype=dtype, device=device)
+                        view = storage[..., ::2, ::3]
+                        view.copy_(matrix)
+                        matrix = view
+                    if try_gpu("eigh", matrix, UPLO=args.triangle) is None:
+                        raise RuntimeError(f"native eigh could not load on {device}")
+                    (native_wall, native_stream), (torch_wall, torch_stream) = _measure(
+                        lambda: eigh(matrix),
+                        lambda: torch.linalg.eigh(matrix, UPLO=args.triangle),
+                        args.calls,
+                        args.samples,
+                        stream,
                     )
                     print(
                         f"{str(dtype).split('.')[-1]:7} {rows:2} {batch:5}  {kind:10}"

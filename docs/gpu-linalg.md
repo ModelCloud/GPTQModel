@@ -2,14 +2,15 @@
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
 GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
-inverse, and rank-2 triangular solves have measured coverage on the RTX 5090.
+inverse, symmetric eigendecomposition, and rank-2 triangular solves have measured
+coverage on the RTX 5090.
 Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky factorization, Cholesky inverse, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -1086,4 +1087,66 @@ initial compact traversal in both dtypes, with identical eigenpairs.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U
+```
+
+
+### Consecutive eigenvector storage and sweep completion
+
+`symmetric_eigh` stores each eigenvector contiguously in shared memory so
+adjacent lanes work on adjacent coefficients. It precomputes lane coordinates
+before the rotation loop and uses wider blocks for larger matrices. The R9700
+keeps a smaller block at orders 9–12.
+
+Diagonal inputs go straight to sorting. For orders above eight, a block-wide
+scan checks every remaining pivot against the same `needs_rotation` predicate
+as the solver. When the next sweep would contain no active rotations, the
+solver can sort immediately. The scan retains the correction for small
+eigenvalues in ill-scaled systems. The final sweep and nonfinite checks apply
+the original fallback policy. A single solver flag uses a scalar read. For
+batched inputs the solver copies the flags on the input stream and checks
+them in a bounded host buffer.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| RTX 5090 | Torch | Measured shapes use the `sm_120` extension |
+| Shared eigenvector updates | Strided coefficients and per-round indexing | Contiguous coefficients and precomputed lane coordinates |
+| Convergence | Full inactive sweep | One block-wide pivot scan for orders above eight |
+| Batched status | Device reduction followed by a scalar read | Copy status flags and check them on the host |
+| Explicit `out` buffers | Dispatch could reject the keyword | Torch writes the destination tensors |
+
+```mermaid
+flowchart TD
+    E[linalg_dispatch] --> S{eigh_supported}
+    S -- Eligible --> J[load_kernel on input ordinal]
+    S -- Outside envelope or out buffers --> T[torch.linalg.eigh]
+    J -- Build unavailable --> T
+    J -- Launched --> V{symmetric_eigh input}
+    V -- Nonfinite --> F[Failure flag]
+    V -- Diagonal --> B[Sort eigenpairs]
+    V -- Other --> R[Jacobi sweep]
+    R --> C{Inactive pivots or sweep limit}
+    C -- All inactive --> B
+    C -- Active and budget remains --> R
+    C -- Failure --> F
+    B --> H[Copy status flags on the input stream]
+    F --> H
+    H -- Any failed system --> T
+    H -- Success --> O[Return sorted eigenpairs]
+```
+
+
+| Device | FP32 maximum order | FP64 maximum order |
+| --- | --- | --- |
+| RTX 4090 | 6 | 22, or 24 with at least 32 systems |
+| RTX 5090 | 6 for a single system, or 2 otherwise | 22 |
+| Radeon AI PRO R9700 | 40 through seven systems, 44 through 15, or 48 with at least 16 | 48 |
+
+The native solver accepts up to 64 systems per call. Larger orders use Torch.
+The benchmark sweeps dimensions and batches with several spectra and both
+memory layouts. It alternates the timing order to reduce clock and
+temperature effects.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U --strided
 ```
