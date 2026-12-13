@@ -1265,10 +1265,10 @@ def prepare_calibration_dataset(
                     ignored_source_examples += 1
                 processed_examples.append(_pack_ids(example["input_ids"], example.get("attention_mask"), idx))
                 continue
-            if "messages" in example:
+            if example.get("messages") is not None:
                 apply_fn, _ = _get_message_template()
                 if apply_fn is None:
-                    if "text" in example:
+                    if example.get("text") is not None:
                         message_text_fallback_examples += 1
                         processed_examples.append(_tokenize_text_value(example["text"], idx))
                         continue
@@ -1278,7 +1278,7 @@ def prepare_calibration_dataset(
                     )
                 processed_examples.append(_tokenize_messages_value(example["messages"], idx, example))
                 continue
-            if "text" in example:
+            if example.get("text") is not None:
                 processed_examples.append(_tokenize_text_value(example["text"], idx))
                 continue
             raise ValueError(

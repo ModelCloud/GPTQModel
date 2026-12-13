@@ -223,3 +223,28 @@ def test_empty_token_tensor_raises_a_clear_error(sample):
 def test_float_token_ids_are_rejected_instead_of_truncated():
     with pytest.raises(ValueError, match="integers"):
         _prepare([torch.tensor([[1.0, 2.0, 3.0]])])
+
+
+def test_nullable_chat_source_falls_back_to_text_in_columnar_data():
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    backend = Tokenizer(WordLevel({"[UNK]": 0, "hello": 1, "world": 2}, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[UNK]",
+        unk_token="[UNK]",
+        chat_template="{% for message in messages %}{{ message.content }}{% endfor %}",
+    )
+    qmodel = SimpleNamespace(tokenizer=tokenizer)
+    rows = {
+        "messages": [[{"role": "user", "content": "hello"}], None],
+        "text": [None, "hello world"],
+    }
+
+    batches = prepare_calibration_dataset(qmodel, rows, calibration_data_min_length=0)
+
+    assert [batch["input_ids"].tolist() for batch in batches] == [[[1]], [[1, 2]]]
