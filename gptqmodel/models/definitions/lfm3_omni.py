@@ -57,9 +57,25 @@ class LFM3OmniQModel(LFM3QModel):
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
-            "mlp": ("w1:0", "w3:0", "w2:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        return (
+            name.replace(".mlp.w1.", ".mlp.gate.")
+            .replace(".mlp.w3.", ".mlp.up.")
+            .replace(".mlp.w2.", ".mlp.down.")
+        )
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        return (
+            name.replace(".mlp.gate.", ".mlp.w1.")
+            .replace(".mlp.up.", ".mlp.w3.")
+            .replace(".mlp.down.", ".mlp.w2.")
+        )
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True

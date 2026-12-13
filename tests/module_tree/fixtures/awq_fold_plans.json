@@ -1788,8 +1788,8 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]},
-        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]}
+        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]},
+        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]}
         ]
       }
     }

@@ -288,8 +288,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/beam/modeling.py::Experts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
@@ -301,10 +299,10 @@ released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
 own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
 
-Several rows are hand-written ports that duplicate a `gptqmodel_torch` class
-under the same released schema (LFM3-Omni, the DBRX converted port). Migrate
-them together: a boundary adapter that covers only the shared class leaves the
-port's own `w1`/`w2`/`w3` unregistered.
+The remaining hand-written port row duplicates a `gptqmodel_torch` class under
+the same released schema (the DBRX converted port). Migrate them together: a
+boundary adapter that covers only the shared class leaves the port's own
+`w1`/`w2`/`w3` unregistered.
 
 One deviation needs more than a rename and must not be attempted piecemeal:
 

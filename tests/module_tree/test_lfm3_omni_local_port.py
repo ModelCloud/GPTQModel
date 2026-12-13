@@ -41,8 +41,8 @@ EXPECTED_PLAN = {
         ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
-        ["mlp.w1", "mlp.w3"],
-        ["mlp.w2"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ],
 }
 
@@ -69,7 +69,7 @@ def test_real_decoder_weight_owners_quantization_and_plan_tags(kv_heads, bias, s
     plan = ModulePlan.from_tree(wrapper.module_tree)
     declared = {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == {"conv.in_proj", "conv.out_proj", "self_attn.q", "self_attn.k",
-                        "self_attn.v", "self_attn.out", "mlp.w1", "mlp.w3", "mlp.w2"}
+                        "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     quantized = 0
     for layer in model.model.language_model.layers:
         for key in layer.state_dict():
@@ -105,7 +105,7 @@ def test_inherited_lfm3_awq_folds_preserve_every_layer_type(kv_heads, bias, sand
 
     for layer, layer_type in zip(language.layers, language.config.layer_types):
         checked = assert_awq_folds_neutral(LFM3OmniQModel, model, layer, forward)
-        ffn_fold = ("ffn_norm", ["mlp.w1", "mlp.w3"], [])
+        ffn_fold = ("ffn_norm", ["mlp.gate", "mlp.up"], [])
         if layer_type == "conv":
             operator_fold = ("operator_norm", ["conv.in_proj"], [])
             assert checked == [operator_fold, ffn_fold]
@@ -125,9 +125,9 @@ def test_exact_pinned_checkpoint_shapes_and_every_decoder_owner():
     # Canonical sorted {key: shape} of the pinned safetensors headers (665 tensors) plus the tied lm_head alias.
     # Re-derived after the canonical attention/embedding rename; the previous
     # digest maps onto this one key-for-key with identical shapes.
-    # Re-derived again for the canonical `mlp` FFN container; the previous
-    # digest maps onto this one with `mlp` <-> `feed_forward` only.
-    assert _layout_sha256(model) == (666, "1b1345ef112c38e98d4e9c140a133c37eb543b2d9231f68b57b19cdf5ea2bb98")
+    # Re-derived again for canonical `gate`/`up`/`down` MLP leaves; the
+    # previous digest maps onto this one with `w1/w3/w2` <-> `gate/up/down`.
+    assert _layout_sha256(model) == (666, "a8e6dab2d98511921f65404cdaa40ede0753ebd8cf61d33a0450d803d92c4107")
     assert model.lm_head.weight is model.model.language_model.token_embedding.weight
     plan = ModulePlan.from_tree(LFM3OmniQModel.module_tree)
     wrapper = wrapper_for(model)
@@ -152,7 +152,7 @@ def test_exact_pinned_codec_shapes():
     # Canonical sorted {key: shape} of the pinned codec safetensors header.
     # Re-derived after the canonical attention rename; the previous digest maps
     # onto this one key-for-key with identical shapes.
-    # Re-derived again for the canonical `mlp` FFN container; the previous
-    # digest maps onto this one with `mlp` <-> `feed_forward` only.
-    assert _layout_sha256(model) == (203, "15f103a4f35f81053f92e928ef73bddb9f8a8f9de4fbe95444a69998d7fb1fb0")
+    # Re-derived again for canonical `gate`/`up`/`down` MLP leaves; the
+    # previous digest maps onto this one with `w1/w3/w2` <-> `gate/up/down`.
+    assert _layout_sha256(model) == (203, "abb008c6e86526c19da4af22c75ddea2501f8c41cbae16c007f6a4d48c8293f9")
     assert list(model.state_dict()["decoder.istft.window"].shape) == [1280]
