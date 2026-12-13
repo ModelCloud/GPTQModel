@@ -263,7 +263,8 @@ class StandaloneHymba(_StandaloneDecoder):
             _nonnegative(config.get("memory_tokens", 0), "memory_tokens"),
             _nonnegative(config.get("memory_tokens_interspersed_every", 0), "memory_tokens_interspersed_every"),
         )
-        if self.memory_layout.count:
+        self.has_memory_tokens = bool(self.memory_layout.count)
+        if self.has_memory_tokens:
             self.model.memory_tokens = nn.Parameter(torch.empty(self.memory_layout.count, hidden))
 
         self.sources = sources
@@ -333,7 +334,13 @@ class StandaloneHymba(_StandaloneDecoder):
         ):
             raise ValueError("Hymba attention_mask must cover current or all text tokens")
         step = _HymbaStep(
-            hidden, attention_mask, position_ids, self.memory_layout, getattr(self.model, "memory_tokens", None), offset, cache,
+            hidden,
+            attention_mask,
+            position_ids,
+            self.memory_layout,
+            self.model.memory_tokens if self.has_memory_tokens else None,
+            offset,
+            cache,
         )
         hidden = step.hidden
         rotations = self.rotary_embeddings(step.positions, hidden.dtype)
