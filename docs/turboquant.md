@@ -355,6 +355,19 @@ model = GPTQModel.load(model_path, kv=SealKVConfig(key_bits=4, value_bits=2))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
+To try the calibration-free shared CPTC tables, select a codebook when
+creating the cache.
+
+```python
+k2v2 = SealKVConfig(key_bits=2, value_bits=2, codebook="cptc-rate2")
+k3v2 = SealKVConfig(key_bits=3, value_bits=2, codebook="cptc-rate3")
+```
+
+The preset supplies the same 1,024-entry lookup table to both key and value
+encoding and decoding. The bit widths control the packed payload independently
+of the table. Stock `cptc` is the default. See the
+[SealKV experiments](sealkv-k2v2-research.md#shared-tables-in-the-runtime).
+
 The cache protects the first 128 tokens and a recent window
 of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
 Block means, per-token scales and protected tokens add to the payload size.

@@ -216,7 +216,7 @@ done
 
 ### K3V2 encoder choice
 
-The current runtime exposes stock CPTC and 1MAD through `SealKVConfig(key_bits=3, value_bits=2, codebook=...)`. Both preserve the same 92.25-byte sealed footprint per token and KV head at head width 128, excluding shared tables, arena slack and protected regions. The experimental encoders keep the same payload and metadata. A shared rate-3 or rate-2 table preserves the one-table encode and decode schedule. Rate-3 keys with rate-2 values require two lookup tables in the native reader. Mean-scale search changes only key centering at seal time. [Runtime configuration](../gptqmodel/utils/sealkv.py#L21), [CPTC](https://arxiv.org/abs/2611.22019)
+Stock CPTC, 1MAD, and the two shared rate-specific tables preserve the same 92.25-byte sealed footprint per token and KV head at head width 128, excluding shared tables, arena slack and protected regions. A shared rate-3 or rate-2 table preserves the one-table encode and decode schedule. Rate-3 keys with rate-2 values require two lookup tables in the native reader. Mean-scale search changes key centering at seal time. [Runtime configuration](../gptqmodel/utils/sealkv.py), [CPTC](https://arxiv.org/abs/2611.22019)
 
 The paired test reuses the prose, code and math corpora above. The short sweep uses the first and last eligible 768-token windows per corpus and three sampled layers. The long sweep uses four KV heads at each of 32K, 64K and 128K per corpus. Attention-probability KL is identical between shared rate-3 and separate rate-3 key/rate-2 value on matched inputs, since both use exactly the same keys. Any difference in attention output between those variants is attributable to the value lookup. The comparisons are from fixed-activation replay.
 
@@ -232,7 +232,7 @@ Median ratios to stock CPTC K3V2 in the 36 long head–length pairs. The p90 is 
 | Rate-3 keys and rate-2 values | 0.950 | 1.200 | 22/36 | 0.798 |
 | Shared rate-3 table plus key mean search | 1.011 | 1.353 | 16/36 | 0.850 |
 
-Stock CPTC is the current runtime choice. The shared rate-3 table is the first experimental native A/B because it has the best median attention KL and the lowest p90 output ratio among the experimental variants, with a single table. Its median output ratios at 32K, 64K and 128K are 1.000, 0.954 and 0.913. The same ratios for the shared rate-2 table are 0.999, 1.152 and 0.863. Separate tables lower median value NMSE from 1.035 to 0.983 of stock and median attention-output NMSE from 0.960 to 0.950, with identical median attention KL. This is a small measured output gain for a wider lookup working set. Mean search worsened the pooled long result with both the stock and rate-3 tables.
+Stock CPTC remains the runtime default. The shared rate-3 table is the first experimental native A/B because it has the best median attention KL and the lowest p90 output ratio among the experimental variants, with a single table. Its median output ratios at 32K, 64K and 128K are 1.000, 0.954 and 0.913. The same ratios for the shared rate-2 table are 0.999, 1.152 and 0.863. Separate tables lower median value NMSE from 1.035 to 0.983 of stock and median attention-output NMSE from 0.960 to 0.950, with identical median attention KL. This is a small measured output gain for a wider lookup working set. Mean search worsened the pooled long result with both the stock and rate-3 tables.
 
 Across 18 short pairs, the shared rate-3 table also had the lowest median output ratio at 0.785, with improvements in 10 pairs and a worst ratio of 5.052. Its worst long output ratio was 2.429. The relative extremes warrant checking absolute error and generation outcomes on those cases. GPU prefill, decode and sealing performance also need measurement.
 
@@ -248,6 +248,32 @@ for probe_corpus in prose code math; do
       --k3v2 --text-file "research/k3v3-eval/${probe_corpus}.txt" \
       > "research/sealkv_k3v2_encoder_long_${probe_corpus}_head${kv_probe_head}.csv"
   done
+done
+```
+
+### Shared tables in the runtime
+
+Use `SealKVConfig(2, 2, codebook="cptc-rate2")` for K2V2 and
+`SealKVConfig(3, 2, codebook="cptc-rate3")` for K3V2. The runtime constructs the
+selected Gaussian table during cache initialization. The CUDA encoder, replay
+and fused attention take that table through their existing codebook argument.
+Each table has 1,024 BF16-rounded entries stored as FP32 on device, or 4,096
+bytes per shared width and device. At width 128 a sealed token and KV head
+uses 76.25 bytes for K2V2 and 92.25 bytes for K3V2, before protected regions,
+table storage and arena slack.
+
+Run the GPU layer benchmarks at 32K, 64K and 128K. Compare the 2/2 rows
+between stock and rate-2, and the 3/2 rows between stock and rate-3.
+
+```sh
+for book in cptc cptc-rate2 cptc-rate3; do
+  for mode in prefill-seal decode-step; do
+    python scripts/benchmark_sealkv_attention.py --codebook "$book" --"$mode" \
+      --batch 1 8 --context 32768 65536 131072 --bits 2 3 --all-pairs \
+      > "${book}-${mode}.csv"
+  done
+  python scripts/benchmark_sealkv_attention.py --codebook "$book" --seal-latency \
+    --batch 1 8 --bits 2 3 --all-pairs > "${book}-seal-latency.csv"
 done
 ```
 

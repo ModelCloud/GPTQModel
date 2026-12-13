@@ -7,26 +7,19 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from transformers import LlamaConfig
 
 
 mx = pytest.importorskip("mlx.core")
 
-from gptqmodel.utils.sealkv import SealKVConfig, SealKVLayer
+from gptqmodel.utils.sealkv import SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache, make_sealkv_mlx_cache
+from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
 def _torch_layer(config, head_dim):
-    layer = SealKVLayer.__new__(SealKVLayer)
-    layer.state = SimpleNamespace(config=config)
-    layer.head_dim = head_dim
-    layer.device = torch.device("cpu")
-    layer.dtype = None
-    layer._chunks = []
-    layer._seq_len = 0
-    layer.is_initialized = False
-    layer.cuda_backend = None
-    layer.mlx_backend = None
-    return layer
+    model_config = LlamaConfig(head_dim=head_dim, num_attention_heads=2, num_hidden_layers=1)
+    return make_kv_quant_cache(model_config, config).layers[0]
 
 
 def _step(layer, cache, key, value):
@@ -41,11 +34,14 @@ def _step(layer, cache, key, value):
     return expected, actual
 
 
-@pytest.mark.parametrize("bits", [2, 3, 4])
-@pytest.mark.parametrize("codebook", ["cptc", "1mad"])
-def test_mlx_sealkv_cache_matches_torch(bits, codebook):
+@pytest.mark.parametrize(
+    "kb,vb,codebook",
+    [(bits, bits, book) for book in ("cptc", "1mad") for bits in (2, 3, 4)]
+    + [(2, 2, "cptc-rate2"), (3, 2, "cptc-rate3")],
+)
+def test_mlx_sealkv_cache_matches_torch(kb, vb, codebook):
     config = SealKVConfig(
-        key_bits=bits, value_bits=bits, seed=3, codebook=codebook,
+        key_bits=kb, value_bits=vb, seed=3, codebook=codebook,
     )
     head_dim = 64
     layer = _torch_layer(config, head_dim)
