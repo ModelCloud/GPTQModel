@@ -8,6 +8,7 @@
 #include <c10/cuda/CUDAException.h>
 
 #include <cstdint>
+#include <limits>
 #include <tuple>
 
 namespace {
@@ -220,7 +221,7 @@ __global__ void lu_vector_large_kernel(
     }
 }
 
-template <typename scalar_t, int Capacity, bool Inverse>
+template <typename scalar_t, int Capacity, bool Inverse, bool CheckLower = false>
 __global__ void lu_solve_kernel(
     const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution,
     int* info, int n, int columns, int64_t matrix_batch_stride,
@@ -237,14 +238,61 @@ __global__ void lu_solve_kernel(
         rhs += static_cast<int64_t>(blockIdx.x) * n * columns;
     }
 
+    bool general = false;
     for (int index = lane; index < n * n; index += blockDim.x) {
         const int row = index / n;
         const int col = index % n;
-        lu[row][col] = matrix[row * matrix_row_stride + col * matrix_col_stride];
+        const scalar_t entry = matrix[row * matrix_row_stride + col * matrix_col_stride];
+        lu[row][col] = entry;
+        if constexpr (CheckLower) {
+            // With multipliers bounded by one, forward substitution on
+            // the identity grows by at most 2^(Capacity - 1). Leave tiny
+            // pivots to the general path to preserve overflow behavior.
+            constexpr scalar_t min_diagonal =
+                std::numeric_limits<scalar_t>::min() * (uint64_t{1} << (Capacity - 1));
+            general |= !isfinite(entry) || (col > row && entry != 0)
+                || (row == col && abs(entry) < min_diagonal);
+            if (col < row) {
+                const scalar_t diagonal = matrix[col * matrix_row_stride + col];
+                general |= abs(entry) > abs(diagonal);
+            }
+        }
     }
     if (lane < n) permutation[lane] = lane;
     if (lane == 0) first_singular = 0;
-    __syncthreads();
+    if constexpr (CheckLower) {
+        if (!__syncthreads_or(general)) {
+            // EXL3 supplies strided Cholesky blocks. The lower triangle
+            // already gives the LU multipliers when no pivot can swap rows.
+            __shared__ scalar_t values[Capacity][Capacity];
+            for (int index = lane; index < n * n; index += blockDim.x) {
+                const int row = index / n;
+                const int col = index % n;
+                if (col < row) lu[row][col] /= lu[col][col];
+                values[row][col] = row == col ? scalar_t(1) : scalar_t(0);
+            }
+            __syncthreads();
+            // Apply forward substitution to every column in pivot order.
+            for (int k = 0; k < n - 1; ++k) {
+                const int remaining = n - k - 1;
+                for (int index = lane; index < remaining * (k + 1); index += blockDim.x) {
+                    const int row = k + 1 + index / (k + 1);
+                    const int col = index % (k + 1);
+                    values[row][col] = fma(-lu[row][k], values[k][col], values[row][col]);
+                }
+                __syncthreads();
+            }
+            for (int index = lane; index < n * n; index += blockDim.x) {
+                const int col = index / n;
+                const int row = index % n;
+                solution[index] = row < col ? scalar_t(0) : values[row][col] / lu[row][row];
+            }
+            if (lane == 0) info[blockIdx.x] = 0;
+            return;
+        }
+    } else {
+        __syncthreads();
+    }
 
 #if defined(__HIP_PLATFORM_AMD__)
     const bool parallel_pivot = n >= 20;
@@ -383,6 +431,20 @@ void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& outp
                     input, right, solution, status, n, batch, batch_stride, row_stride, col_stride, stream);
             }
             return;
+        }
+    }
+    if constexpr (Inverse) {
+        if (row_stride > n && col_stride == 1) {
+            if (n <= 16) {
+                lu_solve_kernel<scalar_t, 16, true, true><<<batch, kThreads, 0, stream>>>(
+                    input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
+                return;
+            }
+#if defined(__HIP_PLATFORM_AMD__)
+            lu_solve_kernel<scalar_t, 32, true, true><<<batch, kThreads, 0, stream>>>(
+                input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
+            return;
+#endif
         }
     }
     if (n <= 16) {

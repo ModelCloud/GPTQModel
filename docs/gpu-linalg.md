@@ -466,6 +466,53 @@ PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batch
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
 ```
 
+## Inverse of strided EXL3 blocks
+
+EXL3 supplies diagonal Cholesky blocks as a strided batch. For each
+block, the kernel tests whether it is finite, lower triangular, and
+would keep every diagonal pivot. It forms the LU multipliers in
+parallel and applies forward substitution in pivot order to the
+identity. Per-block pivot status and the column-major output are
+available to the same checked and unchecked callers.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Eligible strided lower blocks | Pivot scan and dense elimination | Form multipliers and apply forward substitution |
+| Block that requires pivoting | Pivoted LU | Pivoted LU |
+| Qualified FP64 inverse | PyTorch | Native up to order 24 on RTX 4090 or 16 on R9700, with measured batch caps |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{inv_ex_supported}
+    G -- Outside supported range --> T[PyTorch]
+    G -- Eligible --> K[lu_solve_kernel]
+    K --> L{Strided lower block with stable pivots?}
+    L -- Yes --> F[Form multipliers and forward substitute]
+    L -- Dense, singular, or requires a swap --> P[Pivoted LU]
+    F --> C[Column-major inverse and pivot status]
+    P --> C
+    C -- Checked call --> E[torch._linalg_check_errors]
+```
+
+The FP64 sweep crossed dense, lower-triangular and upper-triangular
+matrices, unbatched inputs and batches up to 512. Ratios compare warmed
+public dispatch with the matching PyTorch call.
+
+| GPU | New FP64 cases per API | Median inv / inv_ex | Minimum inv / inv_ex | EXL3 inverse plus BMM median vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 180 | 2.03× / 3.06× | 1.27× / 1.26× | 1.66× |
+| Radeon AI PRO R9700 | 92 | 1.54× / 3.10× | 1.17× / 1.83× | 1.42× |
+
+For the 17 EXL3 inverse plus BMM cases per GPU, spanning block widths
+6–32 and batches 32–512, the median speedup over the preceding native
+implementation was 1.18× on RTX 4090 and 1.08× on R9700. The resulting
+products matched the previous implementation, with maximum relative
+error `1.09e-7` against the FP64 oracle.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
+```
+
 ## Single-RHS LU solve coverage
 
 On R9700, the single-RHS LU kernel packs two order-9–16 systems into a
