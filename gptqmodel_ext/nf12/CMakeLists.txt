@@ -118,6 +118,7 @@ if(NF12_BUILD_TORCH)
   file(GLOB NF12_TORCH_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/torch/*.cpp")
   add_library(nf12_torch SHARED ${NF12_TORCH_SOURCES}
     csrc/torch/fused_decode.cu
+    csrc/torch/linear_range.cu
     csrc/torch/rowmajor_embedding.cu)
   target_include_directories(nf12_torch SYSTEM PRIVATE "${NF12_TORCH_DIR}/include")
   target_include_directories(nf12_torch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/csrc")
