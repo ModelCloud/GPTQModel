@@ -25,22 +25,16 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
     reference.save_pretrained(tmp_path)
     port = import_module("gptqmodel.models.ports." + model_type.replace("-", "_"))
     local = getattr(port, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
-    if model_type == "modernbert-decoder":
-        # The port registers canonical ``q``/``k``/``v``/``out``/``gate_up``/``down``
-        # modules and maps the published ``q_proj``/``Wo``/``Wi`` leaves at the
-        # checkpoint boundary.
-        canonical = {
-            key.replace(".attn.q_proj.", ".attn.q.")
-            .replace(".attn.k_proj.", ".attn.k.")
-            .replace(".attn.v_proj.", ".attn.v.")
-            .replace(".attn.Wo.", ".attn.out.")
-            .replace(".mlp.Wi.", ".mlp.gate_up.")
-            .replace(".mlp.Wo.", ".mlp.down.")
-            for key in reference.state_dict()
-        }
-        assert local.state_dict().keys() == canonical
-    else:
-        assert local.state_dict().keys() == reference.state_dict().keys()
+    # Resolve the released checkpoint names through the same boundary the
+    # loader uses, so canonical runtime modules are compared like for like.
+    from gptqmodel.models.auto import MODEL_MAP
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
+    released = list(reference.state_dict())
+    convert = getattr(MODEL_MAP.get(model_type), "checkpoint_key_for_load", None)
+    if convert is not None:
+        released = [convert(name) for name in released]
+    assert set(local.state_dict()) == set(runtime_checkpoint_key_map(local, released).values())
     ids = torch.tensor([[4, 5, 6, 3], [1, 1, 8, 9]])
     mask = ids.ne(1)
     with torch.inference_mode():
@@ -65,7 +59,14 @@ def test_cpmant_prefix_prefill_and_cached_generation(tmp_path):
     reference = AutoModelForCausalLM.from_config(config).eval()
     reference.save_pretrained(tmp_path)
     local = CpmAntForCausalLM.from_pretrained(tmp_path)
-    assert local.state_dict().keys() == reference.state_dict().keys()
+    from gptqmodel.models.auto import MODEL_MAP
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
+    convert = getattr(MODEL_MAP["cpmant"], "checkpoint_key_for_load", None)
+    released = list(reference.state_dict())
+    if convert is not None:
+        released = [convert(name) for name in released]
+    assert set(local.state_dict()) == set(runtime_checkpoint_key_map(local, released).values())
     ids = torch.tensor([[2, 3, 4, 7], [0, 0, 4, 8]])
     with torch.inference_mode():
         target, actual = reference(ids), local(ids)
