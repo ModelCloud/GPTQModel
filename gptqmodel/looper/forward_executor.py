@@ -19,6 +19,7 @@ from ..utils.looper_helpers import (
     clone_module_for_devices,
     forward_batch_worker,
     move_nested_to_device,
+    move_replay_kwarg_to_device,
     rehome_module_to_device,
     release_module_replicas,
     replay_keep_mask,
@@ -517,7 +518,7 @@ class ForwardExecutor:
                     for key, value in cached_layer_kwargs.items():
                         if key in ["cache", "past_key_values", "past_key_value"]:
                             continue
-                        additional_inputs[key] = move_nested_to_device(value, device=exec_device)
+                        additional_inputs[key] = move_replay_kwarg_to_device(key, value, exec_device)
 
                     if reuse_kv and prev_kv is not None:
                         additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=exec_device)

@@ -149,7 +149,13 @@ from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
-from ..utils.looper_helpers import normalize_device_like, select_forward_devices
+from ..utils.looper_helpers import (
+    LAYER_TYPE_REPLAY_KWARGS_KEY as _LAYER_TYPE_REPLAY_KWARGS_KEY,
+)
+from ..utils.looper_helpers import (
+    normalize_device_like,
+    select_forward_devices,
+)
 from ..utils.model import (
     MODALITY,
     _module_has_meta_tensors,
@@ -1573,7 +1579,6 @@ def _module_owns_direct_meta_tensors(module: nn.Module) -> bool:
 # captured from the first decoder layer's forward. `capture_first_layer_input_kwargs`
 # stores it in the cached batch kwargs and `prepare_layer_replay_kwargs` consumes it,
 # selecting the entry for the layer being replayed and dropping the key again.
-_LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
 
 
 def outer_replay_key(name: str) -> str:
