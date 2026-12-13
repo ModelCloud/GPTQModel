@@ -540,3 +540,28 @@ def test_filtering_cannot_hide_a_conflicting_fold(filtered, conflict, monkeypatc
         processor._quantize_layer(0, state)
     _assert_pristine(layer, before)
     assert not state.quantized
+
+
+
+@pytest.mark.parametrize("chunked", [True, False])
+@torch.inference_mode()
+def test_scale_search_rejects_infinite_candidate_replays(chunked):
+    norm = nn.LayerNorm(2, dtype=torch.float16)
+    linear = nn.Linear(2, 1, bias=False, dtype=torch.float16)
+    layer = nn.Sequential(norm, linear).eval()
+    linear.weight.copy_(torch.tensor([[1.0, 0.96]], dtype=torch.float16))
+    original = linear.weight.clone()
+    x = torch.tensor([[33300.0, 33000.0]], dtype=torch.float16)
+    processor = _processor(layer, chunked=chunked)
+    processor.duo_scaling = False
+    outputs = []
+    handle = linear.register_forward_hook(lambda _m, _args, output: outputs.append(output.clone()))
+    try:
+        with pytest.raises(_AWQScaleGroupError, match="no finite reconstruction loss"):
+            processor._search_best_scale(layer, norm, [linear], x, module2inspect=linear)
+    finally:
+        handle.remove()
+    assert len(outputs) == 21
+    assert torch.isfinite(outputs[0]).all()
+    assert torch.isinf(torch.stack(outputs[1:])).all()
+    torch.testing.assert_close(linear.weight, original, rtol=0, atol=0)
