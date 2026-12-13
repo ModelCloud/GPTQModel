@@ -12,7 +12,7 @@ from functools import partial
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch, try_gpu
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 
 
 CASES = (
@@ -82,7 +82,7 @@ def main():
         if result is None:
             continue
         native = partial(torch.linalg.vector_norm, x, **kwargs)
-        dispatch = partial(gpu_or_torch, "vector_norm", x, **kwargs)
+        dispatch = partial(linalg_dispatch, "vector_norm", x, **kwargs)
         torch.testing.assert_close(result, native(), rtol=1e-6, atol=1e-6)
         native_device, native_wall = measure(native, args.iterations, args.repeats)
         gpu_device, gpu_wall = measure(dispatch, args.iterations, args.repeats)

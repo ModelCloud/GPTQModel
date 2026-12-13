@@ -75,8 +75,12 @@ def try_gpu(name: str, *args, **kwargs):
     return None
 
 
-def gpu_or_torch(name: str, *args, **kwargs):
-    """Try the CUDA/HIP implementation while preserving the Torch fallback."""
+def linalg_dispatch(name: str, *args, **kwargs):
+    """Dispatch a Torch-shaped linalg call by hardware and operand support.
+
+    Select a measured native implementation when eligible and fall back to
+    the matching PyTorch operation with the original arguments.
+    """
 
     result = try_gpu(name, *args, **kwargs)
     if result is not None:

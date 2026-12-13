@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 import torch
 import torch.nn as nn
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
@@ -698,7 +698,7 @@ class ADMMQ(GPTQ):
             stream.synchronize()
         eigh_start = time.perf_counter()
         try:
-            eigenvalues64, eigenvectors64 = gpu_or_torch("eigh", hessian64)
+            eigenvalues64, eigenvectors64 = linalg_dispatch("eigh", hessian64)
             if stream is not None:
                 stream.synchronize()
         except torch._C._LinAlgError as exc:

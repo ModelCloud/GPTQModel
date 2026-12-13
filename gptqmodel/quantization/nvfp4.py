@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from ..utils.torch_linalg import cholesky_upper
@@ -517,7 +517,7 @@ def schur_replay_group(
     # S_G = (U_GG^T U_GG)^-1, the conditional curvature after the future is
     # eliminated. U_GG is upper triangular.
     if s_g is None:
-        s_g = gpu_or_torch("cholesky_inverse", u_gg, upper=True)
+        s_g = linalg_dispatch("cholesky_inverse", u_gg, upper=True)
         s_g = (s_g + s_g.transpose(-1, -2)) * 0.5
     else:
         s_g = s_g.to(device=device, dtype=torch.float32)
@@ -619,8 +619,8 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
 
             if mlx_linalg.metal_factor_supported(work):
                 return mlx_linalg.inverse_cholesky_factor(work)
-            cholesky = gpu_or_torch("cholesky", work)
-            inverse = gpu_or_torch("cholesky_inverse", cholesky)
+            cholesky = linalg_dispatch("cholesky", work)
+            inverse = linalg_dispatch("cholesky_inverse", cholesky)
             return cholesky_upper(inverse)
         except (torch._C._LinAlgError, RuntimeError) as exc:
             last_error = exc
