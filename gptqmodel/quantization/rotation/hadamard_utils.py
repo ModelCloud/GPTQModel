@@ -322,7 +322,7 @@ def matmul_hadU_cuda(X, hadK, K):
     scale = _online_hadamard_scale(n, torch.get_default_dtype())
     if K == 1:
         return _hadamard_with_grad(X.contiguous(), scale)
-    input = X.view(-1, K, n // K)
+    input = X.reshape(-1, K, n // K)
     input = _hadamard_with_grad(input.contiguous(), scale)
     # The mixed-width factor must preserve the carrier's forward dtype.
     with torch.autocast(input.device.type, enabled=False):
