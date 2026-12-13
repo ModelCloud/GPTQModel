@@ -20,7 +20,9 @@ from __future__ import annotations
 import copy
 import random
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, Dict, List, Optional, Sequence
 
 import torch
@@ -325,7 +327,15 @@ def tune_norm_params(
     # stay in eval mode, autograd still flows through the dequantized matmuls.
     params: List[nn.Parameter] = []
     try:
-        with torch.inference_mode(False), torch.enable_grad():
+        with torch.inference_mode(False), torch.enable_grad(), ExitStack() as autocast_context:
+            # The probe and live forwards use their established model dtypes.
+            # Autocasting either side would change the distillation target.
+            device_types = {tensor.device.type for tensor in chain(
+                trainable, model.buffers(), teacher.parameters(), teacher.buffers(),
+            )}
+            for device_type in device_types:
+                if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
+                    autocast_context.enter_context(torch.autocast(device_type, enabled=False))
             entries = resolve_norm_params(model, module_names, config.skip, config.types)
             names = []
             for entry in entries:
