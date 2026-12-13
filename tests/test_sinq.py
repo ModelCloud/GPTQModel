@@ -47,6 +47,7 @@ from gptqmodel.quantization.sinq import (
 )
 from gptqmodel.quantization.sinq_awq import (
     _awq_weight_mean,
+    _candidate_step_error,
     _target_linears,
     awq_scale_candidates,
     capture_linear_inputs,
@@ -97,24 +98,18 @@ def _oracle_sinkhorn(matrix: torch.Tensor, iters: int = 16, dtype=torch.float64)
     best = imbalance(m)
     best_mu_col = torch.ones(columns, dtype=dtype)
     best_mu_row = torch.ones(rows, 1, dtype=dtype)
-    gate = torch.tensor(0.0, dtype=dtype)
-
     for _ in range(iters):
         current = m / log_mu_col.exp() / log_mu_row.exp()
-        value = imbalance(current)
-        better = value <= best
-        best = torch.minimum(best, value)
-        if bool(better):
-            best_mu_col = log_mu_col.exp().clone()
-            best_mu_row = log_mu_row.exp().clone()
-        gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
-        running = 1.0 - gate
         std_row = std(current, 1).clamp(1e-3, 1e3)
         std_col = std(current, 0).clamp(1e-3, 1e3)
-        sal_col = (std_col / target).clamp(0.7, 2.0).log()
-        sal_row = (std_row[:, None] / target).clamp(0.7, 2.0).log()
-        log_mu_col = (log_mu_col + sal_col * running).clip(-0.3, 10.0)
-        log_mu_row = (log_mu_row + sal_row * running).clip(-0.3, 10.0)
+        log_mu_col = (log_mu_col + (std_col / target).clamp(0.7, 2.0).log()).clip(-0.3, 10.0)
+        log_mu_row = (log_mu_row + (std_row[:, None] / target).clamp(0.7, 2.0).log()).clip(-0.3, 10.0)
+        mu_col = log_mu_col.exp()
+        mu_row = log_mu_row.exp()
+        value = imbalance(m / mu_col / mu_row)
+        if not bool(value <= best):
+            break
+        best, best_mu_row, best_mu_col = value, mu_row, mu_col
 
     return m / best_mu_col / best_mu_row, best_mu_row, best_mu_col
 
@@ -266,6 +261,38 @@ def _quantize_and_pack(
     )
     module.post_init()
     return source, task, module
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_sinq_one_iteration_scores_its_proposed_update(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(1)
+    weights = (
+        torch.randn((32, 64))
+        * torch.logspace(-0.5, 0.6, 64)
+        * torch.logspace(-0.2, 0.4, 32).unsqueeze(1)
+    )
+    reference = weights.double()
+    row_std, col_std = reference.std(1), reference.std(0)
+    target = torch.minimum(row_std.min(), col_std.min()).clamp(1e-3, 1e3) + 1e-6
+    row_factor = (row_std.clamp(1e-3, 1e3) / target).clamp(0.7, 2.0).log().clamp(-0.3, 10.0).exp()
+    col_factor = (col_std.clamp(1e-3, 1e3) / target).clamp(0.7, 2.0).log().clamp(-0.3, 10.0).exp()
+    candidate = reference / col_factor / row_factor.unsqueeze(1)
+    original_std = torch.cat((row_std, col_std))
+    candidate_std = torch.cat((candidate.std(0), candidate.std(1)))
+    assert candidate_std.max() / candidate_std.min() < original_std.max() / original_std.min()
+
+    linear = nn.Linear(64, 32, bias=False, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(weights)
+    task = SINQ(linear, SINQConfig(
+        bits=4, group_size=64, kurtosis_threshold=None, sinkhorn_iters=1, offload_to_disk=False,
+    ))
+    task.quantize()
+
+    assert task.sinkhorn_stats["applied"]
+    torch.testing.assert_close(task.sinq_scale.cpu().double(), col_factor, rtol=1e-6, atol=0)
 
 
 def test_sinkhorn_matches_scalar_fp32_oracle():
@@ -629,6 +656,30 @@ def test_affine_fit_boundary_values_stay_finite(values):
     assert (zero >= 0).all() and (zero <= maxq).all()
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32))
+def test_weight_only_clones_convert_to_owned_fp32_once(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    source = torch.randn((29, 128), generator=torch.Generator().manual_seed(8964)).to(device, dtype=dtype)
+    linear = nn.Linear(128, 29, device=device, dtype=dtype, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(source)
+    for kind, config in ((RTN, RTNConfig(bits=4, group_size=64)), (SINQ, SINQConfig(bits=4, group_size=64))):
+        quantizer = kind(linear, config)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+            owned = quantizer.clone_module()
+        torch.testing.assert_close(owned, source.float(), rtol=0, atol=0)
+        assert owned.data_ptr() != linear.weight.data_ptr()
+        owned.zero_()
+        torch.testing.assert_close(linear.weight, source, rtol=0, atol=0)
+        conversions = sum(
+            event.count for event in profile.key_averages(group_by_input_shape=True)
+            if event.key == "aten::_to_copy" and event.input_shapes[0] == [29, 128]
+        )
+        assert conversions == 1
+
+
 def test_kurtosis_gate_falls_back_to_rtn_exactly():
     linear = _make_linear(128, 64, dtype=torch.bfloat16)
     rtn = RTN(
@@ -772,6 +823,63 @@ def test_group_gate_rejects_mismatched_tile_mask():
             iters=1,
             weight_dtype=torch.float32,
         )
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("mask", ((True, True, True), (False, False, False), (True, False, True)))
+def test_group_gate_routes_tiles_with_one_mask_reduction(device, mask):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8785)
+    blocks = torch.randn((3, 8, 8), generator=generator).to(device)
+    task = SINQ(nn.Linear(8, 8, bias=False, device=device), SINQConfig(bits=4, group_size=8))
+    options = {"iters": 2, "weight_dtype": torch.float32}
+    expected_parts = [task._fit_tiles(block.unsqueeze(0), apply=apply, **options) for block, apply in zip(blocks, mask)]
+    tensor_mask = torch.tensor(mask, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        actual = task._fit_tiles(blocks, apply=tensor_mask, **options)
+
+    for result, parts in zip(actual, zip(*expected_parts), strict=True):
+        torch.testing.assert_close(result, torch.cat(parts), rtol=0, atol=0)
+    reductions = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key in ("aten::sum", "aten::all", "aten::any") and event.input_shapes[0] == [len(mask)]
+    )
+    assert reductions == 1
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize(("tiling_mode", "group"), (("1d", 64), ("2d", 64), ("2d", 512)))
+def test_quantize_loss_folds_replay_in_bounded_panels(monkeypatch, device, tiling_mode, group):
+    from gptqmodel.quantization import sinq
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.randn((513, 129), generator=torch.Generator().manual_seed(8915)).bfloat16().to(device)
+    linear = nn.Linear(129, 513, bias=False, device=device, dtype=torch.bfloat16)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    config = SINQConfig(bits=4, group_size=group, tiling_mode=tiling_mode, offload_to_disk=False)
+    task = SINQ(linear, config)
+    original = sinq.apply_sinq_scale
+    calls = []
+
+    def record(replay, scale, rows):
+        calls.append(replay.shape[0])
+        return original(replay, scale, rows)
+
+    monkeypatch.setattr(sinq, "apply_sinq_scale", record)
+    replay, _, _, _, _, loss, _, _ = task.quantize()
+    column_scales = task.sinq_scale
+    if tiling_mode == "2d":
+        row_scales = column_scales[torch.arange(weight.shape[0], device=device) // group]
+        expected = (replay.float() * row_scales).bfloat16()
+    else:
+        expected = replay.float() * column_scales
+    error = (weight.float() - expected).abs().mean().item()
+    assert loss == f"sinq: {error:.7f}"
+    assert sum(calls) == weight.shape[0]
+    assert max(calls) <= 256
 
 
 def test_group_gate_rescues_only_inside_gated_modules():
@@ -1198,6 +1306,25 @@ def test_sinq_apply_scale_2d_matches_per_tile_reference(out_features, tile_rows,
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_sinq_apply_scale_partial_tile_does_not_expand_scales(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+
+    replay = (torch.arange(257 * 64, device=device).reshape(257, 64) % 71 - 35).to(torch.bfloat16)
+    scale = torch.linspace(0.25, 1.75, 5 * 64, device=device).reshape(5, 64)
+    expected = torch.vstack(
+        [(replay[start : start + 64].float() * scale[start // 64]).bfloat16()
+         for start in range(0, len(replay), 64)]
+    )
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = apply_sinq_scale(replay, scale, 64)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert "aten::repeat_interleave" not in {event.key for event in profile.key_averages()}
+
+
 @pytest.mark.parametrize(
     ("start", "stop"),
     [(0, 8), (3, 19), (3, 40), (7, 9), (16, 40), (0, 40)],
@@ -1559,6 +1686,38 @@ def test_sinq_nf_pack_recovers_exact_codes_and_forwards(codebook, bits):
     actual = module(x)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     assert actual.dtype == x.dtype
+
+
+@pytest.mark.parametrize(
+    ("codebook", "bits", "out_features", "in_features"),
+    [("nf3", 3, 32, 64), ("nf4", 4, 32, 64), ("nf4", 4, 24, 40)],
+)
+def test_sinq_codebook_pack_does_not_advance_rng(codebook, bits, out_features, in_features):
+    group_size = 8
+    source = torch.nn.Linear(in_features, out_features, dtype=torch.float32)
+    with torch.no_grad():
+        source.bias.copy_(1 + torch.arange(out_features) * 2.0**-17)
+    module = SinqLinear(
+        bits=bits, group_size=group_size, desc_act=False, sym=False,
+        in_features=in_features, out_features=out_features, bias=True,
+        register_buffers=False, codebook=codebook,
+    )
+    max_code = (1 << bits) - 1
+    codes = (torch.arange(out_features * in_features).reshape(out_features, in_features) & max_code).byte()
+    scales = torch.ones(out_features, in_features // group_size)
+    zeros = torch.zeros_like(scales)
+    g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
+
+    rng = torch.random.get_rng_state()
+    module.pack(source, scales, zeros, g_idx, s_extra=torch.ones(in_features), codes=codes)
+    assert torch.equal(torch.random.get_rng_state(), rng)
+    torch.testing.assert_close(module.bias, source.bias, rtol=0, atol=0)
+
+    # Reassemble the LSB-first stream independently, including 3-bit
+    # indices that straddle packed words.
+    for packed, expected in zip(module.qweight.T.tolist(), codes.tolist(), strict=True):
+        stream = sum((word & 0xFFFFFFFF) << (i * 32) for i, word in enumerate(packed))
+        assert [(stream >> (i * bits)) & max_code for i in range(in_features)] == expected
 
 
 def test_sinq_nf4_pack_handles_non_32_aligned_widths():
@@ -2411,6 +2570,43 @@ class _TinyQModel(BaseQModel):
     ]
 
 
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+@pytest.mark.parametrize("width", [32, 40])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_sinq_nf4_pipeline_preserves_codes_in_near_constant_rows(tiling_mode, width, device):
+    native = _TinyModel(hidden_size=width, layers=1).eval()
+    source = native.model.layers[0].mlp.up_proj
+    row = 1.0 + (torch.arange(width) % 6) * 2.0**-23
+    with torch.no_grad():
+        source.weight.copy_(row.expand_as(source.weight))
+    config = SINQConfig(
+        bits=4,
+        group_size=32,
+        codebook="nf4",
+        tiling_mode=tiling_mode,
+        kurtosis_threshold=0.1,
+        offload_to_disk=False,
+        device=device,
+        compute_device_filter=lambda devices: [d for d in devices if str(d) == device],
+    )
+    model = _TinyQModel(model=native, quantized=False, quantize_config=config, tokenizer=None)
+    model.quantize(backend=BACKEND.TORCH)
+
+    packed = native.model.layers[0].mlp.up_proj.qweight
+    levels = torch.tensor(NF4_CODEBOOK, dtype=torch.float32).double()
+    codes = []
+    for weights in row.split(32):
+        centered = weights - weights.mean()
+        coordinates = centered.double() / centered.abs().amax().double()
+        codes.append((coordinates[:, None] - levels).abs().argmin(dim=1))
+    expected_codes = torch.cat(codes)
+    assert expected_codes[:6].tolist() == [1, 4, 7, 11, 14, 15]
+    expected_words = (expected_codes.reshape(-1, 8) << torch.arange(0, 32, 4)).sum(dim=1)
+    torch.testing.assert_close(packed, expected_words.to(torch.int32)[:, None].expand_as(packed))
+
+
 def test_baseqmodel_weight_only_sinq_pipeline():
     torch.manual_seed(123)
     native = _TinyModel(hidden_size=32, layers=2).to(dtype=torch.bfloat16).eval()
@@ -2581,6 +2777,40 @@ def test_sinq_quantize_save_reload_round_trip(
     malformed_path.replace(checkpoint_path)
     with pytest.raises(ValueError, match="sinq_scale"):
         GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+
+
+@pytest.mark.parametrize(
+    ("affine_scale", "column_scale", "expected"),
+    [(4.0, 2.0**126, 2.0**130), (2.0**-24, 2.0**-128, 2.0**-150)],
+)
+def test_sinq_dense_fp64_export_preserves_scale_product(tmp_path, affine_scale, column_scale, expected):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    source.mkdir()
+    config = {
+        "model_type": "qwen2",
+        "quantization_config": {"quant_method": SINQ_EXPORT_QUANT_METHOD, "bits": 4, "group_size": 8},
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    # Independent 4-bit words: code 12 in the first input and 8 elsewhere.
+    word = torch.tensor(0x8888888C, dtype=torch.int64).to(torch.int32)
+    packed = {
+        "proj.qweight": word.repeat(1, 3),
+        "proj.qzeros": torch.full((1, 1), 0x888, dtype=torch.int32),
+        "proj.qzeros_format": torch.tensor(2),
+        "proj.scales": torch.full((1, 3), affine_scale, dtype=torch.float32),
+        "proj.g_idx": torch.zeros(8, dtype=torch.int32),
+        "proj.sinq_scale": torch.tensor([column_scale] + [1.0] * 7, dtype=torch.float32),
+    }
+    save_file(packed, source / "model.safetensors")
+
+    output = tmp_path / "dense"
+    dequantize_checkpoint(source, output, target_dtype=torch.float64)
+    weight = load_file(output / "model.safetensors")["proj.weight"]
+    reference = torch.zeros(3, 8, dtype=torch.float64)
+    reference[:, 0] = expected
+    torch.testing.assert_close(weight, reference, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("sharded", [False, True])
@@ -2916,6 +3146,51 @@ def test_sinq_awq_skips_the_sinkhorn_column_estimate():
     assert asinq.sinkhorn_stats["applied"] is False
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("search", ["full", "two-stage"])
+def test_sinq_awq_score_keeps_finite_calibration_mse(device, search):
+    from gptqmodel.quantization.sinq_awq import _awq_weight_mean
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    generator = torch.Generator().manual_seed(8655)
+    linear = nn.Linear(64, 32, device=device, dtype=torch.float32, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64, generator=generator))
+    activations = torch.randn(128, 64, generator=generator).to(device)
+    activations *= torch.logspace(-1, 1, 64, device=device) * 2.0**85
+    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=0.001, offload_to_disk=False)
+    weight = linear.weight.detach()
+    x_mean = activations.abs().mean(0)
+    candidates = list(awq_scale_candidates(x_mean, _awq_weight_mean(weight, 32), n_grid=8))
+    if search == "two-stage":
+        # Compute the proxy independently from the group ranges in FP64.
+        proxies = []
+        for candidate in candidates:
+            folded = (weight.double() * candidate.double()).view(32, 2, 32)
+            step = ((folded.amax(-1) - folded.amin(-1)) / 15).repeat_interleave(32, dim=1)
+            proxies.append(float((step / candidate.double() * x_mean.double()).square().mean()))
+        retained = sorted(sorted(range(len(candidates)), key=proxies.__getitem__)[:4])
+        candidates = [candidates[index] for index in retained]
+    candidates.insert(0, None)
+    task = SINQ(linear, config)
+    target = activations.double() @ weight.double().T
+    losses = []
+    for candidate in candidates:
+        tiles = task._quantize_tensor(weight, weight.dtype, awq_scale=candidate)
+        effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
+        prediction = activations.double() @ effective.double().T
+        assert prediction.float().isfinite().all()
+        losses.append(float((prediction - target).square().mean()))
+
+    winner = min(range(len(losses)), key=losses.__getitem__)
+    assert winner > 0
+    scale, loss = compute_sinq_awq_scale(linear, activations, config, grid=8, search=search)
+    assert scale is not None
+    torch.testing.assert_close(scale, candidates[winner].cpu(), rtol=0, atol=0)
+    assert loss == pytest.approx(losses[winner], rel=1e-5)
+
+
 def test_sinq_awq_search_keeps_plain_sinq_when_no_candidate_wins(monkeypatch):
     linear = _make_linear(64, 32, dtype=torch.float32)
     activations = torch.randn(128, 64)
@@ -2969,6 +3244,44 @@ def test_sinq_awq_search_reduces_reconstruction_error():
     assert search_loss == pytest.approx(asinq_mse, rel=1e-5, abs=1e-8)
     assert torch.isfinite(scale).all()
     assert torch.all(scale > 0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_asinq_nf4_candidates_are_scored_as_packed(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(188)
+    linear = nn.Linear(32, 8, bias=False)
+    activations = torch.randn(13, 32) * torch.logspace(-0.2, 0.7, 32)
+    linear = linear.to(device)
+    activations = activations.to(device)
+    source = linear.weight.detach()
+    config = SINQConfig(
+        bits=4, group_size=32, codebook="nf4", awq=True,
+        kurtosis_threshold=None, offload_to_disk=False,
+    )
+    reference = activations.cpu().double() @ source.cpu().T.double()
+    candidates = [None, *awq_scale_candidates(
+        activations.abs().mean(dim=0), _awq_weight_mean(source, 32), n_grid=7,
+    )]
+    errors = []
+    for factor in candidates:
+        task = SINQ(linear, config, awq_scale=factor)
+        _, scales, zeros, g_idx, *_ = task.quantize()
+        packed = SinqLinear(
+            bits=4, group_size=32, desc_act=False, sym=False, in_features=32, out_features=8,
+            bias=False, register_buffers=False, dtype=torch.bfloat16, compile=False, codebook="nf4",
+        )
+        packed.pack(linear, scales, zeros, g_idx, codes=task.pack_codes, s_extra=task.sinq_scale)
+        packed.post_init()
+        prediction = activations.cpu().double() @ packed.effective_weight(dtype=torch.float64)
+        errors.append((prediction - reference).square().mean().item())
+
+    winner = min(range(len(errors)), key=errors.__getitem__)
+    assert winner != 0
+    selected, score = compute_sinq_awq_scale(linear, activations, config, grid=7, search="full")
+    torch.testing.assert_close(selected, candidates[winner].cpu(), rtol=0, atol=0)
+    assert score == pytest.approx(errors[winner], rel=5e-6)
 
 
 @pytest.mark.parametrize("out_features", [64, 80])
@@ -3036,6 +3349,80 @@ def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
         assert scale is None
     else:
         torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("width", (128, 137))
+def test_asinq_step_proxy_reuses_folded_weight_storage(device, width):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(8809)
+    weight = torch.randn((width, 96), generator=rng).to(device).T
+    scale = torch.rand(width, generator=rng).to(device) + 0.125
+    activation = torch.rand(width, generator=rng).to(device) + 0.125
+    group = 64
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = _candidate_step_error(weight, activation, scale, group, 15)
+
+    losses = []
+    for block, step_scale, step_activation in zip(
+        weight.double().split(group, dim=1), scale.double().split(group), activation.double().split(group), strict=True
+    ):
+        folded = block * step_scale
+        step = (folded.amax(dim=1, keepdim=True) - folded.amin(dim=1, keepdim=True)) / 15
+        losses.append((step / step_scale * step_activation).square())
+    assert actual == pytest.approx(torch.cat(losses, dim=1).mean().item() / 12, rel=1e-6)
+    assert all(event.key != "aten::repeat_interleave" for event in profile.key_averages())
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("width", [19, 32, 43])
+def test_asinq_proxy_matches_expanded_weighted_steps(device, width):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    from gptqmodel.quantization.sinq_awq import _candidate_step_error
+
+    generator = torch.Generator().manual_seed(123)
+    weight = torch.randn((9, width), generator=generator).to(device)
+    activation = torch.linspace(0.1, 1.0, width, device=device)
+    scale = torch.linspace(0.5, 2.0, width, device=device)
+    group_size = 32
+    folded = weight.cpu().double() * scale.cpu().double()
+    steps = []
+    for group in torch.split(folded, group_size, dim=1):
+        steps.append(((group.amax(1) - group.amin(1)) / 15).unsqueeze(1).expand_as(group))
+    expanded = torch.cat(steps, dim=1)
+    expected = ((expanded / scale.cpu().double()).square() * activation.cpu().double().square()).mean() / 12
+
+    assert _candidate_step_error(weight, activation, scale, group_size, 15) == pytest.approx(
+        expected.item(), rel=1e-6,
+    )
+
+
+def test_asinq_candidate_proxy_uses_compact_group_workspace():
+    if not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    from gptqmodel.quantization.sinq_awq import _candidate_step_error
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    weight = torch.randn((1024, 4096), device=device)
+    activation = torch.linspace(0.1, 1.0, weight.shape[1], device=device)
+    scale = torch.linspace(0.5, 2.0, weight.shape[1], device=device)
+    _candidate_step_error(weight, activation, scale, 128, 15)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+    score = _candidate_step_error(weight, activation, scale, 128, 15)
+    peak = torch.cuda.max_memory_allocated(device) - before
+
+    assert 0 < score < float("inf")
+    assert peak < 3 * weight.nbytes
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        _candidate_step_error(weight, activation, scale, 128, 15)
+    assert not any(
+        event.name in ("aten::square_", "aten::mul_") and event.input_shapes[0] == list(weight.shape)
+        for event in profile.events()
+    )
 
 
 def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):
@@ -3179,6 +3566,107 @@ def test_sinq_awq_capture_linear_inputs_uses_native_rows():
     assert tokens == 16
     torch.testing.assert_close(features["first"], expected_first)
     torch.testing.assert_close(features["second"], expected_second)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_sinq_awq_capture_shares_identical_rows_and_preserves_mutation(device):
+    class Projections(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q = nn.Linear(8, 4, device=device)
+            self.k = nn.Linear(8, 4, device=device)
+            self.v = nn.Linear(8, 4, device=device)
+
+        def forward(self, activations, mutate):
+            rows = activations.clone()
+            self.q(rows)
+            self.k(rows)
+            if mutate:
+                rows.add_(1)
+            self.v(rows)
+
+    model = Projections().eval()
+    rows = torch.arange(8, dtype=torch.float32, device=device).view(1, 1, 8)
+    batches = [{"activations": rows, "mutate": False}, {"activations": rows, "mutate": True}]
+    features, _, _ = capture_linear_inputs(
+        model, batches, dict(model.named_children()), device=torch.device(device), max_samples=2,
+    )
+    expected = rows.cpu().reshape(-1, 8)
+    torch.testing.assert_close(features["q"], expected.repeat(2, 1))
+    torch.testing.assert_close(features["k"], features["q"])
+    torch.testing.assert_close(features["v"], torch.cat([expected, expected + 1]))
+    assert features["q"] is features["k"]
+    assert features["q"] is not features["v"]
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+@pytest.mark.parametrize("routed", [False, True])
+def test_sinq_awq_capture_drops_left_and_right_padding(flatten, routed):
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(16, 8)
+            self.proj = nn.Linear(8, 4)
+
+        def forward(self, input_ids, attention_mask):
+            rows = self.embed(input_ids)
+            return self.proj(rows.flatten(0, 1) if flatten else rows)
+
+    model = Model().eval()
+    ids = torch.tensor([[0, 1, 2], [3, 0, 0]])
+    mask = ids.ne(0)
+    test_rows = ids.masked_select(mask)
+    features, samples, tokens = capture_linear_inputs(
+        model, [{"input_ids": ids, "attention_mask": mask}], {"proj": model.proj},
+        device=torch.device("cpu"), max_samples=1,
+        is_routed=lambda _name: routed,
+    )
+    assert samples == 1
+    assert tokens == 3
+    torch.testing.assert_close(features["proj"], model.embed(ids.flatten() if routed else test_rows))
+
+
+def test_sinq_awq_capture_executes_requested_native_lm_head():
+    from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
+    from gptqmodel.models.ports.nanbeige.modeling_nanbeige import NanbeigeForCausalLM
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        model = NanbeigeForCausalLM(NanbeigeConfig(
+            vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=1,
+            num_attention_heads=4, num_key_value_heads=4, head_dim=16, num_loops=1,
+            max_position_embeddings=64, tie_word_embeddings=False,
+        )).eval()
+    row = {"input_ids": torch.arange(32).unsqueeze(0)}
+    with torch.inference_mode():
+        native = model.get_decoder()(**row).last_hidden_state
+    qcfg = SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload_to_disk=False)
+    expected, _ = compute_sinq_awq_scale(model.lm_head, native, qcfg, grid=4)
+    assert expected is not None
+    result = compute_sinq_awq_scales(
+        model, [row], qcfg, device=torch.device("cpu"), max_samples=1, grid=4,
+    )
+    assert "lm_head" not in result.skipped
+    torch.testing.assert_close(result.scales["lm_head"], expected, rtol=0, atol=0)
+
+    for disabled in (
+        SINQConfig(bits=4, group_size=32, awq=True, lm_head=False, offload_to_disk=False),
+        SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload_to_disk=False,
+                   dynamic={"-:lm_head": {}}),
+    ):
+        captures = []
+        hook = model.lm_head.register_forward_hook(lambda *_args: captures.append(True))
+        try:
+            result = compute_sinq_awq_scales(
+                model, [row], disabled, device=torch.device("cpu"), max_samples=1, grid=4,
+            )
+        finally:
+            hook.remove()
+        assert not captures
+        assert not any("lm_head" in names for names in (result.scales, result.plain, result.skipped))
+
 
 
 def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
@@ -3492,3 +3980,99 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
     linear = model.model.get_submodule(calibrated)
     assert isinstance(linear, SinqLinear)
     assert bool((linear.sinq_scale != 1).any())
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_sinq_awq_search_keeps_scale_selection_under_autocast(device):
+    gen = torch.Generator().manual_seed(7)
+    linear = nn.Linear(64, 32, bias=False)
+    # Account for the initial linear's random draws without mutating global RNG.
+    torch.rand(linear.weight.shape, generator=gen)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn((32, 64), generator=gen) * 0.05)
+        linear.weight[:, :8].mul_(3)
+    linear = linear.to(device)
+    rows = torch.randn(64, 64, generator=gen).to(device)
+    rows[:, :8].mul_(7)
+    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False)
+    ordinary, loss = compute_sinq_awq_scale(linear, rows, config, grid=8)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        selected, cast_loss = compute_sinq_awq_scale(linear, rows, config, grid=8)
+    assert ordinary is not None and selected is not None
+    torch.testing.assert_close(selected, ordinary, rtol=0, atol=0)
+    assert cast_loss == loss
+
+
+def test_sinq_awq_normalizes_partial_group_against_its_own_range():
+    w = torch.tensor([[0.5, 1.0, 0.002, 0.001], [2.0, 1.0, 0.006, 0.001]])
+    groups = w.double().abs().split(3, dim=1)
+    expected = torch.cat([(group / (group.amax(1, keepdim=True) + 1e-6)).mean(0)
+                          for group in groups]).float()
+    torch.testing.assert_close(_awq_weight_mean(w, 3), expected, rtol=1e-6, atol=1e-6)
+
+
+def test_sinq_awq_calibrates_the_dynamic_weight_grid():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(3)
+        embed = nn.Embedding(64, 32)
+        proj = nn.Linear(32, 16, bias=False)
+    model = nn.Sequential(embed, proj).eval()
+    with torch.no_grad():
+        embed.weight[:, :8].mul_(5)
+        proj.weight[:, :8].mul_(3)
+    ids = torch.arange(64)[None]
+    rows = embed(ids).detach().reshape(-1, 32).double()
+    weight = proj.weight.detach().double()
+    config = SINQConfig(bits=4, group_size=16, awq=True, awq_search="full",
+                        offload_to_disk=False, dynamic={"+:1": {"bits": 2, "group_size": 8}})
+    actual_grid = SINQConfig(bits=2, group_size=8, awq=True, awq_search="full", offload_to_disk=False)
+    result = compute_sinq_awq_scales(model, [{"input": ids}], config,
+                                     device=torch.device("cpu"), max_samples=1, grid=8)
+    expected_scale, _ = compute_sinq_awq_scale(proj, rows.float(), actual_grid, grid=8, search="full")
+    assert expected_scale is not None
+    selected = result.scales["1"]
+    torch.testing.assert_close(selected, expected_scale, rtol=0, atol=0)
+
+    def mse(scale):
+        task = SINQ(proj, actual_grid, awq_scale=scale)
+        replay = task.quantize()[0]
+        effective = apply_sinq_scale(replay.double(), task.sinq_scale.double(), 8)
+        return float((rows @ (effective - weight).T).square().mean())
+
+    assert mse(selected) < mse(None)
+
+
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_group_gate_diagnostics_reuse_fit_chunk_count(device, tiling_mode, monkeypatch):
+    from gptqmodel.quantization import sinq as sinq_module
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    class CountIntegerReads(TorchDispatchMode):
+        count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten._local_scalar_dense.default and args[0].dtype == torch.int64:
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    module = nn.Linear(32, 16, bias=False, device=device)
+    generator = torch.Generator().manual_seed(9114)
+    weight = torch.randn(module.weight.shape, generator=generator).to(device)
+    weight[0, 8] = 80.0
+    config = SINQConfig(bits=4, group_size=8, tiling_mode=tiling_mode, gate_scope="group",
+                        sinkhorn_iters=2, kurtosis_threshold=5.0)
+    task = SINQ(module, config)
+    expected = task._quantize_tensor(weight, weight.dtype, kurtosis=100.0, apply_sinkhorn=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(sinq_module, "_SINKHORN_CHUNK_ELEMENTS", 128)
+        with CountIntegerReads() as reads:
+            actual = task._quantize_tensor(weight, weight.dtype, kurtosis=100.0, apply_sinkhorn=False)
+
+    assert reads.count == 4
+    assert actual.applied_tiles == expected.applied_tiles == actual.total_tiles - 1
+    for name in ("replay", "scale", "zero", "g_idx", "sinq_scale"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)

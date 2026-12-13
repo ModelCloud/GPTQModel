@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+import gptqmodel.utils.attn_mask as attn_mask
 from gptqmodel.utils.attn_mask import apply_keep_mask_bt, normalize_seq_mask
 
 
@@ -192,3 +193,154 @@ def test_apply_keep_mask_bt_retains_order():
 
     expected = torch.stack([x[0, 0], x[0, 2], x[1, 1], x[1, 2]])
     torch.testing.assert_close(compact, expected)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_keep_mask_compacts_once_in_batch_major_order(device):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class CountIndex(TorchDispatchMode):
+        calls = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.index.Tensor:
+                self.calls += 1
+            return func(*args, **(kwargs or {}))
+
+    x = torch.arange(24, device=device).reshape(3, 4, 2)
+    mask = torch.tensor([[1, 0, 1, 0], [0, 0, 0, 0], [1, 1, 1, 1]], dtype=torch.bool, device=device)
+    counter = CountIndex()
+    with counter:
+        actual = apply_keep_mask_bt(x, mask)
+
+    assert counter.calls == 1
+    torch.testing.assert_close(actual, x.reshape(12, 2)[[0, 2, 8, 9, 10, 11]])
+    assert apply_keep_mask_bt(x, torch.zeros_like(mask)).shape == (0, 2)
+    torch.testing.assert_close(apply_keep_mask_bt(x, torch.ones_like(mask)), x.reshape(12, 2))
+
+
+def test_replay_reuses_the_normalized_keep_mask(monkeypatch):
+    """The same captured mask must reduce to token validity only once (#8379)."""
+    calls = 0
+    original = attn_mask._normalize_seq_mask
+
+    def counting(mask, seq_len=None):
+        nonlocal calls
+        calls += 1
+        return original(mask, seq_len=seq_len)
+
+    monkeypatch.setattr(attn_mask, "_normalize_seq_mask", counting)
+
+    # Additive quadratic form: attend is 0, padding is a large negative bias.
+    mask = torch.zeros(2, 1, 5, 5, dtype=torch.bfloat16)
+    mask[:, :, :, 4] = -10000.0
+
+    first = normalize_seq_mask(mask)
+    for _ in range(8):
+        torch.testing.assert_close(normalize_seq_mask(mask), first)
+
+    assert calls == 1
+    assert first.tolist() == [[True, True, True, True, False]] * 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_replay_cache_scopes_versioned_cuda_masks_to_the_current_stream(monkeypatch):
+    from gptqmodel.utils.looper_helpers import normalize_replay_keep_mask
+
+    reductions = []
+    original = attn_mask._normalize_seq_mask
+
+    def record(mask, seq_len=None):
+        reductions.append(torch.cuda.current_stream(mask.device))
+        return original(mask, seq_len=seq_len)
+
+    monkeypatch.setattr(attn_mask, "_normalize_seq_mask", record)
+    device = torch.device("cuda", torch.cuda.current_device())
+    first, second = torch.cuda.Stream(device=device), torch.cuda.Stream(device=device)
+    expected = torch.arange(512).remainder(3).eq(1).reshape(1, -1)
+    mask = expected.to(device=device, dtype=torch.int64)
+    inputs = [torch.empty((1, 512, 8), device=device)]
+    first.wait_stream(torch.cuda.current_stream(device))
+    second.wait_stream(torch.cuda.current_stream(device))
+
+    with torch.cuda.stream(first):
+        a = normalize_replay_keep_mask(mask, inputs)
+        a_cached = normalize_replay_keep_mask(mask, inputs)
+    with torch.cuda.stream(second):
+        b = normalize_replay_keep_mask(mask, inputs)
+        b_cached = normalize_replay_keep_mask(mask, inputs)
+
+    first.synchronize()
+    second.synchronize()
+    assert reductions == [first, second]
+    for keep in (a, a_cached, b, b_cached):
+        assert torch.equal(keep.cpu(), expected)
+
+def test_replay_cache_is_immune_to_caller_mutation():
+    mask = torch.tensor([[1, 0, 1]], dtype=torch.long)
+    expected = normalize_seq_mask(mask)
+    returned = normalize_seq_mask(mask)
+    returned.fill_(False)  # a consumer scribbling on its copy must not poison the cache
+    assert normalize_seq_mask(mask).tolist() == expected.tolist()
+
+
+def test_replay_cache_invalidates_after_in_place_mask_update():
+    mask = torch.tensor([[1, 0, 1]], dtype=torch.long)
+    assert normalize_seq_mask(mask).tolist() == [[True, False, True]]
+
+    mask.add_(1)  # bumps the mutation version: [2, 1, 2] is still all-keep
+    assert normalize_seq_mask(mask).tolist() == [[True, True, True]]
+
+
+def test_replay_cache_releases_masks_that_go_out_of_scope():
+    import gc
+
+    mask = torch.ones(1, 1, 4, 4, dtype=torch.bfloat16)
+    normalize_seq_mask(mask)
+    key = attn_mask._keep_mask_cache_key(mask, None)
+    assert key in attn_mask._KEEP_MASK_CACHE
+    del mask
+    gc.collect()
+    assert key not in attn_mask._KEEP_MASK_CACHE
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_normalize_inference_mask_tracks_mutated_payload_without_version_counter(device):
+    with torch.inference_mode():
+        mask = torch.tensor([[1, 0]], device=device, dtype=torch.long)
+        assert normalize_seq_mask(mask, seq_len=2).tolist() == [[True, False]]
+
+        mask[0, 0] = 0
+        mask[0, 1] = 1
+        assert normalize_seq_mask(mask, seq_len=2).tolist() == [[False, True]]
+
+
+@pytest.mark.parametrize("shape", [(1, 1, 2, 4), (1, 2, 1, 4)])
+@pytest.mark.parametrize("additive", [False, True])
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_calibration_keeps_keys_attended_by_any_query_or_head(shape, additive, device):
+    from types import SimpleNamespace
+
+    from gptqmodel.utils.calibration import prepare_calibration_dataset
+
+    mask = torch.tensor(
+        [[True, False, False, False], [False, True, True, False]], device=device,
+    ).reshape(shape)
+    if additive:
+        mask = torch.where(mask, 0.0, -10_000.0)
+
+    owner = SimpleNamespace(model=SimpleNamespace(config=SimpleNamespace()))
+    samples = [{"input_ids": [11, 12, 13, 14], "attention_mask": mask}]
+    prepared = prepare_calibration_dataset(owner, samples, calibration_data_min_length=0)
+
+    assert prepared[0]["input_ids"].tolist() == [[11, 12, 13]]
+    assert prepared[0]["attention_mask"].tolist() == [[1, 1, 1]]

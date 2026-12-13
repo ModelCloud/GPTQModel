@@ -24,27 +24,27 @@ budget the row survives as pure padding with an all-zero attention mask. Such a
 row passes the minimum-length check (which measures width on the batched path)
 and contributes nothing but zeros to the Hessian.
 
-The trimmed length is measured on the retained tokens instead. The diagram below
+The budget applies to the span between the first and last attended positions. Interior masked positions remain in that span. The diagram below
 is the per-row path, taken when `concat_size` is not set:
 
 ```mermaid
 flowchart TD
     A["row_ids, row_mask from _pack_ids"] --> B{"padded width > max_positions"}
     B -- "no" --> I
-    B -- "yes" --> D["real_positions = positions where row_mask is truthy"]
-    D --> E["real_ids = row_ids[real_positions]<br/>real_mask = row_mask[real_positions]"]
+    B -- "yes" --> D["Find first_real and last_real"]
+    D --> E["Slice row_ids and row_mask to the attended span"]
     E --> F{"truncation_side"}
-    F -- "right (HF default)" --> G["real_ids[:max_positions]"]
-    F -- "left" --> H["real_ids[-max_positions:]"]
+    F -- "right (HF default)" --> G["Slice IDs and mask from the start"]
+    F -- "left" --> H["Slice IDs and mask from the end"]
     G --> I{"row has at least one real token"}
     H --> I
     I -- "no" --> J["drop row, count in dropped_padded_row_count"]
-    I -- "yes" --> K["append prepared row"]
+    I -- "yes" --> K["Append one entry for each prepared token row"]
     K --> L{"support_batch_quantize"}
-    L -- "False and item is ragged" --> M["re-pad item to its widest row<br/>padding_side honored"]
-    L -- "True or uniform width" --> N["row list goes to collate_data / concat"]
-    M --> N
-    N --> O["batched tensors for quantization"]
+    L -- "False" --> M["Forward one row per batch"]
+    L -- "True" --> N["collate_data pads up to batch_size rows"]
+    M --> O["Calibration forwards"]
+    N --> O
     style J fill:#fff1f0,stroke:#d4380d
     style B fill:#e6f4ff,stroke:#0958d9
     style F fill:#e6f4ff,stroke:#0958d9
@@ -58,11 +58,11 @@ which end of an over-long row is kept.
 
 | Mechanism | Before (`utils/calibration.py:472-490`) | After |
 | --- | --- | --- |
-| Budget measured on | Padded width, `row_ids[:max_positions]` / `row_ids[-max_positions:]` | Real tokens only, after stripping positions where the mask is falsy |
+| Budget measured on | Padded width, `row_ids[:max_positions]` / `row_ids[-max_positions:]` | Attended span after stripping contiguous edge padding |
 | Left-padded over-long row | Leading pads consumed the budget, tail tokens dropped | Pads stripped first, then real tokens truncated by `truncation_side` |
 | Row whose padding fills the budget | Emitted as all-pad with an all-zero mask | No real token remains: the row is dropped and counted |
 | Row that is all padding below the budget | Emitted as all-pad with an all-zero mask | Dropped as well: the rule is "no all-pad row", not "no all-pad row after trimming" |
-| Item left ragged by stripping | Not possible (width slicing keeps width uniform) | `support_batch_quantize=False` re-pads the item on `padding_side`; batched and concat paths consume rows individually |
+| Item left ragged by stripping | Not possible (width slicing keeps width uniform) | Rows are handled separately; batching may pad rows that share a forward |
 
 ## Failure and ambiguity contract
 
@@ -71,9 +71,9 @@ which end of an over-long row is kept.
 | Row has no real token, trimmed or not | Kept, all-zero mask reaches the Hessian | Dropped; `dropped_padded_row_count` drives a WARN, and an item with no surviving row also increments `too_short_calibration_data_count` |
 | Every row of the dataset dropped this way | n/a | `prepare_calibration_dataset` returns an empty batch list; the quantizer's existing zero-sample path handles it |
 | Item where only some rows are all padding | n/a | Remaining rows are kept in order; the dropped row never reaches the Hessian |
-| Item already ragged before trimming | Row lists of unequal width would fail the non-batched stack | Only rows that were actually trimmed are re-laid-out; untrimmed items are untouched |
+| Item already ragged before trimming | Row lists of unequal width would fail the non-batched stack | Every retained row is handled separately after trimming and filtering |
 | `max_positions` unresolved | No trimming at all | No budget is applied; pre-padded rows are still stripped (see below) |
-| User row that keeps interior padding | Untouched below the budget | Unchanged below the budget; over-long rows now keep every truthy position, so an interior pad is removed rather than surviving as a hole |
+| User row that keeps interior padding | Untouched below the budget | Unchanged below the budget; overlong rows preserve interior mask zeros inside the truncated span |
 
 ## `concat_size` reverses the order: pack, then filter
 
@@ -190,7 +190,7 @@ Padding is stripped for every row, trimmed or not:
 ```mermaid
 flowchart TD
     A["row_ids, row_mask"] --> B{"padded width > max_positions"}
-    B -- "yes" --> C["strip truthy positions, then truncate by truncation_side"]
+    B -- "yes" --> C["Trim edge padding, then truncate IDs and mask by truncation_side"]
     B -- "no" --> D{"row_mask has exactly one<br/>contiguous run of truthy positions"}
     D -- "no, interior zeros" --> E["keep the row as given"]
     D -- "yes" --> F["row_ids[first_real : last_real + 1]<br/>row_mask[first_real : last_real + 1]"]
@@ -206,7 +206,7 @@ flowchart TD
 whose truthy positions form one contiguous run has its edge pads removed; the
 sort and `collate_data` then see real lengths and re-pad per batch. A row with
 interior mask zeros (a caller-built mask, not tokenizer padding) is left
-untouched, so its mask keeps its original holes.
+untouched below the budget and keeps its original holes within the retained span when truncated.
 
 The strip is unconditional: it runs for a row below the budget whether or not
 `concat_size` is set. With `concat_size` the packer stripped these pads anyway,
@@ -234,3 +234,35 @@ now returns `[[11, 12, 13, 14]]` and `[[11, 12]]` instead of a pad-only row.
 the same text set tokenized with `padding=True` and with `padding="max_length"`
 produces the same batch widths, sort order, real-token content, sample count and
 mask-filtered Hessian as the unpadded form, while interior mask zeros survive.
+
+## Automatic batch sizing and pre-tokenized rows
+
+`calibration_masked_input_width` uses the same
+`_calibration_attention_span` rule as preparation. A contiguous run of
+attended tokens can drop its edge padding. An interior mask hole keeps the
+caller-supplied width. A mask with a different grid cannot provide a reliable
+width, so the estimator uses its original size estimate and preparation
+validates the shape separately.
+
+```mermaid
+flowchart TD
+    A["_calibration_tokens_per_row reads pre-tokenized IDs"] --> B{"Valid attention mask grid"}
+    B -- "yes" --> C["calibration_masked_input_width measures _calibration_attention_span"]
+    B -- "no" --> D["Use input ID width"]
+    C --> E["auto_batch_size estimates calibration memory"]
+    D --> E
+```
+
+## Reducing explicit attention grids
+
+A four-dimensional mask has batch, head, query and key axes. Calibration
+keeps a key position if any query in any head can attend to it. Previously,
+rectangular and multi-head layouts used only the first query or head, so
+otherwise attended tokens could be removed during row trimming.
+
+```mermaid
+flowchart LR
+    A["Additive or boolean attention grid"] --> B["Convert to a boolean keep grid"]
+    B --> C["Reduce over query and head axes"]
+    C --> D["Trim token IDs with the per-key mask"]
+```

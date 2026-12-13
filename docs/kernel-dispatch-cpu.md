@@ -551,3 +551,46 @@ flowchart TD
 | `tests/kernels/test_linear_fp32_reduce.py::test_compiled_bias_path_uses_a_lowerable_gemm` | the compiled graph contains no `addmm` |
 | `tests/kernels/test_w4afp8_gb10.py::test_w4afp8_linear_runs_under_torch_compile` | W4A runs inside `torch.compile` |
 | `tests/test_train_mode_atomicity.py` | a failed `.train()` leaves no module in training mode |
+
+### AVX512 bias storage and launch precision
+
+The AVX512 FP32 epilogue reads an FP32 bias operand. GPTQ and AWQ keep the
+registered checkpoint bias in its original FP16, BF16, or FP32 dtype. The
+shared launch helper widens and compacts it for the call. A contiguous FP32
+bias already satisfies the ABI and needs no copy.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Packed layout installation | Widen the registered bias and keep a checkpoint snapshot | Detach its checkpoint mapping in the original dtype |
+| AVX512 launch | Read the widened registered buffer | Read the operand from `_avx512_launch_bias` |
+| Checkpoint save | Restore the saved bias view from the snapshot | Emit the registered bias |
+
+```mermaid
+flowchart LR
+    A["Registered checkpoint bias"] --> B["_avx512_launch_bias"]
+    B --> C["FP32 epilogue"]
+    A --> D["state_dict"]
+```
+
+
+### AVX512 range recovery
+
+The GPTQ and AWQ AVX512 int4 kernel normally scales FP32 sums after
+reducing BF16 activations against integer residuals. An unscaled sum can
+overflow even when the final output is finite. The shared `gemm_int4()`
+checks BF16 inputs for subnormals before native dispatch, and checks the
+native output for non-finites. Both cases use scale-before-multiply FP64
+arithmetic. The retry decodes at most
+128 weight columns at a time and adds the canonical bias before converting
+to BF16.
+
+```mermaid
+flowchart LR
+    A["gemm_int4"] --> S{"BF16 subnormal input?"}
+    S -- no --> B["AVX512 BF16 native reduction"]
+    S -- yes --> E
+    B --> C{"Output finite?"}
+    C -- yes --> D["Return native output"]
+    C -- no --> E["Decode a 128-column tile in FP64"]
+    E --> F["Multiply, add bias, round to BF16"]
+```

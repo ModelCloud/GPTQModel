@@ -11,6 +11,8 @@ fall back to the copy path and stay bitwise identical.
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -197,3 +199,40 @@ def test_gguf_cpp_post_init_aligns_mmap_loaded_weight(tmp_path):
         with torch.inference_mode():
             out = kernel(torch.randn(2, IN_FEATURES, dtype=torch.float32))
         assert torch.isfinite(out).all()
+
+
+def test_gguf_cpp_cpu_reuses_single_row_plans_across_alternating_layers(monkeypatch):
+    bridge = _require_bridge()
+    for symbol in ("ggml_new_graph_custom", "ggml_graph_overhead_custom", "ggml_tensor_overhead"):
+        if not hasattr(bridge._ggml_base, symbol):
+            pytest.skip(f"GGML build lacks compact graph API {symbol}")
+    _, first = _build_kernels()
+    _, second = _build_kernels()
+    second.qweight.bitwise_xor_(3)
+    x = torch.ones(1, first.in_features)
+    y = x * 2
+    builds = []
+    init = bridge._ggml_base.ggml_init
+
+    def record_build(params):
+        builds.append(params.mem_size)
+        return init(params)
+
+    monkeypatch.setattr(bridge._ggml_base, "ggml_init", record_build)
+    with torch.inference_mode():
+        first_expected = first(x)
+        second_expected = second(y)
+        assert not torch.equal(first_expected, second_expected)
+        for _ in range(3):
+            torch.testing.assert_close(first(x), first_expected, rtol=0, atol=0)
+            torch.testing.assert_close(second(y), second_expected, rtol=0, atol=0)
+        assert len(builds) == 2
+        assert max(builds) < 16 * 1024
+        first.clear_weight_cache()
+        torch.testing.assert_close(first(x), first_expected, rtol=0, atol=0)
+        assert len(builds) == 3
+
+        copied = copy.deepcopy(first)
+        assert not copied._gguf_cpu_plan_cache
+        torch.testing.assert_close(copied(x), first_expected, rtol=0, atol=0)
+        assert len(builds) == 4

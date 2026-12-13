@@ -7,6 +7,7 @@ import torch
 
 try:
     import triton.language as tl
+    from triton.language.extra.cuda import libdevice
 
     from .triton_jit import jit
 except ImportError:
@@ -28,28 +29,57 @@ def supported(tensor):
 if tl is not None:
 
     @jit
+    def _normalize_residual_rows(RESIDUAL, RHO, NORMALIZED, SCALE, D: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64)
+        columns = tl.arange(0, D)
+        residual = tl.load(RESIDUAL + row * D + columns)
+        rho = tl.maximum(tl.load(RHO + row), 1e-12, propagate_nan=tl.PropagateNan.ALL)
+        if tl.abs(rho) <= 3.4028234663852886e38:
+            # Match Torch's existing FP32 arithmetic on ordinary rows.
+            normalized = tl.div_rn(2.0 * residual, rho)
+            scale = rho * 0.5
+        else:
+            # The representable standard deviation may outlive an
+            # overflowing FP32 variance. Center and square in bounded units.
+            peak = tl.max(tl.abs(residual), 0)
+            bounded = tl.div_rn(residual, peak)
+            centered = bounded - tl.sum(bounded, 0) * (1.0 / D)
+            bounded_rho = tl.sqrt_rn(tl.sum(centered * centered, 0) * (1.0 / D))
+            normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+            scale = (bounded_rho * 0.5) * peak
+        tl.store(NORMALIZED + row * D + columns, normalized)
+        tl.store(SCALE + row, scale)
+
+    @jit
+    def _trellis_predecessors(errors, BRANCHES: tl.constexpr, STATES: tl.constexpr):
+        # Each predecessor feeds BRANCHES consecutive transitions.
+        groups = tl.reshape(errors, (BRANCHES, STATES // BRANCHES))
+        return tl.reshape(
+            tl.broadcast_to(groups[:, :, None], (BRANCHES, STATES // BRANCHES, BRANCHES)),
+            (BRANCHES, STATES),
+        )
+
+    @jit
     def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
         row = tl.program_id(0)
         states: tl.constexpr = 1 << (10 - B)
         branches: tl.constexpr = 1 << B
         index = tl.arange(0, 1024)
         state_ids = tl.arange(0, states)
-        book = tl.load(BOOK + index)
+        book = tl.reshape(tl.load(BOOK + index), (branches, states))
         errors = tl.full((states,), 0, tl.float32)
         for i in tl.static_range(10 // B + 1):
             x = tl.load(X + row * D + 10 // B - i)
             delta = book - x
-            costs = tl.gather(errors, index >> B, 0) + delta * delta
-            errors = tl.min(tl.reshape(costs, (branches, states)), 0)
+            costs = _trellis_predecessors(errors, branches, states) + delta * delta
+            errors = tl.min(costs, 0)
         boundary = tl.argmin(errors, 0)
         errors = tl.where(state_ids == boundary, 0.0, float("inf"))
         for i in range(D):
             coord = D - 1 - i
             delta = book - tl.load(X + row * D + coord)
-            costs = tl.gather(errors, index >> B, 0) + delta * delta
-            transitions = tl.reshape(costs, (branches, states))
-            errors = tl.min(transitions, 0)
-            choice = tl.argmin(transitions, 0)
+            transitions = _trellis_predecessors(errors, branches, states) + delta * delta
+            errors, choice = tl.min(transitions, 0, return_indices=True)
             tl.store(BACK + (row * D + coord) * states + state_ids, choice.to(tl.uint8))
         tl.debug_barrier()
         state = boundary
@@ -63,45 +93,124 @@ if tl is not None:
                 tl.store(OUT + (row * (D // 8) + group) * B + byte, (word >> (8 * byte)).to(tl.uint8))
 
     @jit
+    def _replay_values(
+        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, active,
+        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
+    ):
+        nbytes: tl.constexpr = D * B // 8
+        if len(row.shape):
+            rows = row[:, None]
+            columns = col[None, :]
+            valid = active[:, None]
+        else:
+            rows = row
+            columns = col
+            valid = active
+        byte = columns * B // 8
+        shift = columns * B % 8
+        base = CODES + rows.to(tl.int64) * nbytes
+        window = tl.load(base + byte, valid, 0).to(tl.int32)
+        window |= tl.load(base + (byte + 1) % nbytes, valid, 0).to(tl.int32) << 8
+        if B == 3:
+            # A 10-bit window needs a third byte only at a 7-bit offset.
+            extra = tl.load(base + (byte + 2) % nbytes, valid & (shift == 7), 0)
+            window |= extra.to(tl.int32) << 16
+        code = (window >> shift) & 1023
+        head = rows // TOKENS
+        packed_mean = tl.load(MEAN + head * (D // 2) + columns // 2, valid, 0).to(tl.int32)
+        level = ((packed_mean >> ((columns % 2) * 4)) & 15) - 8
+        value = tl.load(BOOK + code) * tl.load(SCALE + rows, valid, 0).to(tl.float32)
+        value += level * tl.load(STEP + head, valid, 0).to(tl.float32)
+        value *= tl.load(SIGNS + columns)
+        return _hadamard_vector(value, col, LOG_D) * (D**-0.5)
+
+    @jit
+    def _replay_output_row(row, out_tokens, token_offset, TOKENS: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr):
+        if HEADS_PER_BLOCK:
+            # Packed storage is block-major. Write directly into the final
+            # head-major token sequence used by dense attention.
+            head = row // TOKENS
+            output_head = (head % HEADS_PER_BLOCK).to(tl.int64)
+            block = head // HEADS_PER_BLOCK
+            return output_head * out_tokens + token_offset + block * TOKENS + row % TOKENS
+        return row.to(tl.int64)
+
+    @jit
     def _replay_kernel(
-        CODES,
-        MEAN,
-        SCALE,
-        STEP,
-        BOOK,
-        SIGNS,
-        OUT,
-        D: tl.constexpr,
-        B: tl.constexpr,
-        TOKENS: tl.constexpr,
-        LOG_D: tl.constexpr,
+        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, OUT,
+        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
+        HEADS_PER_BLOCK: tl.constexpr, out_tokens, token_offset,
     ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
-        nbytes: tl.constexpr = D * B // 8
-        byte = col * B // 8
-        shift = col * B % 8
-        base = CODES + row.to(tl.int64) * nbytes
-        window = tl.load(base + byte).to(tl.int32)
-        window |= tl.load(base + ((byte + 1) % nbytes)).to(tl.int32) << 8
-        window |= tl.load(base + ((byte + 2) % nbytes)).to(tl.int32) << 16
-        code = (window >> shift) & 1023
-        head = row // TOKENS
-        packed_mean = tl.load(MEAN + head * (D // 2) + col // 2).to(tl.int32)
-        level = ((packed_mean >> ((col % 2) * 4)) & 15) - 8
-        value = tl.load(BOOK + code) * tl.load(SCALE + row).to(tl.float32)
-        value += level * tl.load(STEP + head).to(tl.float32)
-        value *= tl.load(SIGNS + col)
-        for stage in tl.static_range(LOG_D):
-            stride = 1 << stage
-            partner = tl.gather(value, col ^ stride, 0)
-            value = tl.where((col & stride) == 0, value + partner, partner - value)
-        tl.store(OUT + row.to(tl.int64) * D + col, value * (D**-0.5))
+        value = _replay_values(CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, True, D, B, TOKENS, LOG_D)
+        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
+        tl.store(OUT + output_row * D + col, value)
+
+    @jit
+    def _replay_tile_kernel(
+        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, OUT,
+        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
+        HEADS_PER_BLOCK: tl.constexpr, out_tokens, token_offset, nrows, ROWS: tl.constexpr,
+    ):
+        row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+        col = tl.arange(0, D)
+        active = row < nrows
+        value = _replay_values(CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, active, D, B, TOKENS, LOG_D)
+        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
+        tl.store(OUT + (output_row * D)[:, None] + col[None, :], value, active[:, None])
+
+
+    @jit
+    def _select_replay_fields(select, left, right):
+        return (
+            tl.where(select, left[0], right[0]),
+            tl.where(select, left[1], right[1]),
+            tl.where(select, left[2], right[2]),
+            tl.where(select, left[3], right[3]),
+        )
+
+
+    @jit
+    def _replay_pair_kernel(
+        K, V, BOOK, SIGNS, OUT_K, OUT_V, D: tl.constexpr, KB: tl.constexpr, VB: tl.constexpr,
+        TOKENS: tl.constexpr, LOG_D: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr,
+        GROUP_TOKENS: tl.constexpr, out_tokens, token_offset,
+    ):
+        row = tl.program_id(0)
+        col = tl.arange(0, D)
+        key = tl.program_id(1) == 0
+        group = tl.program_id(2)
+        fields = _select_replay_fields(key, K[0], V[0])
+        for i in tl.static_range(1, len(K)):
+            candidate = _select_replay_fields(key, K[i], V[i])
+            fields = _select_replay_fields(group == i, candidate, fields)
+        codes, mean, scale, step = fields
+        if KB == VB or key:
+            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, True, D, KB, TOKENS, LOG_D)
+        else:
+            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, True, D, VB, TOKENS, LOG_D)
+        out = tl.where(key, OUT_K, OUT_V)
+        output_row = _replay_output_row(row, out_tokens, token_offset + group * GROUP_TOKENS, TOKENS, HEADS_PER_BLOCK)
+        tl.store(out + output_row * D + col, value)
 
 
 def _check_book(book, device):
     if book.device != device or book.dtype != torch.float32 or book.shape != (1024,) or not book.is_contiguous():
         raise ValueError("SealKV CUDA requires a contiguous 1024-entry FP32 codebook on the input device")
+
+
+def normalize_residual(residual, rho):
+    """Return FP32 trellis operands and finite BF16 scales for CUDA rows."""
+    width = residual.shape[-1]
+    normalized = residual.new_empty(residual.shape)
+    scale = rho.new_empty(rho.shape, dtype=torch.bfloat16)
+    with torch.cuda.device(residual.device):
+        _normalize_residual_rows[(rho.numel(),)](
+            residual.contiguous(), rho.contiguous(), normalized, scale, width,
+            enable_fp_fusion=False,
+        )
+    return normalized, scale
 
 
 def encode(rows, bits, book):
@@ -116,67 +225,143 @@ def encode(rows, bits, book):
     # Limit backtrace workspace to 16 MiB at the largest supported geometry.
     batch = min(256, len(flat))
     back = rows.new_empty((batch, width, 1 << (10 - bits)), dtype=torch.uint8)
+    # The 2-bit trellis has 256 predecessor states. Two warps give those
+    # states more registers, while the smaller trellises fit in one warp.
+    warps = 2 if bits == 2 else 1
     with torch.cuda.device(rows.device):
         for start in range(0, len(flat), batch):
             count = min(batch, len(flat) - start)
-            _encode_kernel[(count,)](flat[start:], book, back, payload[start:], width, bits, enable_fp_fusion=False)
+            _encode_kernel[(count,)](
+                flat[start:], book, back, payload[start:], width, bits,
+                num_warps=warps, enable_fp_fusion=False,
+            )
     return payload.view(*rows.shape[:-1], -1)
 
 
-def replay(chunk, name, bits, book, signs, dtype):
-    codes = chunk[name + "_codes"]
-    width = signs.numel()
+def _replay_fields(chunk, name, bits, width, device, grouped):
+    codes, mean, scale, step = (chunk[name + suffix] for suffix in ("_codes", "_mean", "_scale", "_step"))
     if (
         bits not in (2, 3, 4)
-        or signs.shape != (width,)
-        or signs.dtype != torch.float32
-        or not signs.is_contiguous()
-        or signs.device != codes.device
-        or not supported(signs)
-        or dtype not in (torch.float16, torch.bfloat16, torch.float32)
-        or codes.ndim != 4
+        or codes.ndim != (5 if grouped else 4)
         or codes.shape[-1] != width * bits // 8
         or codes.dtype != torch.uint8
+        or codes.device != device
         or not codes.is_contiguous()
     ):
         raise ValueError("Invalid SealKV CUDA packed row layout")
-    _check_book(book, codes.device)
-    batch, heads, tokens = codes.shape[:-1]
-    for field, shape, field_dtype in (
-        ("_mean", (batch, heads, 1, width // 2), torch.uint8),
-        ("_scale", (batch, heads, tokens, 1), torch.bfloat16),
-        ("_step", (batch, heads, 1, 1), torch.bfloat16),
+    prefix = codes.shape[:-2]
+    for field, tensor, shape, dtype in (
+        ("_mean", mean, (*prefix, 1, width // 2), torch.uint8),
+        ("_scale", scale, (*prefix, codes.shape[-2], 1), torch.bfloat16),
+        ("_step", step, (*prefix, 1, 1), torch.bfloat16),
     ):
-        tensor = chunk[name + field]
-        if (
-            tensor.shape != shape
-            or tensor.dtype != field_dtype
-            or tensor.device != codes.device
-            or not tensor.is_contiguous()
-        ):
+        if tensor.shape != shape or tensor.dtype != dtype or tensor.device != device or not tensor.is_contiguous():
             raise ValueError(f"Invalid SealKV CUDA {field} layout")
-    out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
-    if not out.numel():
+    return codes, mean, scale, step
+
+
+def _check_replay_tables(book, signs, dtype):
+    width = signs.numel()
+    if (
+        signs.shape != (width,) or signs.dtype != torch.float32 or not signs.is_contiguous()
+        or not supported(signs) or dtype not in (torch.float16, torch.bfloat16, torch.float32)
+    ):
+        raise ValueError("Invalid SealKV CUDA replay tables or dtype")
+    _check_book(book, signs.device)
+    return width
+
+
+def _check_replay_destination(out, codes, width, dtype, token_offset):
+    batch, heads, tokens = codes.shape[-4:-1]
+    if (
+        out.ndim != 4 or out.shape[:2] != (batch, heads) or out.shape[-1] != width
+        or out.device != codes.device or out.dtype != dtype or not out.is_contiguous()
+        or token_offset < 0 or token_offset + codes.shape[0] * tokens > out.shape[-2]
+    ):
+        raise ValueError("Invalid SealKV CUDA grouped replay destination")
+
+
+def replay_pairs(groups, key_bits, value_bits, book, signs, dtype, *, out, token_offset=0):
+    """Replay equally sized packed groups into separate dense key and value tensors."""
+    width = _check_replay_tables(book, signs, dtype)
+    keys = tuple(_replay_fields(group, "k", key_bits, width, signs.device, True) for group in groups)
+    values = tuple(_replay_fields(group, "v", value_bits, width, signs.device, True) for group in groups)
+    out_key, out_value = out
+    codes = keys[0][0]
+    shape = codes.shape[:-1]
+    if out_key.shape != out_value.shape or any(fields[0].shape[:-1] != shape for fields in (*keys, *values)):
+        raise ValueError("Mismatched SealKV CUDA key and value replay shapes")
+    group_tokens = shape[0] * shape[-1]
+    _check_replay_destination(out_key, codes, width, dtype, token_offset)
+    last_offset = token_offset + (len(groups) - 1) * group_tokens
+    _check_replay_destination(out_value, codes, width, dtype, last_offset)
+    if not codes.numel():
         return out
-    with torch.cuda.device(codes.device):
-        _replay_kernel[(out.numel() // width,)](
-            codes,
-            chunk[name + "_mean"],
-            chunk[name + "_scale"],
-            chunk[name + "_step"],
-            book,
-            signs,
-            out,
-            width,
-            bits,
-            codes.shape[-2],
-            width.bit_length() - 1,
-            enable_fp_fusion=False,
+    batch, heads, tokens = shape[-3:]
+    nrows = codes.numel() // codes.shape[-1]
+    with torch.cuda.device(signs.device):
+        _replay_pair_kernel[(nrows, 2, len(groups))](
+            keys, values, book, signs, out_key, out_value, width, key_bits, value_bits, tokens,
+            width.bit_length() - 1, batch * heads, group_tokens, out_key.shape[-2], token_offset, enable_fp_fusion=False,
         )
     return out
 
 
+def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0, tiled=False):
+    width = _check_replay_tables(book, signs, dtype)
+    grouped = out is not None
+    codes, mean, scale, step = _replay_fields(chunk, name, bits, width, signs.device, grouped)
+    batch, heads, tokens = codes.shape[-4:-1]
+    if grouped:
+        _check_replay_destination(out, codes, width, dtype, token_offset)
+    else:
+        out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
+    if not codes.numel():
+        return out
+    nrows = codes.numel() // codes.shape[-1]
+    args = (
+        codes, mean, scale, step, book, signs, out, width, bits, tokens, width.bit_length() - 1,
+        batch * heads if grouped else 0, out.shape[-2], token_offset,
+    )
+    with torch.cuda.device(codes.device):
+        if tiled:
+            # Amortize CTA overhead across adjacent token rows.
+            rows = min(16, 1024 // width)
+            warps = 2 if width >= 128 else 4
+            _replay_tile_kernel[((nrows + rows - 1) // rows,)](
+                *args, nrows, rows, num_warps=warps, enable_fp_fusion=False,
+            )
+        else:
+            _replay_kernel[(nrows,)](*args, enable_fp_fusion=False)
+    return out
+
+
 if tl is not None:
+
+    @jit
+    def _maximum_propagating_nan(a, b):
+        return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
+
+    @jit
+    def _center_block(X, MEAN, RESIDUAL, PACKED_MEAN, STEP, D: tl.constexpr, T: tl.constexpr):
+        head = tl.program_id(0).to(tl.int64)
+        col = tl.arange(0, D)
+        mean = tl.load(MEAN + head * D + col)
+        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step_float = step.to(tl.float32)
+        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
+        level = tl.clamp(
+            libdevice.nearbyint(tl.div_rn(mean, denominator)),
+            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        )
+        # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
+        codes = tl.where(level == level, level, 0.0).to(tl.int32) + 8
+        lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
+        tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
+        tl.store(STEP + head, step)
+        offset = (head * T + tl.arange(0, T))[:, None] * D + col[None, :]
+        tl.store(RESIDUAL + offset, tl.load(X + offset) - (level * step_float)[None, :])
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
@@ -190,11 +375,21 @@ if tl is not None:
         return x
 
     @jit
-    def _rotate_rows(X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr):
+    def _rotate_rows(
+        X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr,
+        strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
+    ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
         offset = row.to(tl.int64) * D + col
-        values = tl.load(X + offset).to(tl.float32)
+        if HEADS:
+            batch = row.to(tl.int64) // (HEADS * TOKENS)
+            head = row // TOKENS % HEADS
+            token = row % TOKENS
+            source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
+        else:
+            source = offset
+        values = tl.load(X + source).to(tl.float32)
         signs = tl.load(SIGNS + col)
         if INVERSE:
             values *= signs
@@ -204,34 +399,71 @@ if tl is not None:
         tl.store(OUT + offset, values)
 
     @jit
-    def _unseal_tile(CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid, B: tl.constexpr, D: tl.constexpr):
+    def _unseal_tile(
+        CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid,
+        B: tl.constexpr, D: tl.constexpr, DIRECT_WORDS: tl.constexpr,
+    ):
         nbytes: tl.constexpr = B * D // 8
-        if D >= 32 and B != 3:
+        if D == 128 or (D >= 32 and B != 3):
             words: tl.constexpr = B * D // 32
-            w = tl.arange(0, words)
             base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
-            payload = tl.load(base + w[None, :], valid[:, None], 0)
-            index = tl.broadcast_to((col * B // 32)[None, :], (token.shape[0], D))
-            lo = tl.gather(payload, index, 1)
-            hi = tl.gather(payload, (index + 1) % words, 1)
+            index = (col * B // 32)[None, :]
+            next_word = tl.where(index + 1 < words, index + 1, 0) if B == 3 else (index + 1) % words
             shift = (col * B % 32)[None, :]
-            code = ((lo >> shift) | tl.where(shift > 22, hi << ((32 - shift) % 32), 0)) & 1023
+            if DIRECT_WORDS and D == 128 and B != 3:
+                # Aligned word loads let adjacent channels share transactions.
+                lo = tl.load(base + index, valid[:, None], 0)
+                hi = tl.load(base + next_word, valid[:, None] & (shift > 22), 0)
+            else:
+                # A 128-wide 3-bit row has 12 words. Mask the four extra
+                # lanes needed to make its gather tile a power of two.
+                lanes: tl.constexpr = 16 if B == 3 else words
+                w = tl.arange(0, lanes)
+                payload = tl.load(base + w[None, :], valid[:, None] & (w[None, :] < words), 0)
+                lo = tl.gather(payload, tl.broadcast_to(index, (token.shape[0], D)), 1)
+                hi = tl.gather(payload, tl.broadcast_to(next_word, (token.shape[0], D)), 1)
+            if D == 128:
+                # One funnel shift handles both in-word and wrapped windows.
+                window = tl.inline_asm_elementwise(
+                    "shf.r.wrap.b32 $0, $1, $2, $3;",
+                    constraints="=r,r,r,r",
+                    args=[lo, hi, tl.broadcast_to(shift, lo.shape)],
+                    dtype=tl.uint32,
+                    is_pure=True,
+                    pack=1,
+                )
+            else:
+                window = (lo >> shift) | tl.where(shift > 22, hi << ((32 - shift) % 32), 0)
+            code = window & 1023
         else:
             byte = col * B // 8
+            shift = (col * B % 8)[None, :]
             codes = CODES + ((record * 16 + token) * nbytes)[:, None]
             lo = tl.load(codes + byte[None, :], valid[:, None], 0).to(tl.int32)
             hi = tl.load(codes + ((byte + 1) % nbytes)[None, :], valid[:, None], 0).to(tl.int32)
             word = lo | (hi << 8)
             if B == 3:
-                extra = tl.load(codes + ((byte + 2) % nbytes)[None, :], valid[:, None], 0).to(tl.int32)
-                word |= extra << 16
-            code = (word >> ((col * B % 8)[None, :])) & 1023
+                extra = tl.load(codes + ((byte + 2) % nbytes)[None, :], valid[:, None] & (shift == 7), 0)
+                word |= extra.to(tl.int32) << 16
+            code = (word >> shift) & 1023
         mean = tl.load(MEANS + (record * (D // 2))[:, None] + (col // 2)[None, :], valid[:, None], 0)
         level = ((mean.to(tl.int32) >> ((col % 2) * 4)[None, :]) & 15) - 8
         scale = tl.load(SCALES + record * 16 + token, valid, 0).to(tl.float32)
         step = tl.load(STEPS + record, valid, 0).to(tl.float32)
         decoded = tl.load(BOOK + code)
         return decoded * scale[:, None] + level * step[:, None]
+
+    @jit
+    def _round_tf32(x):
+        # Triton's single-term TF32 dot otherwise truncates FP32 operands.
+        return tl.inline_asm_elementwise(
+            "cvt.rna.tf32.f32 $0, $1;",
+            constraints="=r,f",
+            args=[x],
+            dtype=tl.uint32,
+            is_pure=True,
+            pack=1,
+        ).to(tl.float32, bitcast=True)
 
     @jit
     def _attention_tile(
@@ -258,6 +490,7 @@ if tl is not None:
         col,
         blocks,
         tail,
+        tail_stride,
         BH: tl.constexpr,
         QH: tl.constexpr,
         GROUP: tl.constexpr,
@@ -273,6 +506,8 @@ if tl is not None:
         G: tl.constexpr,
         STRIP: tl.constexpr,
         QTYPE: tl.constexpr,
+        WIDE_DOT: tl.constexpr,
+        APPEND,
     ):
         if G > 1:
             g = tl.arange(0, G)
@@ -286,17 +521,45 @@ if tl is not None:
             t = (split - 128 // T) * T + lane
             valid = t < tail
             pos = 128 + blocks * 16 + t
-            offset = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
-            k = tl.load(TK + offset, valid[:, None], 0).to(tl.float32)
-            v = tl.load(TV + offset, valid[:, None], 0).to(tl.float32)
+            offset = (kvrow.to(tl.int64) * tail_stride + t * D)[:, None] + col[None, :]
+            if len(APPEND):
+                new_k, new_v, out_k, out_v, kb, kh, kd, vb, vh, vd, IN_PLACE = APPEND
+                old = t < tail - 1
+                added = (t == tail - 1)[:, None]
+                k = tl.load(TK + offset, old[:, None], 0)
+                v = tl.load(TV + offset, old[:, None], 0)
+                if (split - 128 // T) == (tail - 1) // T:
+                    batch = (kvrow // (QH // GROUP)).to(tl.int64)
+                    head = (kvrow % (QH // GROUP)).to(tl.int64)
+                    key = tl.load(new_k + batch * kb + head * kh + col * kd)
+                    value = tl.load(new_v + batch * vb + head * vh + col * vd)
+                    k = tl.where(added, key[None, :], k)
+                    v = tl.where(added, value[None, :], v)
+                    if IN_PLACE:
+                        dest = kvrow.to(tl.int64) * tail_stride + (tail - 1) * D + col
+                        tl.store(out_k + dest, key)
+                        tl.store(out_v + dest, value)
+                if not IN_PLACE:
+                    dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+                    tl.store(out_k + dest, k, valid[:, None])
+                    tl.store(out_v + dest, v, valid[:, None])
+            else:
+                k = tl.load(TK + offset, valid[:, None], 0)
+                v = tl.load(TV + offset, valid[:, None], 0)
+            k = k.to(tl.float32)
+            v = v.to(tl.float32)
         else:
             t = ((split - 384 // T) * STRIP + sub) * T + lane
             pos = 128 + t
             valid = t < blocks * 16
             record = (t // 16).to(tl.int64) * BH + kvrow
-            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D)
-            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D)
-        if G > 1:
+            # K2V2 and K3V2 benefit from gathering the 2-bit words.
+            direct_words: tl.constexpr = KB == 4 or VB != 2
+            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, direct_words)
+            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, direct_words)
+        if WIDE_DOT:
+            score = tl.dot(q, tl.trans(_round_tf32(k)), input_precision="tf32") * SCALE
+        elif G > 1:
             score = tl.dot(q.to(QTYPE), tl.trans(k.to(QTYPE))) * SCALE
         else:
             score = tl.sum(k * q[None, :], 1) * SCALE
@@ -319,7 +582,10 @@ if tl is not None:
             m = tl.max(score, 1)
             p = tl.exp(score - tl.where(m == -float("inf"), 0.0, m)[:, None])
             total = tl.sum(p, 1)
-            accum = tl.dot(p.to(QTYPE), v.to(QTYPE))
+            if WIDE_DOT:
+                accum = tl.dot(_round_tf32(p), _round_tf32(v), input_precision="tf32")
+            else:
+                accum = tl.dot(p.to(QTYPE), v.to(QTYPE))
         else:
             m = tl.max(score, 0)
             p = tl.exp(score - tl.where(m == -float("inf"), 0.0, m))
@@ -327,7 +593,7 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit
+    @jit(do_not_specialize=["tail_stride"])
     def _attention_split(
         Q,
         QR,
@@ -350,6 +616,7 @@ if tl is not None:
         LSE,
         blocks,
         tail,
+        tail_stride,
         splits,
         BH: tl.constexpr,
         QH: tl.constexpr,
@@ -365,8 +632,11 @@ if tl is not None:
         SCALE: tl.constexpr,
         T: tl.constexpr,
         G: tl.constexpr,
-        ROTATED: tl.constexpr,
+        QUERY_ROTATED: tl.constexpr,
+        ROTATED_OUTPUT: tl.constexpr,
+        WIDE_DOT: tl.constexpr,
         STRIP: tl.constexpr,
+        APPEND,
     ):
         split = tl.program_id(0)
         if G > 1:
@@ -378,15 +648,20 @@ if tl is not None:
             kvrow = qrow // GROUP
         col = tl.arange(0, D)
         lane = tl.arange(0, T)
-        qptr = Q
-        if ROTATED and split >= 384 // T:
-            qptr = QR
         if G > 1:
-            q = tl.load(qptr + qrow.to(tl.int64)[:, None] * D + col[None, :], g[:, None] < GROUP, 0).to(tl.float32)
+            offsets = qrow.to(tl.int64)[:, None] * D + col[None, :]
+            active = g[:, None] < GROUP
         else:
-            q = tl.load(qptr + qrow.to(tl.int64) * D + col).to(tl.float32)
-        if not ROTATED and split >= 384 // T:
+            offsets = qrow.to(tl.int64) * D + col
+            active = True
+        if QUERY_ROTATED and split >= 384 // T:
+            q = tl.load(QR + offsets, active, 0).to(tl.float32)
+        else:
+            q = tl.load(Q + offsets, active, 0).to(tl.float32)
+        if not QUERY_ROTATED and split >= 384 // T:
             q = _hadamard_vector(q, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
+        if WIDE_DOT:
+            q = _round_tf32(q)
         m, total, accum = _attention_tile(
             SK,
             SV,
@@ -411,6 +686,7 @@ if tl is not None:
             col,
             blocks,
             tail,
+            tail_stride,
             BH,
             QH,
             GROUP,
@@ -426,6 +702,8 @@ if tl is not None:
             G,
             STRIP,
             Q.dtype.element_ty,
+            WIDE_DOT,
+            APPEND,
         )
         if STRIP > 1 and split >= 384 // T:
             for sub in range(1, STRIP):
@@ -453,6 +731,7 @@ if tl is not None:
                     col,
                     blocks,
                     tail,
+                    tail_stride,
                     BH,
                     QH,
                     GROUP,
@@ -468,6 +747,8 @@ if tl is not None:
                     G,
                     STRIP,
                     Q.dtype.element_ty,
+                    WIDE_DOT,
+                    APPEND,
                 )
                 maximum = tl.maximum(m, tile_m)
                 safe = tl.where(maximum == -float("inf"), 0.0, maximum)
@@ -479,7 +760,7 @@ if tl is not None:
                 else:
                     accum = accum * old_weight + tile_v * new_weight
                 m = maximum
-        if ROTATED:
+        if ROTATED_OUTPUT:
             if split < 384 // T:
                 accum = _hadamard_vector(accum, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
         elif split >= 384 // T:
@@ -495,7 +776,10 @@ if tl is not None:
             tl.store(LSE + 2 * out_row + 1, total)
 
     @jit
-    def _attention_merge(PART, LSE, OUT, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr):
+    def _attention_merge(
+        PART, LSE, OUT, SIGNS, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr,
+        LOG_D: tl.constexpr, ROTATE: tl.constexpr,
+    ):
         qrow = tl.program_id(0)
         col = tl.program_id(1) * C + tl.arange(0, C)
         s = tl.arange(0, S)
@@ -507,17 +791,62 @@ if tl is not None:
         total = tl.sum(p * mass, 0)
         v = tl.load(PART + idx[:, None] * D + col[None, :], s[:, None] < splits, 0)
         out = tl.sum(v * p[:, None], 0) / tl.where(total > 0.0, total, 1.0)
+        if ROTATE:
+            out = _hadamard_vector(out * tl.load(SIGNS + col), col, LOG_D) * (D**-0.5)
         tl.store(OUT + qrow.to(tl.int64) * D + col, out)
 
 
-def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale):
+def center_for_sealing(rotated, mean):
+    tokens, width = rotated.shape[-2:]
+    residual = torch.empty_like(rotated)
+    packed_mean = mean.new_empty((*mean.shape[:-1], width // 2), dtype=torch.uint8)
+    step = mean.new_empty((*mean.shape[:-1], 1), dtype=torch.bfloat16)
+    with torch.cuda.device(rotated.device):
+        _center_block[(mean.numel() // width,)](
+            rotated, mean, residual, packed_mean, step, width, tokens, enable_fp_fusion=False,
+        )
+    return residual, packed_mean, step
+
+
+def rotate_for_sealing(rows, signs):
+    width = rows.shape[-1]
+    out = rows.new_empty(rows.shape, dtype=torch.float32)
+    layout = ()
+    if rows.ndim == 4 and not rows.is_contiguous():
+        layout = (rows.stride(), rows.shape[1], rows.shape[2])
+    else:
+        rows = rows.contiguous()
+    with torch.cuda.device(rows.device):
+        _rotate_rows[(rows.numel() // width,)](
+            rows, signs, out, width, width.bit_length() - 1, False, *layout,
+        )
+    return out
+
+
+def uses_grouped_tiles(query, heads):
+    group = query.shape[1] // heads
+    return query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and query.shape[-1] >= 16
+
+
+def _packed_attention(
+    query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None, append=(),
+):
     batch, qheads, _, dim = query.shape
     heads = sink["k"].shape[1]
-    # Long contexts amortize one intermediate write over four 64-token tiles.
-    strip = 4 if blocks >= 2048 else 1
+    context = 384 + blocks * 16
+    grouped = uses_grouped_tiles(query, heads)
+    head_merge = grouped and dim == 128 and qheads >= 16
+    output_only = head_merge and batch == 1 and 4096 <= context <= 6144
+    if strip is None:
+        # More independent CTAs hide the two wider dots at batch one.
+        if output_only and query.dtype == torch.bfloat16:
+            strip = 1
+        # Elsewhere two tiles reduce intermediate writes at small batches.
+        elif batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
+            strip = 2
+        else:
+            strip = 4 if blocks >= 2048 else 1
     splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
-    partials = query.new_empty((batch * qheads, splits, dim), dtype=torch.float32)
-    lse = partials.new_empty((batch * qheads, splits, 2))
     out = torch.empty_like(query, memory_format=torch.contiguous_format)
     mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
     strides = (
@@ -526,13 +855,37 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
         else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
     )
     with torch.cuda.device(query.device):
-        group = qheads // heads
-        grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
-        # Amortize separate query and output rotations over long contexts.
-        rotated = 384 + blocks * 16 >= 8192
+        stream = torch.cuda.current_stream()
+        # Scratch is shared only by ordered launches on the owning stream.
+        # During graph capture the graph allocator owns its scratch instead.
+        reusable = batch == 1 and workspace is not None and not torch.cuda.is_current_stream_capturing()
+        entries = batch * qheads * splits
+        if (
+            reusable
+            and workspace
+            and workspace[0] == stream
+            and workspace[1].numel() >= entries * dim
+            and workspace[2].numel() >= entries * 2
+        ):
+            _, partials, lse = workspace
+        else:
+            partials = query.new_empty(entries * dim, dtype=torch.float32)
+            lse = query.new_empty(entries * 2, dtype=torch.float32)
+            if reusable:
+                workspace[:] = (stream, partials, lse)
+        # Larger grouped batches amortize separate query and output rotations
+        # at shorter contexts, where repeating the rotation per split costs more.
+        rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
+        # A full-head merge can apply the inverse transform before its store.
+        # Bound the split tile so the wider merge stays small.
+        merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
         q = query.contiguous()
-        qr = torch.empty_like(q) if rotated else q
-        merged = torch.empty_like(q, dtype=torch.float32) if rotated else out
+        # Early rotation creates values finer than the BF16 input grid. Keep
+        # them through the grouped dots and round only the output to BF16.
+        wide_dot = (rotated or merge_rotates) and grouped and q.dtype == torch.bfloat16
+        rotation_dtype = torch.float32 if wide_dot else q.dtype
+        qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
+        merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
         if rotated:
             _rotate_rows[(batch * qheads,)](q, signs, qr, dim, dim.bit_length() - 1, False)
         _attention_split[(splits, batch * (heads if grouped else qheads))](
@@ -549,7 +902,8 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
             partials,
             lse,
             blocks,
-            tail["k"].shape[-2],
+            tail["k"].shape[-2] + bool(append),
+            tail["k"].stride(1),
             splits,
             batch * heads,
             qheads,
@@ -564,11 +918,16 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
             64,
             16 if grouped else 1,
             rotated,
+            rotated or merge_rotates,
+            wide_dot,
             strip,
+            append,
         )
         split_width = 1 << (splits - 1).bit_length()
-        columns = min(16, dim, 65536 // split_width)
-        _attention_merge[(batch * qheads, dim // columns)](partials, lse, merged, splits, dim, split_width, columns)
-        if rotated:
+        columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
+        _attention_merge[(batch * qheads, dim // columns)](
+            partials, lse, merged, signs, splits, dim, split_width, columns, dim.bit_length() - 1, merge_rotates,
+        )
+        if rotated and not merge_rotates:
             _rotate_rows[(batch * qheads,)](merged, signs, out, dim, dim.bit_length() - 1, True)
     return out

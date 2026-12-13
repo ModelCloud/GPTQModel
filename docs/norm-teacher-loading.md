@@ -41,10 +41,14 @@ flowchart TD
     D --> E["local_model_loader_for_config(selected config)"]
     E -->|package-owned| L["LocalModelLoader.from_pretrained"]
     E -->|no local binding| N["AutoModelForCausalLM.from_pretrained"]
-    L --> P["Pass selected config, student dtype and embedding device"]
+    L --> P["Load on CPU with selected config and student dtype"]
     N --> P
     P -->|missing or invalid payload| X
-    P --> T
+    P --> Q{"Combined with embedding quantization?"}
+    Q -->|yes| R["Requantize embeddings after checkpoint load"]
+    Q -->|no| S["Place teacher on student embedding device"]
+    R --> S
+    S --> T
     T --> U["tune_norm_params: update tagged student norms only"]
     U --> V["Release loader-owned teacher in finally"]
     V --> W["Publish tuned-module replacement prefixes after success"]
@@ -58,6 +62,35 @@ For unsupported remote teachers, `GPTQ_BYPASS_SAFETY_CHECKS=1` is necessary but
 not sufficient: the existing explicit `trust_remote_code` policy must also be
 true. Neither permission is inherited from the teacher's `auto_map`. There is
 no new environment switch or implicit student-family fallback.
+
+## Combined embedding and norm updates
+
+When a request includes both operations and the teacher is a checkpoint
+path, `BaseQModel.requantize` loads the teacher before the first embedding
+replacement. The loaded teacher remains on CPU while embedding quantization
+runs. `_requantize_norm` places it on the student's current embedding device
+before tuning, and the combined request releases it on exit.
+
+For supplied and loaded teachers, `BaseQModel.requantize` checks the output
+width before starting embedding quantization when both heads declare it.
+This catches incompatible vocabularies while the original endpoints and
+packed state are intact. The tuner still checks the full shape of the logits
+when it receives them, including for teachers without a declared output head.
+
+| Event | Previous order | Current order |
+| --- | --- | --- |
+| Teacher configuration is readable | Replace embeddings, then try to load teacher weights | Load teacher weights on CPU, then replace embeddings |
+| Teacher weight load fails | Cancel after the embedding was replaced | Raise with the original embeddings intact |
+| Declared output widths differ | Replace embeddings before the logits check | Reject before embedding replacement |
+
+```mermaid
+flowchart LR
+    A["BaseQModel.requantize resolves the teacher"] --> B{"Do both declared output widths exist and differ?"}
+    B -->|Yes| E["Raise before embedding replacement"]
+    B -->|No| C["Replace the requested embedding endpoints"]
+    C --> D["Validate the emitted logits and tune the norms"]
+    style E fill:#fee2e2,stroke:#dc2626
+```
 
 ## Retry and ownership
 
@@ -82,6 +115,47 @@ after an authorized remote module was cached by Hugging Face. Supplied modules
 are not reloaded, moved, cast or deleted; the tuner restores their original
 training mode and does not modify teacher weights or gradient flags. This does
 not add a general rollback guarantee after an optimizer step has succeeded.
+
+## Preparing the scheduled calibration batches
+
+`tune_norm_params` draws its schedule from the configured seed and number
+of steps. It snapshots each distinct batch in that schedule before the first
+teacher or student forward. Repeated visits reuse the same snapshot and the
+clones make caller-provided inference tensors safe for autograd.
+
+```mermaid
+flowchart TD
+    A["Draw schedule using NormConfig.seed and steps"] --> B["Clone each distinct selected batch"]
+    B --> C["Replay batches in the scheduled order"]
+    C --> D["Release snapshots when tuning returns"]
+```
+
+Previously the tuner cloned every prepared batch before drawing any batch.
+
+## Teacher target reuse during tuning
+
+`tune_norm_params` can retain detached FP32 log probabilities for multiple
+immutable calibration batches. A separate package-native teacher is eligible.
+The least recently used targets are evicted as needed to keep their aggregate
+payload within 16 MiB on the student's device. External teachers and oversized
+targets continue to run on each visit.
+
+| Selection | Previous one-entry cache | Current byte-bounded cache |
+| --- | --- | --- |
+| Repeat of the last batch | Reuse exact target | Reuse exact target |
+| Nonconsecutive revisit | Rerun the teacher | Reuse while retained |
+| Oversized target or external teacher | Run teacher | Run teacher |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params samples a batch"] --> B{"Target cached under batch index?"}
+    B -->|Yes| E["Update recency and compute student KL"]
+    B -->|No| C["Run teacher"]
+    C --> D{"Native teacher and target fits the byte budget?"}
+    D -->|Yes| F["Evict oldest entries as needed and retain target"]
+    F --> E
+    D -->|No| E
+```
 
 ## Executable evidence
 
@@ -140,3 +214,91 @@ compilation is disabled in the test harness. No GPU, multi-device placement,
 threaded PyTorch, large trained-checkpoint or model-quality qualification is
 claimed. Existing norm lifecycle tests separately cover persistence. No shared
 quantization algorithm, norm optimizer or model registry fixture is changed.
+
+## Attended-token distillation
+
+`_TokenKLDivergence` measures the forward KL from the existing FP32
+log-probabilities. Its backward subtracts the two normalized probability
+vectors directly, so identical teacher and student logits give an exact
+zero gradient. Masked positions contribute zero divergence and zero logit
+gradient. A teacher can therefore leave their logits undefined.
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Identical logits | Log-softmax backward could leave a rounding residual | Exact zero gradient |
+| Undefined teacher values at padding | Nonfinite terms could poison the attended update | Padding contributes zero |
+| Distinct finite attended logits | KL and log-softmax chain rule | Same KL with the analytical probability difference |
+
+```mermaid
+flowchart TD
+    A["Read matching teacher/student logit geometry"] --> B["_TokenKLDivergence computes FP32 KL"]
+    B --> C["Zero masked token losses"]
+    C --> D["Backward takes the probability difference"]
+    D --> E["Zero masked logit gradients and restore the logit dtype"]
+```
+
+## Norm gain probe measurements
+
+`_probe_gain_offset` evaluates two candidate gains on a private norm copy.
+Both forwards contribute finite flags and maximum errors for the plain and
+offset hypotheses. These measurements stay on the device until both
+forwards finish, then one transfer supplies the existing host tolerance test.
+
+| Measurement | Previous host reads | Current host reads |
+| --- | ---: | ---: |
+| Finite flags and hypothesis errors from the two forwards | 8 | 1 |
+| Weight validity and regularization scale outside those measurements | 2 | 2 |
+
+```mermaid
+flowchart LR
+    A["_probe_gain_offset evaluates two private norm gains"] --> B["Collect flags and maximum errors on device"]
+    B --> C["Read the measurements together"]
+    C --> D{"Is exactly one hypothesis finite and within tolerance?"}
+    D -->|Yes| E["Return its gain offset"]
+    D -->|No| F["Reject the unsupported probe result"]
+    style F fill:#fee2e2,stroke:#dc2626
+```
+
+## Gradient validation during norm tuning
+
+The optimizer proceeds only when every selected parameter has a gradient and
+all accumulated gradients are finite. The tuner keeps the checks on each
+master parameter's device until it needs the step decision.
+
+| Stage | Previous flow | Current flow |
+| --- | --- | --- |
+| Combine student and regularization gradients | Add each gradient and read its finite flag on the host | Add each gradient and retain its finite flag on the parameter device |
+| Decide whether to update | Use the scalar decisions already read | Reduce flags on each device and read one scalar per device |
+| Invalid gradient | Skip the entire step | Skip the entire step |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params accumulates gradients into FP32 masters"] --> B{"Any selected gradient missing?"}
+    B -->|Yes| E["Skip optimizer step"]
+    B -->|No| C["Reduce finite flags per device"]
+    C --> D{"All device flags finite?"}
+    D -->|Yes| F["Run Adam and copy master values"]
+    D -->|No| E
+    style E fill:#fee2e2,stroke:#dc2626
+```
+
+## Calibration input placement during norm tuning
+
+The student forward and the loss use the same device copy of the attention
+mask. On a target-cache miss, a separate native teacher on the student's device
+also reads the staged calibration input. A teacher on a different device or a
+non-native teacher still receives inputs through its own placement path.
+
+| Consumer | Previous placement | Current placement |
+| --- | --- | --- |
+| Student forward and loss | Copy the attention mask separately for both consumers | Use one device copy and convert it to FP32 for the loss |
+| Native teacher on the student device | Stage input IDs and the mask separately on a target miss | Share the device inputs on a target miss |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params selects a calibration batch"] --> B{"Target miss with a separate native teacher on the student device?"}
+    B -->|Yes| C["Stage IDs and mask for the teacher and student"]
+    B -->|No| D["Run the teacher through its own placement only if needed"]
+    C --> E["Use one student mask for forward and loss"]
+    D --> E
+```

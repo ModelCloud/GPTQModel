@@ -1018,10 +1018,10 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             if any(
                 isinstance(count, bool)
                 or not isinstance(count, int)
-                or count <= 0
+                or count < 0
                 for count in counts
             ):
-                raise ValueError("lazy layer-input row counts must be positive integers")
+                raise ValueError("lazy layer-input row counts must be non-negative integers")
             return counts
 
         counts: List[int] = []
@@ -1804,7 +1804,16 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             # Exposed for diagnostics and tests: the run, not the exception
             # handler, owns the exit sequence (#5060).
             self._run_exit_recovery = recovery
-            return recovery.run(lambda: self._loop_impl(fallback=fallback, **kwargs))
+            config = self.gptq_model.model.config
+            unset = object()
+            use_cache = getattr(config, "use_cache", unset)
+            try:
+                return recovery.run(lambda: self._loop_impl(fallback=fallback, **kwargs))
+            finally:
+                if use_cache is not unset:
+                    config.use_cache = use_cache
+                elif hasattr(config, "use_cache"):
+                    del config.use_cache
 
     def _model_initial_capture_is_generic(self) -> bool:
         """Whether the model keeps every initial-capture hook at its base form.
@@ -1934,7 +1943,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
                     self.gptq_model.quantize_config.dynamic[lm_head_pattern] = lm_head_quant_config
 
-        forward_pass_use_cache = self.gptq_model.model.config.use_cache if hasattr(self.gptq_model.model.config, "use_cache") else False
         self.gptq_model.model.config.use_cache = False
         layers, layer_names = get_layers_with_prefixes(
             self.gptq_model.model,
@@ -1992,6 +2000,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
+                source_tensor_resolver=getattr(
+                    getattr(self.gptq_model, "checkpoint_source", None), "resolve_tensor_source", None
+                ),
             )
 
         for processor in self.processors:
@@ -2045,6 +2056,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             layer_modules=layer_modules,
             layer_names=layer_names,
             layer_count=layer_count,
+            layers=layers,
         )
         # `run_layer_stage()` only stops early at the last quantized layer when
         # no embedding endpoint is requantized. With INPUT/OUTPUT/BOTH it still
@@ -2174,8 +2186,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         if region_timer is not None:
             region_timer.flush()
-
-        self.gptq_model.model.config.use_cache = forward_pass_use_cache
 
         # Publish one row per module from the primary quantizer. Auxiliary
         # processors (EoRA) opt out via ``owns_quant_log``, so an adapter pass
@@ -2374,6 +2384,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     named_module.state.setdefault("layer_module", layer_module)
             elif capture_only_flags.get(name, False):
                 subset[name].state["capture_only"] = True
+
+            if plan is not None and not is_lm_head_module:
+                subset[name].state["projection_roles"] = plan.roles(name)
 
             if plan is not None and plan.is_expert(name):
                 subset[name].state["is_routed_expert"] = True

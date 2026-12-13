@@ -429,6 +429,8 @@ def _incompatible(modules):
                 return "activation-order group indices differ"
             continue
         if marlin:
+            if getattr(module, "_marlin_scale_fallback", False):
+                return "Marlin checkpoint scales require wide reconstruction"
             if (normalize_device(module.qweight.device) != DEVICE.CUDA
                     or getattr(module, "_marlin_tile_padding", True) is not None or module.out_features % 64
                     or module.g_idx.numel() or module.g_idx_sort_indices.numel()

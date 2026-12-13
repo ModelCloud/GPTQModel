@@ -7,7 +7,7 @@ inference time. Two interchangeable implementations exist:
 - `_FastHadamardTransform` wraps the native `fast_hadamard_transform` package or
   the GPT-QModel JIT `gptqmodel_hadamard` extension. Both register a **CUDA
   kernel only**; the C++ entry point is `TORCH_CHECK(x.is_cuda(), ...)`.
-- `_TorchHadamardTransform` is a portable FP32 butterfly that runs on any
+- `_TorchHadamardTransform` is a portable butterfly that runs on any
   device and is the numerical reference for the CUDA kernel.
 
 The backend is a property of the tensor, not of the process. Choosing one at
@@ -17,9 +17,34 @@ for CPU inference of a rotated checkpoint and for CPU-only quantization, and the
 MPS path in `models/base.py` — which deliberately rotates on the CPU because MPS
 lacks float64 — could not run at all.
 
+## Checking the norm folds before writing weights
+
+`fuse_layer_norms` resolves each normalization and its projection consumers.
+A conservative bound covers normal folded weights without materializing an
+extra full tensor. When the bound is inconclusive, the exact calculation
+checks whether each result is finite in its storage dtype. All folds pass
+before the output head is untied or any source weight is written.
+
+```mermaid
+flowchart TD
+    A["Resolve every norm and projection in the declared plan"] --> B["_validate_norm_fold checks each source dtype"]
+    B -->|Bound inconclusive| C["Evaluate exact wide fold and check the stored result"]
+    C -->|Unrepresentable| X["Raise with weights and ties intact"]
+    B -->|All folds fit| D["Untie the head if requested"]
+    C -->|All folds fit| D
+    D --> E["fuse_ln_linear and reset_ln"]
+    style X fill:#fee2e2,stroke:#dc2626
+```
+
+Previously the fold wrote each narrowed result immediately, including
+infinities created by the cast. Purely representable folds keep the same
+weights and logits.
+
 ## Dispatch flow
 
 `_transform_for` resolves the backend from `x.device.type` on every call.
+Only the CUDA branch probes or loads accelerator extensions, so a first CPU
+transform on a GPU host uses the portable implementation immediately.
 `apply_exact_had_to_linear` keeps the weight on its own device, so the transform
 it applies is the same one the activation path will pick later.
 
@@ -30,7 +55,8 @@ flowchart TD
     D --> B
     B --> E["_transform_for(x)"]
     E --> F{"x.device.type == 'cuda'"}
-    F -->|"yes"| G["fast_hadamard_transform.hadamard_transform<br/>native package or JIT gptqmodel_hadamard op"]
+    F -->|"yes"| P["import_fast_hadamard_transform"]
+    P --> G["fast_hadamard_transform.hadamard_transform<br/>native package or JIT gptqmodel_hadamard op"]
     F -->|"no: cpu, mps, xpu, meta"| H["_TorchHadamardTransform.hadamard_transform<br/>portable FP32 butterfly"]
     G --> I["Walsh forward"]
     H --> I
@@ -43,6 +69,139 @@ flowchart TD
 
 `_HadamardAutograd.backward` always differentiates through the portable FP64
 butterfly, so a gradient path never depends on which forward backend ran.
+
+## Building a random signed rotation
+
+`random_hadamard_matrix` draws signs in the existing RNG order. It grows the
+Walsh basis in its destination buffer. Mixed widths combine a smaller Walsh
+basis and the existing transposed Hadamard factor directly into the final
+matrix. The same square-root rounding determines each signed row's magnitude.
+
+```mermaid
+flowchart TD
+    A["Draw row signs and compute normalization"] --> B{"Mixed factor?"}
+    B -->|No| C["_walsh_basis fills the final matrix"]
+    B -->|Yes| D["_walsh_basis fills the small basis"]
+    D --> E["Write the factored product to the final matrix"]
+    C --> F["Apply signed normalization by row"]
+    E --> F
+```
+
+The previous setup materialized the signs as a dense FP64 diagonal, cloned
+the diagonal for the butterfly, then copied the finished matrix to the
+rotation device. The direct construction preserves the same matrix entries.
+
+## Reusing the normalization scalar
+
+`matmul_hadU_cuda` resolves the normalization once per width and default
+floating dtype. The bounded host cache retains Python scalars and gives
+pure and mixed widths the same square-root and reciprocal rounding as
+the original launch path.
+
+| Stage | Previous flow | Current flow |
+| --- | --- | --- |
+| Resolve normalization | Create a scalar tensor and take its square root and reciprocal on every forward | Compute the same scalar on the CPU on a cache miss |
+| Warmed forward | Extract a scalar before dispatch | Pass the cached scalar for pure or mixed width |
+
+```mermaid
+flowchart TD
+    A["matmul_hadU_cuda"] --> B["_online_hadamard_scale using width and default dtype"]
+    B --> C{"Host scalar cached?"}
+    C -->|Yes| E["_hadamard_with_grad"]
+    C -->|No| D["Compute sqrt then reciprocal and retain the scalar"]
+    D --> E
+```
+
+## Placement of the replay factor
+
+A mixed-width source projection prepares its small signed Hadamard factor in
+the source weight dtype. The calibration wrapper owns that factor as a
+nonpersistent buffer. Device placement and offload restoration move it with
+the projection before any replay forward.
+
+```mermaid
+flowchart TD
+    A["rotate_mlp_output prepares had_K"] --> B["copy_hooked_linear_runtime registers had_K"]
+    B --> C["Place or restore the replay projection and buffer"]
+    C --> D["apply_online_hadamard consumes the on-device factor"]
+```
+
+Previously the wrapper kept the factor as a plain CPU attribute and every
+mixed-width CUDA replay moved it again. The saved checkpoint inventory is
+unchanged.
+
+## Wide accumulation for range-risky Walsh inputs
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Portable CPU butterfly | BF16 and FP32 inputs accumulated in FP32 | Widen a range-risky CPU tensor to FP64 before the first sum |
+| Native Walsh epilogue | Scale the FP32 coefficient regardless of its range | Recompute a nonfinite FP32 coefficient with a FP64 butterfly-order reduction |
+| Output | Cast the normalized coefficient to the activation dtype | Cast after normalization, including results that truly overflow |
+
+```mermaid
+flowchart TD
+    A["apply_online_hadamard"] --> B{"Backend"}
+    B -- "Portable CPU" --> C{"Could the input exceed the FP32 sum bound?"}
+    C -- Yes --> D["_TorchHadamardTransform uses FP64"]
+    C -- No --> E["_TorchHadamardTransform uses its ordinary compute dtype"]
+    B -- "Native Walsh CUDA" --> F["Run the existing FP32 butterfly"]
+    F --> G{"FP32 coefficient is finite?"}
+    G -- Yes --> H["Use the FP32 coefficient"]
+    G -- No --> I["wide_walsh_coefficient recomputes it in FP64"]
+    D --> J["Normalize and round to the activation dtype"]
+    E --> J
+    H --> J
+    I --> J
+```
+
+CUDA recovery runs in the existing launch and takes no host scalar reads.
+Routine rows keep their existing FP32 reduction. The slow path has logarithmic
+per-output scratch and reads the source row again for each coefficient it
+recomputes. It preserves mixed-magnitude rows by leaving source values at
+their original magnitude before reduction.
+
+### Mixed-width cancellation
+
+A mixed transform first applies a Walsh butterfly inside each block, then
+mixes the blocks using its small signed factor. The first result may exceed
+the carrier's range even when some final coefficients cancel exactly. If a
+mixed output is nonfinite, recover it from the original carrier and the full
+factorized dot product with FP64 arithmetic, then round it once.
+
+```mermaid
+flowchart TD
+    A["matmul_hadU_cuda applies the Walsh stage and small factor"] --> B{"Output coefficient finite?"}
+    B -->|Yes| C["Keep the original coefficient"]
+    B -->|No| D["Recover from original activation and factor in FP64"]
+    D --> E["Round to the activation dtype"]
+```
+
+CUDA scans outputs on the device. Only groups with nonfinite outputs enter
+the recovery loop. Each dot product uses bounded tiles. The Torch path keeps
+the same finite coefficients and computes the wide correction when needed.
+This recovery can cost more when many outputs overflow, and the usual CUDA
+path incurs one additional launch.
+
+## Placement after packed checkpoint load
+
+`_setup_rotation_online_had` derives the factor after packed placement. It
+installs the nonpersistent buffer on the actual packed device, or on the
+resolved execution device when the checkpoint payload is offloaded to meta.
+The chosen model dtype determines the factor dtype. CUDA range recovery
+launches on the result's CUDA ordinal and uses that ordinal's current stream.
+
+```mermaid
+flowchart TD
+    A["Inspect the placed packed module"] --> B{"Checkpoint payload on meta?"}
+    B -->|No| C["Use the runtime tensor device"]
+    B -->|Yes| D["Resolve placement execution device"]
+    C --> E["Install nonpersistent had_K before forward"]
+    D --> E
+    E --> F["Online rotation uses the projection's CUDA ordinal"]
+```
+
+The previous loader installed a CPU factor after placement. A pageable
+transfer on every CUDA call also prevented graph capture.
 
 ## Before and after
 
@@ -85,3 +244,20 @@ Regression coverage lives in `tests/test_rotation_persistence.py`
 `apply_exact_had_to_linear` rewrites `module.bias` at rank 2 when the bias is not
 transformed (`had_dim=-1`, `output=False`). That shape rewrite predates this
 change and is tracked separately; it is not a device-dispatch issue.
+
+## Releasing the model-wide rotation matrix
+
+`rotate_model` returns the transformed model and its FP64 rotation matrix.
+The quantization caller keeps the model. The matrix has no consumer after the
+rotation completes, so its reference ends before calibration starts.
+
+```mermaid
+flowchart TD
+    A["rotate_model returns the model and Q"] --> B["BaseQModel.quantize keeps the model"]
+    B --> C["Release the auxiliary Q reference"]
+    C --> D["_quantize_with_calibration"]
+```
+
+Previously `BaseQModel.quantize` retained the matrix in a local binding through
+calibration, search and packing. At width 8192 this held 512 MiB on the
+rotation device.

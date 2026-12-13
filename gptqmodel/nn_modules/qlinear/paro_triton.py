@@ -158,7 +158,7 @@ class ParoTritonLinear(ParoLinear):
         self.paro_triton_autotune_iters = kernel.paro_triton_autotune_iters
         self.paro_triton_autotune_margin = kernel.paro_triton_autotune_margin
         self.paro_triton_decode_max_rows = kernel.paro_triton_decode_max_rows
-        self._plan_cache: dict[str, str] = {}
+        self._plan_cache: dict[tuple[str, bool], str] = {}
 
     def post_init(self):
         """Defer to the shared Paro setup without forcing compute dtype."""
@@ -262,7 +262,9 @@ class ParoTritonLinear(ParoLinear):
         if self.training or not self.paro_triton_autotune_enabled:
             return default_plan
 
-        cached = self._plan_cache.get(kind)
+        # Fused and dense prefill have different throughput crossovers.
+        cache_key = (kind, kind == "prefill" and rotated.shape[0] > 64)
+        cached = self._plan_cache.get(cache_key)
         if cached is not None:
             return cached
 
@@ -283,7 +285,7 @@ class ParoTritonLinear(ParoLinear):
         except Exception:
             best_plan = default_plan
 
-        self._plan_cache[kind] = best_plan
+        self._plan_cache[cache_key] = best_plan
         return best_plan
 
     def forward(self, x: torch.Tensor):
@@ -296,7 +298,7 @@ class ParoTritonLinear(ParoLinear):
         # ``generate()`` decode feeds ``hidden_states[:, -1:, :]``, which is a
         # strided view. The fused rotation op rejects non-contiguous inputs
         # (#4072), so pack the flat activation before rotating it.
-        x_flat = x.reshape(-1, x.shape[-1]).contiguous()
+        x_flat = adapter_input.contiguous()
         rotated = self._rotate_inputs(x_flat)
 
         plan = self._select_plan(self._classify_forward_kind(x, x_flat), rotated)

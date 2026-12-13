@@ -26,7 +26,9 @@ at::Tensor vptq_dequantize_cuda(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    int64_t norm_dim);
+    int64_t norm_dim,
+    bool preserve_half_range,
+    bool validate_on_device);
 
 at::Tensor vptq_linear_cuda(
     const at::Tensor& x,
@@ -49,6 +51,7 @@ at::Tensor vptq_linear_cuda(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    int64_t norm_dim);
+    int64_t norm_dim,
+    bool validate_on_device);
 
 }  // namespace gptqmodel::vptq

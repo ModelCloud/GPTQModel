@@ -11,6 +11,7 @@ from functools import partial
 
 import torch
 
+from .decode_dtype import decode_dtype_for_extremes, scale_magnitude_extremes
 from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
@@ -24,18 +25,23 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
         raise ValueError(f"AWQ packing requires 2 through 8 bits, got {bits}")
     count = values.shape[-1]
     blocks = math.ceil(count / 32)
-    padded = torch.zeros((*values.shape[:-1], blocks * 32), dtype=torch.int64, device=values.device)
-    padded[..., :count] = values.to(torch.int64) & ((1 << bits) - 1)
+    masked = torch.bitwise_and(values.to(torch.int32), (1 << bits) - 1)
+    padded = torch.nn.functional.pad(masked, (0, blocks * 32 - count)) if blocks * 32 != count else masked
     codes = padded.view(*values.shape[:-1], blocks, 32)
-    words = torch.zeros((*values.shape[:-1], blocks, bits), dtype=torch.int64, device=values.device)
-    for index in range(32):
-        bit = index * bits
-        word, shift = divmod(bit, 32)
-        words[..., word] |= codes[..., index] << shift
-        if shift + bits > 32:
-            words[..., word + 1] |= codes[..., index] >> (32 - shift)
-    packed = words.reshape(*values.shape[:-1], blocks * bits)
-    return packed[..., :math.ceil(count * bits / 32)].to(torch.int32)
+    words = torch.empty((*values.shape[:-1], blocks, bits), dtype=torch.int32, device=values.device)
+
+    # Each packed word reads only the source fields that overlap it. Signed
+    # INT32 sum is equivalent to OR because those fields share no bits.
+    for word in range(bits):
+        bit_start = word * 32
+        first_code = bit_start // bits
+        last_code = math.ceil((bit_start + 32) / bits)
+        shifts = torch.arange(first_code, last_code, dtype=torch.int32, device=values.device)
+        shifts.mul_(bits).sub_(bit_start)
+        fields = codes[..., first_code:last_code]
+        shifted = torch.where(shifts < 0, fields >> -shifts.clamp_max(0), fields << shifts.clamp_min(0))
+        torch.sum(shifted, dim=-1, dtype=torch.int32, out=words[..., word])
+    return words.flatten(-2)[..., :math.ceil(count * bits / 32)].contiguous()
 
 
 def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
@@ -46,9 +52,6 @@ def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
         # generic 2..8-bit path.
         if iweights.shape[-1] % 8 != 0 or izeros.shape[-1] % 8 != 0:
             raise ValueError("INT4 AWQ packing requires the packed dimension to be divisible by 8.")
-        mask = (1 << bits) - 1
-        iweights = torch.bitwise_and(iweights, mask).to(torch.int32)
-        izeros = torch.bitwise_and(izeros, mask).to(torch.int32)
         return (
             pack_awq_columns(iweights, bits, order=AWQ_ORDER),
             pack_awq_columns(izeros, bits, order=AWQ_ORDER),
@@ -72,13 +75,13 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     pack_num = 32 // bits
     leading_shape = codes.shape[:-1]
     columns = codes.shape[-1] // pack_num
-    grouped = codes[..., : columns * pack_num].to(torch.int32) & ((1 << bits) - 1)
-    grouped = grouped.reshape(*leading_shape, columns, pack_num)
-    if order is not None:
-        grouped = grouped[..., order]
     packed = torch.zeros((*leading_shape, columns), dtype=torch.int32, device=codes.device)
-    for index in range(pack_num):
-        packed |= grouped[..., index] << (index * bits)
+    lanes = range(pack_num)
+    mask = (1 << bits) - 1
+    for index in lanes:
+        lane = index if order is None else lanes[order[index]]
+        fields = codes[..., lane : columns * pack_num : pack_num].to(torch.int32)
+        packed |= (fields & mask) << (index * bits)
     return packed
 
 
@@ -86,58 +89,30 @@ def awq_affine_codes(
     weight: torch.Tensor,
     scales: torch.Tensor,
     zeros: torch.Tensor,
-    group_index: torch.Tensor,
+    group_index: torch.Tensor | int,
     max_code: int,
     *,
     weight_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Round AWQ codes on the checkpoint scale grid.
+    """Round zero-centered integers on the stored AWQ scale grid.
 
     Weight is [out_features, in_features]. Scales and zeros are [out_features,
-    groups], with group_index mapping input columns to groups. The returned
-    codes have the arithmetic dtype. Callers cast them to their packed dtype.
-
-    Keep the historical operation order for finite quotients. If a quotient
-    overflows, use a division-first FP64 expression for those codes.
+    groups]. A group-index tensor maps input columns to groups. An integer
+    specifies the number of consecutive columns in each regular group.
     """
-    scales32 = scales.float()
-    offsets = zeros.float() * scales32
-    codes = weight.to(weight_dtype) + offsets.index_select(1, group_index)
-    codes.div_(scales32.index_select(1, group_index))
-    non_finite = ~torch.isfinite(codes)
-    codes.round_().clamp_(0, max_code)
-    if not non_finite.any():
-        return codes
+    dtype = torch.promote_types(torch.promote_types(weight_dtype, scales.dtype), torch.float32)
+    codes = weight.to(dtype=dtype, copy=True)
+    if isinstance(group_index, int):
+        groups, tail = divmod(weight.shape[1], group_index)
+        if not tail and groups <= min(scales.shape[1], zeros.shape[1]):
+            grouped = codes.view(weight.shape[0], groups, group_index)
+            grouped.div_(scales[:, :groups].to(dtype).unsqueeze(-1)).round_()
+            grouped.add_(zeros[:, :groups].to(dtype).unsqueeze(-1)).clamp_(0, max_code)
+            return codes
+        group_index = torch.arange(weight.shape[1], device=weight.device) // group_index
 
-    # Round on the CPU when the device cannot do FP64 arithmetic. Casting a
-    # recovered quotient to FP32 before rounding can snap it onto a half-step.
-    wide_device = weight.device if weight.device.type in ("cpu", "cuda") else "cpu"
-    wide_scales = scales.to(device=wide_device, dtype=torch.float64)
-    wide_zeros = zeros.to(device=wide_device, dtype=torch.float64)
-    wide_group_index = group_index.to(wide_device)
-
-    # Bound FP64 scratch even when every group overflows.
-    tile_columns = max(1, (1 << 20) // weight.shape[0])
-    for start in range(0, weight.shape[1], tile_columns):
-        columns = slice(start, start + tile_columns)
-        recover = non_finite[:, columns]
-        if not recover.any():
-            continue
-
-        groups = wide_group_index[columns]
-        weight64 = weight[:, columns].to(device=wide_device, dtype=torch.float64)
-        scales64 = wide_scales.index_select(1, groups)
-        zeros64 = wide_zeros.index_select(1, groups)
-        finite_inputs = (
-            torch.isfinite(weight64)
-            & torch.isfinite(scales64)
-            & (scales64 != 0)
-            & torch.isfinite(zeros64)
-        )
-        recovered = (weight64 / scales64 + zeros64).round_().clamp_(0, max_code)
-        tile = codes[:, columns]
-        tile.copy_(torch.where(recover & finite_inputs.to(recover), recovered.to(tile), tile))
-    return codes
+    codes.div_(scales.to(dtype).index_select(1, group_index)).round_()
+    return codes.add_(zeros.to(dtype).index_select(1, group_index)).clamp_(0, max_code)
 
 
 def _unpack_columnwise(
@@ -182,7 +157,7 @@ def _unpack_columnwise(
     words = torch.zeros((*qtensor.shape[:-1], blocks * bits), dtype=torch.int64, device=qtensor.device)
     words[..., :qtensor.shape[-1]] = qtensor.to(torch.int64) & 0xFFFFFFFF
     words = words.view(*qtensor.shape[:-1], blocks, bits)
-    codes = torch.empty((*qtensor.shape[:-1], blocks, 32), dtype=torch.int64, device=qtensor.device)
+    codes = torch.empty((*qtensor.shape[:-1], blocks, 32), dtype=dtype or torch.int64, device=qtensor.device)
     mask = (1 << bits) - 1
     for index in range(32):
         bit = index * bits
@@ -191,8 +166,7 @@ def _unpack_columnwise(
         if shift + bits > 32:
             value |= words[..., word + 1] << (32 - shift)
         codes[..., index] = value & mask
-    codes = codes.flatten(-2)[..., :count]
-    return codes if dtype is None else codes.to(dtype)
+    return codes.flatten(-2)[..., :count]
 
 
 def unpack_awq(qweight: torch.Tensor, qzeros: torch.Tensor, bits: int, count: int = None):
@@ -352,7 +326,20 @@ def dequantize_gemm(qweight, qzeros, scales, bits, group_size, *, shifts=None, t
     return weight
 
 
-def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0):
+def awq_decode_dtype(scales, bits):
+    """Choose a range-safe decode without changing the checkpoint tensor."""
+    if scales.dtype == torch.float64:
+        return torch.float64
+    if torch.compiler.is_compiling() or (
+        scales.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+    ):
+        # A stateless projection may be captured without prepared metadata.
+        # Use a conservative dtype without reading a device scalar.
+        return torch.float32 if scales.dtype == torch.float16 else torch.float64
+    return decode_dtype_for_extremes(scale_magnitude_extremes(scales), scales.dtype, bits)
+
+
+def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0, decode_dtype=None):
     """Apply one packed AWQ projection with the checkpoint's scale dtype."""
     if type(bits) is not int or not 2 <= bits <= 8:
         raise ValueError("bits must be an integer between 2 and 8")
@@ -367,7 +354,26 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         raise ValueError("Packed AWQ shapes do not match the bit width and scales")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("Expected packed int32 AWQ weights and zero points")
-    weight = dequantize_gemm(qweight, qzeros, scales, bits, group_size)
+    needs_grad = torch.is_grad_enabled() and (
+        x.requires_grad or scales.requires_grad or (bias is not None and bias.requires_grad)
+    )
+    if (
+        not x.numel() and not needs_grad and x.ndim > 0 and x.shape[-1] == rows
+        and x.is_floating_point() and x.device == qweight.device == qzeros.device == scales.device
+        and (bias is None or (bias.shape == (columns,) and bias.device == x.device))
+    ):
+        return x.new_empty((*x.shape[:-1], columns))
+    if decode_dtype is None:
+        decode_dtype = awq_decode_dtype(scales, bits)
+    if x.device.type == "mps" and decode_dtype == torch.float64:
+        # MPS has no FP64 arithmetic. A checkpoint that exceeds even the
+        # FP32 weight range needs a call-local CPU decode and projection.
+        return awq_linear(
+            x.cpu(), qweight.cpu(), qzeros.cpu(), scales.cpu(),
+            bits=bits, group_size=group_size, bias=None if bias is None else bias.cpu(),
+            decode_dtype=decode_dtype,
+        ).to(x.device)
+    weight = dequantize_gemm(qweight, qzeros, scales.to(dtype=decode_dtype), bits, group_size)
     if (
         x.device.type == "cuda" and torch.version.hip is None
         and x.dtype == weight.dtype and x.dtype in (torch.float16, torch.bfloat16)
@@ -376,9 +382,6 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         # CUDA can split the reduction and round each partial sum in the output dtype.
         # The FP32-output operators have no autograd formula, so keep the existing
         # linear path when a caller differentiates through an operand.
-        needs_grad = torch.is_grad_enabled() and (
-            x.requires_grad or weight.requires_grad or (bias is not None and bias.requires_grad)
-        )
         if not needs_grad:
             flat = x.reshape(-1, rows)
 

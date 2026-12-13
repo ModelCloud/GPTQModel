@@ -94,9 +94,20 @@ payload; otherwise the module is file-backed (`filebacked.safetensors`). A
 source inside the target offload directory is also rejected. This covers
 fusion and rotation, which can rewrite a base module before the offload.
 
+A base-module batch builds one source tensor inventory lazily and reuses it
+throughout that `offload_to_disk` call. Each module still gets its own
+shape, dtype, and byte verification. A later call rebuilds the inventory from
+its source. Calls that only process small modules avoid reading the inventory.
+
+| Scope | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Multiple modules sharing one source | Parse the index and all its shard headers per eligible module | Parse the index and shard headers once for the whole operation |
+| New source on a later call | Read the new source | Read the new source |
+
+
 ```mermaid
 flowchart TD
-    A["offload_to_disk(base_modules, source_root, source_checkpoint)"] --> B["_source_checkpoint_tensor_map<br/>model.safetensors or index.json"]
+    A["offload_to_disk(base_modules, source_root, source_checkpoint)"] --> B["_offload_to_disk_impl reuses one lazy _source_checkpoint_tensor_map"]
     B -- "not safetensors" --> E["file_back_module<br/>write filebacked.safetensors"]
     B -- "mapped" --> C["_module_source_reference_index"]
     C --> P["_source_payload_sha256_if_equal<br/>readinto one 16 MiB chunk,<br/>torch.equal vs live uint8 view,<br/>sha256 the compared bytes"]
@@ -160,3 +171,29 @@ the checkpoint loader's `finally`. Blocks owned by live tensors are untouched.
 and the `quantize()` call.
 FNUZ float8 serialization was added in
 [PR #3628](https://github.com/ModelCloud/GPTQModel/pull/3628).
+
+### Released checkpoint names
+
+The quantization loop supplies the checkpoint source's tensor resolver to
+`offload_to_disk`. If the runtime key is absent from the source map,
+`_module_source_reference_index` can resolve a released spelling. For
+example, Llama's `model.token_embedding.weight` can map directly to
+`model.embed_tokens.weight`. Shape, dtype and exact stored bytes still
+determine whether the live weight can reference the source.
+
+| Input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Identical tensor under a released key | Write an offload bundle | Map the original source payload |
+| Missing source, sliced source, or changed tensor | Write an offload bundle | Write an offload bundle |
+
+```mermaid
+flowchart TD
+    O["offload_to_disk"] --> I["_module_source_reference_index"]
+    I --> N{"Runtime source key exists?"}
+    N -->|Yes| V["Verify shape, dtype and bytes"]
+    N -->|No| T["CheckpointSource.resolve_tensor_source"]
+    T -->|Direct source| V
+    T -->|No direct source| F["file_back_module writes a bundle"]
+    V -->|Exact match| B["back_module_with_source maps source bytes"]
+    V -->|Different| F
+```

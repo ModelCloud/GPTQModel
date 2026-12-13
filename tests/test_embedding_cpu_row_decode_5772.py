@@ -140,3 +140,49 @@ def test_cpu_invalid_ids_raise_on_both_policies():
     ids = torch.cat([torch.randint(0, VOCAB, (VOCAB,)), torch.tensor([VOCAB])])
     with pytest.raises(IndexError):
         module(ids)
+
+
+@pytest.mark.parametrize("count,distinct", [(16, 4), (2048, 32), (2048, 2048)])
+def test_cpu_prefill_decodes_only_needed_rows_when_tokens_repeat(monkeypatch, count, distinct):
+    module = _module()
+    reference = module.dequantize_weight()
+    ids = (torch.arange(count) % distinct * 17 % VOCAB).reshape(1, count)
+    decode = module._dequantize_embedding_row_chunk
+    decoded_sizes = []
+
+    def track(rows, state, dtype):
+        decoded_sizes.append(rows.numel())
+        return decode(rows, state, dtype)
+
+    monkeypatch.setattr(module, "_dequantize_embedding_row_chunk", track)
+    with torch.inference_mode():
+        actual = module(ids)
+    torch.testing.assert_close(actual, reference[ids], rtol=0, atol=0)
+    assert decoded_sizes == [distinct if count == 2048 else count]
+
+
+@pytest.mark.parametrize("lookups", [2, 33])
+def test_cpu_bf16_embedding_rounds_fp16_scale_products_once(lookups):
+    scale = 1.0029296875
+    source = nn.Embedding(32, 32)
+    with torch.no_grad():
+        source.weight.fill_(3 * scale)
+    module = TorchQuantEmbeddings(
+        bits=4, group_size=32, sym=True, desc_act=False, in_features=32,
+        out_features=32, bias=False, format=FORMAT.GPTQ_V2,
+    ).eval()
+    module.pack_original(
+        source, scales=torch.full((32, 1), scale, dtype=torch.float16),
+        zeros=torch.zeros(32, 1, dtype=torch.int32),
+        g_idx=torch.zeros(32, dtype=torch.int32),
+    )
+    module.set_embedding_output_dtype(torch.bfloat16)
+    ids = torch.arange(lookups) % 32
+    assert module._embedding_row_decode_eligible(ids) == (lookups <= 32)
+
+    result = module(ids)
+
+    expected = torch.tensor(3 * scale, dtype=torch.float64).to(torch.bfloat16)
+    assert module.scales.dtype == torch.float16
+    assert result.dtype == torch.bfloat16
+    assert torch.equal(result, expected.expand_as(result))

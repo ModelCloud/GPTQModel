@@ -132,3 +132,22 @@ stateDiagram-v2
 Tests: `tests/test_embed_quant_api.py` (construction, coercion, mutated
 instances through both entry points, and a real cached GPTQ checkpoint on
 CUDA).
+
+## Endpoint-only checkpoint export
+
+`save_quantized_embeddings` uses the selected checkpoint as the source for both
+rewritten and untouched shards. Prior output tensors do not supply inputs to a
+new export. A conflicting conventional checkpoint layout is rejected before
+serialization. The writer publishes each shard and the rebuilt index through
+a temporary file.
+
+```mermaid
+flowchart TD
+    A["save_quantized_embeddings reads the selected source inventory"] --> B{"Conflicting standard files in output?"}
+    B -- Yes --> C["Raise before writing"]
+    B -- No --> D["_save_module_replacement_safetensors writes selected source shards directly"]
+    D --> E["_copy_missing_checkpoint_files copies only untouched source shards and auxiliary files"]
+    E --> F["Write the rebuilt source index"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class C failure
+```

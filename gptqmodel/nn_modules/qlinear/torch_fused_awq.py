@@ -35,6 +35,8 @@ from ._fused_train_state import (
     restore_fused_train_state,
 )
 from ._numerics import (
+    cpu_matmul_preserve_dtype,
+    fp32_epilogue_context,
     linear_wide_bias,
     matmul_fp32_reduce,
     needs_wide_bias_epilogue,
@@ -445,7 +447,8 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             recomputed = refresh_runtime_zero_offsets(self, bits=self.bits, dtype=dtype)
             if recomputed is not None:
                 qzeros = recomputed
-        self.scales_and_zeros = pack_scales_and_zeros(scales.to(dtype), qzeros.to(dtype))
+        with fp32_epilogue_context(scales.device.type):
+            self.scales_and_zeros = pack_scales_and_zeros(scales.to(dtype), qzeros.to(dtype))
         # ``qzeros`` is byte-identical to the packed metadata's zero column.
         # Keep it as a view instead of a second allocation, then key the cache
         # on the view that is actually installed.
@@ -628,7 +631,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 if self.bias is not None:
                     out = matmul_fp32_reduce(x_flat, weight, self.bias)
                 else:
-                    out = torch.matmul(x_flat, weight)
+                    out = cpu_matmul_preserve_dtype(x_flat, weight)
             else:
                 # Wide decode: promote the activation for this call, accumulate
                 # in FP32, add the stored bias there, and round once at output.
@@ -647,7 +650,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 if self.bias is not None:
                     out = matmul_fp32_reduce(x_flat, weight, self.bias)
                 else:
-                    out = torch.matmul(x_flat, weight)
+                    out = cpu_matmul_preserve_dtype(x_flat, weight)
             else:
                 # Wide decode: promote the activation for this call, accumulate
                 # in FP32, add the stored bias there, and round once at output.

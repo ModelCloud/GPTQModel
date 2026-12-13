@@ -7,13 +7,14 @@ from hashlib import sha256
 from logging import getLogger
 from pathlib import Path
 from shutil import copyfile
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
 from tokenizers import AddedToken
 from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend as PreTrainedTokenizer
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
 from .tool_declaration_ts import encode_tools_to_typescript_style
 
@@ -22,7 +23,7 @@ logger = getLogger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tiktoken.model"}
 
 
-class TikTokenTokenizer(PreTrainedTokenizer):
+class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
     """
     Tokenizing and encoding/decoding text using the Tiktoken tokenizer. See megatron/tokenizer/tiktoken_tokenizer.py.
 
@@ -170,13 +171,8 @@ class TikTokenTokenizer(PreTrainedTokenizer):
         Returns:
             list[int]: A list of token IDs.
         """
-        # If there are other args, we should call super().encode because there are a lot of code
-        # to handle those args. supper().encode finally will call _tokenize and _convert_token_to_id.
-        # NOTE: our encode method is not compatible with the super().encode method,
-        #   e.g. split_special_tokens' default is True in our encode method.
-        if len(kwargs) > 0:
-            logger.warning(f"Calling super().encode with {kwargs}")
-            return super().encode(text, **kwargs)
+        if kwargs:
+            return self._encode_with_transformers_options(text, allow_special_tokens, kwargs)
 
         assert type(text) is str
 
@@ -238,31 +234,6 @@ class TikTokenTokenizer(PreTrainedTokenizer):
             token_ids = [token_ids]
 
         return self.model.decode(cast(List[int], token_ids))
-
-    @staticmethod
-    def _split_whitespaces_or_nonwhitespaces(
-            s: str, max_consecutive_slice_len: int) -> Iterator[str]:
-        """
-        Splits the string `s` so that each substring contains no more than `max_consecutive_slice_len`
-        consecutive whitespaces or consecutive non-whitespaces.
-        """
-        current_slice_len = 0
-        current_slice_is_space = s[0].isspace() if len(s) > 0 else False
-        slice_start = 0
-
-        for i in range(len(s)):
-            is_now_space = s[i].isspace()
-
-            if current_slice_is_space ^ is_now_space:
-                current_slice_len = 1
-                current_slice_is_space = is_now_space
-            else:
-                current_slice_len += 1
-                if current_slice_len > max_consecutive_slice_len:
-                    yield s[slice_start:i]
-                    slice_start = i
-                    current_slice_len = 1
-        yield s[slice_start:]
 
     def pre_tokenizer_process(self, text: str) -> List[str]:
         """

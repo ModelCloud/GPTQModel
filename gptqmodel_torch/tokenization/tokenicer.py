@@ -599,11 +599,13 @@ class Tokenicer():
         if model_or_path is not None:
             if isinstance(model_or_path, str):
                 model_config = auto_config(model_or_path, self.tokenizer.trust_remote_code)
-            elif isinstance(model_or_path, PreTrainedModel):
+            elif isinstance(model_or_path, PreTrainedModel) or hasattr(model_or_path, "config"):
+                # Accept framework models and package-owned port models; both
+                # expose the config this boundary needs.
                 model_config = getattr(model_or_path, "config", None)
             else:
                 raise ValueError(
-                    f"Tokenicer: Unsupported `model_or_path` type: Expected `str` or `PreTrainedModel`, actual = `{type(model_or_path)}`.")
+                    f"Tokenicer: Unsupported `model_or_path` type: Expected `str` or a model object with `config`, actual = `{type(model_or_path)}`.")
 
             if model_config is None:
                 raise ValueError("Tokenicer: Can not retrieve config from the provided `model_or_path`.")

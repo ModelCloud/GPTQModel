@@ -204,3 +204,25 @@ Failure and ambiguity contract:
 | `inspect.signature` raises | `_forward_accepts_var_kwargs` is false; `safe_kwargs_call` forwards kwargs unchanged |
 
 Introduced by the PR for issue #5095.
+
+## Auxiliary routing loss after cached prefill
+
+The routing loss aggregates one score row per current query token and per
+routed layer. A continuation's decoder attention mask also contains the
+older key positions. The loss uses each batch row's current query suffix and
+excludes masked tokens from both the assignment and probability statistics.
+An all-masked suffix contributes zero auxiliary loss.
+
+| Inputs | Previous reduction | Current reduction |
+| --- | --- | --- |
+| Full prefill | Use the prefill mask | Use the prefill mask |
+| Cached continuation | Repeat the full key mask for current query rows | Use the current query columns |
+| All tokens masked | Divide by zero | Return zero |
+
+```mermaid
+flowchart TD
+    R["load_balancing_loss_func receives current router logits"] --> M["Select current query columns from a 2D mask"]
+    M --> A["Reduce masked assignments and expert probabilities"]
+    A --> Z["Divide by at least one valid token"]
+    Z --> L["Auxiliary loss"]
+```

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Scale-aware W4A activation stream across Llama decoder operators.
 
-The existing Hugging Face parameters and module tree are retained. Only
+The model's registered parameters and module tree are retained. Only
 inference forward methods for fully selected decoder layers are replaced.
 """
 
@@ -13,7 +13,9 @@ from types import MethodType
 
 import torch
 
-from .w4a_activation import W4AActivation, pack_activation
+from gptqmodel_torch.attention_keys import resolve_projection_name
+
+from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
 from .w4a_boundary import (
     NVFP4BoundaryQuantizer,
     layer_mlp_policy,
@@ -26,19 +28,20 @@ from .w4a_floatx import W4AFP8Linear
 from .w4a_nvfp4 import W4ANVFP4Linear
 
 
-# Producer boundaries whose headroom scale lives on the projections they feed.
-# Paths are relative to the owning decoder layer so they can be re-resolved
-# from any replica of it.
-_HEADROOM_NORM_CONSUMERS = (
-    ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-    ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-)
+_ATTENTION_ROLES = ("q", "k", "v", "out")
+_MLP_ROLES = ("gate", "up", "down")
 
 
-def _resolve_submodule(module: torch.nn.Module, path: str) -> torch.nn.Module:
-    for part in path.split("."):
-        module = getattr(module, part)
-    return module
+def _resolve_projection_names(module, roles):
+    names = tuple(resolve_projection_name(module, role) for role in roles)
+    if None in names:
+        missing = [role for role, name in zip(roles, names) if name is None]
+        raise ValueError(f"W4A stream cannot resolve {type(module).__name__} projections: {missing}.")
+    return names
+
+
+def _projections(module, names):
+    return tuple(getattr(module, name) for name in names)
 
 
 def _refresh_headroom_consumers(layer: torch.nn.Module) -> None:
@@ -51,13 +54,12 @@ def _refresh_headroom_consumers(layer: torch.nn.Module) -> None:
     from the layer keeps every replica on its own operands. Norms that own no
     headroom scale never receive the attribute and are skipped.
     """
-    for norm_name, consumer_paths in _HEADROOM_NORM_CONSUMERS:
-        norm = getattr(layer, norm_name, None)
-        if norm is None or not hasattr(norm, "_w4a_output_scale_consumers"):
-            continue
-        norm._w4a_output_scale_consumers = tuple(
-            _resolve_submodule(layer, path) for path in consumer_paths
-        )
+    for norm, module in (
+        (layer.input_layernorm, layer.self_attn),
+        (layer.post_attention_layernorm, layer.mlp),
+    ):
+        if hasattr(norm, "_w4a_output_scale_consumers"):
+            norm._w4a_output_scale_consumers = _projections(module, module._w4a_projection_names[:-1])
 
 
 def _headroom_scale(recipe: str | None, consumer=None):
@@ -66,7 +68,7 @@ def _headroom_scale(recipe: str | None, consumer=None):
     scale = getattr(consumer, "activation_global_scale", None)
     if scale is None:
         raise RuntimeError("An NVFP4 headroom boundary is missing its calibrated global scale.")
-    return scale
+    return _CalibratedNVFP4Scale(scale)
 
 
 def _as_stream(x: torch.Tensor | W4AActivation, mode: str, recipe: str | None, owner=None) -> W4AActivation:
@@ -142,7 +144,9 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
     # consumed. Across a mode change the operand must be repacked.
     if (getattr(self, "_w4a_preserve_norm_codes", False) and mode == "w4a_nvfp4"
             and hidden_states.mode == mode and hidden_states.recipe == recipe):
-        return hidden_states.rescale_tokens(inv_rms.reshape(-1))
+        # The reciprocal RMS comes from the norm arithmetic on this device.
+        # Keep that result and any nonfinite inputs in the tensor path.
+        return hidden_states._rescale_tokens(inv_rms.reshape(-1), validate_finiteness=False)
     y = x * inv_rms
     y = y * self.weight.float()
     consumers = getattr(self, "_w4a_output_scale_consumers", (None,))
@@ -177,9 +181,10 @@ def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=N
     input_shape = hidden_states.shape[:-1]
     hidden_shape = (*input_shape, -1, self.head_dim)
 
-    query_states = _decode(self.q_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
-    key_states = _decode(self.k_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
-    value_states = _decode(self.v_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
+    q, k, v, out = _projections(self, self._w4a_projection_names)
+    query_states = _decode(q(hidden_states)).view(hidden_shape).transpose(1, 2)
+    key_states = _decode(k(hidden_states)).view(hidden_shape).transpose(1, 2)
+    value_states = _decode(v(hidden_states)).view(hidden_shape).transpose(1, 2)
     cos, sin = position_embeddings
     query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
     if cache is not None:
@@ -198,19 +203,17 @@ def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=N
     encoded = pack_boundary(
         self, "output", attn_output, mode, model_dtype=hidden_states.model_dtype,
         recipe=recipe,
-        global_scale=_headroom_scale(recipe, self.o_proj),
+        global_scale=_headroom_scale(recipe, out),
         reference=attn_output,
     )
-    return self.o_proj(encoded), attn_weights
+    return out(encoded), attn_weights
 
 
 def _mlp_forward(self, x: W4AActivation) -> W4AActivation:
     if not isinstance(x, W4AActivation):
         raise TypeError("W4A MLP requires an encoded activation and its scales.")
-    gate = _decode(self.gate_proj(x))
-    up = _decode(self.up_proj(x))
-    product = self.act_fn(gate) * up
-    down = self.down_proj
+    gate, up, down = _projections(self, self._w4a_projection_names)
+    product = self.act_fn(_decode(gate(x))) * _decode(up(x))
     rotated = bool(down.online_full_had or down.online_partial_had)
     if rotated:
         product = down._apply_rotation_to_input(product)
@@ -221,7 +224,7 @@ def _mlp_forward(self, x: W4AActivation) -> W4AActivation:
         rotation_applied=rotated,
         reference=product,
     )
-    return self.down_proj(encoded)
+    return down(encoded)
 
 
 def _layer_forward(self, hidden_states: torch.Tensor | W4AActivation,
@@ -417,15 +420,16 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
     elif installed_mode is not None:
         raise ValueError("A different W4A activation stream is already installed.")
 
-    required = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
     selected = []
+    projection_names = []
     headroom_norms = []
     for index, layer in enumerate(layers):
-        modules = []
-        for path in required:
-            parent, child = path.split(".")
-            modules.append(getattr(getattr(layer, parent), child))
+        attention_names = _resolve_projection_names(layer.self_attn, _ATTENTION_ROLES)
+        mlp_names = _resolve_projection_names(layer.mlp, _MLP_ROLES)
+        projection_names.append((attention_names, mlp_names))
+        attention = _projections(layer.self_attn, attention_names)
+        mlp = _projections(layer.mlp, mlp_names)
+        modules = attention + mlp
         present = [isinstance(m, W4ANVFP4Linear) if mode == "w4a_nvfp4"
                    else isinstance(m, W4AFP8Linear) and not isinstance(m, W4ANVFP4Linear)
                    for m in modules]
@@ -447,9 +451,9 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
             # check the current buffers after a checkpoint replacement too.
             for norm, consumers, label, norm_mode, norm_recipe in (
                 (layer.input_layernorm,
-                 (layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj),
+                 attention[:-1],
                  "Q/K/V", attention_mode, attention_recipe),
-                (layer.post_attention_layernorm, (layer.mlp.gate_proj, layer.mlp.up_proj),
+                (layer.post_attention_layernorm, mlp[:-1],
                  "gate/up", layer_mlp_mode, layer_mlp_recipe),
             ):
                 if (norm_mode == "w4a_nvfp4"
@@ -481,7 +485,9 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
         # projections a second time and deepcopy preserves the model links.
         norm._w4a_output_scale_consumers = consumers
     for owner, boundary, key in nvfp4_boundaries:
-        device = layers[int(key.split(".")[2])].self_attn.q_proj.qweight.device
+        index = int(key.split(".")[2])
+        query_name = projection_names[index][0][0]
+        device = layers[index].self_attn.get_submodule(query_name).qweight.device
         # The module remains movable; these copies are not saved as new
         # weight tensors. Metadata is the single serialization authority.
         owner.add_module(f"_w4a_{boundary}_quantizer", NVFP4BoundaryQuantizer(
@@ -499,13 +505,15 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
         if not enabled:
             continue
         layer_mlp_mode, layer_mlp_recipe = mlp_policy(index)
-        for path in required:
-            parent, child = path.split(".")
-            linear = getattr(getattr(layer, parent), child)
-            linear._require_activation_stream = True
-            linear._w4a_activation_recipe = (
-                attention_recipe if parent == "self_attn" else layer_mlp_recipe
-            )
+        attention_names, mlp_names = projection_names[index]
+        for module, names, consumer_recipe in (
+            (layer.self_attn, attention_names, attention_recipe),
+            (layer.mlp, mlp_names, layer_mlp_recipe),
+        ):
+            module._w4a_projection_names = names
+            for linear in _projections(module, names):
+                linear._require_activation_stream = True
+                linear._w4a_activation_recipe = consumer_recipe
         # Declare the transport policy at each producer boundary. Attention
         # boundaries may name a different mode than the MLP boundaries, which
         # is how a mixed FP8-attention / NVFP4-MLP stream is expressed.

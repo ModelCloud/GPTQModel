@@ -52,7 +52,14 @@ class CheckpointExtension:
     no handler and recover using the store's published generations.
     """
 
-    def __init__(self, config: CheckpointConfig, adapter: CheckpointAdapter):
+    def __init__(
+        self,
+        config: CheckpointConfig,
+        adapter: CheckpointAdapter,
+        *,
+        calibration_batch_size: int | None = None,
+        adapter_calibration_batch_size: int | None = None,
+    ):
         self.store = CheckpointStore(
             config,
             identity_projection=checkpoint_identity_without_physical_gpu_ids
@@ -60,6 +67,8 @@ class CheckpointExtension:
             else None,
         )
         self.adapter = adapter
+        self._calibration_batch_size = calibration_batch_size
+        self._adapter_calibration_batch_size = adapter_calibration_batch_size
         self.plan = None
         self.next_step = 0
         self._committed_cursor = 0
@@ -243,6 +252,8 @@ class CheckpointExtension:
                 cursor=cursor,
                 continuation=continuation_ref,
                 artifacts=artifact_refs,
+                calibration_batch_size=self._calibration_batch_size,
+                adapter_calibration_batch_size=self._adapter_calibration_batch_size,
             )
             self._committed_cursor = cursor
             emit_device_telemetry(

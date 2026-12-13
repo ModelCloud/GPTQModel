@@ -30,6 +30,7 @@ from ..models import BaseQModel
 from ..models._const import CPU
 from ..nn_modules.qlinear.nvfp4 import NVFP4Linear
 from ..quantization.config import METHOD
+from ..quantization.gptq import SharedHessianFactorCache
 from ..quantization.nvfp4 import NVFP4PackedWeights, NVFP4Task
 from ..utils.backend import BACKEND
 from ..utils.fallback import normalize_fallback
@@ -80,6 +81,14 @@ class NVFP4Processor(SharedInputCaptureProcessor):
 
     def set_calibration_dataset(self, calibration_dataset):
         raise NotImplementedError("NVFP4Processor's calibration_dataset cannot be modified")
+
+    def _shared_input_task_adopt(self, follower: NVFP4Task, leader: NVFP4Task) -> None:
+        follower.adopt_hessian_from(leader)
+        cache = leader._shared_hessian_cache
+        if cache is None:
+            cache = SharedHessianFactorCache(self._shared_input_capture_generation, leader.name)
+            leader._shared_hessian_cache = cache
+        follower._shared_hessian_cache = cache
 
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
         del kwargs

@@ -63,6 +63,11 @@ namespace
 
 constexpr int kThreads = 256;
 
+__device__ __forceinline__ float prescale_input_value(float value, float scale)
+{
+    return scale == 0.0f && isfinite(value) ? copysignf(0.0f, value) : value;
+}
+
 template <typename T>
 __device__ __forceinline__ float bias_to_float(T value);
 
@@ -130,14 +135,15 @@ void bf16_prescale_kernel
     int local_nan = 0;
     for (int64_t col = t; col < n_cols; col += kThreads)
     {
-        const float value = bias_to_float<InputT>(x_row[col]);
+        const float checkpoint_scale = suh ? __half2float(suh[col]) : 1.0f;
+        const float value = prescale_input_value(bias_to_float<InputT>(x_row[col]), checkpoint_scale);
         // fmaxf drops NaN; torch's inf-norm returns NaN for such a row, so
         // track it separately and restore it before the scale decision.
         local_nan |= static_cast<int>(isnan(value));
         local_amax = fmax(local_amax, static_cast<ScaleT>(fabsf(value)));
         if (suh)
         {
-            const ScaleT scaled = scale_mul(static_cast<ScaleT>(value), static_cast<ScaleT>(__half2float(suh[col])));
+            const ScaleT scaled = scale_mul(static_cast<ScaleT>(value), static_cast<ScaleT>(checkpoint_scale));
             local_nan |= static_cast<int>(isnan(scaled));
             local_amax = fmax(local_amax, fabs(scaled));
         }
@@ -186,7 +192,8 @@ void bf16_prescale_kernel
     const ScaleT inv_scale = s_inv_scale;
     for (int64_t col = t; col < n_cols; col += kThreads)
     {
-        const float value = bias_to_float<InputT>(x_row[col]);
+        const float checkpoint_scale = suh ? __half2float(suh[col]) : 1.0f;
+        const float value = prescale_input_value(bias_to_float<InputT>(x_row[col]), checkpoint_scale);
         out_row[col] = __float2half_rn(static_cast<float>(scale_mul(static_cast<ScaleT>(value), inv_scale)));
     }
 }

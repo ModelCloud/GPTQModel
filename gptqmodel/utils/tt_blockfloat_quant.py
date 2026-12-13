@@ -62,6 +62,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
+from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
 from .metal_linalg import inv as _metal_inv
@@ -246,7 +247,12 @@ def _block_base_exponent(blocks: torch.Tensor) -> torch.Tensor:
     block maximum is rejected: the storage format has no NaN or infinity.
     """
 
-    magnitude = blocks.abs().amax(dim=-1, keepdim=True)
+    if blocks.device.type == "cpu":
+        # Reduce first so the absolute-value scratch is one value per block.
+        minimum, maximum = torch.aminmax(blocks, dim=-1, keepdim=True)
+        magnitude = torch.maximum(-minimum, maximum)
+    else:
+        magnitude = blocks.abs().amax(dim=-1, keepdim=True)
     if not bool(torch.isfinite(magnitude).all()):
         raise ValueError(
             "block-float storage cannot represent a non-finite value; "
@@ -324,6 +330,12 @@ def quantize_blockfloat(
     # of its largest value. Neighbouring exponents trade that clipping against a
     # coarser step, and the winner differs per block. Pick it per block by
     # measured squared error; the grid itself is unchanged.
+    cpu = unit.device.type == "cpu"
+    precision = torch.finfo(unit.dtype)
+    # Bound FP32 rounding in the subtraction, square, and sum of up to
+    # ``block`` nonnegative residuals. Also allow for underflow per residual.
+    score_error = (block + 4) * precision.eps
+    score_underflow = block * precision.tiny
     best_unit = _round_unit(0.0)
     best_err = _error(best_unit)
     best_exp = base_exponent
@@ -343,6 +355,16 @@ def quantize_blockfloat(
         # finite; a non-finite one could only come from a non-finite input,
         # which ``_block_base_exponent`` has already rejected.
         take = usable & (err < best_err)
+        if cpu:
+            close = usable & ((err - best_err).abs() <= (err + best_err) * score_error + score_underflow)
+            if bool(close.any()):
+                # Compare close scores in FP64 starting from the original
+                # residuals. Keep the incumbent when the scores really tie.
+                rows = close.squeeze(-1)
+                target = unit[rows].double()
+                contender = (cand_unit[rows] - target).square_().sum(dim=-1)
+                incumbent = (best_unit[rows] - target).square_().sum(dim=-1)
+                take[rows] = (contender < incumbent).unsqueeze(-1)
         best_unit = torch.where(take.expand_as(best_unit), cand_unit, best_unit)
         best_exp = torch.where(take, candidate_exp, best_exp)
         best_err = torch.where(take, err, best_err)
@@ -586,7 +608,7 @@ def gptq_solve_blockfloat(
             "exponent blocks; use block_axis='out'"
         )
 
-    w = weight.detach().to(torch.float32).clone()
+    w = weight.detach().to(torch.float32, copy=True)
     if w.dim() != 2:
         raise ValueError(f"weight must be 2-D, got {tuple(w.shape)}")
     out_features, in_features = w.shape
@@ -600,7 +622,7 @@ def gptq_solve_blockfloat(
         raise ValueError(f"grid must be 'blockfloat' or 'uniform', got {grid!r}")
     use_blockfloat = grid == "blockfloat"
 
-    h = hessian.detach().to(torch.float32).clone()
+    h = hessian.detach().to(torch.float32, copy=True)
     # Damp as GPTQ does, so a rank-deficient Hessian still inverts.
     _neutralize_dead_columns(h, w)
     mean = torch.mean(torch.diag(h))
@@ -619,30 +641,28 @@ def gptq_solve_blockfloat(
     # The hardware fixes one exponent per 16-wide block of a row, so derive those
     # exponents from the *original* weights before the solve starts. Recomputing
     # them per column would let them drift and would make the result un-storable.
-    fixed_exponents = _block_exponents(w, block) if use_blockfloat else None
+    fixed_scales = torch.pow(2.0, _block_exponents(w, block)) if use_blockfloat else None
+    levels = float((1 << stored_mantissa_bits(bits)) if use_blockfloat else (1 << (bits - 1)) - 1)
 
     q = torch.zeros_like(w)
-    for i in range(in_features):
-        col = w[:, i]
-        if use_blockfloat:
-            # Exponent is fixed per row-block from the current (error-feedback)
-            # weights, and the element is snapped onto that grid.
-            block_idx = i // block
-            exp = fixed_exponents[:, block_idx:block_idx + 1]
-            levels = float(1 << stored_mantissa_bits(bits))
-            scale = torch.pow(2.0, exp)
-            unit = torch.round(col.unsqueeze(-1) / scale * levels) / levels
-            unit = unit.clamp(min=-(2.0 - 1.0 / levels), max=(2.0 - 1.0 / levels))
-            quant = (unit * scale).squeeze(-1)
-        else:
-            # Symmetric uniform grid with a per-column scale: GPTQ's usual choice.
-            levels = float((1 << (bits - 1)) - 1)
-            scale = col.abs().max().clamp_min(torch.finfo(torch.float32).tiny) / levels
-            quant = torch.round(col / scale).clamp(-levels - 1, levels) * scale
-        q[:, i] = quant
-        err = (col - quant) / hinv[i, i]
-        if i + 1 < in_features:
-            w[:, i + 1:] -= err.unsqueeze(-1) @ hinv[i, i + 1:].unsqueeze(0)
+    with fp32_epilogue_context(w.device.type):
+        for i in range(in_features):
+            col = w[:, i]
+            if use_blockfloat:
+                # Snap the adjusted column onto the original row-block grid.
+                block_idx = i // block
+                scale = fixed_scales[:, block_idx:block_idx + 1]
+                unit = torch.round(col.unsqueeze(-1) / scale * levels) / levels
+                unit = unit.clamp(min=-(2.0 - 1.0 / levels), max=(2.0 - 1.0 / levels))
+                quant = (unit * scale).squeeze(-1)
+            else:
+                # Symmetric uniform grid with a per-column scale: GPTQ's usual choice.
+                scale = col.abs().max().clamp_min(torch.finfo(torch.float32).tiny) / levels
+                quant = torch.round(col / scale).clamp(-levels - 1, levels) * scale
+            q[:, i] = quant
+            err = (col - quant) / hinv[i, i]
+            if i + 1 < in_features:
+                w[:, i + 1:] -= err.unsqueeze(-1) @ hinv[i, i + 1:].unsqueeze(0)
     return q
 
 
@@ -683,7 +703,7 @@ def _gptq_solve_blockfloat_out(
     matrix multiply.
     """
 
-    w = weight.detach().to(torch.float32).clone()
+    w = weight.detach().to(torch.float32, copy=True)
     if w.dim() != 2:
         raise ValueError(f"weight must be 2-D, got {tuple(w.shape)}")
     out_features, in_features = w.shape
@@ -702,7 +722,7 @@ def _gptq_solve_blockfloat_out(
 
     # float64 for the factorisation: an 8192-wide damped Hessian loses enough in
     # float32 that the Cholesky of its inverse can fail on real activations.
-    h = hessian.detach().to(torch.float64).clone()
+    h = hessian.detach().to(torch.float64, copy=True)
     _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
@@ -721,20 +741,21 @@ def _gptq_solve_blockfloat_out(
     hinv = hinv.to(torch.float32)
 
     q = torch.zeros_like(w)
-    for i1 in range(0, in_features, lazy_block):
-        i2 = min(i1 + lazy_block, in_features)
-        w1 = w[:, i1:i2].clone()
-        err1 = torch.zeros_like(w1)
-        hinv1 = hinv[i1:i2, i1:i2]
-        for i in range(i2 - i1):
-            col = w1[:, i]
-            quant = quantize_blockfloat_column(col, bits, block=block)
-            q[:, i1 + i] = quant
-            err = (col - quant) / hinv1[i, i]
-            w1[:, i:] -= err.unsqueeze(1) @ hinv1[i, i:].unsqueeze(0)
-            err1[:, i] = err
-        if i2 < in_features:
-            w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
+    with fp32_epilogue_context(w.device.type):
+        for i1 in range(0, in_features, lazy_block):
+            i2 = min(i1 + lazy_block, in_features)
+            w1 = w[:, i1:i2].clone()
+            err1 = torch.zeros_like(w1)
+            hinv1 = hinv[i1:i2, i1:i2]
+            for i in range(i2 - i1):
+                col = w1[:, i]
+                quant = quantize_blockfloat_column(col, bits, block=block)
+                q[:, i1 + i] = quant
+                err = (col - quant) / hinv1[i, i]
+                w1[:, i:] -= err.unsqueeze(1) @ hinv1[i, i:].unsqueeze(0)
+                err1[:, i] = err
+            if i2 < in_features:
+                w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
     if perm is not None:
         q = q[:, torch.argsort(perm, stable=True)]
     return q
@@ -789,6 +810,28 @@ def _decoder_blocks(model) -> list:
     )
 
 
+def _calibration_gram(x: torch.Tensor, cache: dict) -> tuple[torch.Tensor, int]:
+    """Reuse identical activation views and accumulate their Gram in FP32."""
+    try:
+        version = x._version
+    except RuntimeError:
+        # Inference tensors can change in place without advancing a counter.
+        version = None
+    key = None if version is None else (x.device, x.dtype, x.data_ptr(), tuple(x.shape), x.stride(), version)
+    cached = cache.get(key) if key is not None else None
+    if cached is not None:
+        return cached[1], cached[2]
+
+    xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
+    with fp32_epilogue_context(x.device.type):
+        gram = xf.T @ xf
+    if key is not None:
+        # Retain the source while the window is live so its allocation cannot
+        # be reused by a different view with the same metadata.
+        cache[key] = (x, gram, xf.shape[0])
+    return gram, xf.shape[0]
+
+
 def collect_layer_hessians(
     model,
     tokenizer,
@@ -828,25 +871,7 @@ def collect_layer_hessians(
 
     def make_hook(name):
         def hook(_module, inputs, _output):
-            x = inputs[0]
-            key = (x.data_ptr(), tuple(x.shape))
-            cached = window_cache.get(key)
-            if cached is None:
-                # float32 is required here, not a default worth tuning.
-                # Accumulating this in a narrow dtype was measured and rejected:
-                # bf16 makes the square GEMM 3.4x faster (0.09 s against 0.31 s
-                # for one 8192-wide X^T X over 2048 tokens) and its Hessian is
-                # only 0.27 % from float32, which looks harmless -- but on
-                # OPT-125M the quantized model came out with NaN weights and NaN
-                # perplexity. fp16 is worse on both counts: 25.9 s for the same
-                # GEMM (84x slower, no usable CPU kernels) and it overflows on
-                # activation outliers. Never use bf16 or fp16 for the Hessian.
-                xf = x.detach().to(torch.float32)
-                if xf.dim() > 2:
-                    xf = xf.reshape(-1, xf.shape[-1])
-                cached = (x, xf.T @ xf, int(xf.shape[0]))
-                window_cache[key] = cached
-            h, rows = cached[1], cached[2]
+            h, rows = _calibration_gram(inputs[0], window_cache)
             hessians[name] = h if hessians[name] is None else hessians[name] + h
             counts[name] += rows
         return hook
@@ -961,28 +986,16 @@ def quantize_model_blockfloat(
             if h is None:
                 continue
             layer_bits = _layer_bits(bits, key)
-            # Clone: ``detach()`` shares storage with the parameter, so copy_()
-            # below would mutate the reference and make the error metric read 0.
-            weight = module.weight.detach().clone()
             try:
-                quantized = gptq_solve_blockfloat(
-                    weight, h, bits=layer_bits, damp=damp, grid="blockfloat",
+                report[key] = _solve_module_onto_grid(
+                    module, h, bits=layer_bits, damp=damp,
                     block_axis=block_axis, act_order=act_order,
                 )
-            except Exception as exc:  # pragma: no cover - per-layer guard
+            except Exception as exc:
                 log.warning(f"TTBlockFloat: skipping {key}: {exc}")
                 continue
-            with torch.no_grad():
-                module.weight.copy_(quantized.to(module.weight.dtype))
-            norm_l1 = relative_error(weight, quantized)
-            on_grid = is_on_blockfloat_grid(quantized, layer_bits, block_axis=block_axis)
-            report[key] = {
-                "norm_l1": norm_l1,
-                "on_grid": bool(on_grid),
-                "bits": layer_bits,
-            }
             if verbose:
-                log.info(f"TTBlockFloat: {key} norm_l1={norm_l1:.4f} on_grid={on_grid}")
+                log.info(f"TTBlockFloat: {key} norm_l1={report[key]['norm_l1']:.4f} on_grid=True")
 
     if embed_bits is not None:
         report.update(
@@ -997,19 +1010,24 @@ class _StopForward(Exception):
     """Raised by the capture hook once the last decoder block's inputs are seen."""
 
 
+def _write_blockfloat_replay_weight(module, quantized, bits, block_axis):
+    """Validate the values that replay and checkpoint packing will consume."""
+    dtype = module.weight.dtype
+    stored = quantized.to(dtype)
+    if not bool(torch.isfinite(stored).all()) or not is_on_blockfloat_grid(stored, bits, block_axis=block_axis):
+        raise ValueError(f"block-float result cannot be stored on its finite grid in {dtype}")
+    norm_l1 = relative_error(module.weight.detach(), stored)
+    with torch.no_grad():
+        module.weight.copy_(stored)
+    return {"norm_l1": norm_l1, "on_grid": True, "bits": bits}
+
+
 def _solve_module_onto_grid(module, hessian, *, bits, damp, block_axis, act_order):
-    weight = module.weight.detach().clone()
     quantized = gptq_solve_blockfloat(
-        weight, hessian, bits=bits, damp=damp, grid="blockfloat",
+        module.weight.detach(), hessian, bits=bits, damp=damp, grid="blockfloat",
         block_axis=block_axis, act_order=act_order,
     )
-    with torch.no_grad():
-        module.weight.copy_(quantized.to(module.weight.dtype))
-    return {
-        "norm_l1": relative_error(weight, quantized),
-        "on_grid": is_on_blockfloat_grid(quantized, bits, block_axis=block_axis),
-        "bits": bits,
-    }
+    return _write_blockfloat_replay_weight(module, quantized, bits, block_axis)
 
 
 def _quantize_sequential(
@@ -1108,16 +1126,9 @@ def _quantize_sequential(
 
         def _hook(name):
             def hook(_module, inputs, _output):
-                x = inputs[0]
-                key = (x.data_ptr(), tuple(x.shape))
-                cached = shared.get(key)
-                if cached is None:
-                    # float32 for the same reason as collect_layer_hessians.
-                    xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
-                    cached = (x, xf.T @ xf, int(xf.shape[0]))
-                    shared[key] = cached
-                sums[name] = cached[1] if sums[name] is None else sums[name] + cached[1]
-                rows[name] += cached[2]
+                gram, count = _calibration_gram(inputs[0], shared)
+                sums[name] = gram if sums[name] is None else sums[name] + gram
+                rows[name] += count
             return hook
 
         handles = [m.register_forward_hook(_hook(n)) for n, m in targets.items()]
@@ -1167,7 +1178,20 @@ def is_on_blockfloat_grid(
         w = w.T.contiguous()
     elif block_axis != "in":
         raise ValueError(f"block_axis must be 'in' or 'out', got {block_axis!r}")
-    return bool(torch.allclose(w, quantize_blockfloat(w, bits, block=block)[0], atol=1e-6))
+    if w.shape[-1] % block:
+        return False
+    blocked = w.reshape(*w.shape[:-1], w.shape[-1] // block, block)
+    exponents, _ = _exact_blockfloat_exponents(blocked, 1 << stored_mantissa_bits(bits))
+    return exponents is not None
+
+
+def _input_embedding_path(model) -> str | None:
+    """Find the registered path of the token embedding used by the model."""
+    get_embedding = getattr(model, "get_input_embeddings", None)
+    if not callable(get_embedding):
+        return None
+    embedding = get_embedding()
+    return next((name for name, module in model.named_modules() if module is embedding), None)
 
 
 def _quantize_embedding_on_grid(
@@ -1186,23 +1210,21 @@ def _quantize_embedding_on_grid(
     from .logger import setup_logger
 
     log = setup_logger()
-    report = {}
-    for name, module in model.named_modules():
-        if not isinstance(module, nn.Embedding) or not name.endswith("embed_tokens"):
-            continue
-        weight = module.weight.detach().clone()
-        if block_axis == "out":
-            quantized = quantize_blockfloat(weight.T.contiguous(), bits)[0].T.contiguous()
-        else:
-            quantized = quantize_blockfloat(weight, bits)[0]
-        with torch.no_grad():
-            module.weight.copy_(quantized.to(module.weight.dtype))
-        norm_l1 = relative_error(weight, quantized)
-        on_grid = is_on_blockfloat_grid(quantized, bits, block_axis=block_axis)
-        report[name] = {"norm_l1": norm_l1, "on_grid": bool(on_grid), "bits": bits}
-        if verbose:
-            log.info(f"TTBlockFloat: {name} norm_l1={norm_l1:.4f} on_grid={on_grid}")
-    return report
+    name = _input_embedding_path(model)
+    if not name:
+        return {}
+    module = model.get_submodule(name)
+    if not isinstance(module, nn.Embedding):
+        return {}
+    weight = module.weight.detach()
+    if block_axis == "out":
+        quantized = quantize_blockfloat(weight.T.contiguous(), bits)[0].T.contiguous()
+    else:
+        quantized = quantize_blockfloat(weight, bits)[0]
+    report = _write_blockfloat_replay_weight(module, quantized, bits, block_axis)
+    if verbose:
+        log.info(f"TTBlockFloat: {name} norm_l1={report['norm_l1']:.4f} on_grid=True")
+    return {name: report}
 
 
 # --- packed checkpoint format ----------------------------------------------
@@ -1233,6 +1255,44 @@ BLOCKFLOAT_PAYLOAD = "blockfloat.safetensors"
 BLOCKFLOAT_PAYLOAD_LEGACY = "blockfloat.pt"
 
 
+def _exact_blockfloat_exponents(
+    blocked: torch.Tensor, levels: int
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Recover the exact exponents and return codes when one candidate pass suffices."""
+    # Recover each block's exponent. floor(log2(max)) is right only when the block
+    # max sits in the lower half of its binade, so search the neighbours and keep
+    # the candidate that reproduces the block exactly. The search is per block:
+    # :func:`quantize_blockfloat` picks each exponent independently, so one
+    # matrix can mix blocks whose exact grid sits one shift below the clamped
+    # base with blocks that sit on the base. A tensor-wide predicate rejects
+    # every such matrix even though each block is individually packable (#5648).
+    # ``-1`` is in the list because the quantizer can pick one step below
+    # ``floor(log2(max))``; ``+2`` keeps the historical fallback for a block
+    # clamped up to ``float32.tiny``.
+    base = _block_base_exponent(blocked).squeeze(-1)
+    offset = 2 * levels - 1
+    chosen = torch.zeros_like(base)
+    matched = torch.zeros_like(base, dtype=torch.bool)
+    for shift in (0, 1, -1, 2):
+        candidate = (base + shift).to(torch.float32)
+        usable = (candidate >= BLOCKFLOAT_EXPONENT_MIN) & (
+            candidate <= BLOCKFLOAT_EXPONENT_MAX
+        )
+        # Broadcast the per-block exponent over its 16 lanes instead of
+        # expanding it to a full matrix: the products are unchanged but the
+        # candidate scale stays one element per block (#8556).
+        scale = torch.pow(2.0, candidate).unsqueeze(-1)
+        blocked_codes = torch.round(blocked / scale * levels)
+        in_range = blocked_codes.abs().amax(dim=-1) <= offset
+        exact = torch.eq(blocked_codes / levels * scale, blocked).all(dim=-1)
+        take = usable & in_range & exact & ~matched
+        chosen = torch.where(take, candidate, chosen)
+        matched = matched | take
+        if bool(matched.all()):
+            return chosen, blocked_codes if shift == 0 else None
+    return None, None
+
+
 def decompose_blockfloat(
     weight: torch.Tensor, bits: int = 4, block: int = BLOCKFLOAT_BLOCK
 ) -> "tuple[torch.Tensor, torch.Tensor]":
@@ -1251,41 +1311,14 @@ def decompose_blockfloat(
     # lets a block hold values up to just under 2x its shared scale. That is
     # 2**(bits-1) levels per sign for 4-bit, so the code fits a nibble exactly.
     offset = 2 * levels - 1
-    # Recover each block's exponent. floor(log2(max)) is right only when the block
-    # max sits in the lower half of its binade, so search the neighbours and keep
-    # the candidate that reproduces the block exactly. The search is per block:
-    # :func:`quantize_blockfloat` picks each exponent independently, so one
-    # matrix can mix blocks whose exact grid sits one shift below the clamped
-    # base with blocks that sit on the base. A tensor-wide predicate rejects
-    # every such matrix even though each block is individually packable (#5648).
-    # ``-1`` is in the list because the quantizer can pick one step below
-    # ``floor(log2(max))``; ``+2`` keeps the historical fallback for a block
-    # clamped up to ``float32.tiny``.
-    base = _block_exponents(w, block)
-    blocked = w.reshape(*w.shape[:-1], -1, block)
-    chosen = torch.zeros_like(base)
-    matched = torch.zeros_like(base, dtype=torch.bool)
-    for shift in (0, 1, -1, 2):
-        candidate = (base + shift).to(torch.float32)
-        usable = (candidate >= BLOCKFLOAT_EXPONENT_MIN) & (
-            candidate <= BLOCKFLOAT_EXPONENT_MAX
-        )
-        scale = torch.pow(2.0, candidate).repeat_interleave(block, dim=1)
-        codes = torch.round(w / scale * levels)
-        blocked_codes = codes.reshape(*blocked.shape)
-        block_scale = scale.reshape(*blocked.shape)
-        in_range = blocked_codes.abs().amax(dim=-1) <= offset
-        exact = torch.eq(blocked_codes / levels * block_scale, blocked).all(dim=-1)
-        take = usable & in_range & exact & ~matched
-        chosen = torch.where(take, candidate, chosen)
-        matched = matched | take
-        if bool(matched.all()):
-            break
-    if not bool(matched.all()):
+    blocked = w.reshape(rows, cols // block, block)
+    chosen, blocked_codes = _exact_blockfloat_exponents(blocked, levels)
+    if chosen is None:
         raise ValueError("weight is not exactly on the block-float grid")
-    scale = torch.pow(2.0, chosen).repeat_interleave(block, dim=1)
-    codes = torch.round(w / scale * levels)
-    packed = (codes + offset).to(torch.uint8)
+    if blocked_codes is None:
+        scale = torch.pow(2.0, chosen).unsqueeze(-1)
+        blocked_codes = torch.round(blocked / scale * levels)
+    packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 
 
@@ -1296,8 +1329,9 @@ def recompose_blockfloat(
 
     levels = 1 << stored_mantissa_bits(bits)
     offset = 2 * levels - 1
-    scale = torch.pow(2.0, exponents.to(torch.float32)).repeat_interleave(block, dim=1)
-    return ((codes.to(torch.float32) - offset) / levels * scale).contiguous()
+    scale = torch.pow(2.0, exponents.to(torch.float32)).unsqueeze(-1)
+    blocked = codes.reshape(*exponents.shape, block).to(torch.float32)
+    return ((blocked - offset) / levels * scale).reshape_as(codes).contiguous()
 
 
 def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
@@ -1315,6 +1349,9 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     if bits == 4:
         if flat.numel() % 2:
             flat = torch.nn.functional.pad(flat, (0, 1))
+        if flat.dtype == torch.uint8 and flat.device.type == "cpu":
+            # Each field already fits in a nibble, even after the high one is shifted.
+            return flat[0::2] | (flat[1::2] << 4)
         lo = flat[0::2].to(torch.int16)
         hi = flat[1::2].to(torch.int16)
         return (lo | (hi << 4)).to(torch.uint8)
@@ -1333,10 +1370,11 @@ def _unpack_codes(packed: torch.Tensor, bits: int, shape: "tuple") -> torch.Tens
         ).reshape(-1)
         return out[: shape[0] * shape[1]].to(torch.uint8).reshape(shape)
     if bits == 4:
-        lo = (flat & 0x0F).to(torch.int16)
-        hi = ((flat >> 4) & 0x0F).to(torch.int16)
-        out = torch.stack([lo, hi], dim=1).reshape(-1)
-        return out[: shape[0] * shape[1]].to(torch.uint8).reshape(shape)
+        flat = flat.to(torch.uint8)
+        lo = flat & 0x0F
+        hi = flat >> 4
+        out = torch.stack((lo, hi), dim=1).reshape(-1)
+        return out[: shape[0] * shape[1]].reshape(shape)
     return flat[: shape[0] * shape[1]].to(torch.uint8).reshape(shape)
 
 
@@ -1711,7 +1749,6 @@ def load_native_checkpoint_into_dense_model(model, checkpoint_dir: str) -> dict:
 
 INDEX_FILE = "model.safetensors.index.json"
 SINGLE_SHARD_FILE = "model.safetensors"
-SHARD_PATTERN = "model-{index:05d}-of-{total:05d}.safetensors"
 
 #: Shard size limit. HF's own default is 5 GiB, but a 1B-model checkpoint is well
 #: under 1 GiB, so the smaller default keeps the artifact in more than one shard
@@ -1724,61 +1761,62 @@ def _write_shards(
     output_dir: str,
     max_shard_bytes: int,
     safetensors_metadata: "Optional[dict]" = None,
+    *,
+    model=None,
+    layer_prefixes: "Optional[list[str]]" = None,
 ) -> dict:
-    """Write HF-style shards plus the standard index. Returns the weight map.
-
-    ``safetensors_metadata`` is the per-file header metadata callers pass to
-    ``save_quantized``. ``format`` stays authoritative, so a caller cannot
-    relabel the container, but every other key is preserved.
-    """
+    """Write one authoritative safetensors layout and retire superseded weights."""
 
     import json
     import os
 
-    from .safe import safetensors_save_file as save_file
+    from ..models.writer import (
+        _read_safetensors_weight_map,
+        _remove_weight_files,
+        _retire_superseded_weight_shards,
+        _stream_state_dict_to_layer_dirs,
+        _tensor_source_from_tensor,
+    )
+    from .model import _atomic_shard_path, streaming_state_dict_to_shards
 
-    header_metadata = {"format": "pt"}
-    for key, value in dict(safetensors_metadata or {}).items():
-        if key != "format":
-            header_metadata[str(key)] = str(value)
-
-    names = sorted(tensors)
-    sizes = {name: tensors[name].numel() * tensors[name].element_size() for name in names}
-    total_bytes = sum(sizes.values())
-
-    shards, current, current_bytes = [], {}, 0
-    for name in names:
-        if current and current_bytes + sizes[name] > max_shard_bytes:
-            shards.append(current)
-            current, current_bytes = {}, 0
-        current[name] = tensors[name]
-        current_bytes += sizes[name]
-    if current:
-        shards.append(current)
-
-    total = len(shards)
-    weight_map = {}
-    for index, shard in enumerate(shards, start=1):
-        filename = (
-            SINGLE_SHARD_FILE
-            if total == 1
-            else SHARD_PATTERN.format(index=index, total=total)
-        )
-        save_file(
-            {key: value.contiguous() for key, value in shard.items()},
-            os.path.join(output_dir, filename),
+    header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
+    header_metadata["format"] = "pt"
+    previous = _read_safetensors_weight_map(output_dir) or {}
+    state_dict = {
+        name: _tensor_source_from_tensor(name, tensors[name])
+        for name in sorted(tensors)
+    }
+    if layer_prefixes is not None:
+        files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
+            state_dict,
+            save_dir=output_dir,
+            model_base_name="layer",
             metadata=header_metadata,
+            max_shard_size=max_shard_bytes,
+            layer_prefixes=layer_prefixes,
+            model=model,
+            retire_old_shards=False,
         )
-        for key in shard:
-            weight_map[key] = filename
+    else:
+        files, weight_map, total_bytes = streaming_state_dict_to_shards(
+            state_dict,
+            save_dir=output_dir,
+            model_base_name="model",
+            single_file_name=SINGLE_SHARD_FILE,
+            metadata=header_metadata,
+            max_shard_size=max_shard_bytes,
+        )
 
-    with open(os.path.join(output_dir, INDEX_FILE), "w") as handle:
-        json.dump(
-            {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
-            handle,
-            indent=2,
-        )
-    return {"weight_map": weight_map, "shards": total, "total_bytes": total_bytes}
+    with _atomic_shard_path(os.path.join(output_dir, INDEX_FILE)) as temporary:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(
+                {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
+                handle,
+                indent=2,
+            )
+    _remove_weight_files(output_dir, "model", keep=[*files, INDEX_FILE])
+    _retire_superseded_weight_shards(output_dir, previous.values(), files)
+    return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
 
 
 def read_hf_weight_map(checkpoint_dir: str) -> dict:
@@ -1818,7 +1856,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
 
     import os
 
-    from gptqmodel.utils.safe import safetensors_load_file as load_file
+    from ..weight_loader import safe_open
 
     weight_map = read_hf_weight_map(checkpoint_dir)
     by_shard: dict = {}
@@ -1835,24 +1873,25 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
                 "rather than loading a partial directory."
             )
         try:
-            tensors = load_file(path)
+            with safe_open(path) as archive:
+                available = set(archive.keys())
+                absent = [name for name in names if name not in available]
+                if not absent:
+                    state.update((name, archive.get_tensor(name)) for name in names)
         except ValueError as exc:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} is not a readable safetensors file "
                 f"({exc}). A truncated download is the usual cause."
             ) from exc
-        absent = [name for name in names if name not in tensors]
         if absent:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} does not contain {len(absent)} "
                 f"tensor(s) the index assigns to it, e.g. {absent[:3]}"
             )
-        for name in names:
-            state[name] = tensors[name]
     return state
 
 
-def _quantized_prefixes(model) -> list:
+def _quantized_prefixes(model, embedding_path: str | None) -> list:
     """Module paths this checkpoint stores as block-float codes.
 
     Decoder linears plus the input embedding. The embedding is included because
@@ -1874,7 +1913,7 @@ def _quantized_prefixes(model) -> list:
             continue
         if isinstance(getattr(module, "codes", None), torch.Tensor):
             prefixes.append(name)
-        elif isinstance(module, nn.Embedding) and name.endswith("embed_tokens"):
+        elif name == embedding_path and isinstance(module, nn.Embedding):
             prefixes.append(name)
         elif isinstance(module, nn.Linear) and ".layers." in name:
             prefixes.append(name)
@@ -2006,17 +2045,19 @@ def save_blockfloat_model(
     safetensors_metadata: "Optional[dict]" = None,
     max_shard_bytes: int = DEFAULT_MAX_SHARD_BYTES,
     block_axis: "Optional[str]" = None,
+    layer_prefixes: "Optional[list[str]]" = None,
 ) -> dict:
     """Write a self-contained checkpoint in the standard HF layout.
 
     The directory is an ordinary HF model: ``model.safetensors`` shards plus
     ``model.safetensors.index.json``. There is no per-role payload file and no
-    sidecar manifest; the index is the manifest.
+    sidecar manifest. The optional `layer_prefixes` groups the decoder
+    payload into layer directories while keeping one authoritative index.
 
     Quantized tensors are named after the buffers their module owns
-    (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``), so ``load_state_dict``
-    needs no translation table. The embedding is stored the same way, at
-    ``embed_bits``.
+    (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``). The embedding is
+    stored the same way, at ``embed_bits``. Native reload resolves source
+    module prefixes against its canonical runtime model.
 
     ``block_axis`` is the exponent-block axis of the dense weights being
     written (``"in"`` or ``"out"``, see :func:`gptq_solve_blockfloat`). Already
@@ -2034,7 +2075,8 @@ def save_blockfloat_model(
     default_bits = _default_bits(bits)
     tied = bool(getattr(model.config, "tie_word_embeddings", False))
 
-    prefixes = _quantized_prefixes(model)
+    embedding_path = _input_embedding_path(model)
+    prefixes = _quantized_prefixes(model, embedding_path)
     packed_axes = {
         getattr(model.get_submodule(prefix), "block_axis", "in")
         for prefix in prefixes
@@ -2056,10 +2098,7 @@ def save_blockfloat_model(
 
     for prefix in prefixes:
         module = model.get_submodule(prefix)
-        # A table exposes ``num_embeddings``; a projection does not. Using the
-        # presence of ``in_features`` instead would misclassify a block-float
-        # embedding, which sets it so the storage helpers can share code.
-        is_embedding = hasattr(module, "num_embeddings")
+        is_embedding = prefix == embedding_path
         packed = _packed_state(module)
         if packed is not None:
             codes, exponents, code_shape, layer_width = packed
@@ -2072,7 +2111,8 @@ def save_blockfloat_model(
                 tensors[f"{prefix}.bias"] = bias.detach().contiguous()
             continue
         layer_width = embed_bits if is_embedding else _layer_bits(bits, prefix)
-        weight = module.weight.detach().to(torch.float32)
+        dense_weight = module.weight.detach()
+        weight = dense_weight.to(torch.float32)
         # ``"out"`` stores W^T so the 16-value blocks run along the last dim.
         stored = weight.T.contiguous() if block_axis == "out" else weight
         try:
@@ -2080,7 +2120,7 @@ def save_blockfloat_model(
         except ValueError:
             # Not on the grid (or not quantized): keep it dense like any other
             # float tensor rather than claiming a format it does not have.
-            tensors[f"{prefix}.weight"] = weight.contiguous()
+            tensors[f"{prefix}.weight"] = dense_weight.contiguous()
             continue
         tensors[f"{prefix}.codes"] = _pack_codes(codes, layer_width).contiguous()
         tensors[f"{prefix}.code_shape"] = torch.tensor(
@@ -2091,11 +2131,10 @@ def save_blockfloat_model(
         if not is_embedding and getattr(module, "bias", None) is not None:
             tensors[f"{prefix}.bias"] = module.bias.detach().contiguous()
 
-    # Everything else is dense: norms, and the head only when it is not tied.
+    # Preserve checkpoint-owned dense parameters and persistent buffers.
+    # Packed owners already supplied their complete storage above.
     quantized = set(bits_per_layer)
-    for name, param in model.named_parameters():
-        if name.endswith("embed_tokens.weight"):
-            continue
+    for name, tensor in model.state_dict().items():
         if name.endswith("lm_head.weight") and tied:
             continue
         if name in tensors:
@@ -2109,7 +2148,7 @@ def save_blockfloat_model(
         # float16 saved 0.13 MiB on a 1B model and silently rounded a norm by one
         # ulp, which broke the "reload is bit-exact" invariant for a cost nobody
         # would notice either way.
-        tensors[name] = param.detach().contiguous()
+        tensors[name] = tensor.detach().contiguous()
 
     if not bits_per_layer:
         # Writing here would produce a dense checkpoint that still declares
@@ -2128,12 +2167,12 @@ def save_blockfloat_model(
     widths = sorted(set(bits_per_layer.values()))
     if default_bits not in widths:
         default_bits = Counter(bits_per_layer.values()).most_common(1)[0][0]
-    embed_prefix = next(
-        (prefix for prefix in bits_per_layer if prefix.endswith("embed_tokens")), None
-    )
-    stored_embed_bits = bits_per_layer[embed_prefix] if embed_prefix else embed_bits
+    stored_embed_bits = bits_per_layer.get(embedding_path, embed_bits)
 
-    written = _write_shards(tensors, output_dir, max_shard_bytes, safetensors_metadata)
+    written = _write_shards(
+        tensors, output_dir, max_shard_bytes, safetensors_metadata,
+        model=model, layer_prefixes=layer_prefixes,
+    )
 
     config = model.config.to_dict()
     # Declare the precision the dense remainder is actually stored at, so a
@@ -2335,6 +2374,82 @@ def _validate_restored_geometry(
                 )
 
 
+def _translate_blockfloat_checkpoint(model, definition, state, widths):
+    """Resolve released dense and packed names against the same live shell."""
+
+    from ..models.loader import _checkpoint_key_converter
+
+    convert = _checkpoint_key_converter(definition, model, to_runtime=True)
+    prefixes = {
+        prefix: convert(f"{prefix}.weight").rsplit(".", 1)[0]
+        for prefix in widths
+    }
+    runtime_state = {}
+    sources = {}
+    for name, tensor in state.items():
+        prefix, _, leaf = name.rpartition(".")
+        if prefix in prefixes and leaf in {"codes", "code_shape", "exponents", "bias"}:
+            runtime_name = f"{prefixes[prefix]}.{leaf}"
+        else:
+            runtime_name = convert(name)
+        if runtime_name in runtime_state:
+            raise ValueError(
+                f"Block-float checkpoint keys {sources[runtime_name]!r} and "
+                f"{name!r} both resolve to {runtime_name!r}"
+            )
+        runtime_state[runtime_name] = tensor
+        sources[runtime_name] = name
+    return runtime_state, {prefixes[name]: width for name, width in widths.items()}
+
+
+def _build_blockfloat_shell(model_class, config):
+    """Avoid dense weight allocation while recovering constructor-owned buffers."""
+    from ..models.loader import _is_meta_shell_build_error, model_load_lock
+    from .structure import _build_module_init_template
+
+    with model_load_lock():
+        try:
+            with torch.device("meta"):
+                model = model_class._from_config(config)
+        except (RuntimeError, NotImplementedError) as exc:
+            if not _is_meta_shell_build_error(exc) and "Cannot copy out of meta tensor" not in str(exc):
+                raise
+            return model_class._from_config(config)
+
+        for module in model.modules():
+            buffers = {
+                name: buffer
+                for name, buffer in module.named_buffers(recurse=False, remove_duplicate=False)
+                if buffer.is_meta and name in module._non_persistent_buffers_set
+            }
+            if not buffers:
+                continue
+            template = _build_module_init_template(module, target_model=model)
+            if template is None:
+                return model_class._from_config(config)
+            for name in buffers:
+                source = template._buffers.get(name)
+                if source is None or source.is_meta:
+                    return model_class._from_config(config)
+                module.register_buffer(name, source, persistent=False)
+        return model
+
+
+def _materialize_dense_blockfloat_slots(model, state):
+    from ..weight_loader.loader import _retie
+    from ..weight_loader.tensors import find_tied_parameters, set_module_tensor_to_device
+
+    tied = find_tied_parameters(model)
+    placed = set()
+    for name, target in model.state_dict(keep_vars=True).items():
+        if target.is_meta and name in state:
+            empty = torch.empty_like(target, device="cpu")
+            set_module_tensor_to_device(model, name, empty.device, value=empty)
+            placed.add(name)
+    if placed:
+        _retie(model, tied, placed)
+
+
 def build_blockfloat_model(
     checkpoint_dir: str, *, dtype=None
 ) -> "tuple":
@@ -2347,6 +2462,7 @@ def build_blockfloat_model(
     ``from_pretrained``; pass ``torch.float32`` to force upcasting.
     """
 
+    from ..models.auto import MODEL_MAP
     from ..models.ports.native.auto import MODEL_FOR_CAUSAL_LM_MAPPING, NativeConfig
     from ..nn_modules.qlinear.tt_blockfloat import swap_blockfloat_modules
 
@@ -2380,12 +2496,10 @@ def build_blockfloat_model(
     # ``from_pretrained`` deliberately leaves alone. ``_from_config`` mutates the
     # process-global default dtype, so it must share the model-construction lock
     # (issue #4204).
-    from ..models.loader import model_load_lock
-
-    with model_load_lock():
-        model = model_class._from_config(config)
+    model = _build_blockfloat_shell(model_class, config)
     _cast_model_dtype(model, dtype)
     _sync_config_dtype(model.config, dtype)
+    state, widths = _translate_blockfloat_checkpoint(model, MODEL_MAP.get(config.model_type), state, widths)
 
     block_axis = str(quantization_config.get("block_axis", "in"))
     if block_axis not in ("in", "out"):
@@ -2413,8 +2527,12 @@ def build_blockfloat_model(
         quantized_prefixes=sorted(widths),
         block_axis=block_axis,
         bias_dtypes=bias_dtypes,
+        checkpoint_state=state,
     )
 
+    # Packed owners are already CPU modules. Allocate only surviving
+    # checkpoint-owned dense slots before the ordinary copy/shape checks.
+    _materialize_dense_blockfloat_slots(model, state)
     missing, unexpected = model.load_state_dict(state, strict=False)
     tied = bool(getattr(config, "tie_word_embeddings", False))
     unexpected = [

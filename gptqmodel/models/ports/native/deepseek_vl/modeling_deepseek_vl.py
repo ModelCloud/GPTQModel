@@ -105,6 +105,7 @@ class ImageTokenGeneration:
     output_modalities = ("text",)
 
     def __init__(self, config):
+        config = self._normalize_constructor_config(config)
         super().__init__(config)
         self.model = self.decoder_type(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)

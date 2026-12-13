@@ -15,6 +15,7 @@ import torch
 
 #: AWQ's activation-aware scale search scores this many ratios in ``[0, 1)``.
 AWQ_SCALE_GRID = 20
+_AWQ_WEIGHT_STAT_TILE_ELEMENTS = 2 * 1024 * 1024
 
 
 class ScaleSearchError(ValueError):
@@ -28,6 +29,21 @@ class ScaleSearchError(ValueError):
         self.history = history
 
 
+def wide_float64(value: torch.Tensor) -> torch.Tensor:
+    """Return ``value`` in float64, on the host when the device has no float64.
+
+    MPS has no float64 device support at all. Every operand that needs it here
+    is a per-channel vector or a scalar, so the host round trip is a few
+    hundred bytes; CUDA and CPU arithmetic is unchanged.
+    """
+
+    if value.device.type == "mps":
+        # Two steps: the MPS copy path rejects a direct device+dtype change to
+        # float64 ("Undefined type Double").
+        return value.to(device="cpu").to(dtype=torch.float64)
+    return value.to(dtype=torch.float64)
+
+
 def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
     """Per-channel mean magnitude, reduced in FP32 one bounded chunk of rows at a time."""
 
@@ -39,7 +55,17 @@ def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
     x_sum = torch.zeros(num_channels, dtype=torch.float32, device=x.device)
     for start in range(0, num_rows, chunk_rows):
         end = min(start + chunk_rows, num_rows)
-        x_sum += x_flat[start:end].abs().to(torch.float32).sum(dim=0)
+        x_sum += x_flat[start:end].abs().sum(dim=0, dtype=torch.float32)
+
+    if x.dtype in (torch.bfloat16, torch.float32) and bool(torch.isinf(x_sum).any()):
+        # Finite magnitudes can overflow their FP32 sum while the mean is
+        # representable. Retry in wider arithmetic with the same byte budget.
+        wide_rows = max(chunk_rows // 2, 1)
+        sum_device = "cpu" if x.device.type == "mps" else x.device
+        wide_sum = torch.zeros(num_channels, dtype=torch.float64, device=sum_device)
+        for rows in x_flat.split(wide_rows):
+            wide_sum.add_(wide_float64(rows).abs_().sum(dim=0))
+        return wide_sum.div_(num_rows).to(device=x.device, dtype=x.dtype)
 
     return (x_sum / num_rows).to(x.dtype)
 
@@ -59,7 +85,19 @@ def weight_mean(
     if len(group_sizes) != len(weights):
         raise ValueError("Expected one AWQ group size per linear layer.")
 
-    w_sum = torch.zeros(num_channels, dtype=torch.float32, device=first_weight.device)
+    # On CUDA the complete dim-0 reduction can allocate more scratch than
+    # the normalized matrix itself. Tile same-device half-precision groups,
+    # and sum their exact FP32 normalized values in FP64 before the final cast.
+    bounded = (
+        first_weight.device.type == "cuda"
+        and all(
+            weight.device == first_weight.device and weight.dtype in (torch.float16, torch.bfloat16)
+            for weight in weights
+        )
+        and any(weight.numel() > _AWQ_WEIGHT_STAT_TILE_ELEMENTS for weight in weights)
+    )
+    sum_dtype = torch.float64 if bounded else torch.float32
+    w_sum = torch.zeros(num_channels, dtype=sum_dtype, device=first_weight.device)
     row_count = 0
     for index, (weight, configured_group_size) in enumerate(zip(weights, group_sizes)):
         weight = weight.detach()
@@ -76,11 +114,14 @@ def weight_mean(
             )
 
         rows = weight.shape[0]
-        weight_abs = weight.abs().to(dtype=torch.float32)
-        weight_view = weight_abs.reshape(rows, -1, effective_group_size)
-        weight_view.div_(weight_view.amax(dim=2, keepdim=True).add_(1e-6))
-        # `to()` is a no-op on the accumulator's own device.
-        w_sum += weight_abs.sum(dim=0, dtype=torch.float32).to(w_sum.device)
+        tile_rows = max(1, _AWQ_WEIGHT_STAT_TILE_ELEMENTS // num_channels) if bounded else max(1, rows)
+        for tile in weight.split(tile_rows, dim=0):
+            weight_abs = tile.to(dtype=torch.float32, copy=True).abs_()
+            weight_view = weight_abs.reshape(tile.shape[0], -1, effective_group_size)
+            weight_view.div_(weight_view.amax(dim=2, keepdim=True).add_(1e-6))
+            # `to()` is a no-op on the accumulator's own device.
+            w_sum += weight_abs.sum(dim=0, dtype=sum_dtype).to(w_sum.device)
+            del weight_view, weight_abs
         row_count += rows
 
     if row_count == 0:
@@ -97,24 +138,35 @@ def candidate_scales(
 ) -> Iterator[torch.Tensor]:
     """Yield the AWQ grid: duo-scale ratios, ``1e-4`` guards, geometric mean, non-finite repair."""
 
+    # Build the grid in float64. In the activation dtype, `max * min`
+    # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
+    # quotient then collapses every channel to zero. The wide temporary
+    # also keeps an extreme BF16 channel from saturating before the
+    # normalization, and a per-channel vector is tiny next to the replay.
+    # MPS has no float64, so the vector widens on the host there.
+    #
+    # Only the exponents change per candidate, so widen both statistics and
+    # resolve the output dtype once: rebuilding them inside the loop repeated
+    # a host round-trip per candidate on MPS and a full vector cast elsewhere
+    # (#8561).
+    device = x_mean.device
+    wide_x = wide_float64(x_mean)
+    if duo_scaling:
+        dtype = torch.result_type(x_mean, w_mean)
+        wide_w = wide_float64(w_mean)
+    else:
+        dtype = x_mean.dtype
+
     for ratio in range(n_grid):
         ratio = ratio / n_grid
-        # Build the grid in float64. In the activation dtype, `max * min`
-        # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
-        # quotient then collapses every channel to zero. The wide temporary
-        # also keeps an extreme BF16 channel from saturating before the
-        # normalization, and a per-channel vector is tiny next to the replay.
-        wide_x = x_mean.to(torch.float64)
         if duo_scaling:
-            dtype = torch.result_type(x_mean, w_mean)
             scales = (
-                wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
+                wide_x.pow(ratio) / (wide_w.pow(1 - ratio) + 1e-4)
             ).clamp(min=1e-4)
         else:
-            dtype = x_mean.dtype
             scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
         scales = scales / (scales.max() * scales.min()).sqrt()
-        scales = scales.to(dtype)
+        scales = scales.to(device=device, dtype=dtype)
         # Underflow or a non-finite value from the cast must still leave a
         # usable positive scale; `nan_to_num_` alone leaves zero alone.
         scales = torch.where(
@@ -140,8 +192,8 @@ def search(
         history.append(loss)
         if best_error is None:
             best_error = torch.full((), float("inf"), dtype=loss.dtype, device=loss.device)
-            # Later replacements write through `where` into this candidate tensor.
-            best_scales = scales
+            # Later replacements update only the search-owned winner.
+            best_scales = scales.clone()
             improved = loss < best_error
             torch.where(improved, loss, best_error, out=best_error)
         else:
@@ -158,16 +210,38 @@ def search(
 
 def replay_mse(pairs: Iterable[tuple[torch.Tensor, torch.Tensor]], *, device, denominator_floor: int) -> torch.Tensor:
     """Reduce reference and quantized replay chunks in production scoring order."""
-    # W * X: the running sum stays on the device in float64 and is read
-    # once per ratio; accumulating in float64 keeps the reduction
-    # bit-identical to the previous host-side sum.
+    # Keep the running sum on the device. The scale search reads only its
+    # final winning score on the host.
     sq_sum = None
     total_elements = 0
+    host_sq_sum = 0.0
+    host_reduction = False
     for ref_chunk, int_w_output in pairs:
-        diff = (ref_chunk - int_w_output).float()
-        chunk_sq = diff.pow(2).sum().double()
+        # Subtraction in the replay dtype can round away a candidate's
+        # advantage or overflow before the cast. The full FP16 range fits
+        # FP32 subtraction and squaring. BF16 and FP32 need FP64 intermediates.
+        # Reuse the widened reference chunk as scratch for both operations.
+        if ref_chunk.device.type == "mps":
+            # MPS has no float64, so even the `.double()` below is unavailable.
+            # Widen to float32 (exact for FP16, the best available for BF16 and
+            # FP32), reduce each chunk on the device, and accumulate the
+            # per-chunk scalars in host float64 so the total keeps more range
+            # than a float32 running sum.
+            diff = ref_chunk.to(dtype=torch.float32, copy=True)
+            host_sq_sum += float(diff.sub_(int_w_output).square_().sum().item())
+            host_reduction = True
+            total_elements += diff.numel()
+            continue
+        dtype = torch.float32 if ref_chunk.dtype == int_w_output.dtype == torch.float16 else torch.float64
+        diff = ref_chunk.to(dtype=dtype, copy=True)
+        chunk_sq = diff.sub_(int_w_output).square_().sum().double()
         sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
         total_elements += diff.numel()
+    if host_reduction:
+        total = host_sq_sum + (float(sq_sum.item()) if sq_sum is not None else 0.0)
+        return torch.tensor(total, dtype=torch.float64) / torch.tensor(
+            max(total_elements, denominator_floor), dtype=torch.float64
+        )
     if sq_sum is None:
         sq_sum = torch.zeros((), dtype=torch.float64, device=device)
     # A Python scalar denominator selects a CUDA division path that rounds

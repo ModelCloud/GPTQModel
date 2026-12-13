@@ -59,7 +59,7 @@ class MptAttentionConfig(ModelingConfig):
     base_config_key = "attn_config"
 
     attn_type: Literal["multihead_attention", "multiquery_attention"] = "multihead_attention"
-    attn_pdrop: int = 0
+    attn_pdrop: float | int = 0.0
     attn_impl: str = "torch"
     clip_qkv: float | None = None
     softmax_scale: float | None = None
@@ -68,6 +68,10 @@ class MptAttentionConfig(ModelingConfig):
     attn_uses_sequence_id: bool = False
     alibi: bool = True
     alibi_bias_max: int = 8
+
+    def validate_attention_dropout(self):
+        if not 0 <= self.attn_pdrop <= 1:
+            raise ValueError("MPT attn_pdrop must be between zero and one.")
 
 
 @auto_docstring(checkpoint="mosaicml/mpt-7b")
@@ -148,6 +152,7 @@ class MptConfig(TokenClassificationConfig):
             self.attn_config = MptAttentionConfig()
         elif isinstance(self.attn_config, dict):
             self.attn_config = MptAttentionConfig(**self.attn_config)
+        self.num_key_value_heads = 1 if self.attn_config.attn_type == "multiquery_attention" else self.n_heads
         super().__post_init__(**kwargs)
 
 

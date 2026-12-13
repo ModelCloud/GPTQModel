@@ -64,8 +64,9 @@ class DeepseekV2RotaryEmbedding(NativeDeepseekV2RotaryEmbedding):
             current = original
             if "dynamic" in self.rope_type:
                 seq_len = self.max_seq_len_cached
-                if isinstance(seq_len, torch.Tensor):
-                    seq_len = seq_len.to(device)
+                if seq_len > self.original_max_seq_len:
+                    # Match the tensor arithmetic used when the context grew.
+                    seq_len = torch.tensor(seq_len, device=device)
                 current, scaling = init_fn(self.config, device=device, seq_len=seq_len)
         self.register_buffer("inv_freq", current.to(dtype=torch.float32), persistent=False)
         self.register_buffer("original_inv_freq", original.to(dtype=torch.float32), persistent=False)

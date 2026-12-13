@@ -59,6 +59,26 @@ def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Ten
     return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_schur_narrow_scale_proposal_preserves_power_of_two_rescaling(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rng = torch.Generator().manual_seed(5)
+    weights = (torch.randn((8, 32), generator=rng) / 8).to(device)
+    samples = torch.randn((80, 32), generator=rng).to(device)
+    hessian = samples.T @ samples
+    factor = 2.0**126
+    expected = gptq_nvfp4_quantize(weights, hessian, half_window=1)
+    result = gptq_nvfp4_quantize(weights * factor, hessian, half_window=1)
+
+    assert torch.isfinite(result.weight).all()
+    assert expected.stats.changed_groups > 0
+    torch.testing.assert_close(result.global_scale / factor, expected.global_scale, rtol=0, atol=0)
+    torch.testing.assert_close(result.scale_codes, expected.scale_codes, rtol=0, atol=0)
+    torch.testing.assert_close(result.packed, expected.packed, rtol=0, atol=0)
+    torch.testing.assert_close(result.weight / factor, expected.weight, rtol=0, atol=0)
+
+
 def test_e4m3_grid_is_the_126_positive_finite_values():
     grid = e4m3_positive_values()
     assert grid.numel() == 126
@@ -81,6 +101,35 @@ def test_round_e2m1_midpoints_are_round_to_nearest_even():
     )
     assert torch.equal(round_e2m1(values), expected)
     assert torch.equal(round_e2m1(values).signbit(), expected.signbit())
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("selector", ("rtn", "max", "schur_replay"))
+def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
+    from gptqmodel.quantization.nvfp4 import _quantize_rtn, dequantize_nvfp4
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rng = torch.Generator().manual_seed(8891)
+    weight = torch.randn((32, 64), generator=rng).bfloat16().to(device)
+    weight[0].zero_()
+    tokens = torch.randn((110, 64), generator=rng).to(device)
+    tokens[:, 0] = 0
+    hessian = tokens.T @ tokens
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        if selector == "rtn":
+            result = _quantize_rtn(weight.float())
+        else:
+            result = gptq_nvfp4_quantize(weight, hessian, selector=selector)
+
+    reference = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
+    torch.testing.assert_close(result.weight, reference, rtol=0, atol=0)
+    assert result.weight[0].count_nonzero() == 0
+    formations = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::mul" and event.input_shapes[:2] == [[126], []]
+    )
+    assert formations == 1
 
 
 def test_global_scale_and_zero_tensor():
@@ -145,6 +194,41 @@ def test_group_scores_use_the_upper_factor():
         torch.testing.assert_close(scores.double(), oracle, rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.parametrize(
+    ("device", "seed"),
+    [
+        ("cpu", 9),
+        pytest.param(
+            "cuda", 3, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
+        ),
+    ],
+)
+def test_schur_replay_preserves_packed_codes_under_autocast(device, seed):
+    generator = torch.Generator().manual_seed(seed)
+    weight = torch.randn(13, 64, generator=generator)
+    samples = torch.randn(80, 64, generator=generator)
+    hessian = samples.T @ samples
+    inputs = weight.to(device), hessian.to(device)
+
+    expected = gptq_nvfp4_quantize(*inputs)
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        actual = gptq_nvfp4_quantize(*inputs)
+
+    assert torch.equal(actual.packed, expected.packed)
+    assert torch.equal(actual.scale_codes, expected.scale_codes)
+    assert torch.equal(actual.global_scale, expected.global_scale)
+    assert torch.equal(actual.weight, expected.weight)
+    assert actual.stats == expected.stats
+
+    damped = hessian.double()
+    damped.diagonal().add_(0.01 * damped.diagonal().mean())
+    error = actual.weight.cpu().double() - weight.double()
+    assert actual.stats is not None
+    assert actual.stats.new_score == pytest.approx(
+        ((error @ damped) * error).sum().item(), rel=1e-6, abs=1e-8
+    )
+
+
 def test_task_releases_reconstructed_weight_after_solve():
     layer = torch.nn.Linear(NVFP4_BLOCK, 4, bias=False)
     task = NVFP4Task(layer)
@@ -170,6 +254,65 @@ def test_schur_replay_does_not_regress_the_synthetic_gptq_objective():
     assert replay.stats.new_score <= replay.stats.old_score + 1e-5 * max(
         1.0, abs(replay.stats.old_score)
     )
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("selector", ("max", "schur_replay"))
+def test_high_range_finite_covariance_has_same_nvfp4_payload(device, selector):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    values = torch.linspace(-1.0, 1.0, 32).reshape(1, 32)
+    layer = torch.nn.Linear(32, 1, bias=False, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(values)
+    # One shared calibration row makes this covariance non-diagonal. Scaling
+    # the tokens by a power of two preserves the exact BF16 operand ratios.
+    ordinary = torch.eye(32, dtype=torch.bfloat16, device=device)
+    ordinary[0, 1] = 0.25
+    ordinary[2, 3] = 0.375
+    scaled = ordinary * (1.5 * 2.0**63)
+    h64 = scaled.double().T @ scaled.double()
+    assert h64.diag().max() > torch.finfo(torch.float32).max / 2
+    assert torch.isfinite(h64.float()).all()
+
+    config = NVFP4Config(scale_selector=selector, offload_to_disk=False)
+    reference = NVFP4Task(layer, config)
+    reference.add_batch(ordinary)
+    expected, _, expected_loss = reference.quantize()
+    target = NVFP4Task(layer, config)
+    target.add_batch(scaled)
+    result, _, loss = target.quantize()
+    assert torch.equal(result.packed, expected.packed)
+    assert torch.equal(result.scale_codes, expected.scale_codes)
+    assert torch.equal(result.global_scale, expected.global_scale)
+    assert loss == pytest.approx(expected_loss, rel=1e-6)
+    if result.stats is not None:
+        variance_factor = (1.5 * 2.0**63)**2
+        assert result.stats.old_score / variance_factor == pytest.approx(expected.stats.old_score, rel=1e-6)
+        assert result.stats.new_score / variance_factor == pytest.approx(expected.stats.new_score, rel=1e-6)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("exponent", (-50, -134))
+def test_nvfp4_replay_is_invariant_to_small_covariance_units(device, exponent):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    rng = torch.Generator().manual_seed(27)
+    samples = torch.randint(-8, 9, (64, 64), generator=rng).to(device=device, dtype=torch.float32)
+    hessian = (samples @ samples.T) / 512
+    source = torch.randn(19, 64, generator=rng).to(device)
+    scaled = hessian * 2.0**exponent
+    torch.testing.assert_close(scaled.double() / 2.0**exponent, hessian.double(), atol=0, rtol=0)
+    expected = gptq_nvfp4_quantize(source, hessian)
+    actual = gptq_nvfp4_quantize(source, scaled)
+    assert torch.equal(actual.packed, expected.packed)
+    assert torch.equal(actual.scale_codes, expected.scale_codes)
+    assert torch.equal(actual.global_scale, expected.global_scale)
+    assert actual.stats.new_score / 2.0**exponent == pytest.approx(expected.stats.new_score, rel=1e-6)
+    residual = (actual.weight - source).double()
+    oracle_loss = (residual @ hessian.double() * residual).sum()
+    reference = (expected.weight - source).double()
+    torch.testing.assert_close(oracle_loss, (reference @ hessian.double() * reference).sum(), atol=0, rtol=0)
 
 
 def test_bad_shapes_and_selectors_are_rejected():
@@ -251,6 +394,34 @@ def test_schur_scores_stay_finite_at_large_weight_magnitudes(magnitude):
     assert result.stats.new_score <= result.stats.old_score + 1e-5 * abs(
         result.stats.old_score
     )
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_rtn_fallback_skips_hessian_allocation_and_factorization(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA device")
+    layer = torch.nn.Linear(32, 4, bias=False, device=device)
+    values = torch.arange(128, dtype=torch.float32, device=device).reshape(4, 32)
+    with torch.no_grad():
+        layer.weight.copy_((values - 63.5) * 0.035)
+    baseline = gptq_nvfp4_quantize(layer.weight, torch.eye(32, device=device), selector="max")
+    expected_error = (baseline.weight - layer.weight).double().square().sum()
+    expected_energy = layer.weight.detach().double().square().sum()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("known RTN fallback must neither materialize nor factor a Hessian")
+
+    monkeypatch.setattr(NVFP4Task, "materialize_hessian", forbidden)
+    monkeypatch.setattr("gptqmodel.quantization.nvfp4._damped_inverse_factor", forbidden)
+    config = NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False)
+    task = NVFP4Task(layer, config)
+    actual, _, loss = task.quantize()
+    assert actual.stats is None
+    assert torch.equal(actual.weight, baseline.weight)
+    assert torch.equal(actual.packed, baseline.packed)
+    assert torch.equal(actual.scale_codes, baseline.scale_codes)
+    assert torch.equal(actual.global_scale, baseline.global_scale)
+    assert loss == pytest.approx(float(expected_error / expected_energy), rel=1e-12)
 
 
 def test_finite_rounding_path_matches_the_public_rounding():
@@ -365,3 +536,24 @@ def test_candidate_count_is_two_half_window_plus_two(half_window):
     assert indices.shape == (weight.shape[0], 2 * half_window + 2)
     assert int(indices.min()) >= 0
     assert int(indices.max()) < grid.numel()
+
+
+def test_max_scale_per_block_reuses_supplied_block_amax():
+    generator = torch.Generator().manual_seed(17)
+    weight = torch.randn(6, 4 * NVFP4_BLOCK, generator=generator)
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
+    block_amax = blocks.abs().amax(-1)
+
+    expected = max_scale_per_block(weight, global_scale)
+    assert torch.equal(
+        max_scale_per_block(weight, global_scale, block_amax=block_amax), expected
+    )
+
+    # A supplied reduction replaces the live scan, so bogus values must be used.
+    zeros = torch.zeros_like(block_amax)
+    zero_weight = torch.zeros_like(weight)
+    torch.testing.assert_close(
+        max_scale_per_block(weight, global_scale, block_amax=zeros),
+        max_scale_per_block(zero_weight, global_scale),
+    )

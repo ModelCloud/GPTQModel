@@ -135,6 +135,39 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Source token IDs for embedding requantization
+
+The input-embedding pseudo-layer reads normalized source IDs from
+`InputCache.src_inputs`. `BaseQModel.input_capture_source_ids` keeps the
+prepared CPU tensor when the base capture path only changes its placement or
+batch rank. Custom capture preparation and accelerator-originated rows use
+the staged tensor. Before this choice, the wrapper copied IDs back from the
+accelerator even when it already held the exact normalized source on CPU.
+
+```mermaid
+flowchart TD
+    C["StageInputsCapture prepares the decoder example"] --> S{"Base preparation and CPU source IDs?"}
+    S -- "yes" --> H["Retain the CPU token tensor in InputCache.src_inputs"]
+    S -- "no" --> D["Copy the staged source IDs to CPU if needed"]
+```
+
+## Sharing masks within full looped capture
+
+A full looped calibration forward can pass one mask to several layers and
+to repeated invocations of a layer. Each source batch now keeps one host
+copy of an unchanged mask. Versioned tensors have separate entries after
+mutation. For inference tensors, sharing requires a model whose capture
+masks are read-only throughout the forward, as in Inkling2. The previous
+path copied the same CUDA mask to the host from every invocation.
+
+```mermaid
+flowchart LR
+    A["Layer invocation in one source batch"] --> B{"Same eligible mask identity and version?"}
+    B -- "yes" --> C["Reuse the host mask"]
+    B -- "no" --> D["Copy to host and record eligible snapshot"]
+    D --> E["Clear memo before the next source batch"]
+```
+
 ## Raw example inputs in definitions
 
 The capture stage hands the same moved example to `begin_input_capture_example`
@@ -300,6 +333,23 @@ end-to-end 2-layer tiny PanGu run the max absolute difference against a resident
 HF reference is `0.0` on CPU and `7.15e-7` on CUDA for the `ln_f` output
 (float32 device rounding); `custom_query` is exactly equal in both cases.
 
+## Trailing dynamically excluded decoder layers
+
+The production looper computes the final quantized layer from the live
+owners in each decoder layer. A hybrid definition can declare projections
+for several layer types. The union alone cannot distinguish a projection
+excluded by the caller from a projection that was never present in that
+layer. Endpoint requantization still plans any additional replay it needs.
+
+```mermaid
+flowchart TD
+    P["ModuleLooper plans the decoder extent"] --> L["Inspect layers from last to first"]
+    L --> M["Intersect declared projections with live module owners"]
+    M --> D{"Any remaining projection passes dynamic exclusions?"}
+    D -- "yes" --> E["plan_layer_count uses this last quantized layer"]
+    D -- "no" --> L
+```
+
 ## Extension points
 
 `prepare_layer_replay_kwargs` remains the per-definition hook. Definitions whose
@@ -316,3 +366,125 @@ there and win over the generic selection.
 - Rebuilding masks for models whose per-type mask depends on model-specific
   overlays other than `use_bidirectional_attention`.
 - End-to-end GPTQ-vs-RTN quality sweeps for the affected families.
+
+## Replay masks for single-sample calibration
+
+`support_batch_quantize` controls dataset batching. The first decoder layer can
+still receive an explicit causal mask for one unpadded row, particularly with
+eager attention. Serial replay and the worker carry that mask forward before
+applying the definition's layer-specific overrides.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Replay kwargs | Dropped the captured mask when batching was disabled. | Preserve the captured layer mask independent of dataset batching. |
+| Definition overrides | Could rebuild masks for layer types. | Continue to select or rebuild the mask for the current layer. |
+
+```mermaid
+flowchart TD
+  Capture["StageInputsCapture records attention_mask"]
+  Serial["ForwardExecutor passes the captured mask"]
+  Worker["forward_batch_worker passes the mask for supported signatures"]
+  Rewrite["prepare_layer_replay_kwargs applies definition overrides"]
+  Layer["Decoder layer replays the captured sample"]
+  Capture --> Serial --> Rewrite --> Layer
+  Capture --> Worker --> Rewrite
+```
+
+## Moving replay metadata for one layer type
+
+Mixed-attention models capture a bank of masks and position metadata keyed by
+layer type. Previously both replay executors moved the full bank to each
+worker before the model selected one entry. Both executors now hand the
+bank to the model on its capture device. The model selects the current
+layer type, then transfers the tensors for that entry to the worker.
+
+```mermaid
+flowchart LR
+    Old["Before: captured bank"] --> CopyAll["Transfer every entry"]
+    CopyAll --> PickOld["Select current layer type"]
+    New["After: captured bank"] --> Pick["Select current layer type"]
+    Pick --> Copy["Transfer the selected entry"]
+```
+
+## Reusing captured token validity
+
+A decoder may receive a full square attention mask even when calibration
+statistics only need a row of valid token positions for each sample.
+`StageInputsCapture` derives these compact rows once from each captured layer
+mask. `CapturedAttentionMasks` stores them alongside the original attention
+masks, without adding arguments to model forwards. Continuation stores only
+the original masks, preserving the existing checkpoint layout and calibration
+identity. A resumed cache can derive the compact mask from its original masks.
+
+| Step | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Capture | Store the original attention mask. | Store the original mask and its compact token validity. |
+| Serial or worker replay | Normalize the square mask per forward. | Reuse token validity when the token grid matches and normalize otherwise. |
+| Model replay overrides | Adjust the decoder mask and the statistic mask when required. | Apply the same definition hooks after retrieving the base mask. |
+
+```mermaid
+flowchart TD
+    A["StageInputsCapture captures the decoder mask"] --> B["normalize_replay_keep_mask"]
+    B --> C["CapturedAttentionMasks records full and compact masks"]
+    C --> D{"replay_keep_mask finds the same token grid"}
+    D -- "yes" --> E["Move the compact mask to the replay device"]
+    D -- "no or missing compact mask" --> F["normalize_replay_keep_mask derives the vector"]
+    E --> G["prepare_layer_replay_keep_mask and processor.calibration_keep_mask"]
+    F --> G
+```
+
+## Resuming with a freshly captured keep mask
+
+The capture at the start of a resumed run computes a compact token keep mask
+from each eligible full attention mask. The continuation provides the raw mask
+needed by the layer. Before this change, adopting the continuation cache also
+discarded the fresh compact masks, and each subsequent replay asked the
+normalizer to recover them from the raw masks.
+
+```mermaid
+flowchart TD
+    A["Restore raw masks from continuation"] --> B{"Fresh mask matches shape, dtype, device and values?"}
+    B -- "yes" --> C["Pair restored raw mask with fresh compact keep mask"]
+    B -- "no" --> D["Keep the restored raw mask for normal replay fallback"]
+    C --> E["Replay reads the compact keep mask"]
+    D --> F["Replay normalizes the raw mask"]
+```
+
+Matching is per batch and follows any captured first-layer branch caches.
+The continuation still stores the raw attention masks.
+
+## KV-cache setting during a calibration run
+
+The looper temporarily disables decoder KV caching while capturing and
+replaying calibration batches. The run restores the original setting after
+normal completion or exit recovery. Previously the normal return restored
+it, and the optional checkpoint wrapper handled recovery for checkpointed
+runs. An exception during ordinary capture left caching disabled.
+
+```mermaid
+flowchart LR
+    A["Record the original KV-cache setting"] --> B["Run capture and replay with caching disabled"]
+    B --> C["Finish or recover the run"]
+    C --> D["Restore the original setting"]
+```
+
+## Base-module placement for input-embedding requantization
+
+Capture keeps an embedding on its dispatch device, or on its resident
+device during input-embedding requantization. That device also supplies
+the fallback for base
+modules in `StageInputsCapture.cache_inputs`, including rotary frequencies
+used before the first decoder hook. Explicit dispatch placement takes
+precedence. The activation cache can still be placed independently. Before
+this change, capture preserved the accelerator embedding but sent unhooked
+base modules to the CPU, causing the first RoPE operation to fail.
+
+```mermaid
+flowchart TD
+    R["StageInputsCapture.cache_inputs"] --> D{"Input embedding placement fixed by dispatch or requantization?"}
+    D -- "yes" --> E["Use the embedding execution device for base-module fallback"]
+    D -- "no" --> C["Use ordinary capture placement"]
+    E --> S["Explicit dispatch hooks keep their execution devices"]
+    C --> S
+    S --> F["Forward into the first-layer capture hook"]
+```

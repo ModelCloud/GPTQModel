@@ -389,35 +389,37 @@ class CohereCompassModel(CohereCompassPreTrainedModel):
     def get_rope_index(
         self, input_ids, mm_token_type_ids, image_grid_thw=None, video_grid_thw=None, attention_mask=None, **kwargs
     ):
-        positions = torch.zeros_like(input_ids).unsqueeze(0).repeat(3, 1, 1)
-        deltas = []
-        video_grid_thw = timestamped_video_grids(video_grid_thw)
+        # Group the small integer metadata on the host to avoid synchronizing per modality run.
+        types_by_row = mm_token_type_ids.cpu()
+        positions = torch.zeros((3, *input_ids.shape), dtype=input_ids.dtype, device=types_by_row.device)
+        active_by_row = attention_mask.cpu().bool() if attention_mask is not None else torch.ones_like(
+            types_by_row, dtype=torch.bool,
+        )
+        video_grids = timestamped_video_grids(video_grid_thw.cpu()) if video_grid_thw is not None else None
         grids = {
-            1: iter(image_grid_thw) if image_grid_thw is not None else iter(()),
-            2: iter(video_grid_thw) if video_grid_thw is not None else iter(()),
+            1: iter(image_grid_thw.cpu().tolist()) if image_grid_thw is not None else iter(()),
+            2: iter(video_grids.tolist()) if video_grids is not None else iter(()),
         }
-        for i, types in enumerate(mm_token_type_ids):
-            active = (
-                attention_mask[i].bool() if attention_mask is not None else torch.ones_like(types, dtype=torch.bool)
-            )
+        merge = self.visual.spatial_merge_size
+        deltas = []
+        for i, (types, active) in enumerate(zip(types_by_row, active_by_row)):
             start = 0
             parts = []
-            for kind, run in groupby(types[active].tolist()):
+            active_types = types[active].tolist()
+            for kind, run in groupby(active_types):
                 count = len(list(run))
                 if kind:
-                    chunk = self.get_vision_position_ids(
-                        start,
-                        next(grids[kind]),
-                        spatial_merge_size=self.visual.spatial_merge_size,
-                        device=types.device,
-                    )
+                    grid = next(grids[kind])
+                    chunk = self.get_vision_position_ids(start, grid, spatial_merge_size=merge, device=types.device)
+                    time, height, width = grid
+                    start += max(time, height // merge, width // merge)
                 else:
                     chunk = torch.arange(start, start + count, device=types.device).expand(3, -1)
+                    start += count
                 parts.append(chunk)
-                start = int(chunk.max()) + 1
             positions[:, i, active] = torch.cat(parts, -1)
-            deltas.append(start - int(active.sum()))
-        return positions, input_ids.new_tensor(deltas).unsqueeze(1)
+            deltas.append(start - len(active_types))
+        return positions.to(input_ids.device), input_ids.new_tensor(deltas).unsqueeze(1)
 
     def compute_3d_position_ids(
         self,
@@ -543,8 +545,18 @@ class CohereCompassForConditionalGeneration(CohereCompassPreTrainedModel, Genera
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
         text = super()._prepare_position_ids_for_generation(inputs_tensor, model_kwargs)
         types = model_kwargs.get("mm_token_type_ids")
-        if types is None:
-            spatial = text.unsqueeze(0).expand(3, -1, -1)
+        cache = model_kwargs.get("cache")
+        past_length = cache.get_seq_length() if cache is not None else 0
+        current_types = types
+        if types is not None and past_length and types.size(-1) == text.size(-1):
+            current_types = types[:, past_length:]
+        if types is None or (past_length and not current_types.any()):
+            spatial = text
+            if past_length and self.model.rope_deltas is not None:
+                spatial = spatial + self.model.rope_deltas.to(text.device)
+            else:
+                self.model.rope_deltas = None
+            spatial = spatial.unsqueeze(0).expand(3, -1, -1)
         else:
             spatial, self.model.rope_deltas = self.model.get_rope_index(
                 inputs_tensor,

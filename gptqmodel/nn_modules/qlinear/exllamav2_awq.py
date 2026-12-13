@@ -23,6 +23,7 @@ from ...utils.exllamav2 import (
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
 
 
@@ -280,9 +281,9 @@ class AwqExllamaV2Linear(AWQuantLinear):
         # LoRA runs after the visible output cast and must receive the
         # caller's activation dtype, so adapter weights stay in that dtype.
         adapter_x = x
-        # Keep FP16 activations on the quantized kernel and request an FP32
-        # output when a bias must be applied before the single visible cast.
-        wide_bias = self.bias is not None and x.dtype == torch.float16
+        # A biased projection needs the wide result from either the native
+        # FP16 path or the BF16 reconstruction and matmul path.
+        wide_bias = self.bias is not None
         out = torch.empty(
             (x.shape[0], self.out_features),
             dtype=torch.float32 if wide_bias else x.dtype,
@@ -294,7 +295,11 @@ class AwqExllamaV2Linear(AWQuantLinear):
 
             handle, temporaries = exllamav2_clone_q_matrix(self, awq=True, compact=True)
         try:
-            exllamav2_awq_gemm_half_q_half(x, handle, out, False)
+            if wide_bias and x.dtype != torch.float16:
+                with fp32_epilogue_context(x.device.type):
+                    exllamav2_awq_gemm_half_q_half(x, handle, out, False)
+            else:
+                exllamav2_awq_gemm_half_q_half(x, handle, out, False)
         finally:
             if temporaries is not None:
                 from ...utils.exllamav2 import exllamav2_free_q_matrix

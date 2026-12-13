@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import apply_ila_amp
@@ -320,6 +321,31 @@ def test_e2m_stage_two_matches_fp64_normal_equations():
         )
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_e2m_stage_two_ridge_keeps_only_the_owned_metric(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9164)
+    weight = torch.randn(5, 32, generator=generator).to(device)
+    samples = torch.randn(13, 32, generator=generator).double().to(device)
+    moment = samples.mT @ samples
+    original = moment.clone()
+    ridge = 0.05
+    expected_metric = moment + ridge * torch.diag(moment).mean() * torch.eye(32, device=device, dtype=torch.float64)
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        trits, alpha, mu, replay = e2m_atq(weight, moment, ridge=ridge, iters=3)
+
+    for t, w, a, m, reconstructed in zip(trits, weight, alpha, mu, replay, strict=True):
+        design = torch.stack((t.double(), torch.ones_like(t, dtype=torch.float64)), dim=1)
+        normal = design.mT @ expected_metric
+        expected = torch.linalg.solve(normal @ design, normal @ w.double())
+        torch.testing.assert_close(torch.stack((a, m)).double(), expected, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(reconstructed.double(), design @ expected, rtol=1e-5, atol=1e-6)
+    assert torch.equal(moment, original)
+    assert not any(event.key == "aten::eye" for event in profile.key_averages())
+
+
 def test_e2m_handles_zero_weight():
     weight = torch.zeros(2, 16)
     trits, alpha, mu, recon = e2m_atq(weight, None, iters=3)
@@ -420,6 +446,49 @@ def test_twla_block_quantize_rounds_metadata_before_reconstruction():
     assert torch.equal(shifts, shifts.half().float())
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA scalar-read profiling")
+def test_twla_feedback_reads_diagonal_validity_in_bulk():
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(8440)
+    columns = 132
+    weight = torch.randn(8, columns, device=device, generator=generator)
+    inverse = torch.eye(columns, device=device)
+    for column, invalid in ((0, 0.0), (40, float("nan")), (128, float("inf"))):
+        inverse[column, column] = invalid
+        inverse[column, column + 1:] = 1.0
+
+    def run(factor):
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            result = twla_block_quantize(
+                weight, None, factor, group_size=64, blocksize=64, e2m_iters=2,
+            )
+        reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+        return result, reads
+
+    reference, reference_reads = run(None)
+    with_feedback, feedback_reads = run(inverse)
+    for key in reference:
+        torch.testing.assert_close(with_feedback[key], reference[key], rtol=0, atol=0)
+    assert feedback_reads <= reference_reads + 1
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_blocks_read_rounded_metadata_status_once(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.randn((32, 64), generator=torch.Generator().manual_seed(9087)).to(device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        result = twla_block_quantize(
+            weight, None, None, group_size=16, blocksize=16, e2m_iters=3, metadata_dtype=torch.float16,
+        )
+
+    groups = torch.arange(weight.shape[1], device=device) // 16
+    expected = result["trits"].float() * result["scales"][:, groups] + result["shifts"][:, groups]
+    torch.testing.assert_close(result["reconstruction"], expected, rtol=0, atol=0)
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads == 16
+
+
 def test_twla_block_quantize_rejects_metadata_underflow():
     """A nonzero scale/shift must not silently become zero in the metadata dtype.
 
@@ -482,6 +551,34 @@ def test_twla_block_quantize_rejects_blocksize_mismatch():
 # ---------------------------------------------------------------------------
 # Packing
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("calibrated", (False, True))
+def test_twla_borrows_blocks_from_owned_feedback_storage(device, calibrated):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(8964)
+    weight = torch.randn((43, 65), generator=rng).to(device)
+    original = weight.clone()
+    hessian = inverse = None
+    if calibrated:
+        tokens = torch.randn((137, 65), generator=rng).to(device)
+        hessian = tokens.T @ tokens + torch.eye(65, device=device) * 0.25
+        inverse = torch.linalg.cholesky(torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result = twla_block_quantize(
+            weight, hessian, inverse, group_size=16, blocksize=16, e2m_iters=3, metadata_dtype=torch.bfloat16,
+        )
+
+    groups = torch.arange(65, device=device) // 16
+    expected = result["trits"].float() * result["scales"][:, groups] + result["shifts"][:, groups]
+    torch.testing.assert_close(result["reconstruction"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(weight, original, rtol=0, atol=0)
+    assert all(
+        event.key != "aten::clone" or event.input_shapes[0] != [43, 16]
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
 
 
 def test_pack_unpack_exact_roundtrip():
@@ -550,9 +647,45 @@ def test_activation_quantizer_constant_row():
     torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_forward_preserves_finite_tiny_activation_span(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    layer = nn.Linear(32, 1, bias=False, device=device, dtype=torch.bfloat16)
+    kernel = _make_kernel(in_features=32, out_features=1, group_size=32, dtype=torch.bfloat16, bias=False)
+    codes = torch.zeros((1, 32), device=device, dtype=torch.int8)
+    codes[0, 0] = -1
+    codes[0, 2] = 1
+    left, right = kotms_factorize(32)
+    _pack_kernel(
+        kernel, layer, codes, torch.ones((1, 1), device=device), torch.zeros((1, 1), device=device),
+        torch.zeros(32, device=device, dtype=torch.int32), torch.eye(left, device=device), torch.eye(right, device=device),
+        kotms_enabled=False, act_bits=4,
+    )
+    kernel = kernel.to(device)
+    x = torch.full((2, 32), 2.0**-40, device=device, dtype=torch.bfloat16)
+    x[0, 2] = 2.0**-39
+    expected = (x.double() @ codes.double().T).bfloat16()
+    assert expected[0, 0] == 2.0**-40
+    assert expected[1, 0] == 0
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_activation_quantizer_identity_at_16_bits():
     x = torch.randn(3, 8)
     assert quantize_activation(x, 16) is x
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_activation_quantizer_preserves_subnormal_fp32_endpoints(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    step = torch.nextafter(torch.tensor(0.0, device=device), torch.tensor(1.0, device=device))
+    x = torch.stack((step, 2 * step)).reshape(1, 2)
+    assert x[0, 0] > 0
+    torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
 
 
 def test_activation_quantizer_uses_per_group_ranges():
@@ -577,6 +710,25 @@ def test_activation_quantizer_handles_a_partial_last_group():
     assert out.shape == x.shape
     torch.testing.assert_close(out[0, :4], x[0, :4], rtol=0, atol=1e-3)
     torch.testing.assert_close(out[0, 4], x[0, 4], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_activation_tail_extrema_use_compact_storage(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    group = 32
+    offsets = torch.arange(3 * group + 16, device=device, dtype=torch.float32) // group * 16
+    entries = torch.arange(offsets.numel(), device=device, dtype=torch.float32).remainder(16)
+    x = torch.stack((entries + offsets, -entries - offsets)).repeat(64, 1)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True) as profile:
+        out = quantize_activation(x, 4, group_size=group)
+    # Every group spans 15 consecutive integer steps, with either sign.
+    torch.testing.assert_close(out, x, rtol=0, atol=0)
+    cat_bytes = sum(
+        event.self_cpu_memory_usage + event.self_device_memory_usage
+        for event in profile.key_averages() if event.key == "aten::cat"
+    )
+    assert cat_bytes <= 2 * x.shape[0] * 4 * x.element_size()
 
 
 def test_activation_quantizer_clip_shrinks_range():
@@ -648,6 +800,34 @@ def test_activation_quantizer_saturates_infinite_endpoints(device):
 
     x[0, 0] = float("nan")
     assert torch.isnan(quantize_activation(x, 4, group_size=16)).any()
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_activation_saturation_uses_owned_buffers(dtype, device):
+    x = torch.linspace(-2.0, 2.0, 32, device=device, dtype=dtype).reshape(2, 16)
+    x[0, 0] = -torch.inf
+    x[0, 1] = torch.inf
+    x[1, 0] = torch.nan
+    original = x.clone()
+
+    limit = torch.finfo(dtype).max
+    saturation_allocations = []
+
+    class RecordSaturation(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten.clamp.default and args[1:] == (-limit, limit):
+                saturation_allocations.append(args[0].shape)
+            return func(*args, **(kwargs or {}))
+
+    with RecordSaturation():
+        actual = quantize_activation(x, 4, group_size=16)
+
+    assert torch.isfinite(actual[0]).all()
+    assert torch.isnan(actual[1]).all()
+    torch.testing.assert_close(x, original, rtol=0, atol=0, equal_nan=True)
+    # FP32 conversion aliases the input, so its initial clamp must allocate.
+    assert saturation_allocations == ([x.shape] if dtype == torch.float32 else [])
 
 
 # ---------------------------------------------------------------------------
@@ -843,6 +1023,41 @@ def test_kernel_identity_rotation_when_kotms_disabled():
     assert int(kernel.twla_enabled.item()) == 0
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_kernel_fp16_rotation_preserves_finite_weighted_sum(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    in_features = 32
+    group_size = 16
+    kernel = _make_kernel(
+        in_features=in_features, out_features=8, group_size=group_size, dtype=torch.float16, bias=False,
+    )
+    dim_l, dim_r = kernel.dim_l, kernel.dim_r
+    left = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(dim_l)] for i in range(dim_l)],
+        dtype=torch.float32,
+    ) / math.sqrt(dim_l)
+    right = torch.eye(dim_r)
+    scale = 2.0**-10
+    kernel.pack(
+        nn.Linear(in_features, 8, bias=False),
+        qweight=pack_trits(torch.ones(8, in_features)),
+        scales=torch.full((2, 8), scale),
+        shifts=torch.zeros(2, 8),
+        g_idx=torch.arange(in_features, dtype=torch.int32) // group_size,
+        left=left,
+        right=right,
+        kotms_enabled=True,
+        act_bits=16,
+    )
+    kernel.to(device)
+    x = torch.tensor([100.0, 30000.0], device=device, dtype=torch.float16)[:, None].expand(-1, in_features)
+    rotation = _row_major_kronecker(left.double(), right.double()).to(device)
+    expected = ((x.double() @ rotation.T).sum(-1)[:, None] * scale).expand(-1, 8).half()
+
+    torch.testing.assert_close(kernel(x), expected, rtol=0, atol=0)
+
+
 def test_kernel_checkpoint_roundtrip(tmp_path):
     from safetensors.torch import load_file, save_file
 
@@ -867,6 +1082,39 @@ def test_kernel_checkpoint_roundtrip(tmp_path):
     torch.testing.assert_close(restored(x), source(x), rtol=0, atol=0)
     for key in ("qweight", "scales", "shifts", "g_idx", "twla_l", "twla_r"):
         torch.testing.assert_close(getattr(restored, key), getattr(source, key), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("boundary", ["pack", "checkpoint"])
+def test_kernel_rejects_noncanonical_group_indices(boundary, tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.weight_loader import safe_open
+
+    layer = nn.Linear(48, 4, bias=False)
+    groups = torch.arange(48, dtype=torch.int32) // 32
+    source = _make_kernel(in_features=48, out_features=4, group_size=32, dtype=torch.float32, bias=False)
+    packed = {
+        "qweight": pack_trits(torch.ones(4, 48)),
+        "scales": torch.stack((torch.ones(4), 2.0 * torch.ones(4))),
+        "shifts": torch.zeros(2, 4),
+        "g_idx": groups,
+        "kotms_enabled": False,
+    }
+    if boundary == "pack":
+        with pytest.raises(ValueError, match="canonical contiguous groups"):
+            source.pack(layer, **dict(packed, g_idx=1 - groups))
+        return
+
+    source.pack(layer, **packed)
+    state = dict(source.state_dict(), g_idx=1 - groups)
+    path = tmp_path / "twla-group-map.safetensors"
+    save_file(state, str(path))
+    restored = _make_kernel(in_features=48, out_features=4, group_size=32, dtype=torch.float32, bias=False)
+    restored._allocate_buffers(bias=False)
+    with safe_open(str(path)) as checkpoint:
+        restored.load_state_dict({key: checkpoint.get_tensor(key) for key in checkpoint.keys()})
+    with pytest.raises(ValueError, match="canonical contiguous groups"):
+        restored.post_init()
 
 
 @pytest.mark.parametrize("buffer_name", ("scales", "shifts", "twla_l", "twla_r"))
@@ -1122,6 +1370,39 @@ def test_solver_with_hessian_learns_rotation():
     assert result[0].shape == (5, 32)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_solver_kotms_preserves_packed_codes_and_replay_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(201)
+    layer = nn.Linear(64, 32, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(32, 64, generator=generator) * 0.08)
+    inputs = torch.randn(128, 64, generator=generator)
+    inputs[:, :8] += 1.3 * inputs[:, 8:16]
+    cfg = TWLAConfig(
+        group_size=32, kotms=True, kotms_iters=4, kotms_guard=False, offload_to_disk=False,
+    )
+
+    def run(enabled):
+        solver = TWLA(layer, cfg)
+        solver.add_batch(inputs.to(device), None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            replay, *_ = solver.quantize()
+        return solver.twla_result, replay
+
+    expected, reference_replay = run(False)
+    actual, replay = run(True)
+    for name in ("qweight", "scales", "shifts", "g_idx", "left", "right"):
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+    torch.testing.assert_close(replay, reference_replay, rtol=0, atol=0)
+
+    group_ids = actual["g_idx"].long()
+    trits = unpack_trits(actual["qweight"], 64).double()
+    rotated = trits * actual["scales"].double()[group_ids].mT + actual["shifts"].double()[group_ids].mT
+    rotation = _row_major_kronecker(actual["left"].double(), actual["right"].double())
+    torch.testing.assert_close(replay.cpu().double(), rotated @ rotation, rtol=2e-6, atol=1e-7)
+
+
 def test_solver_rejects_metadata_underflow():
     """The production TWLA path fixes FP16 metadata; it must not zero a layer."""
 
@@ -1306,3 +1587,32 @@ def test_twla_plan_pins_deterministic_rocblas():
     assert ProcessorStep.TWLA in plan.processors
     assert ProcessorStep.TWLA in _DETERMINISTIC_BLAS_PROCESSOR_STEPS
     assert _needs_deterministic_hessian(plan) is True
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("compiled", [False, True])
+def test_twla_cpu_cancels_cross_group_products_outside_fp32(dtype, compiled):
+    kernel = TwlaTorchLinear(
+        bits=2, group_size=16, in_features=32, out_features=16, bias=True,
+        register_buffers=True, dtype=dtype,
+    ).eval()
+    kernel.qweight[0].fill_(0xAAAAAAAA - 2**32)
+    kernel.qweight[1].zero_()
+    kernel.g_idx.copy_(torch.arange(32) // 16)
+    kernel.scales.fill_(8.0)
+    kernel.shifts.zero_()
+    kernel.bias.fill_(1.0)
+    kernel.post_init()
+
+    x = torch.zeros((2, 32), dtype=dtype)
+    x[0, 0] = x[0, 16] = 2.0**127
+    x[1, 0] = x[1, 16] = 1.0
+    weight = torch.tensor([8.0] * 16 + [-8.0] * 16, dtype=torch.float64)
+    expected = (x.double() @ weight + 1.0).to(dtype).unsqueeze(-1).expand(-1, 16)
+
+    forward = torch.compile(kernel, backend="eager", fullgraph=True) if compiled else kernel
+    with torch.inference_mode():
+        actual = forward(x)
+        ordinary = forward(x[1:].expand_as(x))
+    torch.testing.assert_close(ordinary, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

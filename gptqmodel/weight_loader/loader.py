@@ -78,17 +78,26 @@ class LoadReport:
 def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
     """Shard files of a checkpoint file, index file or directory (validated as safe)."""
 
+    files, _ = _checkpoint_selection(checkpoint)
+    return files
+
+
+def _checkpoint_selection(
+    checkpoint: Union[str, os.PathLike],
+) -> Tuple[List[str], Optional[Dict[str, str]]]:
+    """Resolve physical files and, for an index, each declared tensor owner."""
+
     checkpoint = os.fspath(checkpoint)
     index_file = None
     if os.path.isfile(checkpoint):
         if checkpoint.endswith(".json"):
             index_file = checkpoint
         else:
-            return _safe([checkpoint])
+            return _safe([checkpoint]), None
     elif os.path.isdir(checkpoint):
         entries = os.listdir(checkpoint)
         if SAFE_WEIGHTS_NAME in entries:
-            return _safe([os.path.join(checkpoint, SAFE_WEIGHTS_NAME)])
+            return _safe([os.path.join(checkpoint, SAFE_WEIGHTS_NAME)]), None
         indexes = [entry for entry in entries if entry.endswith(".safetensors.index.json")]
         if not indexes:
             if WEIGHTS_NAME in entries or any(entry.endswith(".bin.index.json") for entry in entries):
@@ -108,7 +117,29 @@ def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
         index = json.load(handle)
     weight_map = index.get("weight_map", index)
     folder = os.path.dirname(index_file)
-    return _safe([os.path.join(folder, name) for name in sorted(set(weight_map.values()))])
+    owners = {name: os.path.join(folder, shard) for name, shard in weight_map.items()}
+    return _safe(sorted(set(owners.values()))), owners
+
+
+def _selected_checkpoint_index(checkpoint: Union[str, os.PathLike]) -> CheckpointIndex:
+    files, owners = _checkpoint_selection(checkpoint)
+    if owners is None:
+        return CheckpointIndex(files)
+
+    # Index each file independently. A shared shard can physically contain
+    # tensors that the selected manifest does not own.
+    by_file: Dict[str, List[str]] = {}
+    for name, path in owners.items():
+        by_file.setdefault(path, []).append(name)
+    index = CheckpointIndex([])
+    index.files = files
+    for path in files:
+        shard = CheckpointIndex([path])
+        for name in by_file[path]:
+            if name not in shard:
+                raise ValueError(f"Tensor {name!r} declared in {checkpoint!s} is missing from {path!s}.")
+            index.refs[name] = shard[name]
+    return index
 
 
 def _safe(files: List[str]) -> List[str]:
@@ -141,7 +172,7 @@ def read_checkpoint(
     released when they are freed; everything else is an owning copy.
     """
 
-    index = CheckpointIndex(checkpoint_files(checkpoint))
+    index = _selected_checkpoint_index(checkpoint)
     wanted = list(index.keys()) if names is None else list(names)
     missing = [name for name in wanted if name not in index]
     if missing:
@@ -157,6 +188,22 @@ def _fp32_kept(name: str, keep_in_fp32: Sequence[str]) -> bool:
         if name == key or (key in name and f"{key}." in name):
             return True
     return False
+
+
+def _validate_checkpoint_assignment(
+    owners: Dict[str, str], runtime: str, ref: TensorRef, target: torch.Tensor,
+) -> None:
+    source = owners.setdefault(runtime, ref.name)
+    if source != ref.name:
+        raise ValueError(
+            f"Found multiple checkpoint tensors for runtime tensor {runtime!r}: "
+            f"{source!r} and {ref.name!r}"
+        )
+    if ref.shape != tuple(target.shape):
+        raise ValueError(
+            f"Cannot load checkpoint tensor {ref.name!r} with shape {ref.shape} "
+            f"into {runtime!r} with shape {tuple(target.shape)}."
+        )
 
 
 class WeightLoader:
@@ -234,23 +281,16 @@ class WeightLoader:
     ) -> LoadReport:
         """Load ``checkpoint`` into ``model``; with ``modules`` only tensors under those paths."""
 
-        shards = checkpoint_files(checkpoint)  # validated before the model is touched
-        index = CheckpointIndex(shards)
+        index = _selected_checkpoint_index(checkpoint)  # validate owners before touching the model
         placement = self._bind(model, dtype=self.dtype)
         report = LoadReport()
         tied = find_tied_parameters(model)
         state = model.state_dict(keep_vars=True)
         buffer_names = {name for name, _ in model.named_buffers()}
-        scope = tuple(modules) if modules else None
+        scope = None if modules is None else tuple(modules)
 
         def in_scope(name: str) -> bool:
             return scope is None or any(p == "" or name == p or name.startswith(f"{p}.") for p in scope)
-
-        if self.offload_dir is not None:
-            os.makedirs(self.offload_dir, exist_ok=True)
-        disk_index: Dict[str, dict] = {}
-        staged_dir = tempfile.mkdtemp() if self.stage_cpu_on_disk else None
-        staged_index: Dict[str, dict] = {}
 
         # Plan every wanted tensor (runtime name, storage, final dtype), grouped
         # by placement unit (decoder layer / top-level module); each unit is
@@ -266,6 +306,7 @@ class WeightLoader:
             return ""
 
         plan: Dict[str, List[Tuple[TensorRef, str, object, torch.dtype]]] = {}
+        owners: Dict[str, str] = {}
         for source, ref in index.refs.items():
             runtime = self.key_converter(source) if self.key_converter is not None else source
             if runtime is None or runtime in self.skip or not in_scope(runtime):
@@ -274,10 +315,28 @@ class WeightLoader:
             if current is None:
                 report.unexpected.append(runtime)
                 continue
+            _validate_checkpoint_assignment(owners, runtime, ref, current)
             storage = placement.resolve(runtime).storage
             plan.setdefault(unit_of(runtime), []).append(
                 (ref, runtime, storage, self._final_dtype(runtime, ref, current))
             )
+
+        planned = set(owners)
+        tied_aliases = {name for group in tied for name in group if any(member in planned for member in group)}
+        report.missing = sorted(
+            name for name in set(state) - planned - tied_aliases - set(self.skip) if in_scope(name)
+        )
+        if self.strict and (report.missing or report.unexpected):
+            raise RuntimeError(
+                f"Strict load of {checkpoint} failed: missing={report.missing[:8]} "
+                f"unexpected={report.unexpected[:8]}"
+            )
+
+        if self.offload_dir is not None:
+            os.makedirs(self.offload_dir, exist_ok=True)
+        disk_index: Dict[str, dict] = {}
+        staged_dir = tempfile.mkdtemp() if self.stage_cpu_on_disk else None
+        staged_index: Dict[str, dict] = {}
 
         def place(runtime: str, value: torch.Tensor, storage, final_dtype) -> None:
             if storage == DISK and (self.offload_buffers or runtime not in buffer_names):
@@ -322,16 +381,6 @@ class WeightLoader:
                 shutil.rmtree(staged_dir, ignore_errors=True)
 
         _retie(model, tied, set(report.loaded))
-        loaded = set(report.loaded)
-        tied_aliases = {name for group in tied for name in group if any(member in loaded for member in group)}
-        report.missing = sorted(
-            name for name in set(state) - loaded - tied_aliases - set(self.skip) if in_scope(name)
-        )
-        if self.strict and (report.missing or report.unexpected):
-            raise RuntimeError(
-                f"Strict load of {checkpoint} failed: missing={report.missing[:8]} "
-                f"unexpected={report.unexpected[:8]}"
-            )
         return report
 
     def read(
@@ -553,24 +602,35 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
     tied = find_tied_parameters(model)
     state = model.state_dict()
     skip = frozenset(skip)
-    for shard in checkpoint_files(checkpoint):
-        for source, value in load_state_dict(shard).items():
-            runtime = key_converter(source) if key_converter is not None else source
-            if runtime is None or runtime in skip:
-                continue
-            current = state.get(runtime)
-            if current is None:
-                report.unexpected.append(runtime)
-                continue
-            device = current.device
+    index = _selected_checkpoint_index(checkpoint)
+    plan: Dict[str, List[str]] = {}
+    runtime_names: Dict[str, str] = {}
+    owners: Dict[str, str] = {}
+    for source, ref in index.refs.items():
+        runtime = key_converter(source) if key_converter is not None else source
+        if runtime is None or runtime in skip:
+            continue
+        current = state.get(runtime)
+        if current is None:
+            report.unexpected.append(runtime)
+            continue
+        _validate_checkpoint_assignment(owners, runtime, ref, current)
+        plan.setdefault(ref.path, []).append(source)
+        runtime_names[source] = runtime
+
+    report.missing = sorted(set(state) - set(owners) - skip)
+    if strict and (report.missing or report.unexpected):
+        raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
+
+    for names in plan.values():
+        for ref, value in index.load(names):
+            runtime = runtime_names[ref.name]
+            device = state[runtime].device
             if device.type == "meta":
                 device = torch.device("cpu")
             set_module_tensor_to_device(model, runtime, device, value=value)
             report.loaded.append(runtime)
         gc.collect()
     _retie(model, tied, set(report.loaded))
-    report.missing = sorted(set(state) - set(report.loaded))
-    if strict and (report.missing or report.unexpected):
-        raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
     return report
 

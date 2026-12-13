@@ -142,6 +142,20 @@ checkpoint and window buffer. It commits that copy once all outputs are ready.
 If a later token fails, the caller can correct the prompt and retry it against
 the original state. The model ports use their own prefill kernels.
 
+An unindexed accelerator request is resolved when `LeapQuantState.reset`
+allocates the packed codes or `LeapQuantState.to` moves them. Window
+storage and subsequent decode calls use the ordinal on the resulting codes.
+Previously those calls could resolve the current accelerator again, so a
+later device-context change redirected the decode or reset.
+
+```mermaid
+flowchart LR
+    A["LeapQuantState.reset or LeapQuantState.to"] --> B["Allocate or move codes"]
+    B --> C["Bind self.device to codes.device"]
+    C --> D["Place scales, factors and window"]
+    D --> E["Step and reset on the bound device"]
+```
+
 ## Storage
 
 The persistent representation is:
@@ -162,6 +176,13 @@ The packed widths use the same symmetric integer grid as 8-bit:
 `qmax = 2^(bits-1) - 1`. The negative endpoint `-2^(bits-1)` is unused, so
 every stored code fits the symmetric range and the packer never needs an
 out-of-range sentinel.
+
+Value scaling uses the measured FP32 column maximum. With smoothing enabled,
+the key scale uses the square root of the mean absolute residual per row.
+Both scales preserve positive measurements, including magnitudes below
+`1e-12`. A measured zero uses the positive sentinel so zero rows and columns
+can be packed without dividing by zero. The previous floor rounded small
+nonzero states entirely to zero before the next decode.
 
 For 4-bit rows, the first code occupies the low nibble and the second the high
 nibble. For 6-bit rows, four codes form one 24-bit little-endian group: code 0

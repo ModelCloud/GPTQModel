@@ -7,13 +7,14 @@ A standalone file selects only itself; a file listed by a standard index selects
 the complete indexed checkpoint. If two standard indexes list that file, their
 resolved tensor-to-shard maps must agree; otherwise name the intended index
 explicitly. A directory retains standard index-first
-discovery. Auxiliary config and tokenizer files still come from the source
-directory.
+discovery. With no index, referenced local adapter files remain auxiliary
+payloads. Auxiliary config and tokenizer files come from the source directory.
 
 ```mermaid
 flowchart TD
     A["reshard from_model"] --> B["_resolve_source_input"]
-    B --> C{"Source kind?"}
+    B --> M["_referenced_local_adapters and _adapter_weight_files"]
+    M --> C{"Source kind?"}
     C -- Invalid --> X["FileNotFoundError or TypeError"]
     C -- Directory or loaded model --> D["_scan_checkpoint without selected_file"]
     C -- Safetensors file --> E["_index_containing_file"]
@@ -25,13 +26,14 @@ flowchart TD
     P -- No --> Q["_scan_unindexed_checkpoint with one file"]
     D --> G{"Standard index present?"}
     G -- Yes --> H["_scan_indexed_checkpoint with standard index"]
-    G -- No --> I["_scan_unindexed_checkpoint with discovered files"]
+    G -- No --> I["_scan_unindexed_checkpoint with discovered base files"]
     Q --> J{"Valid header and tensor references?"}
     F --> J
     H --> J
     I --> J
     J -- No --> Y["ValueError or FileNotFoundError"]
-    J -- Yes --> K["_group_tensors and write staging"]
+    J -- Yes --> K["_copy_auxiliary_files preserves adapter payloads"]
+    K --> L["_group_tensors and write staging"]
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
     class X,Y,Z failure;
 ```
@@ -47,7 +49,7 @@ a selected shard attached to its full checkpoint at
 
 | `from_model` | Previous selection | Current selection |
 | --- | --- | --- |
-| Directory | Standard index if present, otherwise all discovered safetensors files | Same |
+| Directory | Standard index if present, otherwise all discovered safetensors files | Standard index if present, otherwise discovered base safetensors files |
 | Standalone `.safetensors` file | Standard index or all files in its directory | Only that file |
 | Shard listed in a standard index | Complete indexed checkpoint | Complete indexed checkpoint |
 | Shard listed in two conflicting standard indexes | First standard index wins, even if the second names a different complete checkpoint | `ValueError` before writing; pass the intended `.safetensors.index.json` path |
@@ -71,3 +73,9 @@ The indexed-shard compatibility rule is covered by
 [PR #3590](https://github.com/ModelCloud/GPTQModel/pull/3590).
 The conflicting-index guard was added in
 [PR #3622](https://github.com/ModelCloud/GPTQModel/pull/3622).
+
+
+Shard limits use decimal units such as `MB` and binary units such as `MiB`.
+A bare `M` preserves its historical binary interpretation. The output index's
+`metadata.total_size` counts tensor payload bytes. Safetensors headers and
+alignment can increase the size on disk.

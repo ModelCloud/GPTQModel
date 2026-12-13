@@ -77,6 +77,15 @@ class _TaskHead:
 
         return AutoModel.from_config(config)
 
+    def _register_base_model(self, config):
+        """Register the decoder under ``base_model_prefix``."""
+        setattr(self, self.base_model_prefix, self._build_base_model(config))
+
+    @property
+    def base_model(self):
+        """The decoder registered under ``base_model_prefix``."""
+        return self._modules.get(self.base_model_prefix, self)
+
 
 class GenericForSequenceClassification(_TaskHead):
     """Sequence-classification head over a decoder base model."""
@@ -84,7 +93,7 @@ class GenericForSequenceClassification(_TaskHead):
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.num_labels
-        setattr(self, self.base_model_prefix, self._build_base_model(config))
+        self._register_base_model(config)
         self.score = nn.Linear(config.get_text_config().hidden_size, self.num_labels, bias=False)
         self.post_init()
 
@@ -101,7 +110,7 @@ class GenericForSequenceClassification(_TaskHead):
         use_cache: bool | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ):
-        transformer_outputs = getattr(self, self.base_model_prefix)(
+        transformer_outputs = self.base_model(
             input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
@@ -146,7 +155,7 @@ class GenericForTokenClassification(_TaskHead):
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.num_labels
-        setattr(self, self.base_model_prefix, self._build_base_model(config))
+        self._register_base_model(config)
         if getattr(config, "classifier_dropout", None) is not None:
             classifier_dropout = config.classifier_dropout
         elif getattr(config, "hidden_dropout", None) is not None:
@@ -172,9 +181,11 @@ class GenericForTokenClassification(_TaskHead):
         inputs_embeds: torch.Tensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
+        *,
+        num_items_in_batch: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ):
-        outputs = getattr(self, self.base_model_prefix)(
+        outputs = self.base_model(
             input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
@@ -187,7 +198,7 @@ class GenericForTokenClassification(_TaskHead):
         logits = self.score(sequence_output)
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits, labels, self.config)
+            loss = self.loss_function(logits, labels, self.config, num_items_in_batch=num_items_in_batch)
         return TokenClassifierOutput(
             loss=loss,
             logits=logits,
@@ -201,15 +212,15 @@ class GenericForQuestionAnswering(_TaskHead):
 
     def __init__(self, config):
         super().__init__(config)
-        setattr(self, self.base_model_prefix, self._build_base_model(config))
+        self._register_base_model(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
     def get_input_embeddings(self):
-        return getattr(self, self.base_model_prefix).get_input_embeddings()
+        return self.base_model.get_input_embeddings()
 
     def set_input_embeddings(self, value):
-        getattr(self, self.base_model_prefix).set_input_embeddings(value)
+        self.base_model.set_input_embeddings(value)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
@@ -224,7 +235,7 @@ class GenericForQuestionAnswering(_TaskHead):
         end_positions: torch.LongTensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ):
-        outputs = getattr(self, self.base_model_prefix)(
+        outputs = self.base_model(
             input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,

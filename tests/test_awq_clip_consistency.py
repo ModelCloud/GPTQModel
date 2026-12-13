@@ -37,19 +37,21 @@ def _sequential_clip_grid(qcfg, w, input_feat, n_grid=20, max_shrink=0.5):
     for step in range(int(n_grid * max_shrink)):
         bound = original_bound * (1 - step / n_grid)
         clipped = torch.clamp(w, -bound, bound)
+        wide = torch.float64
         if qcfg.sym:
             scale = clipped.abs().amax(-1, keepdim=True).clamp(min=1e-5)
             scale = scale / (2 ** (qcfg.bits - 1) - 1)
-            quantized = torch.round(clipped / scale).clamp(
+            quantized = torch.round(clipped.to(wide) / scale.to(wide)).clamp(
                 -(2 ** (qcfg.bits - 1)), 2 ** (qcfg.bits - 1) - 1,
-            ) * scale
+            ).to(w.dtype) * scale
         else:
-            low = clipped.amin(-1, keepdim=True)
-            high = clipped.amax(-1, keepdim=True)
+            low = clipped.amin(-1, keepdim=True).clamp_max(0)
+            high = clipped.amax(-1, keepdim=True).clamp_min(0)
             maxq = 2 ** qcfg.bits - 1
-            scale = (high - low).clamp(min=1e-5) / maxq
-            zero = (-torch.round(low / scale)).clamp(0, maxq)
-            quantized = (torch.clamp(torch.round(clipped / scale) + zero, 0, maxq) - zero) * scale
+            scale = ((high.to(wide) - low.to(wide)).clamp(min=1e-5) / maxq).to(w.dtype)
+            zero = (-torch.round(low.to(wide) / scale.to(wide))).clamp(0, maxq).to(w.dtype)
+            codes = (torch.round(clipped.to(wide) / scale.to(wide)) + zero).clamp(0, maxq)
+            quantized = (codes.to(w.dtype) - zero) * scale
         output = (x_score * quantized).sum(-1)
         error = (output - original_output).pow(2).mean(1).reshape_as(best_error)
         better = error < best_error
@@ -165,6 +167,22 @@ def test_clip_search_covers_every_row_for_awkward_widths(out_features):
     torch.testing.assert_close(
         actual, _sequential_clip_grid(qcfg, w, x), rtol=0, atol=0
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_asymmetric_clip_uses_one_range_read_for_safe_candidate_chunks():
+    device = "cuda"
+    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+                            sym=False, mse={"clip_grid_budget": 0})
+    processor = _ClipTestAWQProcessor(config)
+    generator = torch.Generator(device=device).manual_seed(8)
+    weight = torch.randn(8, 64, device=device, dtype=torch.float16, generator=generator)
+    rows = torch.randn(11, 64, device=device, dtype=torch.float16, generator=generator)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = processor._compute_best_clip(weight, rows)
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    torch.testing.assert_close(actual, _sequential_clip_grid(config, weight, rows), rtol=0, atol=0)
+    assert reads <= 1
 
 
 def test_clip_grid_slices_reference_product():
@@ -299,3 +317,50 @@ def test_awq_clip_bound_fast_path_matches_derived(device_name: str, device_str: 
             f"Bound fast path diverged at shrink {shrink}: "
             f"max diff {(derived - provided).abs().max().item():.3e}"
         )
+
+
+@pytest.mark.parametrize("device", _GRID_DEVICES)
+def test_clip_token_budget_selects_rows_across_the_capture(device):
+    weight = torch.tensor([[1.0, 0.27]], device=device)
+    features = torch.zeros(9, 2, device=device)
+    features[:, 1] = 1
+    features[5] = torch.tensor([100.0, 0.0], device=device)
+    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
+    processor = _ClipTestAWQProcessor(config)
+
+    # With four rows across nine tokens the selected positions are 0, 2, 5, 8.
+    # Moving the large first-channel value between a selected and an omitted
+    # row changes the loss only when the selection honors the requested cap.
+    moved = features.clone()
+    moved[4], moved[5] = features[5], features[4]
+    expected = _sequential_clip_grid(config, weight, features[[0, 2, 5, 8]])
+    expected_moved = _sequential_clip_grid(config, weight, moved[[0, 2, 5, 8]])
+    assert not torch.equal(expected, expected_moved)
+    torch.testing.assert_close(processor._compute_best_clip(weight, features, n_sample_token=4),
+                               expected, rtol=0, atol=0)
+    torch.testing.assert_close(processor._compute_best_clip(weight, moved, n_sample_token=4),
+                               expected_moved, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _GRID_DEVICES)
+@pytest.mark.parametrize("magnitude, weight_scale", [(1.0, 1.0), (2.0**80, 1.0), (2.0**80, 2.0**80)])
+def test_bfloat16_clip_grid_scores_finite_wide_residuals(device, magnitude, weight_scale):
+    weight = torch.tensor([[1.0, 0.27]], dtype=torch.bfloat16, device=device) * weight_scale
+    rows = torch.tensor([[0.0, magnitude]], dtype=torch.bfloat16, device=device)
+    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
+    processor = _ClipTestAWQProcessor(config)
+    reference = rows.double() @ weight.double().T
+
+    scores = []
+    for index in range(10):
+        bound = torch.tensor((1 - index / 20) * weight_scale, dtype=torch.bfloat16, device=device)
+        scale = bound / 7
+        code = (weight.clamp(-bound, bound).double() / scale.double()).round().clamp(-7, 7)
+        decoded = (code * scale.double()).to(weight.dtype).double()
+        loss = (rows.double() @ decoded.T - reference).square().item()
+        scores.append((loss, bound.item()))
+
+    expected_loss, expected_bound = min(scores)
+    assert expected_bound == 0.94921875 * weight_scale
+    assert expected_loss < scores[0][0]
+    assert processor._compute_best_clip(weight, rows).item() == expected_bound

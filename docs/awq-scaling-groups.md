@@ -1036,3 +1036,20 @@ model-quality qualification.
   residual, parallel branch, or non-homogeneous activation between a producer
   and its consumer must declare it; the invariant test catches regressions for
   the families listed above.
+
+### Nonfinite replay outputs
+
+AWQ scores the actual output of both the reference and candidate forwards.
+Previously, `_build_chunked_reference_outputs` and the eager reference and
+candidate paths clamped infinities to finite dtype endpoints. That produced a
+finite loss for an unusable candidate. The existing failure policy now sees
+the real nonfinite score.
+
+```mermaid
+flowchart TD
+    F["_compute_best_scale<br/>prepared chunks or eager replay"] --> M["replay_mse<br/>original floating outputs"]
+    M --> S["search"]
+    S -- "finite winner" --> W["Return selected scales and loss"]
+    S -- "no finite winner" --> E["_AWQScaleGroupError<br/>configured fallback or raise"]
+    style E fill:#ffe9b3,stroke:#b38600
+```

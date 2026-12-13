@@ -15,6 +15,7 @@ from __future__ import annotations
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
+from gptqmodel import GPTQModel
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.tt_blockfloat_quant import (
@@ -24,7 +25,8 @@ from gptqmodel.utils.tt_blockfloat_quant import (
 )
 
 
-PROJ = "model.layers.0.self_attn.q_proj"
+RELEASED_PROJ = "model.layers.0.self_attn.q_proj"
+RUNTIME_PROJ = "model.layers.0.self_attn.q"
 BIAS = -257.0
 INPUT = 256.0
 # 256 * 1 - 257, exactly representable in bfloat16; the buggy reload returned 0
@@ -63,8 +65,8 @@ def _packed_attention():
     return model, x
 
 
-def _assert_bias_and_projection(model, x):
-    proj = model.get_submodule(PROJ)
+def _assert_bias_and_projection(model, x, path):
+    proj = model.get_submodule(path)
     assert proj.bias is not None
     # -257 is not representable in bfloat16 (spacing 2 at that magnitude), so
     # any narrowing shows up both in the dtype and in the value.
@@ -75,8 +77,8 @@ def _assert_bias_and_projection(model, x):
     assert out[0, 0].item() == EXPECTED
 
 
-def _assert_saved_bias(directory):
-    saved = load_hf_state_dict(str(directory))[f"{PROJ}.bias"]
+def _assert_saved_bias(directory, path):
+    saved = load_hf_state_dict(str(directory))[f"{path}.bias"]
     assert saved.dtype is torch.float32
     assert saved[0].item() == BIAS
 
@@ -85,19 +87,42 @@ def test_save_load_resave_keeps_fp32_bias_and_projection(tmp_path):
     model, x = _packed_attention()
     # Control: the direct pack already preserves the source dtype (the case
     # #3821 fixed), so only the reload is under test.
-    _assert_bias_and_projection(model, x)
+    _assert_bias_and_projection(model, x, RELEASED_PROJ)
 
     save_blockfloat_model(model, str(tmp_path))
-    _assert_saved_bias(tmp_path)
+    _assert_saved_bias(tmp_path, RELEASED_PROJ)
 
     restored, _restored_layers, _info = build_blockfloat_model(str(tmp_path))
     # Only the bias buffer follows the checkpoint. The model itself must stay
     # bfloat16, or every activation through it would be upcast.
     assert next(restored.parameters()).dtype is torch.bfloat16
-    _assert_bias_and_projection(restored, x)
+    _assert_bias_and_projection(restored, x, RUNTIME_PROJ)
 
     resaved = tmp_path / "resaved"
     save_blockfloat_model(restored, str(resaved))
-    _assert_saved_bias(resaved)
+    _assert_saved_bias(resaved, RUNTIME_PROJ)
     again, _again_layers, _again_info = build_blockfloat_model(str(resaved))
-    _assert_bias_and_projection(again, x)
+    _assert_bias_and_projection(again, x, RUNTIME_PROJ)
+
+
+def test_reload_does_not_allocate_dense_weights_for_packed_owners(tmp_path, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import tt_blockfloat
+
+    model, x = _packed_attention()
+    save_blockfloat_model(model, str(tmp_path))
+    swap = tt_blockfloat.swap_blockfloat_modules
+    dense_bytes = []
+
+    def observe_swap(shell, *, bits_per_layer, **kwargs):
+        for name in bits_per_layer:
+            weight = shell.get_submodule(name).weight
+            if weight.device.type == "cpu":
+                dense_bytes.append(weight.untyped_storage().nbytes())
+        return swap(shell, bits_per_layer=bits_per_layer, **kwargs)
+
+    monkeypatch.setattr(tt_blockfloat, "swap_blockfloat_modules", observe_swap)
+    loaded = GPTQModel.load(str(tmp_path), backend=BACKEND.TT_BLOCKFLOAT, device="cpu")
+    assert not dense_bytes, f"allocated {sum(dense_bytes)} bytes for packed placeholders"
+    restored = loaded.model
+    _assert_bias_and_projection(restored, x, RUNTIME_PROJ)
+    assert torch.equal(restored.model.rotary_emb.inv_freq, model.model.rotary_emb.inv_freq)

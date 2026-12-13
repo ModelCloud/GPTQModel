@@ -92,6 +92,24 @@ the repository's GPTQ defaults instead of silently overriding the caller.
 
 ## Algorithm
 
+When a per-row scale system fails its undamped solve or exceeds the scale
+bound, `_solve_scales` retries only that row's Gram system with diagonal
+damping. The accepted systems keep their undamped values.
+
+| Damped scale retry | Before | After |
+| --- | --- | --- |
+| Some rows fail | Dampen and solve the entire batch again | Gather and solve the failed rows, then write those answers back |
+| All rows pass | Keep the original solve | Keep the original solve |
+
+```mermaid
+flowchart TD
+    A["_solve_scales: solve the request"] --> B{"All rows pass?"}
+    B -- Yes --> C["Return the undamped values"]
+    B -- No --> D["Gather failed rows and add diagonal damping"]
+    D --> E["Solve the failed rows and write them back"]
+    E --> F["Return values and validity mask"]
+```
+
 For one output row `w`, groups `G_t`, centered integers `q_j` and group scales
 `s_t`, JointQ minimizes
 
@@ -157,6 +175,27 @@ match the same dequantized reference as with a positive scale.
 
 ## Flow
 
+The module looper passes the compiled projection roles to the JointQ task.
+For paper regularization, a single declared role selects its table entry.
+Fused projections with several roles and projections without a role remain
+untuned. Standalone tasks without a model plan can use the legacy or
+canonical leaf name.
+
+| Setting | Before | After |
+| --- | --- | --- |
+| Paper regularization on a bundled projection | Look up its raw leaf in a table of historical names | Use the role declared by the model plan |
+| Explicit numeric regularization | Use the configured number | Use the configured number |
+
+```mermaid
+flowchart TD
+    A["ModuleLooper obtains ModulePlan.roles for the leaf"] --> B["JointQ._resolve_regularization"]
+    B --> C{"Paper setting?"}
+    C -- No --> D["Use configured scalar"]
+    C -- Yes --> E{"One role, or legacy standalone name?"}
+    E -- Yes --> F["Read role value from paper_regularization"]
+    E -- No --> G["Use zero for untuned role"]
+```
+
 The processor selects JointQ after GPTAQ, G²PTQ, FOEM and ADMM-Q, and before plain GPTQ:
 
 ```mermaid
@@ -218,6 +257,11 @@ can disappear when added as an increment to a much larger reconstruction.
 | Reported layer loss | diagonal approximation | squared output error per calibration token |
 | Checkpoint metadata | `meta.foem` / `meta.gptaq` | Adds `meta.jointq` |
 | Diagnostics | `foem_*` state | `state["jointq_diagnostics"]` |
+
+JointQ resolves the working dtype once per quantized layer on the concrete
+refinement device. An adaptive retry uses the same precision and changes the
+regularization. Previously both attempts executed the same checked FP64
+capability probe, synchronizing the CUDA solve stream twice.
 
 ## Compatibility
 

@@ -1107,6 +1107,9 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 disk_path=quant_config.offload_to_disk_path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
+                source_tensor_resolver=getattr(
+                    getattr(self.gptq_model, "checkpoint_source", None), "resolve_tensor_source", None
+                ),
             )
 
         layer_modules = self.gptq_model.simple_layer_modules(

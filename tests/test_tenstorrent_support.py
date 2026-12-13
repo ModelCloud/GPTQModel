@@ -4001,16 +4001,21 @@ def test_blockfloat_pinned_fp32_norms_survive_an_fp32_override(tmp_path):
         saved = json.load(handle)
     assert saved["dtype"] == "bfloat16"
 
-    # Default load: the model is bf16, but the pinned norm stays fp32 exactly
-    # as it does through from_pretrained.
-    auto, _ = bq.load_blockfloat_model(out)
-    assert next(auto.parameters()).dtype is torch.bfloat16
-    assert auto.model.norm.weight.dtype is torch.float32
+    state = bq.load_hf_state_dict(out)
+    expected_norms = {
+        "model.norm.weight",
+        "model.layers.0.input_layernorm.weight",
+        "model.layers.0.post_attention_layernorm.weight",
+    }
+    for path in expected_norms:
+        assert state[path].dtype == torch.float32
+        assert state[path][0].item() == 1.0010000467300415
 
-    # Explicit fp32 override: the pinned norm must be promoted, not skipped.
-    forced, _ = bq.load_blockfloat_model(out, dtype=torch.float32)
-    assert forced.model.norm.weight.dtype is torch.float32
-    assert float(forced.model.norm.weight[0].detach()) == 1.0010000467300415
+    for override in (None, torch.float32):
+        loaded, _ = bq.load_blockfloat_model(out, dtype=override)
+        assert next(loaded.parameters()).dtype == (override or torch.bfloat16)
+        for path in expected_norms:
+            torch.testing.assert_close(loaded.get_parameter(path), state[path], rtol=0, atol=0)
 
 
 def test_blockfloat_embedding_follows_module_casts():
@@ -4239,7 +4244,7 @@ def test_gptqmodel_load_consumes_a_blockfloat_checkpoint(tmp_path):
     assert loaded.quantized is True
     assert loaded.quantize_config.method == METHOD.TT_BLOCKFLOAT
 
-    q_proj = loaded.model.model.layers[0].self_attn.q_proj
+    q_proj = loaded.model.model.layers[0].self_attn.q
     assert isinstance(q_proj, TTBlockfloatLinear)
     # The module keeps codes, not a dense weight: 4-bit codes plus one int8
     # exponent per 16 values is 0.5625 bytes per weight.

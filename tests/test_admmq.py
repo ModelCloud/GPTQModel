@@ -726,6 +726,65 @@ def test_pairswap_batched_pairs_match_host_decision_reference(device):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_compact_grids_preserve_codes_and_tail(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    rows, columns = 8, 34
+    weight = torch.empty(rows, columns, device=device)
+    initial = torch.empty_like(weight)
+    hessian = torch.eye(columns, device=device)
+    hessian.diagonal(1).fill_(0.125)
+    hessian.diagonal(-1).fill_(0.125)
+    grids = []
+    for group, start in enumerate(range(0, columns, 16)):
+        stop = min(start + 16, columns)
+        scale = (torch.arange(1, rows + 1, device=device).float().unsqueeze(1) + group) / 64
+        zero = torch.full_like(scale, 5.0 + group)
+        lower = torch.full_like(scale, 7.0) if group else None
+        upper = torch.full_like(scale, 7.0) if stop == columns else None
+        grids.append(_Grid(start, stop, scale, zero, lower, upper, 15))
+        initial[:, start:stop] = scale * (7.0 - zero)
+        weight[:, start:stop] = initial[:, start:stop] + scale * 0.875
+    solver = ADMMQ(nn.Linear(columns, rows, bias=False, device=device), qcfg=_small_config(
+        group_size=16, pairswap_mode="always", pairswap_rounds=3,
+        pairswap_batch=4, pairswap_pairs=6, pairswap_seed=11,
+    ))
+
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, grids)
+    actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
+
+    assert flips == expected_flips > 0
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual[:, -2:], initial[:, -2:], rtol=0, atol=0)
+
+
+def test_pairswap_workspace_keeps_group_metadata_compact():
+    if not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    width = 1024
+    module = nn.Linear(width, width, bias=False, device="cuda")
+    solver = ADMMQ(module, qcfg=_small_config(
+        group_size=128, pairswap_mode="always", pairswap_rounds=1,
+        pairswap_batch=4, pairswap_pairs=8,
+    ))
+    with torch.no_grad():
+        hessian = torch.eye(width, device="cuda")
+        weight = module.weight.detach()
+        grids = solver._fit_grids(weight)
+        initial = solver._project(weight, grids)
+        # Warm up operator allocations before measuring live tensor storage.
+        solver._pairswap(weight, initial, hessian, grids)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats(weight.device)
+        before = torch.cuda.memory_allocated(weight.device)
+        actual, flips = solver._pairswap(weight, initial, hessian, grids)
+        peak = torch.cuda.max_memory_allocated(weight.device) - before
+
+    assert flips == 0 and actual is initial
+    assert peak < 6 * initial.nbytes
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("improves", [False, True], ids=["no-gain", "tied-gains"])
 def test_pairswap_bounds_host_reads_per_batch(device, improves):
     if device == "cuda" and not torch.cuda.is_available():
@@ -762,6 +821,41 @@ def test_pairswap_bounds_host_reads_per_batch(device, improves):
     # indexing a tensor with a 0-D tensor. A Python item() wrapper misses them.
     reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
     assert reads == 2  # One gain per batch and one flip count per solve.
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+def test_pairswap_applied_batch_has_no_extra_device_to_host_transfer():
+    device = torch.device("cuda")
+    weight = torch.full((1, 4), 0.75, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(4, device=device)
+    scale = torch.ones((1, 1), device=device)
+    grid = _Grid(0, 4, scale, torch.zeros_like(scale), None, None, 7)
+    config = _small_config(
+        group_size=-1, pairswap_mode="always", pairswap_rounds=1,
+        pairswap_batch=1, pairswap_pairs=2, pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, [grid])
+    solver._pairswap(weight, initial.clone(), hessian, [grid])
+    initial = initial.clone()
+    torch.cuda.synchronize()
+
+    # Torch's CPU trace records the CUDA metadata copy even when the
+    # full suite has already run other CUDA profilers in this process.
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True,
+    ) as trace:
+        actual, flips = solver._pairswap(weight, initial, hessian, [grid])
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert flips == expected_flips == 1
+    chosen_column_copies = [
+        event for event in trace.events()
+        if event.key == "aten::_to_copy" and event.input_shapes[0] in ([2], [3])
+    ]
+    assert not chosen_column_copies
+    assert sum(event.key == "aten::_local_scalar_dense" for event in trace.events()) == 2
 
 
 def test_projection_objective_is_squared_frobenius_norm():
@@ -1190,11 +1284,12 @@ def test_admmq_eigh_failure_falls_back_to_rtn(monkeypatch, device):
     config = _small_config()
     attempts = []
 
-    def fail_eigh(matrix):
+    def fail_eigh(operation, matrix):
+        assert operation == "eigh"
         attempts.append(tuple(matrix.shape))
         raise torch._C._LinAlgError("injected eigendecomposition failure")
 
-    monkeypatch.setattr(torch.linalg, "eigh", fail_eigh)
+    monkeypatch.setattr("gptqmodel.quantization.admmq.linalg_dispatch", fail_eigh)
     solver, result = _run_solver(ADMMQ, _make_layer(weight).to(device), config, x)
 
     assert attempts, "the eigendecomposition was not attempted"
@@ -1892,7 +1987,7 @@ def test_admmq_condition_number_uses_the_float64_spectrum(
     ("grid_search", "failed_starts", "durations"),
     [
         pytest.param("off", 0, [1.25], id="one-grid"),
-        pytest.param("always", 0, [1.25, 2.5], id="two-grids"),
+        pytest.param("always", 0, [1.25], id="two-grids"),
         pytest.param("always", 1, [1.25, 2.5], id="failed-primary"),
         pytest.param("always", 2, [1.25, 2.5], id="all-failed"),
     ],
@@ -1906,7 +2001,7 @@ def test_admmq_diagnostics_report_the_float64_eigh_cost(
 
     def timed_eigh(matrix):
         nonlocal elapsed, attempts
-        elapsed += durations[attempts]
+        elapsed += durations[min(attempts, len(durations) - 1)]
         attempts += 1
         if attempts <= failed_starts:
             raise torch._C._LinAlgError("injected factorization failure")
@@ -1969,3 +2064,66 @@ def test_admmq_auto_pairswap_refines_rank_deficient_calibration():
     assert after < before * 0.9
     for actual, expected in zip(results["auto"][:4], results["always"][:4]):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_admmq_solve_preserves_codes_under_bf16_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA with BF16 support")
+    generator = torch.Generator().manual_seed(123)
+    source = torch.empty(32, 128).uniform_(-0.088, 0.088, generator=generator)
+    inputs = torch.randn(256, 128, generator=generator)
+    inputs[:, :10] += inputs[:, 10:20]
+    layer = _make_layer(source).to(device)
+    inputs = inputs.to(device)
+    config = ADMMQConfig(bits=4, group_size=128, max_iter=16)
+
+    def run(autocast):
+        solver = ADMMQ(layer, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(inputs, None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=autocast):
+            assert torch.is_autocast_enabled(device) == autocast
+            weight, scale, zero, groups, *_ = solver.quantize()
+        codes = ((weight / scale[:, groups]).round() + zero[:, groups]).to(torch.int32)
+        assert torch.isfinite(weight).all()
+        assert layer.weight.dtype == torch.float32
+        return codes, weight, scale, zero, groups
+
+    expected = run(False)
+    actual = run(True)
+    for actual_tensor, expected_tensor in zip(actual, expected):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_admm_damping_keeps_high_finite_curvature_in_range(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    torch.manual_seed(1211)
+    weight = torch.randn(8, 32, device=device) * 0.15
+    config = _small_config(
+        bits=4, group_size=8, damp_percent=0.05, max_iter=12, switch_iter=4,
+        pairswap_mode="off", grid_search="off", refresh_on_stagnation=False,
+    )
+    matrix = torch.eye(32, device=device)
+    matrix[:8, 8:16] = 0.0625
+    matrix[8:16, :8] = 0.0625
+
+    def run(power):
+        task = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+        task.quantizer.configure(perchannel=True)
+        hessian = matrix * 2.0**power
+        diagonal = hessian.diagonal().double()
+        expected = diagonal + diagonal.mean() * config.damp_percent
+        quantized, grids = task._admm_weight_solve(weight, hessian, eigh_durations=[])
+        torch.testing.assert_close(hessian.diagonal(), expected.float(), rtol=1e-7, atol=0)
+        assert task.admmq_diagnostics["status"] == "solved"
+        return quantized, grids
+
+    reference, reference_grids = run(120)
+    actual, grids = run(124)
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+    for grid, expected_grid in zip(grids, reference_grids):
+        torch.testing.assert_close(grid.scale, expected_grid.scale, rtol=0, atol=0)
+        torch.testing.assert_close(grid.zero, expected_grid.zero, rtol=0, atol=0)

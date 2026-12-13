@@ -40,11 +40,15 @@ class CheckpointConfig:
     module_results: bool = False
     keep_last: int = 2
     strict_device_check: bool = True
+    # Checkpointed runs must rebuild the same shuffled calibration batch order.
+    calibration_shuffle_seed: int = 0
     _resolved_path: str | Path | None = field(
         default=None, init=False, repr=False, compare=False
     )
 
     def __post_init__(self):
+        if type(self.calibration_shuffle_seed) is not int:
+            raise ValueError("calibration_shuffle_seed must be an integer")
         if type(self.strict_device_check) is not bool:
             raise ValueError("strict_device_check must be a boolean")
         if self.resume not in {"auto", "required", "never"}:
@@ -391,7 +395,7 @@ class CheckpointStore:
                 "invalid CURRENT; refusing to scan unpublished generations"
             ) from exc
 
-    def _manifest(self, ref):
+    def _manifest_metadata(self, ref):
         try:
             manifest = json.loads(self.get(ref))
             if (
@@ -400,8 +404,19 @@ class CheckpointStore:
                 or manifest["cursor"] < 0
                 or not isinstance(manifest["artifacts"], dict)
                 or not isinstance(manifest["identity"], dict)
+                or any(
+                    size is not None and (type(size) is not int or size < 1)
+                    for size in (manifest.get("calibration_batch_size"), manifest.get("adapter_calibration_batch_size"))
+                )
             ):
                 raise ValueError("invalid manifest")
+            return manifest
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise CheckpointCorrupt(f"invalid checkpoint manifest {ref}") from exc
+
+    def _manifest(self, ref):
+        manifest = self._manifest_metadata(ref)
+        try:
             self._verified_continuations[manifest["continuation"]] = (
                 self.object_path(manifest["continuation"])
             )
@@ -410,6 +425,17 @@ class CheckpointStore:
             return manifest
         except (ValueError, KeyError, TypeError) as exc:
             raise CheckpointCorrupt(f"invalid checkpoint manifest {ref}") from exc
+
+    def published_calibration_batch_sizes(self) -> tuple[int | None, int | None] | None:
+        """Read preparation metadata without opening the checkpoint tensors."""
+        self._check_owner()
+        for ref in self._current():
+            try:
+                manifest = self._manifest_metadata(ref)
+                return manifest.get("calibration_batch_size"), manifest.get("adapter_calibration_batch_size")
+            except CheckpointCorrupt:
+                continue
+        return None
 
     def load(self, identity: dict, *, identity_compat=None):
         """Load the newest complete *published* generation, or fail closed."""
@@ -468,6 +494,8 @@ class CheckpointStore:
         cursor: int,
         continuation: str,
         artifacts: dict[str, str],
+        calibration_batch_size: int | None = None,
+        adapter_calibration_batch_size: int | None = None,
     ):
         self._check_owner()
         # Enforce policy and identity even when callers forget to call load().
@@ -486,6 +514,14 @@ class CheckpointStore:
             "continuation": continuation,
             "artifacts": artifacts,
         }
+        for key, size in (
+            ("calibration_batch_size", calibration_batch_size),
+            ("adapter_calibration_batch_size", adapter_calibration_batch_size),
+        ):
+            if size is not None:
+                if type(size) is not int or size < 1:
+                    raise ValueError("checkpoint calibration batch size must be a positive integer")
+                manifest[key] = size
         self.object_path(continuation)
         for digest in artifacts.values():
             self.object_path(digest)

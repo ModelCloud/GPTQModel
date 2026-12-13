@@ -235,13 +235,29 @@ class ModelingConfig(PreTrainedConfig):
         # Geometry overrides participate in family validation and schedule construction.
         config_dict = config_dict.copy()
         cls._normalize_subconfigs(kwargs)
-        for name in cls._checkpoint_fields.keys() & kwargs.keys():
-            if name not in kwargs:
+        for key in (cls.sub_configs_defaults or {}).keys() & kwargs.keys():
+            if not isinstance(kwargs[key], dict):
                 continue
-            group = cls._field_groups[cls._checkpoint_fields[name]]
+            saved = config_dict.get(key)
+            if isinstance(saved, PreTrainedConfig):
+                saved = saved.to_dict()
+            if saved is None or isinstance(saved, dict):
+                original_child = {key: saved or {}}
+                cls._normalize_subconfigs(original_child)
+                # Merge raw metadata so constructors only derive defaults after overrides.
+                config_dict[key] = {**original_child[key], **kwargs.pop(key)}
+        for name, wire in cls._checkpoint_fields.items():
+            group = cls._field_groups[wire]
+            fields = group & kwargs.keys()
+            if not fields:
+                continue
+            override = {field: kwargs.pop(field) for field in fields}
             for key in group:
                 config_dict.pop(key, None)
-            override = {field: kwargs.pop(field) for field in group & kwargs.keys()}
+            if name not in override:
+                constructor_name = cls._constructor_fields[name]
+                preferred = constructor_name if constructor_name in override else min(override)
+                override[name] = override[preferred]
             cls._normalize_names(override, cls._constructor_fields)
             config_dict.update(override)
 

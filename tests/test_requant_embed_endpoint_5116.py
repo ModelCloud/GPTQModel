@@ -340,7 +340,7 @@ def test_requantize_default_loaded_checkpoint_runs_in_session(tmp_path, mode):
 
     checkpoint = _quantized_checkpoint()
     model = GPTQModel.load(checkpoint)
-    q_proj = model.model.model.layers[0].self_attn.q_proj
+    q_proj = model.model.model.layers[0].self_attn.q
 
     assert q_proj.qweight.device.type == "cuda"
     marker = q_proj._buffers.get("qzeros_format")
@@ -353,7 +353,7 @@ def test_requantize_default_loaded_checkpoint_runs_in_session(tmp_path, mode):
         embed_quant_mode=mode,
     )
 
-    q_proj = model.model.model.layers[0].self_attn.q_proj
+    q_proj = model.model.model.layers[0].self_attn.q
     assert all(buffer.device.type == "cuda" for buffer in q_proj.buffers())
     prompt = _prompt_on_model_device(model)
     generated = model.generate(prompt, max_new_tokens=4, do_sample=False)
@@ -456,12 +456,24 @@ def test_requantized_endpoints_can_be_resaved(mode):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the placement check")
-def test_requantize_restores_the_endpoint_device():
+def test_requantize_restores_the_endpoint_device(tmp_path):
     """The requantized endpoint runs on the device the loaded model occupies."""
 
     checkpoint = _quantized_checkpoint()
     model = GPTQModel.load(checkpoint, placement="cuda:0", dtype=torch.bfloat16)
-    ids = _requantize_input(model, device="cuda:0")
+    rotary_devices = []
+
+    def check_rotary_device(module, args):
+        hidden, positions = args
+        rotary_devices.append((hidden.device, positions.device, module.inv_freq.device))
+
+    handle = model.model.model.rotary_emb.register_forward_pre_hook(check_rotary_device)
+    try:
+        ids = _requantize_input(model, device="cuda:0")
+    finally:
+        handle.remove()
+    assert rotary_devices
+    assert all(hidden == position == frequencies == ids.device for hidden, position, frequencies in rotary_devices)
 
     embedding = model.get_input_embeddings()
     assert isinstance(embedding, TorchQuantEmbeddings)
@@ -472,3 +484,13 @@ def test_requantize_restores_the_endpoint_device():
         logits = model.model(input_ids=ids).logits
     assert logits.dtype == torch.bfloat16
     assert torch.isfinite(logits).all()
+
+    output = tmp_path / "requantized"
+    model.save(output)
+    restored = GPTQModel.load(str(output), placement="cuda:0", dtype=torch.bfloat16)
+    torch.testing.assert_close(
+        restored.get_input_embeddings().state_dict(), embedding.state_dict(), rtol=0, atol=0,
+    )
+    with torch.inference_mode():
+        restored_logits = restored.model(input_ids=ids).logits
+    torch.testing.assert_close(restored_logits, logits, rtol=0, atol=0)

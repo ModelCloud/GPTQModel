@@ -404,3 +404,35 @@ def test_guarded_forward_handles_bf16_product_above_fp32():
     # the whole row into the bias; the FP64 bound keeps the real values.
     assert not torch.equal(guarded, torch.zeros_like(guarded))
     torch.testing.assert_close(guarded, reference, rtol=0, atol=0, equal_nan=True)
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    ("rows", "use_fused_prescale"),
+    [(1, True), (33, True), (33, False)],
+    ids=["folded", "fused-prescale", "torch-prescale"],
+)
+def test_exl3_bf16_zero_scale_lane_does_not_change_row_range(rows, use_fused_prescale, monkeypatch):
+    if not use_fused_prescale:
+        monkeypatch.setattr(exl3_bridge, "_try_fused_prescale", lambda *args, **kwargs: None)
+    layer = _native_layer()
+    layer.suh[0] = 0
+    x = torch.zeros((rows, layer.in_features), device="cuda", dtype=torch.bfloat16)
+    x[:, 1] = 1
+    weight = layer._ensure_torch_inner().get_weight_tensor(dtype=torch.float32)
+    assert weight[0].eq(0).all()
+    assert not weight[1].eq(0).all()
+    expected = (x.double() @ weight.double()).to(x.dtype)
+
+    with torch.inference_mode():
+        ordinary = layer(x)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            replayed = layer(x)
+        x[0, 0] = 2.0**70
+        actual = layer(x)
+        graph.replay()
+
+    torch.testing.assert_close(ordinary, expected, rtol=4e-3, atol=2e-4)
+    torch.testing.assert_close(actual, ordinary, rtol=0, atol=0)
+    torch.testing.assert_close(replayed, ordinary, rtol=0, atol=0)

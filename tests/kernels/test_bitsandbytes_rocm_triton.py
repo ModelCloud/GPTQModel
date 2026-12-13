@@ -350,3 +350,22 @@ def test_selected_gpu_module_matches_oracle_without_expanded_storage(dtype, quan
     # Includes the output and allocator-visible temporary tensors, not native
     # vendor workspaces outside the Torch allocator or the separate FP64 oracle.
     record_property("peak_extra_torch_bytes", peak_extra_bytes)
+
+
+@requires_gpu
+@pytest.mark.cuda
+def test_compressed_absmax_uses_one_device_expansion():
+    module = _packed_module(1024, 520, dtype=torch.float16, quant_type="nf4",
+                            blocksize=64, compress=True).cuda().eval()
+    state = module._refresh_quant_state()
+    nested = state.state2
+    codes = state.absmax.flatten().long()
+    indices = torch.arange(codes.numel(), device=codes.device) // nested.blocksize
+    expected = nested.code[codes] * nested.absmax[indices] + state.offset
+
+    bt._absmax_fp32(state)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        scales = bt._absmax_fp32(state)
+    torch.testing.assert_close(scales, expected, rtol=0, atol=0)
+    operators = {event.key for event in profile.key_averages()}
+    assert operators.isdisjoint({"aten::arange", "aten::index"})

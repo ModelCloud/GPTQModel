@@ -210,7 +210,15 @@ def test_out_axis_checkpoint_round_trip(tmp_path):
 
     reloaded, restored, _ = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
     assert len(restored) == 15
-    assert reloaded.model.layers[0].mlp.down_proj.block_axis == "out"
+    assert reloaded.model.layers[0].mlp.down.block_axis == "out"
+    assert reloaded.lm_head.embedding is reloaded.model.token_embedding
+    for legacy, runtime in (
+        ("model.embed_tokens", reloaded.model.token_embedding),
+        ("model.layers.0.self_attn.q_proj", reloaded.model.layers[0].self_attn.q),
+        ("model.layers.0.mlp.down_proj", reloaded.model.layers[0].mlp.down),
+    ):
+        for leaf in ("codes", "exponents", "code_shape"):
+            assert torch.equal(state[f"{legacy}.{leaf}"], getattr(runtime, leaf))
     with torch.no_grad():
         after = reloaded(ids).logits
     assert torch.equal(before, after)
@@ -220,8 +228,13 @@ def test_out_axis_checkpoint_round_trip(tmp_path):
     bq.save_blockfloat_model(reloaded, str(again))
     assert json.load(open(again / "config.json"))["quantization_config"]["block_axis"] == "out"
     state2 = bq.load_hf_state_dict(str(again))
-    for k, v in state.items():
-        assert torch.equal(v, state2[k]), k
+    canonical, canonical_restored, _ = bq.build_blockfloat_model(str(again), dtype=torch.float32)
+    assert canonical_restored == restored
+    assert set(state2) == set(canonical.state_dict())
+    for name, value in canonical.state_dict().items():
+        assert torch.equal(value, state2[name]), name
+    with torch.no_grad():
+        assert torch.equal(canonical(ids).logits, after)
 
 
 def test_in_axis_checkpoint_config_unchanged(tmp_path):
@@ -298,3 +311,117 @@ def test_sequential_beats_one_pass_on_calibration_loss():
         with torch.no_grad():
             errs[sequential] = float((m(ids).logits - ref).pow(2).mean())
     assert errs[True] <= errs[False] * 1.05, errs
+
+
+def test_native_llama_embed_bits_rounds_packs_and_reloads_input_embedding(tmp_path):
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(55)
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size=256, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, tie_word_embeddings=True,
+    )).eval()
+    path = "model.token_embedding"
+    original = model.get_input_embeddings().weight.detach().clone()
+    expected = bq.quantize_blockfloat(original, 8)[0]
+    assert not torch.equal(expected, original)
+    report = bq.quantize_model_blockfloat(
+        model, _Tok(), bits=4, nsamples=2, seqlen=32,
+        text=["through the passage " * 10] * 4, embed_bits=8,
+    )
+    assert report[path]["on_grid"]
+    torch.testing.assert_close(model.get_input_embeddings().weight, expected, rtol=0, atol=0)
+
+    bq.save_blockfloat_model(model, str(tmp_path), bits=4, embed_bits=8)
+    state = bq.load_hf_state_dict(str(tmp_path))
+    assert f"{path}.weight" not in state
+    assert state[f"{path}.codes"].numel() == original.numel()
+    loaded, _, info = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    assert info["quantization_config"]["bits_per_layer"][path] == 8
+    table = loaded.get_input_embeddings()
+    assert table is loaded.lm_head.embedding
+    ids = torch.tensor([[0, 31, 128, 255]])
+    torch.testing.assert_close(table(ids), expected[ids], rtol=0, atol=0)
+    with torch.no_grad():
+        torch.testing.assert_close(loaded(ids).logits, model(ids).logits, rtol=0, atol=0)
+
+
+def test_out_axis_checkpoint_reloads_odd_input_width_at_exact_packed_values(tmp_path):
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
+    from gptqmodel.utils.backend import BACKEND
+
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size=64, hidden_size=32, intermediate_size=49, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, tie_word_embeddings=True,
+    )).eval()
+    source = model.model.layers[0].mlp.down_proj
+    with torch.no_grad():
+        source.weight.fill_(1.0)
+    bq.save_blockfloat_model(model, str(tmp_path), bits=4, block_axis="out")
+    state = bq.load_hf_state_dict(str(tmp_path))
+    key = "model.layers.0.mlp.down_proj"
+    assert state[f"{key}.code_shape"].tolist() == [49, 32]
+    assert state[f"{key}.exponents"].shape == (49, 2)
+
+    target, _, _ = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    loaded = target.model.layers[0].mlp.down
+    assert loaded.block_axis == "out"
+    assert torch.equal(loaded.codes, state[f"{key}.codes"])
+    assert torch.equal(loaded.exponents, state[f"{key}.exponents"])
+    x = torch.arange(49, dtype=torch.float32).reshape(1, 49)
+    torch.testing.assert_close(loaded(x), torch.full((1, 32), 1176.0), rtol=0, atol=0)
+
+    with pytest.raises(NotImplementedError, match="in_features"):
+        TTBlockfloatLinear(bits=4, in_features=49, out_features=32, bias=False,
+                           backend=BACKEND.TT_BLOCKFLOAT, block_axis="in")
+
+
+def test_tt_blockfloat_save_honors_layer_layout_and_validates_options(tmp_path):
+    from gptqmodel import GPTQModel
+    from tests.test_tt_llama_decode import _checkpoint, _config
+
+    path, _ = _checkpoint(tmp_path, _config())
+    model = GPTQModel.load(path, device="cpu")
+    rejected = tmp_path / "bad"
+    with pytest.raises(ValueError, match="Unsupported split_by"):
+        model.save(str(rejected), split_by="unknown-layout")
+    assert not rejected.exists()
+
+    output = tmp_path / "split"
+    model.save(str(output), split_by="layer", max_shard_size="24KB")
+    assert list((output / "model.layers.0").glob("*.safetensors"))
+    assert list((output / "model.layers.1").glob("*.safetensors"))
+    reread = GPTQModel.load(str(output), device="cpu")
+    expected = model.model.state_dict()
+    actual = reread.model.state_dict()
+    assert actual.keys() == expected.keys()
+    for name in actual:
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+
+
+def test_tt_blockfloat_save_retires_obsolete_flat_checkpoint(tmp_path):
+    from gptqmodel import GPTQModel
+    from gptqmodel.weight_loader import read_checkpoint
+    from tests.test_tt_llama_decode import _checkpoint, _config
+
+    path, _ = _checkpoint(tmp_path, _config())
+    model = GPTQModel.load(path, device="cpu")
+    output = tmp_path / "published"
+    model.save(str(output), max_shard_size=None)
+    assert (output / "model.safetensors").is_file()
+
+    with torch.no_grad():
+        model.model.model.norm.weight.fill_(2)
+    model.save(str(output), max_shard_size="24KB")
+    key = "model.norm.weight"
+    expected = model.model.model.norm.weight.detach()
+    actual_weights = read_checkpoint(output, [key])
+    torch.testing.assert_close(actual_weights[key], expected, rtol=0, atol=0)
+    assert not (output / "model.safetensors").exists()
+    assert list(output.glob("model-*-of-*.safetensors"))
+
+    model.save(str(output), max_shard_size=None)
+    assert set(output.rglob("*.safetensors")) == {output / "model.safetensors"}
+    torch.testing.assert_close(read_checkpoint(output, [key])[key], expected, rtol=0, atol=0)

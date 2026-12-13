@@ -71,9 +71,9 @@ def _module(**children):
 class _LanguageModel(nn.Module):
     """Minimal decoder stack: the outer replay hook registers on the owner of `layers`."""
 
-    def __init__(self, embed_tokens, rotary_emb):
+    def __init__(self, token_embedding, rotary_emb):
         super().__init__()
-        self.embed_tokens = embed_tokens
+        self.token_embedding = token_embedding
         self.rotary_emb = rotary_emb
         self.layers = nn.ModuleList()
 
@@ -97,7 +97,7 @@ def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
-    assert instance.model.model.language_model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.model.language_model.token_embedding.weight.device.type == "cpu"
 
 
 def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
@@ -118,7 +118,7 @@ def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
-    assert instance.model.language_model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.language_model.token_embedding.weight.device.type == "cpu"
 
 
 def test_qwen3_vl_layout_resolution_supports_nested_wrapper():
@@ -174,6 +174,6 @@ def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout
     instance.pre_quantize_generate_hook_start()
 
     assert instance.model.model.visual.weight.device == torch.device("cpu")
-    assert instance.model.model.language_model.embed_tokens.weight.device == torch.device("cpu")
+    assert instance.model.model.language_model.token_embedding.weight.device == torch.device("cpu")
     assert instance.model.model.language_model.rotary_emb.weight.device == torch.device("cpu")
     assert len(materialized) == 3

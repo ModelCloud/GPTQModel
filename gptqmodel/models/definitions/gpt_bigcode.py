@@ -22,6 +22,9 @@ class GptBigCodeQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
+            "ln_cross_attn": ("ln_cross_attn:!",),
+            # Text calibration has no separate encoder states for these projections.
+            "crossattention": ("q:!", "fused_qkv:!", "out:!"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
             "mlp": ("up:0:nosrc", "down:1"),

@@ -17,7 +17,13 @@ import torch.nn as nn
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativeProcessor
-from gptqmodel.quantization.config import CalibrationConfig, FOEMConfig, GPTAQConfig, QuantizeConfig
+from gptqmodel.quantization.config import (
+    CalibrationConfig,
+    FOEMConfig,
+    GPTAQConfig,
+    QuantizeConfig,
+    native_correction_requested,
+)
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
 from gptqmodel.quantization.gptq import GPTQ
@@ -227,6 +233,39 @@ def _foem_quantize(blocksize, *, group_size=-1, beta=0.2, columns=512, rows=16):
     return Q.clone(), avg_loss
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_foem_omits_raw_weight_clone_at_zero_beta(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rows, columns = 16, 32
+    layer = nn.Linear(columns, rows, bias=False, device=device)
+    generator = torch.Generator(device=device).manual_seed(8663)
+    replay = torch.randn(1, 96, columns, device=device, generator=generator)
+    native = replay + 0.1 * torch.randn(replay.shape, device=device, generator=generator)
+
+    def solve(beta):
+        named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native]
+        config = QuantizeConfig(
+            bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+            foem=FOEMConfig(alpha=0.25, beta=beta),
+        )
+        task = FOEM(named, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(replay, None)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True,
+        ) as profile:
+            result = task.quantize(blocksize=8)
+        assert torch.isfinite(result[0]).all()
+        return sum(
+            event.name == "aten::clone" and event.input_shapes[0] == [rows, columns]
+            for event in profile.events()
+        )
+
+    assert solve(0.0) + 1 == solve(0.2)
+
+
 def test_foem_block_boundary_beta_correction_is_blocksize_invariant():
     """The beta correction must reach the first column of every block.
 
@@ -361,3 +400,86 @@ def test_foem_token_normalisation_matches_gptq_hessian_and_loss():
         atol=0,
     )
     torch.testing.assert_close(foem_out[0], gptq_out[0], rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["gptaq", "foem"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("autocast", [False, True])
+def test_native_correction_capture_matches_fp64_oracle(kind, device, autocast):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA with BF16 support")
+    generator = torch.Generator().manual_seed(19)
+    replay = torch.randn(1, 257, 128, generator=generator)
+    native = replay + 0.08 * torch.randn(replay.shape, generator=generator)
+    layer = nn.Linear(128, 32, bias=False, device=device)
+    named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+    named.state[NATIVE_INPUTS_STATE_KEY] = [native.to(device)]
+    solver = _cls(kind)(named, _qcfg(kind))
+    with torch.autocast(device, dtype=torch.bfloat16, enabled=autocast):
+        solver.add_batch(replay.to(device), None)
+
+    x = replay[0].double()
+    delta = native[0].double() - x
+    factor = 2 / replay.shape[1] if kind == "foem" else 2
+    for actual, expected in ((solver.H, factor * (x.T @ x)), (solver.dXXT, factor * (delta.T @ x))):
+        assert actual.dtype == torch.float32
+        error = (actual.cpu().double() - expected).norm() / expected.norm()
+        assert error <= 1e-6
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("kind", ["gptaq", "foem"])
+def test_native_correction_solve_preserves_packed_grid_under_autocast(device, kind):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(8629)
+    layer = nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(8, 32, generator=generator) * 0.2)
+    replay = torch.randn(1, 96, 32, generator=generator)
+    native = replay + 0.4 * torch.randn(replay.shape, generator=generator)
+    correction = GPTAQConfig(alpha=1.0) if kind == "gptaq" else FOEMConfig(alpha=1.0, beta=0.2)
+    config = QuantizeConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False, **{kind: correction},
+    )
+
+    def solve(enabled):
+        named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native.to(device)]
+        task = _cls(kind)(named, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(replay.to(device), None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return task.quantize(blocksize=8)[:4]
+
+    for actual, expected in zip(solve(True), solve(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_zero_alpha_gptaq_skips_native_capture_and_correction():
+    """``alpha == 0`` makes the native correction a no-op (#8286).
+
+    The planner must not request the capture pass and the solver must not
+    allocate or accumulate ``dXXT``. Replaying two different native inputs must
+    still produce bit-identical packets.
+    """
+
+    torch.manual_seed(19)
+    layer = nn.Linear(128, 32, bias=False)
+    qcfg = QuantizeConfig(bits=4, group_size=128, gptaq=GPTAQConfig(alpha=0.0))
+    assert native_correction_requested(qcfg) is False
+    x = torch.randn(1, 257, 128)
+
+    def run(native):
+        named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native]
+        solver = GPTAQ(named, qcfg)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(x, None)
+        assert solver.dXXT is None
+        assert solver.native_inps == []
+        return solver.quantize()[:4]
+
+    baseline = run(x.clone())
+    changed = run(x + 0.08 * torch.randn_like(x))
+    for left, right in zip(baseline, changed):
+        assert torch.equal(left, right)

@@ -18,9 +18,10 @@ MoE expert, for example) falls back to plain SINQ.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 import torch
 import torch.nn as nn
@@ -29,7 +30,7 @@ import transformers
 from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
 from .awq.search import candidate_scales as awq_scale_candidates
-from .config import SINQConfig
+from .config import SINQConfig, clone_weight_only_config_for_module
 from .sinq import SINQ, _kurtosis, apply_sinq_scale
 
 
@@ -79,22 +80,14 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
     equivalent, so it is normalized separately.
     """
 
-    rows, columns = weight.shape
+    columns = weight.shape[1]
     effective = columns if group_size <= 0 else min(group_size, columns)
-    if columns % effective == 0:
-        helper_group_size = group_size if 0 < group_size <= columns else -1
-        return weight_mean([weight.detach()], helper_group_size).float()
+    tail = columns % effective
+    if not tail:
+        return weight_mean([weight.detach()], effective).float()
 
-    normalized = weight.detach().float().abs()
-    full = columns // effective
-    if full:
-        view = normalized[:, : full * effective].reshape(rows, full, effective)
-        view = view / view.amax(dim=2, keepdim=True).clamp_min(1e-6)
-        normalized = torch.cat(
-            (view.reshape(rows, full * effective), normalized[:, full * effective :]),
-            dim=1,
-        )
-    return normalized.mean(dim=0)
+    prefix, suffix = weight.detach().split((columns - tail, tail), dim=1)
+    return torch.cat((weight_mean([prefix], effective), weight_mean([suffix], -1))).float()
 
 
 def _candidate_step_error(
@@ -114,24 +107,35 @@ def _candidate_step_error(
     quantizer before one is chosen.
     """
 
-    folded = weight * scale.unsqueeze(0)
+    folded = torch.empty_like(weight, dtype=torch.result_type(weight, scale), memory_format=torch.contiguous_format)
+    torch.mul(weight, scale.unsqueeze(0), out=folded)
     out_features, in_features = folded.shape
     full_groups, remainder = divmod(in_features, group_size)
-    steps = []
+    full_width = full_groups * group_size
     if full_groups:
-        blocks = folded[:, : full_groups * group_size].reshape(
-            out_features, full_groups, group_size
-        )
-        step = (blocks.amax(dim=2) - blocks.amin(dim=2)) / maxq
-        steps.append(step.repeat_interleave(group_size, dim=1))
+        blocks = folded[:, :full_width].view(out_features, full_groups, group_size)
+        group_max, group_min = blocks.amax(dim=2), blocks.amin(dim=2)
+        del blocks
     if remainder:
-        block = folded[:, full_groups * group_size :]
-        step = ((block.amax(dim=1) - block.amin(dim=1)) / maxq).unsqueeze(1)
-        steps.append(step.repeat_interleave(remainder, dim=1))
-    step = torch.cat(steps, dim=1) / scale.unsqueeze(0)
-    return float(
-        (step.square() * x_mean.square().unsqueeze(0)).mean() / 12.0
-    )
+        tail = folded[:, full_width:]
+        tail_max, tail_min = tail.amax(dim=1), tail.amin(dim=1)
+        del tail
+    del folded
+
+    # Every column in a group shares the same step. Reduce the activation
+    # weights first, so scoring only needs one value per row and group.
+    score_dtype = torch.float64 if weight.device.type in ("cpu", "cuda") else torch.float32
+    column_weight = (x_mean.to(score_dtype) / scale).square()
+    numerator = weight.new_zeros((), dtype=score_dtype)
+    if full_groups:
+        step = (group_max.to(score_dtype) - group_min) / maxq
+        group_weight = column_weight[:full_width].reshape(full_groups, group_size).sum(dim=1)
+        numerator = (step.square() * group_weight).sum()
+    if remainder:
+        step = (tail_max.to(score_dtype) - tail_min) / maxq
+        numerator = numerator + step.square().sum() * column_weight[full_width:].sum()
+    return float(numerator / (12.0 * out_features * in_features))
+
 
 
 def _top_candidates(
@@ -192,11 +196,39 @@ def compute_sinq_awq_scale(
             f"{type(linear).__name__} in_features {in_features}."
         )
 
-    x_mean = flat.abs().mean(dim=0)
+    absolute = flat.abs()
+    low_weight, high_weight = weight.aminmax()
+    activation_peak, weight_peak = torch.stack((absolute.amax(), torch.maximum(low_weight.abs(), high_weight.abs()))).tolist()
+    peak_product = activation_peak * weight_peak
+    fp32 = torch.finfo(torch.float32)
+    # Reserve room for both projections' residuals and their squared sum.
+    # Near the low end, normalize before computing a subnormal squared loss.
+    output_values = max(flat.shape[0] * weight.shape[0], 1)
+    projection_limit = math.sqrt(fp32.max / output_values) / (4 * in_features)
+    normalize = (
+        peak_product > projection_limit
+        or 0 < peak_product < math.sqrt(fp32.tiny)
+        or activation_peak > fp32.max / max(flat.shape[0], 1)
+    )
+    if normalize:
+        activation_unit = math.ldexp(1.0, max(math.frexp(activation_peak)[1] - 1, -126))
+        weight_unit = math.ldexp(1.0, max(math.frexp(weight_peak)[1] - 1, -126))
+        score_mean = absolute.div_(activation_unit).mean(dim=0)
+        x_mean = score_mean * activation_unit
+        score_inputs = flat / activation_unit
+        score_weight = weight / weight_unit
+    else:
+        activation_unit = weight_unit = 1.0
+        x_mean = score_mean = absolute.mean(dim=0)
+        score_inputs = flat
+        score_weight = weight
+    del absolute
     w_mean = _awq_weight_mean(weight, qcfg.group_size)
-    reference = flat @ weight.t()
+    with torch.autocast(device_type=weight.device.type, enabled=False):
+        reference = score_inputs @ score_weight.t()
 
-    task = SINQ(linear, qcfg)
+    codebook = qcfg.codebook != "uniform"
+    task = SINQ(linear, qcfg, replay_stored_codebook_scale=codebook)
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
     kurtosis = _kurtosis(weight)
 
@@ -208,10 +240,15 @@ def compute_sinq_awq_scale(
             kurtosis=kurtosis,
             group_size=group_size,
         )
-        effective = apply_sinq_scale(
-            tiles.replay, tiles.sinq_scale, tiles.group_size
-        )
-        error = (flat @ effective.t() - reference).square().mean()
+        effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
+        with torch.autocast(device_type=weight.device.type, enabled=False):
+            if normalize:
+                effective.div_(weight_unit)
+            error = (score_inputs @ effective.t() - reference).square().mean()
+        if codebook:
+            stored = tiles.scale.to(torch.float16)
+            valid = (torch.isfinite(stored) & (stored > 0)).all()
+            error = torch.where(valid, error, float("inf"))
         del tiles, effective
         return float(error.item())
 
@@ -230,8 +267,8 @@ def compute_sinq_awq_scale(
         and qcfg.codebook == "uniform"
     ):
         selected = _top_candidates(
-            weight,
-            x_mean,
+            score_weight,
+            score_mean,
             candidates,
             group_size,
             2**qcfg.bits - 1,
@@ -239,6 +276,8 @@ def compute_sinq_awq_scale(
         )
     else:
         selected = list(range(len(candidates)))
+
+    del score_weight
 
     # Plain SINQ is a candidate so the calibration pass can never pick a
     # scale that scores worse than the calibration-free path.
@@ -251,7 +290,7 @@ def compute_sinq_awq_scale(
             best_error = value
             best_scale = scale.detach().to(device="cpu", dtype=torch.float32)
 
-    return best_scale, best_error
+    return best_scale, best_error * (activation_unit * weight_unit) ** 2
 
 
 def _target_linears(
@@ -278,7 +317,8 @@ def _target_linears(
     return targets
 
 
-@torch.inference_mode()
+@torch.inference_mode(False)
+@torch.no_grad()
 def capture_linear_inputs(
     model: nn.Module,
     batches: Iterable[Dict[str, torch.Tensor]],
@@ -287,31 +327,48 @@ def capture_linear_inputs(
     device: torch.device,
     max_samples: int,
     forward_module: Optional[nn.Module] = None,
+    is_routed: Optional[Callable[[str], bool]] = None,
 ) -> tuple[Dict[str, torch.Tensor], int, int]:
-    """Capture the native input of every target linear.
-
-    One calibration batch is staged on the accelerator and then moved to the
-    host, so the device holds a single batch of activations instead of the
-    whole capture and pays one synchronization per batch rather than one per
-    module. The host copy is in the model's compute dtype and keeps at most
-    ``max_samples`` activation rows per target.
-    """
+    """Capture native rows from at most `max_samples` calibration batches."""
 
     captured: Dict[str, List[torch.Tensor]] = {name: [] for name in targets}
-    staged: Dict[str, List[torch.Tensor]] = {}
+    snapshots: Dict[tuple[int, int, bool], tuple[torch.Tensor, torch.Tensor]] = {}
+    keep_mask = None
+    keep_shape = None
     handles = []
     compute_dtype = next(model.parameters()).dtype
 
     def make_hook(name):
-        def hook(module, args, _output):
-            if not args or not torch.is_tensor(args[0]):
+        routed = is_routed is not None and is_routed(name)
+
+        def hook(_module, args, _output):
+            if not args or not torch.is_tensor(args[0]) or args[0].ndim < 2:
                 return
-            feature = args[0].detach()
-            if feature.ndim < 2:
+            feature = args[0]
+            keep = None
+            if keep_mask is not None and not routed:
+                if (
+                    feature.shape[:-1] == keep_shape
+                    or (feature.ndim == 2 and feature.shape[0] == keep_mask.numel())
+                ):
+                    keep = keep_mask
+            # The same tensor can be rewritten between sibling calls. A
+            # distinct version needs its own snapshot, and an inference input
+            # from outside this forward has no trustworthy version.
+            key = None if torch.is_inference(feature) else (id(feature), feature._version, keep is not None)
+            if key in snapshots:
+                captured[name].append(snapshots[key][1])
                 return
-            staged.setdefault(name, []).append(
-                feature.reshape(-1, feature.shape[-1])
-            )
+            rows = feature.detach().reshape(-1, feature.shape[-1])
+            if keep is not None:
+                rows = rows[keep.to(rows.device)]
+            if not rows.shape[0]:
+                return
+            host = rows.to(device="cpu", dtype=compute_dtype, copy=True)
+            if key is not None:
+                snapshots[key] = (feature, host)
+            captured[name].append(host)
+
         return hook
 
     try:
@@ -327,24 +384,33 @@ def capture_linear_inputs(
                 key: value.to(device) if torch.is_tensor(value) else value
                 for key, value in batch.items()
             }
+            keep_mask = None
+            input_ids = batch.get("input_ids")
+            mask = batch.get("attention_mask")
+            if torch.is_tensor(input_ids):
+                if torch.is_tensor(mask) and mask.ndim == 2 and mask.shape == input_ids.shape:
+                    real_tokens = int(mask.count_nonzero())
+                    if real_tokens != input_ids.numel():
+                        keep_shape = mask.shape
+                        keep_mask = inputs["attention_mask"].ne(0).reshape(-1)
+                    tokens += real_tokens
+                else:
+                    tokens += input_ids.numel()
             (forward_module or model)(**inputs)
             samples += 1
-            input_ids = inputs.get("input_ids")
-            if torch.is_tensor(input_ids):
-                tokens += int(input_ids.numel())
-            for name, rows in staged.items():
-                captured[name].extend(row.to(device="cpu") for row in rows)
-            staged.clear()
+            snapshots.clear()
     finally:
         for handle in handles:
             handle.remove()
 
     features = {}
+    combined = {}
     for name, chunks in captured.items():
         if chunks:
-            features[name] = torch.cat(chunks, dim=0).to(
-                device="cpu", dtype=compute_dtype
-            )
+            key = tuple(id(chunk) for chunk in chunks)
+            if key not in combined:
+                combined[key] = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+            features[name] = combined[key]
     return features, samples, tokens
 
 
@@ -357,6 +423,7 @@ def compute_sinq_awq_scales(
     max_samples: int,
     grid: int = AWQ_SCALE_GRID,
     logger=None,
+    is_routed: Optional[Callable[[str], bool]] = None,
 ) -> SinqAwqCalibration:
     """Run the A-SINQ calibration pass and return per-module scales."""
 
@@ -379,7 +446,11 @@ def compute_sinq_awq_scales(
         torch.cuda.reset_peak_memory_stats(device)
 
     decoder = model.get_decoder() if hasattr(model, "get_decoder") else None
-    forward_module = decoder if isinstance(decoder, nn.Module) else None
+    forward_module = None
+    if isinstance(decoder, nn.Module):
+        decoder_modules = {id(module) for module in decoder.modules()}
+        if all(id(module) in decoder_modules for module in targets.values()):
+            forward_module = decoder
 
     capture_started = time.perf_counter()
     features, samples, tokens = capture_linear_inputs(
@@ -389,6 +460,7 @@ def compute_sinq_awq_scales(
         device=device,
         max_samples=max_samples,
         forward_module=forward_module,
+        is_routed=is_routed,
     )
     result.capture_seconds = time.perf_counter() - capture_started
     result.samples = samples
@@ -400,14 +472,21 @@ def compute_sinq_awq_scales(
         if activation is None:
             result.skipped.append(name)
             continue
+        resolved = qcfg.resolve_module_config(name)
+        in_features = module.weight.shape[0] if isinstance(module, transformers.Conv1D) else module.in_features
+        module_config = clone_weight_only_config_for_module(
+            qcfg, name, resolved_cfg=resolved, in_features=in_features,
+        )
+        if module_config is None:
+            continue
         try:
             scale, _loss = compute_sinq_awq_scale(
                 module,
                 activation,
-                qcfg,
+                module_config,
                 grid=grid,
-                search=qcfg.awq_search,
-                topk=qcfg.awq_topk,
+                search=module_config.awq_search,
+                topk=module_config.awq_topk,
             )
         except ValueError as exc:
             # A layout the search cannot represent (for example a fused module

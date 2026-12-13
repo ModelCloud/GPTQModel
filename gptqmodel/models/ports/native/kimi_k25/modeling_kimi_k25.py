@@ -118,7 +118,7 @@ class Kimi_K25VisionAttention(nn.Module):
         self.k = nn.Linear(config.hidden_size, config.hidden_size)
         self.v = nn.Linear(config.hidden_size, config.hidden_size)
 
-    def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
+    def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, segment_lengths=None, **kwargs):
         def project(linear):
             return linear(hidden_states).reshape(1, hidden_states.size(0), -1, self.head_dim).transpose(1, 2)
 
@@ -126,18 +126,21 @@ class Kimi_K25VisionAttention(nn.Module):
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos[None], sin[None])
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        chunks = []
-        for begin, end in zip(cu_seqlens.tolist()[:-1], cu_seqlens.tolist()[1:]):
-            context, _ = backend(
-                self,
-                q[:, :, begin:end],
-                k[:, :, begin:end],
-                v[:, :, begin:end],
-                None,
-                scaling=self.head_dim**-0.5,
-                **kwargs,
+        if segment_lengths is None:
+            segment_lengths = cu_seqlens.diff().tolist()
+        if self.config._attn_implementation == "sdpa" and len(segment_lengths) > 1 and len(set(segment_lengths)) == 1:
+            count, length = len(segment_lengths), segment_lengths[0]
+            q, k, v = (
+                tensor.squeeze(0).unflatten(1, (count, length)).transpose(0, 1)
+                for tensor in (q, k, v)
             )
-            chunks.append(context.reshape(end - begin, -1))
+            context, _ = backend(self, q, k, v, None, scaling=self.head_dim**-0.5, **kwargs)
+            return self.proj(context.reshape_as(hidden_states))
+
+        chunks = []
+        for query, key, value in zip(*(tensor.split(segment_lengths, dim=2) for tensor in (q, k, v))):
+            context, _ = backend(self, query, key, value, None, scaling=self.head_dim**-0.5, **kwargs)
+            chunks.append(context.reshape(query.size(2), -1))
         return self.proj(torch.cat(chunks))
 
 
@@ -200,7 +203,9 @@ class Kimi_K25VisionModel(Kimi_K25PreTrainedModel):
     def forward(self, pixel_values, grid_thw, **kwargs):
         state = self.patch_embed(pixel_values, grid_thw)
         coords = []
+        segment_lengths = []
         for t, h, w in grid_thw.tolist():
+            segment_lengths.append(t * h * w)
             y, x = torch.meshgrid(
                 torch.arange(h, device=state.device), torch.arange(w, device=state.device), indexing="ij"
             )
@@ -208,7 +213,9 @@ class Kimi_K25VisionModel(Kimi_K25PreTrainedModel):
         angles = self.rotary_emb(state, torch.cat(coords))
         bounds = F.pad(grid_thw.prod(-1).cumsum(0, dtype=torch.int32), (1, 0))
         for layer in self.layers:
-            state = layer(state, cu_seqlens=bounds, position_embeddings=angles, **kwargs)
+            state = layer(
+                state, cu_seqlens=bounds, position_embeddings=angles, segment_lengths=segment_lengths, **kwargs,
+            )
         state = self.final_layernorm(state)
         return BaseModelOutputWithPooling(
             last_hidden_state=state, pooler_output=self.temporal_merge(state, grid_thw, *self.config.merge_kernel_size)

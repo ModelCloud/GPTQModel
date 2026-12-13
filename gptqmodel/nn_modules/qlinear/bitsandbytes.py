@@ -28,7 +28,7 @@ from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import tensor_device_context
+from ._numerics import fp32_epilogue_context, linear_wide_bias, needs_wide_bias_epilogue, tensor_device_context
 from .gguf import _apply_optional_smoother
 
 
@@ -648,6 +648,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
     QUANT_TYPE = "bitsandbytes"
+    MODEL_DTYPE_BUFFERS = ()
 
     def __init__(
         self,
@@ -743,11 +744,8 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                 self.register_buffer(buffer_name, value)
 
         if bias:
-            # The INT8 bias is checkpoint state, not compute state: keep it in
-            # FP32 (the widest supported source precision) so a value such as
-            # -257 is not rounded to a BF16/FP16 compute dtype before the first
-            # forward (#5695). The 4-bit vendor kernel consumes the bias at the
-            # compute dtype, so that path keeps its existing storage.
+            # Allocate an ordinary template; either load path installs the
+            # stored bias dtype before copying values into it.
             bias_dtype = self.compute_dtype if self.is_4bit else torch.float32
             bias_tensor = torch.zeros(self.out_features, dtype=bias_dtype)
             if "bias" in self._buffers:
@@ -950,16 +948,17 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             device=x_flat.device,
         )
 
-        for start in range(0, self.in_features, _CPU_INT8_DENSE_TILE_FEATURES):
-            end = min(start + _CPU_INT8_DENSE_TILE_FEATURES, self.in_features)
-            weight = _dequantize_int8_weight(
-                self.weight[:, start:end],
-                self.weight_scb,
-            )
-            output = output + torch.matmul(
-                x_flat[:, start:end].to(torch.float32),
-                weight.t(),
-            )
+        with fp32_epilogue_context(x.device.type):
+            for start in range(0, self.in_features, _CPU_INT8_DENSE_TILE_FEATURES):
+                end = min(start + _CPU_INT8_DENSE_TILE_FEATURES, self.in_features)
+                weight = _dequantize_int8_weight(
+                    self.weight[:, start:end],
+                    self.weight_scb,
+                )
+                output = output + torch.matmul(
+                    x_flat[:, start:end].to(torch.float32),
+                    weight.t(),
+                )
 
         if bias is not None:
             output = output + bias.to(torch.float32)
@@ -996,6 +995,10 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             current = self._buffers.get("weight_quant_state")
             if current is None or current.shape != loaded_quant_state.shape:
                 self._buffers["weight_quant_state"] = torch.empty_like(loaded_quant_state)
+        stored_bias = state_dict.get(f"{prefix}bias")
+        bias = self._buffers.get("bias")
+        if self.is_4bit and stored_bias is not None and bias is not None and stored_bias.dtype != bias.dtype:
+            self._buffers["bias"] = torch.empty_like(bias, dtype=stored_bias.dtype)
         super()._load_from_state_dict(
             state_dict,
             prefix,
@@ -1010,10 +1013,10 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
     def _apply(self, fn, recurse=True):
         self._ensure_unpacked()
         bias = self._buffers.get("bias")
-        if self.is_4bit or bias is None:
+        if bias is None:
             return super()._apply(fn, recurse=recurse)
 
-        # The INT8 bias is stored in FP32 independently of the compute dtype.
+        # The stored bias is independent of the native compute dtype.
         # Hide it from the generic transform so ``to(bfloat16)``/``to(float16)``
         # cannot round it, then move it to the device the transform selected.
         # ``to_empty`` materializes buffers from uninitialized storage, so a
@@ -1024,10 +1027,11 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         finally:
             self._buffers["bias"] = bias
         target_device = self.weight.device
+        bias_dtype = bias.dtype if self.is_4bit else torch.float32
         if bias.device.type == "meta" and target_device.type != "meta":
-            self._buffers["bias"] = torch.empty_like(bias, device=target_device, dtype=torch.float32)
+            self._buffers["bias"] = torch.empty_like(bias, device=target_device, dtype=bias_dtype)
         else:
-            self._buffers["bias"] = bias.to(device=target_device, dtype=torch.float32)
+            self._buffers["bias"] = bias.to(device=target_device, dtype=bias_dtype)
         return result
 
     def post_init(self):
@@ -1123,10 +1127,8 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             self._buffers["weight_scb"] = scales.contiguous()
 
         if linear.bias is not None:
-            # Keep the INT8 bias in FP32 so the source value survives the pack;
-            # the forward epilogue casts it once, after the exact INT32 product.
-            # The 4-bit kernel still takes its bias at the compute dtype.
-            bias_dtype = self.compute_dtype if self.is_4bit else torch.float32
+            # Keep the NF4/FP4 source dtype and the INT8 format's FP32 bias.
+            bias_dtype = linear.bias.dtype if self.is_4bit else torch.float32
             bias = to_cpu(linear.bias.detach(), dtype=bias_dtype).contiguous()
             if "bias" in self._buffers:
                 self._buffers["bias"] = bias
@@ -1147,7 +1149,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
 
         input_dtype = x.dtype
         compute_dtype = self.compute_dtype if self.compute_dtype is not None else input_dtype
-        bias = None if self.bias is None else self.bias.to(compute_dtype)
+        bias = self.bias
 
         if self.is_4bit:
             x_compute = x.to(compute_dtype)
@@ -1178,6 +1180,14 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                     out_dtype=input_dtype,
                 )
                 return out.to(input_dtype)
+            if needs_wide_bias_epilogue(bias, compute_dtype):
+                # The vendor 4-bit op requires matching dtypes. Decode only
+                # for this call so the stored bias cancels the wide product.
+                if input_dtype != compute_dtype:
+                    x_compute = x_compute.float()
+                return linear_wide_bias(x_compute, self.dequantize_weight(), bias).to(input_dtype)
+            if bias is not None and bias.dtype != compute_dtype:
+                bias = bias.to(compute_dtype)
             if self._cpu_packing_active:
                 if not self._cpu_packing_supported(x, compute_dtype):
                     self._ensure_unpacked(refresh=True)
@@ -1246,10 +1256,6 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                     bias=bias,
                 )
             return out.to(input_dtype)
-
-        # The INT8 bias is stored in FP32; every epilogue below adds it in
-        # FP32 after the exact INT32 product, so do not pre-round it here.
-        bias = self.bias
 
         rows = x.numel() // self.in_features
         if (

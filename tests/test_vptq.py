@@ -2324,6 +2324,61 @@ def test_vptq_residual_reduces_hessian_error():
     assert residual_loss < base_loss
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_screen_uses_its_bound_precision_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator(device=device).manual_seed(8441)
+    centers = torch.randn(4096, 8, device=device, generator=generator)
+    spans = torch.randn(4096, 8, device=device, generator=generator) * 0.04
+    codebook = torch.stack((centers - spans, centers + spans), dim=1).reshape(-1, 8).bfloat16().float()
+    vectors = centers[:160] + spans[:160] * 0.012
+    expected = (vectors.double()[:, None] - codebook.double()[None]).square().sum(-1).argmin(-1)
+    source = torch.nn.Linear(1, vectors.numel(), bias=False, device=device)
+    solver = VPTQ(source, VPTQConfig(vector_lens=[-1, 8], num_centroids=[-1, 8192]))
+    solver._outlier_size = 0
+    solver._group_size = 1
+
+    for enabled in (False, True):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            quantized, _, indices, _ = solver._vptq_pass(
+                weight=vectors.reshape(-1, 1),
+                inv_hessian=torch.eye(1, device=device),
+                group_bounds=[(0, 0), (0, 1)],
+                vector_lens=(-1, 8),
+                centroids={1: codebook},
+                res_centroids=None,
+                enable_residual=False,
+            )
+        torch.testing.assert_close(indices[1][:, 0], expected, rtol=0, atol=0)
+        torch.testing.assert_close(quantized.reshape_as(vectors), codebook[expected], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_feedback_retains_fp32_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator(device=device).manual_seed(47)
+    weight = torch.randn(16, 3, generator=generator, device=device)
+    factor = torch.tensor([[1.0, 0.219, 0.413], [0.0, 1.0, 0.619], [0.0, 0.0, 1.0]], device=device)
+    centroids = torch.randn(8, 4, generator=generator, device=device)
+    source = torch.nn.Linear(3, 16, bias=False, device=device)
+    solver = VPTQ(source, VPTQConfig(vector_lens=[-1, 4], num_centroids=[-1, 8], block_size=2))
+    solver._outlier_size = 0
+    solver._group_size = 3
+
+    def run(enabled):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            quantized, errors, indices, _ = solver._vptq_pass(
+                weight=weight, inv_hessian=factor, group_bounds=[(0, 0), (0, 3)], vector_lens=(-1, 4),
+                centroids={1: centroids}, res_centroids=None, enable_residual=False,
+            )
+        return quantized, errors, indices[1]
+
+    for actual, expected in zip(run(True), run(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_vptq_nearest_centroid_tie_breaks_to_lower_index():
     """An exact tie must pick the lower codebook index; one ULP must not."""
 
@@ -3254,9 +3309,9 @@ def test_tiny_qwen3_vptq_quantization_smoke(tmp_path: Path):
 
     expected_modules = [
         f"model.model.layers.0.self_attn.{projection}"
-        for projection in ("q_proj", "k_proj", "v_proj", "o_proj")
+        for projection in ("q", "k", "v", "out")
     ] + [
-        f"model.model.layers.0.mlp.{projection}" for projection in ("gate_proj", "up_proj", "down_proj")
+        f"model.model.layers.0.mlp.{projection}" for projection in ("gate", "up", "down")
     ]
     for name in expected_modules:
         module = dict(model.named_modules())[name]
@@ -3338,11 +3393,16 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     expected_modules = {
-        "model.transformer.h.0.attn.c_attn": (32, 96),
-        "model.transformer.h.0.attn.c_proj": (32, 32),
-        "model.transformer.h.0.mlp.c_fc": (32, 128),
-        "model.transformer.h.0.mlp.c_proj": (128, 32),
+        "model.transformer.h.0.self_attn.fused_qkv": (32, 96),
+        "model.transformer.h.0.self_attn.out": (32, 32),
+        "model.transformer.h.0.mlp.up": (32, 128),
+        "model.transformer.h.0.mlp.down": (128, 32),
     }
+    wide_bias_name = "model.transformer.h.0.self_attn.fused_qkv"
+    wide_bias_module = dict(model.named_modules())[wide_bias_name]
+    assert wide_bias_module.bias is not None
+    wide_bias_module.bias.data[0] = -65537.0
+
     for name, (in_features, out_features) in expected_modules.items():
         module = dict(model.named_modules())[name]
         assert isinstance(module, VPTQLinear), name
@@ -3353,10 +3413,6 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
 
     prompt = "tiny vptq calibration sample"
     inputs = tokenizer(prompt, return_tensors="pt")
-    wide_bias_name = "model.transformer.h.0.attn.c_attn"
-    wide_bias_module = dict(model.named_modules())[wide_bias_name]
-    assert wide_bias_module.bias is not None
-    wide_bias_module.bias.data[0] = -65537.0
     model.save(quantized_dir)
 
     for load_dtype in (torch.float16, torch.bfloat16):
@@ -3460,7 +3516,7 @@ def test_tiny_qwen3_vptq_cuda_smoke(tmp_path: Path):
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
-    module = dict(model.named_modules())["model.model.layers.0.self_attn.q_proj"]
+    module = dict(model.named_modules())["model.model.layers.0.self_attn.q"]
     assert isinstance(module, VPTQLinear)
     # packed modules are created on CPU and moved to the accelerator afterwards
     module = module.to("cuda")
@@ -4051,3 +4107,108 @@ def test_vptq_per_layer_compile_runs_when_the_gil_is_enabled(monkeypatch):
 
     assert module.optimized is True
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for the large-codebook screening path")
+def test_vptq_prepares_one_screen_per_fixed_codebook_group(monkeypatch):
+    """Two distinct fixed codebooks should each be prepared once for the pass."""
+    device = torch.device("cuda")
+    rows, cols, vector_len, group_size = 576, 12, 8, 6
+    layer = torch.nn.Linear(cols, rows, bias=False, device=device)
+    solver = VPTQ(layer, VPTQConfig(vector_lens=[-1, vector_len], num_centroids=[-1, 8192]))
+    solver._outlier_size = 0
+    solver._group_size = group_size
+    generator = torch.Generator(device=device).manual_seed(8374)
+    codebooks = {
+        group: torch.randn((8192, vector_len), generator=generator, device=device)
+        for group in (1, 2)
+    }
+    expected = torch.arange(rows // vector_len, device=device)[:, None] + torch.arange(cols, device=device)
+    weight = torch.cat([
+        codebooks[group][expected[:, (group - 1) * group_size : group * group_size]]
+        .transpose(1, 2).reshape(rows, group_size)
+        for group in (1, 2)
+    ], dim=1)
+    calls = []
+    prepare = vptq_module._screen_setup
+
+    def record(centroids, data):
+        calls.append(centroids.data_ptr())
+        return prepare(centroids, data)
+
+    monkeypatch.setattr(vptq_module, "_screen_setup", record)
+    actual, _, indices, _ = solver._vptq_pass(
+        weight=weight,
+        inv_hessian=torch.eye(cols, device=device),
+        group_bounds=[(0, 0), (0, group_size), (group_size, cols)],
+        vector_lens=(-1, vector_len),
+        centroids=codebooks,
+        res_centroids=None,
+        enable_residual=False,
+    )
+
+    torch.testing.assert_close(actual, weight, rtol=0, atol=0)
+    torch.testing.assert_close(torch.cat((indices[1], indices[2]), dim=1), expected, rtol=0, atol=0)
+    assert calls == [codebooks[group].data_ptr() for group in (1, 2)]
+
+
+@pytest.mark.parametrize(("index_bits", "res_bits"), [(4, 0), (12, 4), (13, 3), (5, 3), (17, 15), (7, 3)])
+def test_vptq_aligned_unpack_reads_each_word_without_index_gathers(index_bits, res_bits):
+    total_bits = index_bits + res_bits
+    num_elements = 11
+    num_words = (num_elements * total_bits + 31) // 32
+    stream_words = [(-1 if i % 2 else -19088744) + i for i in range(num_words)]
+    packed = torch.tensor([stream_words], dtype=torch.int32)
+    stream = sum((word & 0xFFFFFFFF) << (32 * i) for i, word in enumerate(stream_words))
+    base = [(stream >> (i * total_bits)) & ((1 << index_bits) - 1) for i in range(num_elements)]
+    residual = [
+        (stream >> (i * total_bits + index_bits)) & ((1 << res_bits) - 1)
+        for i in range(num_elements)
+    ]
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        got_base, got_residual = unpack_vptq_indices(packed, index_bits, num_elements, res_bits=res_bits)
+    assert got_base.tolist() == [base]
+    if res_bits:
+        assert got_residual.tolist() == [residual]
+    else:
+        assert got_residual is None
+    gathers = sum(evt.count for evt in profile.key_averages() if evt.key == "aten::index")
+    assert gathers == (0 if 32 % total_bits == 0 else 2)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_vptq_row_normalized_assignments_minimize_stored_codebook_error(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8019)
+    gains = torch.tensor([0.01, 4.0, 0.02, 8.0, 0.03, 12.0, 0.04, 16.0])
+    weight = (torch.randn(8, 32, generator=generator) * gains[:, None]).to(device=device, dtype=dtype)
+    layer = torch.nn.Linear(32, 8, bias=False, dtype=dtype, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=12, group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    packed = build_module(config, 32, 8, dtype=dtype)
+    packed.pack(linear=layer, vptq_result=result)
+    torch.testing.assert_close(packed.dequantize().to(device), result.quantized_weight, rtol=0, atol=0)
+
+    scale = result.weight_scale.to(dtype).double().reshape(4, 2)
+    bias = result.weight_bias.to(dtype).double().reshape(4, 2)
+    candidates = result.centroids[1].double().unsqueeze(0) * scale.unsqueeze(1) + bias.unsqueeze(1)
+    indices = result.indices[1].long()
+    replay = candidates.gather(1, indices.unsqueeze(-1).expand(-1, -1, 2))
+    replay = replay.transpose(1, 2).reshape_as(weight).to(dtype)
+    torch.testing.assert_close(replay, result.quantized_weight, rtol=1e-6, atol=2e-6)
+
+    target_vectors = weight.double().reshape(4, 2, 32).transpose(1, 2)
+    distances = (target_vectors.unsqueeze(2) - candidates.unsqueeze(1)).square().sum(-1)
+    chosen = distances.gather(-1, indices.unsqueeze(-1)).squeeze(-1)
+    torch.testing.assert_close(chosen, distances.amin(dim=-1), rtol=1e-12, atol=0)

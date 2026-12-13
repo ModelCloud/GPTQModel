@@ -133,6 +133,7 @@ def tetra_forward_kernel(
     BIAS,
     OUT,
     rows,
+    bias_stride,
     IN_FEATURES: tl.constexpr,
     OUT_FEATURES: tl.constexpr,
     NBLOCKS: tl.constexpr,
@@ -313,7 +314,7 @@ def tetra_forward_kernel(
         acc = tl.dot(xb, tl.trans(weight), acc, input_precision="ieee")
 
     if HAS_BIAS:
-        bias = tl.load(BIAS + offs_n, mask=mask_n, other=0.0).to(tl.float32)
+        bias = tl.load(BIAS + offs_n * bias_stride, mask=mask_n, other=0.0).to(tl.float32)
         acc = acc + bias[None, :]
 
     tl.store(
@@ -370,7 +371,9 @@ def tetra_triton_forward(
     if out.numel() == 0:
         return out
 
-    block_m = 1
+    # Decode once for several activation rows on NVIDIA prefill. Keep the
+    # one-row tile for decode and the largest register-resident rotations.
+    block_m = 4 if torch.version.hip is None and rows >= 16 and kp <= 4096 else 1
     block_n = 64
     grid = (triton.cdiv(out_features, block_n) * triton.cdiv(rows, block_m),)
     sec, coord, values, had16 = index_tensors
@@ -402,6 +405,7 @@ def tetra_triton_forward(
         bias if bias is not None else row_scales,
         out,
         rows,
+        bias.stride(0) if bias is not None else 0,
         IN_FEATURES=in_features,
         OUT_FEATURES=out_features,
         NBLOCKS=nblocks,

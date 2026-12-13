@@ -47,6 +47,21 @@ flowchart TD
 | Writer / module-replacement source | private `_weight_map`, `model_local_path`, `_index_filename` | `weight_map`, `root`, `index_filename`, `resolve_tensor_source`, `resolve_module_path` |
 | Error prefix | `LazyTurtle:` | `CheckpointSource:` |
 
+## Fused MXFP4 expert source ranges
+
+When calibration requests one defused expert, the reader selects its
+leading-axis blocks and scales from the fused checkpoint tensors. It then
+applies the same gate/up split to the bounded slice.
+
+```mermaid
+flowchart TD
+    A["CheckpointSource._load_fused_mx_weight_tensors"] --> B{"Has an expert index?"}
+    B -- Yes --> C["Read only that expert's block and scale ranges"]
+    B -- No --> D["Read the selected packed tensors"]
+    C --> E["slice_fused_mx_checkpoint_tensor"]
+    D --> E
+```
+
 ## Direct-meta materialization
 
 `GPTQModel.shell_direct_meta_materialize()` asks `CheckpointSource` to fill a module's
@@ -129,3 +144,39 @@ flowchart TD
 ```
 
 Padding applies to params and buffers alike, so a suffix must name a parameter.
+
+## Module-scoped checkpoint reads
+
+`CheckpointSession` indexes the tensor names for its selected checkpoint once.
+Alias resolution checks candidate prefixes against that index. Materialization
+enumerates only the matching names in their original inventory order and reuses
+the session's existing per-shard readers.
+
+```mermaid
+flowchart TD
+    A["CheckpointSource receives a module request"] --> B["CheckpointTranslator checks alias candidates with CheckpointSession.has_prefix"]
+    B --> C["CheckpointSession.names_with_prefix returns matching leaves"]
+    C --> D["CheckpointSession.read reuses per-shard indexes"]
+```
+
+### Bulk sync reuse
+
+`CheckpointSource.sync_all_meta` shares direct parameters or buffers only when
+their source selections and destination conversions agree. The cache identity
+includes the target shape and dtype, the transpose intent for a direct read,
+the zero-padding policy for assembly, and the gradient flag for parameters.
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Same source and conversion | Decode again and discard the duplicate | Register the existing tensor without a second read |
+| Same source, different target layout | The first cached layout can replace the decoded result | Decode and register each layout separately |
+
+```mermaid
+flowchart TD
+    S["CheckpointSource.sync_all_meta"] --> D["_materialize_direct_meta_tensors resolves source and target layout"]
+    D --> K{"Matching conversion in cache?"}
+    K -->|Yes| P["Register cached tensor"]
+    K -->|No| R["Read and transform checkpoint payload"]
+    R -->|Success| C["Cache and register owned tensor"]
+    R -->|Invalid source or shape| E["Report materialization error"]
+```

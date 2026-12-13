@@ -21,10 +21,10 @@ def build_wheel(destination):
     with TemporaryDirectory() as temp:
         stage = Path(temp)
         package = _ROOT / "gptqmodel_torch"
-        # Python modules plus the JIT kernel sources under csrc/; everything
-        # else in the package tree is generated at build time.
+        # Python modules and the native sources compiled on first use.
         sources = list(package.rglob("*.py"))
-        sources += [path for pattern in ("*.cu", "*.h") for path in (package / "csrc").glob(pattern)]
+        for directory in (package / "csrc", package / "linalg" / "csrc"):
+            sources.extend(path for pattern in ("*.cu", "*.cuh", "*.h") for path in directory.glob(pattern))
         for module in sources:
             target = stage / module.relative_to(_ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)

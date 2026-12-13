@@ -53,6 +53,28 @@ The tests compare tiny-model logits and cached generation against the pinned
 Transformers revision. `tools/qwen4_synth.py` produces experimental Qwen4 fixtures.
 
 
+## Packed engram lookup
+
+`PackedEngramEmbedding.forward` gathers packed rows and row scales. On CPU,
+`_cpu_book_indices` reads each circular 10-bit window directly from the
+gathered bytes. Some 3-bit positions cross three bytes. The last windows wrap
+to the start of the same row, and the codebook, scale, and rotation produce
+the output in the table's dtype.
+
+```mermaid
+flowchart LR
+    A["PackedEngramEmbedding.forward"] --> B["Gather packed rows"]
+    B --> C{"CPU?"}
+    C -->|"Yes"| D["_cpu_book_indices"]
+    C -->|"No"| E["Unpack symbols and assemble circular indices"]
+    D --> F["Codebook lookup, row scale, and rotation"]
+    E --> F
+```
+
+CPU lookup previously unpacked each symbol into an int64 tensor and rolled the
+expanded rows to assemble indices. Direct byte extraction keeps the same
+circular indices and leaves the checkpoint representation intact.
+
 ## Full-checkpoint engram benchmark
 
 On the released Qwen4-35B-A3B BF16 checkpoint at revision
@@ -79,4 +101,30 @@ Reproduce with [the benchmark script](../scripts/benchmark_qwen4_engrams.py).
 for bits in 0 2 3 4; do
     OMP_NUM_THREADS=12 python scripts/benchmark_qwen4_engrams.py "$CHECKPOINT" --device cpu --bits "$bits"
 done
+```
+
+## Packed text prefill
+
+A cache-free packed forward uses the cumulative sequence lengths supplied in
+`cu_seq_lens_q`. Indexed attention masks its own segments. The decoder also
+slices PLE token IDs, hidden states and recurrent masks at the same boundaries
+before applying PLE or gated delta attention. Each recurrent call starts with
+empty history and its outputs are rejoined at the original sequence positions.
+
+| Consumer | Previous packed input | Current packed input |
+| --- | --- | --- |
+| PLE n-gram hashes and convolution | Concatenated documents | Each segment independently |
+| Gated delta convolution and recurrence | Concatenated documents | Each segment independently |
+| Indexed attention | Segment-aware mask | Segment-aware mask |
+| Residuals and feed-forward blocks | Concatenated tokens | Concatenated tokens |
+
+```mermaid
+flowchart TD
+    Q["Qwen4TextModel.forward"] --> D["Qwen4DecoderLayer.forward"]
+    D --> I["Indexed attention uses packed boundaries"]
+    D --> P["Slice PLE and gated delta inputs per segment"]
+    P --> H["Compute with independent recurrent history"]
+    H --> J["Rejoin outputs in token order"]
+    I --> F["Continue decoder residual and feed-forward updates"]
+    J --> F
 ```

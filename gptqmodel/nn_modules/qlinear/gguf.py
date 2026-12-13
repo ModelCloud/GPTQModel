@@ -38,7 +38,7 @@ from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import matmul_fp32_reduce
+from ._numerics import linear_wide_bias, matmul_fp32_reduce
 from ._runtime_cache import tensor_cache_key
 
 
@@ -2575,10 +2575,9 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             return (output + bias.float()).to(x_flat.dtype)
         if self._use_fp32_gguf_weight(x_flat.dtype, device=x_flat.device):
             # Keep the temporary dense fallback wide until the output
-            # (including bias) is rounded once.
+            # (including bias) is rounded once, even under an ambient autocast.
             weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
-            bias_wide = None if bias is None else bias.to(device=x_flat.device, dtype=torch.float32)
-            return matmul_fp32_reduce(x_flat.float(), weight, bias=bias_wide).to(x_flat.dtype)
+            return linear_wide_bias(x_flat, weight.t(), bias)
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 

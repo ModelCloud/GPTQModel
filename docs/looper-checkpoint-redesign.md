@@ -35,7 +35,20 @@ Per-module dynamic overrides and exclusions are supported: packed module
 schemas retain the effective packing settings, and the execution plan ends at
 the last layer containing quantized work. The checkpoint identity includes the
 ordered dynamic rules, so changing them rejects resume before any state is
-restored.
+restored. Source identity takes the shard inventory from the active
+`CheckpointSession`. The same names used to materialize weights are used to
+verify them when resuming quantization.
+
+```mermaid
+flowchart TD
+    A["_source_identity"] --> B{"Already has a checkpoint source?"}
+    B -- Yes --> C["Reuse its CheckpointSession"]
+    B -- No --> D["Open CheckpointSession using the model directory"]
+    C --> E["Hash config and selected shard bytes"]
+    D --> E
+    E --> F["Checkpoint identity"]
+```
+
 Checkpointed quantization runs on the main thread so it can temporarily install
 and restore SIGINT/SIGTERM handlers. Normal quantization is unchanged.
 
@@ -168,6 +181,35 @@ flowchart TD
 | attribute presence forced synchronous finalizers and a layer-output replay for the last processor | the extension quiesces at the boundary it commits; layer outputs are replayed only when a processor or the model needs them |
 | `materialize_deferred_prefix(model, processors)` after the last layer | install restored state in `on_start` or the final `on_boundary` |
 | `is_catchup_layer` / `prepare_catchup_layer` / `finalize_catchup_layer` packed replay | removed: `CheckpointExtension` stores the layer inputs with each boundary, so a resumed layer never needs a packed catch-up forward |
+
+
+### Resume with automatic calibration batching
+
+Initial quantization resolves the automatic batch size from the active
+device. It stores that positive size with each committed generation. Resume
+reads the latest published size before preparing calibration or recreating
+a deterministic shuffle. The prepared batches still have to match the
+checkpoint's calibration identity.
+
+```mermaid
+flowchart TD
+    A["calibration.batch_size is auto"] --> B{"Resume has published batch size?"}
+    B -- "yes" --> C["Reuse the committed batch size"]
+    B -- "no" --> D["Estimate from current device memory"]
+    C --> E["Prepare calibration and verify checkpoint identity"]
+    D --> E
+```
+
+Before this change, a restart always ran the estimator again. If available
+memory had changed, an otherwise equivalent run could prepare different
+batches and fail identity verification. A legacy generation without the
+batch size still resolves it from the current device.
+
+A run with a distinct EoRA dataset publishes its adapter batch size with
+the primary size. Resume uses both published sizes before rebuilding the
+prepared streams. A generation with only a primary size follows the earlier
+convention and uses that size for both streams.
+
 
 ## Responsibilities
 
@@ -604,3 +646,70 @@ libraries, and `CUDA_HOME=/usr/local/cuda-13.3` with the compiler directory on
 setup did not discard the test subprocess's `PYTHONPATH`. The successful E2E
 run follows fixes for AWQ method selection, compute dtype and zero-buffer schema;
 the earlier dependency/compiler and schema failures are not counted as passes.
+
+
+### Replay spill digests during checkpoint capture
+
+The checkpoint encoder records each finalized spill shard by SHA-256.
+Later captures of the same sequence reuse the digest when the path still
+identifies the same file version. New or changed shards are read and hashed.
+The checkpoint store retains its content verification when publishing objects.
+
+```mermaid
+flowchart TD
+    A["ContinuationCodec._encode_disk"] --> B["DiskBackedLayerOutputSequence.checkpoint_shard_digest"]
+    B --> C{"File version matches cached digest?"}
+    C -- Yes --> D["Reuse SHA-256"]
+    C -- No --> E["Read and hash shard"]
+    E --> F{"File stayed stable while hashing?"}
+    F -- Yes --> D
+    F -- No --> G["Raise before publishing"]
+    D --> H["CheckpointStore.put_file"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class G failure
+```
+
+## Shuffle order on resume
+
+`CalibrationConfig(sort="shuffle")` normally uses the Python process RNG.
+During checkpointed quantization, `CheckpointConfig.calibration_shuffle_seed`
+instead supplies a local shuffle seed and defaults to zero. Use the same seed
+when restarting a run. This reconstructs the same batch order before computing
+the calibration identity. An older checkpoint created with a manually seeded
+shuffle can still use the same starting shuffle seed, provided its original
+preparation saw the same RNG state as that seed.
+
+```mermaid
+flowchart TD
+    A["BaseQModel._quantize_with_calibration"] --> B{"CheckpointConfig and shuffle order"}
+    B -- "yes" --> C["Bind calibration_shuffle_seed to prepare_dataset"]
+    B -- "no" --> D["Use ordinary prepare_dataset"]
+    C --> E["prepare_calibration_dataset shuffles with a local Random"]
+    D --> F["Build the calibration batches"]
+    E --> F
+    F --> G{"CheckpointExtension compares calibration identity"}
+    G -- "same order and data" --> H["Start or restore at the saved boundary"]
+    G -- "different ordered input" --> I["Reject the continuation"]
+```
+
+### Cleanup after a failed calibration replay
+
+`ForwardExecutor.run_single` and `run_parallel` each own the scratch writer
+returned by `_output_collection`. On success `_finish_outputs` finalizes the
+sequence. If staging, forwarding, or finalization raises, the owning pass
+aborts its writer before propagating the error. Previously the traceback
+could keep the writer and its scratch directory alive. Aborting these
+temporary writers removes only the failed pass's files.
+
+```mermaid
+flowchart TD
+    R["ForwardExecutor.run_single or run_parallel"] --> W["_output_collection opens scratch writer"]
+    W --> F["Forward batches into the writer"]
+    F --> S["_finish_outputs transfers scratch ownership"]
+    W -- "setup fails after writer creation" --> A["DiskBackedLayerOutputWriter.abort"]
+    F -- "forward or storage fails" --> A
+    S -- "finalization fails" --> A
+    A --> E["Remove scratch and re-raise"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class A,E failure;
+```

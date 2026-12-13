@@ -223,13 +223,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     ),
                 )
             if "g_idx" not in self._buffers:
-                g_idx = (
-                    torch.zeros(self.in_features, dtype=torch.int32, device=device)
-                    if self.group_size == -1
-                    else torch.arange(self.in_features, dtype=torch.int32, device=device)
-                    // self.group_size
-                )
-                self.register_buffer("g_idx", g_idx)
+                self.register_buffer("g_idx", self._canonical_group_indices(device))
             if "twla_l" not in self._buffers:
                 self.register_buffer(
                     "twla_l",
@@ -261,6 +255,18 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     torch.zeros(self.out_features, dtype=self.bias_dtype, device=device),
                 )
 
+    def _canonical_group_indices(self, device) -> torch.Tensor:
+        if self.group_size == -1:
+            return torch.zeros(self.in_features, dtype=torch.int32, device=device)
+        return torch.arange(self.in_features, dtype=torch.int32, device=device) // self.group_size
+
+    def _validate_group_indices(self, g_idx: torch.Tensor) -> None:
+        if not torch.equal(g_idx, self._canonical_group_indices(g_idx.device)):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `g_idx` must describe "
+                "canonical contiguous groups."
+            )
+
     def _validate_loaded_state(self) -> None:
         expected = {
             "qweight": (self.in_features // TRITS_PER_WORD, self.out_features),
@@ -283,6 +289,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             tensor = getattr(self, name, None)
             if not isinstance(tensor, torch.Tensor) or tensor.numel() != 1:
                 raise ValueError(f"{type(self).__name__} `{self.name}`: `{name}` must be a scalar.")
+        self._validate_group_indices(self.g_idx)
         # A 2-bit lane holds the unused code 3 only when both of its bits are
         # set. Inspect the packed words instead of decoding the full [out, in]
         # matrix, so corrupt external checkpoints fail here without adding a
@@ -350,6 +357,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         if scales is None or shifts is None or g_idx is None:
             raise ValueError("TwlaTorchLinear.pack requires scales, shifts and g_idx.")
         require_no_forward(self, "pack TWLA weights")
+        self._validate_group_indices(g_idx)
 
         expects_bias = self._bias_expected
         if expects_bias is None:
@@ -437,7 +445,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             return False
         return self.bias is None or self.bias.device == x.device
 
-    def _fused_forward(self, x_flat: torch.Tensor) -> torch.Tensor:
+    def _fused_forward(self, x_flat: torch.Tensor, *, fp16_rotation: bool = False) -> torch.Tensor:
         gemm = _twla_gpu_gemm()
         return gemm(
             x_flat,
@@ -446,6 +454,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             self.shifts,
             self.group_size,
             self.bias,
+            fp16_rotation=fp16_rotation,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -457,10 +466,13 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
 
         with fp32_epilogue_context(x.device.type):
             if self._kotms_enabled:
+                # A finite FP16 input can rotate to an out-of-range FP16
+                # coefficient even when the final linear result fits.
+                rotation_dtype = torch.float32 if x.dtype == torch.float16 else x.dtype
                 x_flat = apply_kronecker(
-                    x_flat,
-                    self.twla_l.to(dtype=x.dtype),
-                    self.twla_r.to(dtype=x.dtype),
+                    x_flat.to(dtype=rotation_dtype),
+                    self.twla_l.to(dtype=rotation_dtype),
+                    self.twla_r.to(dtype=rotation_dtype),
                 )
             if self._act_bits_int < 16:
                 x_flat = quantize_activation(
@@ -471,34 +483,51 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 )
 
             if self._can_use_fused(x_flat):
-                return self._fused_forward(x_flat).reshape(out_shape)
+                fp16_rotation = x.dtype == torch.float16 and self._kotms_enabled
+                return self._fused_forward(x_flat, fp16_rotation=fp16_rotation).reshape(out_shape)
 
-            output = torch.zeros(
-                (rows, self.out_features), dtype=torch.float32, device=x.device
+            if x.dtype == torch.float16:
+                return self._forward_torch(x_flat, torch.float32).to(x.dtype).reshape(out_shape)
+
+            # A decoded TWLA coefficient is the sum of two finite FP16
+            # values, so this bound leaves room for every product and the sum
+            # of all groups before adding the bias.
+            safe_max = torch.finfo(torch.float32).max / (2.0**18 * self.in_features)
+            needs_wide = x_flat.detach().abs().amax() >= safe_max
+            if dynamo_is_compiling():
+                output = torch.cond(
+                    needs_wide,
+                    lambda x: self._forward_torch(x, torch.float64),
+                    lambda x: self._forward_torch(x, torch.float32),
+                    (x_flat,),
+                )
+            else:
+                dtype = torch.float64 if bool(needs_wide) else torch.float32
+                output = self._forward_torch(x_flat, dtype)
+            return output.reshape(out_shape)
+
+    def _forward_torch(self, x: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        output = torch.zeros((x.shape[0], self.out_features), dtype=dtype, device=x.device)
+        for group in range(self.num_groups):
+            start = 0 if self.group_size == -1 else group * self.group_size
+            end = self.in_features if self.group_size == -1 else min(
+                start + self.group_size, self.in_features
             )
-            for group in range(self.num_groups):
-                start = 0 if self.group_size == -1 else group * self.group_size
-                end = self.in_features if self.group_size == -1 else min(
-                    start + self.group_size, self.in_features
-                )
-                width = end - start
-                if width <= 0:
-                    continue
-                words = self.qweight[start // TRITS_PER_WORD : end // TRITS_PER_WORD]
-                codes = unpack_trits(words, width)
-                weight = (
-                    codes.to(torch.float32).t()
-                    * self.scales[group].to(torch.float32).unsqueeze(0)
-                    + self.shifts[group].to(torch.float32).unsqueeze(0)
-                )
-                output.add_(
-                    torch.matmul(x_flat[:, start:end].to(torch.float32), weight)
-                )
-                del codes, weight
-
-            if self.bias is not None:
-                output.add_(self.bias.to(torch.float32))
-            return output.to(dtype=x.dtype).reshape(out_shape)
+            width = end - start
+            if width <= 0:
+                continue
+            words = self.qweight[start // TRITS_PER_WORD : end // TRITS_PER_WORD]
+            codes = unpack_trits(words, width)
+            weight = (
+                codes.to(torch.float32).t()
+                * self.scales[group].to(torch.float32).unsqueeze(0)
+                + self.shifts[group].to(torch.float32).unsqueeze(0)
+            )
+            output.add_(torch.matmul(x[:, start:end].to(dtype), weight.to(dtype)))
+            del codes, weight
+        if self.bias is not None:
+            output.add_(self.bias.to(dtype))
+        return output.to(x.dtype)
 
 
 __all__ = ["TwlaTorchLinear"]

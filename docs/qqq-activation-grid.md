@@ -7,6 +7,12 @@ the portable inference kernel and the GSQ calibration statistics call it. This
 page records the arithmetic contract, why the calibration used to disagree with
 it, and how the two consumers stay pinned together.
 
+A single-device QQQ calibration reuses the collected Gram and cross moments
+when solving on the same device. With multiple devices, `QQQ.quantize` starts
+the ordered reduction at the first part and adds the later parts out of place,
+preserving the captured source buffers. Previously Python's implicit scalar
+zero copied each first part, including the complete single-device case.
+
 ## The deployed grid
 
 For one activation row `x` with `a = max_j |x_j|`:
@@ -54,6 +60,14 @@ if a Metal device preserves the inputs, together with a device test; until then
 the floor is limited to the Torch and Triton paths. Stored FP16 activations
 cannot reach this boundary because their smallest subnormal (`2**-24`) widens
 to a normal FP32 value.
+
+## Calibration moment precision
+
+`qqq_calibration_moments` contracts the FP32 deployed INT8 replay and the
+FP32 teacher residual with autocast disabled. Both the Gram and cross moment
+are accumulated in FP32 even if calibration enters or leaves an ambient
+autocast scope between batches. Previously the first autocast batch stored
+its narrowed contractions for every later update.
 
 ## Before and after
 
@@ -141,3 +155,23 @@ covers nonfinite rows, where the scale is poisoned instead of folded into a code
 | Triton kernel | `gptqmodel/nn_modules/qlinear/qqq_triton.py::dynamic_quant` | matches codes/scale |
 | GSQ moments | `gptqmodel/quantization/gsq_qqq.py::qqq_calibration_moments` | uses the shared helper |
 | GSQ fitter | `gptqmodel/quantization/gsq_qqq.py::refine_qqq_codes` | consumes the moments unchanged |
+
+## Row-chunked GSQ objective
+
+`refine_qqq_codes` scores a reconstruction as squared error divided by teacher
+energy. When the candidate budget splits a projection, the fitter recovers
+each chunk's raw error using its local normalizer, adds the raw errors, then
+divides by the total teacher energy once. Zero-target rows can contribute
+error while adding zero teacher energy. The small-energy fallback is applied
+to the full projection. The previous weighted average counted each local
+fallback as additional teacher energy.
+
+```mermaid
+flowchart LR
+    A["refine_qqq_codes row chunks"] --> B["Local normalized error and teacher energy"]
+    B --> C["Undo each local error normalization"]
+    C --> D["Sum raw errors"]
+    B --> E["Sum actual teacher energy"]
+    D --> F["Divide by the global normalizer"]
+    E --> F
+```

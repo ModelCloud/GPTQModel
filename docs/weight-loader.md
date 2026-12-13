@@ -117,6 +117,38 @@ embedding.
 | `plan_budget(model, budgets)` | Units are packed in module order onto `{device: bytes or "10GiB"}` in the given order. A unit is never split and a budget is never exceeded. A `"cpu"` budget becomes `cpu><first accelerator>` and `"disk"` becomes `disk><first accelerator>`. Raises if the model does not fit. No memory is read. |
 | `accel:auto` (`plan_auto`) | **Balanced, then best fit** over every visible accelerator. Units get contiguous runs sized in proportion to each device's free memory (times a 0.9 headroom), which is an even split on identical devices. If a run does not fit its device, the units are re-packed first-fit in device order. Raises instead of spilling to CPU or disk. Rules more specific than the auto rule keep their explicit targets. With no visible accelerator the policy binds to CPU (#6165). |
 
+Explicit budget placement groups units connected by tied parameters before
+reserving capacity. The group occupies the position of its first registered
+unit and charges shared parameters once, including ties declared on an
+untied meta shell. Integral buffers use their stored widths and floating
+tensors use the requested load width when one is available.
+
+```mermaid
+flowchart TD
+    A["Placement.bind"] --> B["plan_budget enumerates placement_units"]
+    B --> C["_budget_unit_groups links tied owners and counts shared weights once"]
+    C --> D{"Next group fits a remaining device?"}
+    D -- Yes --> E["Reserve its bytes and assign its units"]
+    D -- No --> F["Raise PlacementError"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class F failure
+```
+
+Quantized reload first reserves the input embedding, decoder blocks and
+output head. The final targets also account for resident auxiliary tensors.
+An auxiliary owner keeps its preferred device when it fits. Otherwise it uses
+the first configured device with sufficient remaining capacity.
+
+```mermaid
+flowchart TD
+    A["_build_layerwise_assignment reserves core modules"] --> B["_fit_layerwise_auxiliaries totals each assigned owner"]
+    B --> C{"Can the remaining budget hold the auxiliary owner?"}
+    C -- Yes --> D["Use the preferred or next eligible target"]
+    C -- No --> E["Raise a placement budget error"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class E failure
+```
+
 ## Public API: `placement=`
 
 GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load`,
@@ -172,6 +204,11 @@ suspended, so its import-time Accelerate bindings match an ordinary import.
 
 ## WeightLoader
 
+An omitted `modules` selection loads the full checkpoint for the model.
+An explicit empty sequence selects no tensors. A nonempty sequence limits
+reports and assignments to those modules and their descendants.
+
+
 ```python
 import torch
 from gptqmodel.weight_loader import Placement, WeightLoader
@@ -206,6 +243,30 @@ loader.dispatch(model)
 - `load_into_existing(model, checkpoint)` copies each tensor onto the device
   and dtype its model slot already has (no placement to apply).
 
+
+### In-place checkpoint reads
+
+`load_into_existing` resolves the checkpoint inventory into a write plan
+before reading any tensor payload. Skipped owners are absent from both the
+plan and the missing report. Unowned keys still appear in the unexpected
+report, and their payloads are left unread.
+
+| Source owner | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Skipped model tensor | Read the payload and report it missing | Skip both the payload and the missing report |
+| Unowned checkpoint tensor | Read the payload and report it unexpected | Report it unexpected from the inventory |
+| Selected tensor | Assign its payload | Assign its payload through the targeted reader |
+
+```mermaid
+flowchart TD
+    S["load_into_existing inspects indexed tensor refs"] --> O{"Requested runtime owner?"}
+    O -->|Skipped| E["Omit from plan and missing report"]
+    O -->|Unowned| U["Report unexpected key"]
+    O -->|Selected| L["Read targeted payload range"]
+    L --> W["Assign tensor and report it loaded"]
+```
+
+
 ### Hooks and offload store
 
 `AlignDevicesHook`, `CpuOffload`, `SequentialHook`, `add_hook_to_module`,
@@ -214,6 +275,18 @@ loader.dispatch(model)
 
 - No hook ever empties a device cache.
 - An execution device is always given explicitly.
+- In mixed-device quantized dispatch, `simple_dispatch_model` moves
+  shell-created nonpersistent buffers covered by the resident root rule.
+  More specific placements and declared CPU-only module paths take priority.
+
+```mermaid
+flowchart TD
+    A["simple_dispatch_model"] --> B{"Resident root rule in mixed placement?"}
+    B -- Yes --> C["_place_non_persistent_buffers applies the root target"]
+    C --> D["Explicit execution hooks place their own subtrees"]
+    B -- No --> D
+```
+
 - On a quantized load (`simple_dispatch_model`), every entry returns its
   outputs on the input device: resident entries through
   `AlignDevicesHook(io_same_device=True)`, `cpu>` entries through
@@ -237,6 +310,50 @@ layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
 holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as
 `int8` words. An entry may instead reference a tensor inside a safetensors file
 (`safetensors_file`, `weight_name`). No NumPy is used.
+
+
+### Indexed tensor ownership
+
+When the caller selects a safetensors index, the read plan takes its tensor
+names and file ownership from that index. A shared shard can physically store
+other payloads. Direct safetensors requests still read the selected file's
+physical inventory. The loader validates each declared tensor against its
+owning shard before changing target weights.
+
+| Input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Index naming a subset of a shard | Treat every physical tensor as selected | Read the declared tensor owners |
+| Direct safetensors file | Read its physical inventory | Read its physical inventory |
+
+```mermaid
+flowchart TD
+    S["read_checkpoint, WeightLoader.load, or load_into_existing"] --> I["_checkpoint_selection"]
+    I -->|Index| V["_selected_checkpoint_index verifies declared shard owners"]
+    I -->|File| F["CheckpointIndex reads the physical tensor inventory"]
+    V -->|Missing declared tensor| E["Report the index and shard error"]
+    V -->|Valid owners| L["Read selected tensor ranges"]
+    F --> L
+```
+
+### Validate the assignment plan before placement
+
+Each checkpoint tensor that is selected must resolve to one runtime owner, and
+each target must have a unique source and a compatible shape. Strict mode also
+checks missing and unexpected names against the plan before loading payloads.
+
+| Invalid checkpoint | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Two physical spellings target the same slot | Later payload overwrites the first | Reject the ambiguous plan |
+| Strict missing owner | Apply available tensors and then reject | Reject before assigning |
+| Incompatible shape | May copy earlier tensors before rejecting | Reject before assigning |
+
+```mermaid
+flowchart TD
+    S["Read selected checkpoint headers"] --> R["Resolve runtime owners"]
+    R --> V["Validate uniqueness, shapes and strict census"]
+    V -->|Valid| P["Map and place planned tensor ranges"]
+    V -->|Invalid| E["Report the validation error"]
+```
 
 ## Checkpoint safety
 
@@ -275,3 +392,110 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 `CheckpointTranslator` (runtime name -> checkpoint source, HF v5 conversion
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
+
+## Canonical names after native checkpoint conversion
+
+Native model loads match the instantiated parameter tree after the framework's
+checkpoint conversions. Structural prefix renames can expose names such as
+`model.norm_f.weight` from a checkpoint's `backbone.norm_f.weight`. Expert
+converters can emit names such as `feed_forward.experts.gate_up_proj` from
+separate weights. GPT-QModel resolves these destinations against the
+instantiated model. A direct parameter bank remains a single parameter
+through this name translation.
+
+| Mapping stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Prefix and container renames | Match input names directly against the runtime tree before conversion | Match structural rename results against the runtime tree |
+| Expert bank fusion | Use the framework's target spelling | Reuse the original pack operation with a canonical target when the runtime owns it |
+| Existing canonical slot | Load the matching name | Load the matching name |
+| No matching destination | The load report identifies missing and unexpected keys | The load report identifies missing and unexpected keys |
+
+```mermaid
+flowchart TD
+    L["NativePreTrainedModel._load_pretrained_model"] --> C["canonical_checkpoint_load_config"]
+    C --> S["Apply structural renamings to the checkpoint inventory"]
+    C --> T["_canonical_converter_targets resolves expert bank destinations"]
+    S --> M["native_checkpoint_key_mapping checks the runtime tree"]
+    T --> M
+    M --> V["Framework loader executes tensor assignments and conversions"]
+    V -->|No matching destination| R["Load report"]
+    V -->|Match| W["Canonical parameters"]
+```
+
+A scoped attention converter can name a split output by leaf alone, such as
+`q_proj.weight`. The native loader checks the converter's module scope for
+the old spelling and its canonical attention owner. The converter still
+performs the same split and uses the same scope. A live legacy destination
+keeps its original spelling.
+
+```mermaid
+flowchart TD
+    T["_canonical_converter_targets"] --> S["_scoped_attention_target"]
+    S --> O{"Scoped runtime owns the released leaf?"}
+    O -->|Yes| K["Keep the converter target"]
+    O -->|No| C{"Canonical attention owner exists in the scope?"}
+    C -->|Yes| R["Use the canonical projection suffix"]
+    C -->|No| K
+```
+
+## Configuration ownership for text-only task selection
+
+When a composite checkpoint selects a text-only model, the task owns a copy of
+the text config. Parent quantization metadata is copied into that selected
+config. This preserves the supplied composite config and lets later
+selections reflect the caller's current parent or child policy.
+
+| Operation | Previous ownership | Current ownership |
+| --- | --- | --- |
+| Select a text-only task | Reuse the caller's nested text config | Copy the nested text config |
+| Apply parent quantization policy | Attach the caller's dictionary to the shared child | Copy the dictionary into the selected model's config |
+| Construct a second text task | Can inherit stale parent metadata | Resolve the current parent and child policies |
+
+```mermaid
+flowchart TD
+    T["_NativeModel._task_config"] --> S{"Task takes the text subconfig?"}
+    S -->|No| C["Use the composite config"]
+    S -->|Yes| B["Copy the selected text config"]
+    B --> P["Copy an available parent quantization policy"]
+    P --> M["Construct or load the selected text task"]
+```
+
+### Beam split expert checkpoint ingress
+
+Beam's released per-expert `gate_proj`, `up_proj`, and `down_proj`
+tensors pass through a scoped checkpoint rename before the existing
+`WeightConverter` operations. The runtime owns canonical expert projections
+and keeps the named router weight in FP32 during half-precision loads.
+
+| Checkpoint layout | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Released split expert weights | Report split weights unused and packed banks missing | Assemble the released weights in expert index order |
+| Canonical or already fused weights | Existing direct or assembly path | Existing direct or assembly path |
+
+```mermaid
+flowchart TD
+    L["BeamPreTrainedModel._load_pretrained_model"] --> R["Scoped WeightRenaming for released expert projection leaves"]
+    R --> C["WeightConverter assembles expert matrices"]
+    C --> O["Canonical packed expert banks"]
+    O --> Q["Native forward or per-expert AWQ planning"]
+```
+
+### Fused expert projection parking
+
+A packed MoE checkpoint reload or export shell parks the registered dense
+expert banks on meta before splitting them into expert linears. The loader
+uses the same known projection names as defusion, including native `down`
+and released `down_proj` spellings.
+
+| OLMoE expert state | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Fused gate and up weights | Stay on meta until packed load | Stay on meta until packed load |
+| Canonical fused down weights | Split into temporary CPU weights | Split on meta before packed load |
+
+```mermaid
+flowchart TD
+    C["Build packed reload or export shell"] --> F["Find registered fused projections"]
+    F --> M["Park gate, up, down and their biases on meta"]
+    M --> D["Split expert shells"]
+    D --> Q["Replace placeholders with packed projection owners"]
+```

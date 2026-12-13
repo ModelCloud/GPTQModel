@@ -98,6 +98,18 @@ instead of recomputed.
 
 ### ILA-AMP: inter-layer aware activation mixed precision
 
+For per-group activation quantization, the range reduction reads complete
+groups and the partial tail in their original storage. The quantization
+buffer still pads the tail to a whole group.
+
+```mermaid
+flowchart LR
+    A["Before: input with a partial group"] --> B["Pad the full input separately for min and max"]
+    C["Now: input with a partial group"] --> D["Reduce the complete groups and the actual tail"]
+    B --> E["Fit per-group ranges"]
+    D --> E
+```
+
 Activation quantization is per-token and per-group: each row is split into
 groups that mirror the weight groups (`group_size`), and every group resolves
 its own asymmetric range `[min, max] * act_clip`.  A whole-row range collapses
@@ -112,6 +124,18 @@ dynamic programming over the cumulative budget.  The validation forward scores
 one sequence at a time so the logits of a long batch never materialize at once.
 
 ## Control flow
+
+The feedback loop borrows the current block from the private FP32
+projection. Local updates stay within that block. Cross-block feedback
+updates the disjoint columns that have yet to be fitted.
+
+```mermaid
+flowchart LR
+    A["Before: owned projection workspace"] --> B["Clone each block before feedback"]
+    C["Now: owned projection workspace"] --> D["Borrow the current block as a view"]
+    B --> E["Update the current block and future columns"]
+    D --> E
+```
 
 The diagram shows how a TWLA quantization run differs from the shared GPTQ
 run. Steps marked **TWLA** are the new paths.
@@ -133,7 +157,7 @@ flowchart TD
     K -- yes --> L[keep rotated weight and S]
     H --> M{GPTQ feedback available?}
     L --> M
-    M -- yes --> N[GPTQ error feedback across blocks]
+    M -- yes --> N[Read inverse diagonal validity once and apply GPTQ error feedback across blocks]
     M -- no --> O[reuse the guard's winning E2M result]
     N --> P[pack ternary words and FP16 scales/shifts]
     O --> P
@@ -151,6 +175,16 @@ The replay step matters: calibration replay feeds a plain `F.linear` with the
 weight is therefore the inverse rotation of the packed weight. Leaving it in
 the rotated frame silently corrupts every later layer's calibration input.
 
+The inverse-factor diagonal stays fixed through TWLA's sequential GPTQ
+feedback. `twla_block_quantize` computes its validity mask before the first
+group and reads the mask in bulk. Valid columns still divide by the original
+device scalar. Zero and nonfinite diagonals still skip feedback.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| CUDA diagonal validity | Scalar host reads inside every column update | One bulk host transfer before the sequential pass |
+| Calibration-free path | The pass had no inverse-factor checks | The pass skips validity preparation when no factor is supplied |
+
 ## Checkpoint layout
 
 Per quantized linear, stored in safetensors:
@@ -160,7 +194,7 @@ Per quantized linear, stored in safetensors:
 | `qweight` | `[in_features // 16, out_features]` | int32 | 16 two-bit ternary lanes per word |
 | `scales` | `[num_groups, out_features]` | float16 | per-group scale `alpha` |
 | `shifts` | `[num_groups, out_features]` | float16 | per-group shift `mu` |
-| `g_idx` | `[in_features]` | int32 | group index per input channel |
+| `g_idx` | `[in_features]` | int32 | contiguous group index, `column // group_size` (all zero for `group_size=-1`) |
 | `twla_l` | `[dim_l, dim_l]` | float32 | left Kronecker factor |
 | `twla_r` | `[dim_r, dim_r]` | float32 | right Kronecker factor |
 | `twla_enabled` | scalar | int32 | `1` when the rotation is not identity |
@@ -170,6 +204,19 @@ Per quantized linear, stored in safetensors:
 The effective weight rate is `log2(3) ~= 1.58` bits plus the group metadata
 (`2 * 16` bits per `group_size` weights) and the rotation overhead
 (`dim_l^2 + dim_r^2` FP32 values per layer).
+
+Both packing and checkpoint initialization validate the canonical
+`g_idx` map. The last group may be shorter than `group_size`. This check
+keeps the saved map consistent with the positional grouping in both
+portable and native forward paths.
+
+```mermaid
+flowchart LR
+    A["Before: round a block's metadata"] --> B["Read scale, shift, and underflow flags"]
+    C["Now: round a block's metadata"] --> D["Read one status with both error conditions"]
+    B --> E["Reject invalid metadata before feedback"]
+    D --> E
+```
 
 ## Configuration
 
@@ -214,7 +261,64 @@ either GPU family. On a measured GPU family the forward uses a fused Triton
 ternary GEMM; CPU, unmeasured GPU families and compiled traces keep the
 portable Torch loop. Neither path keeps a dense weight copy.
 
+The portable loop keeps the accumulator in FP32 when the activation magnitude
+and the per-coefficient bound from FP16 scales and shifts leave room for the
+full dot product. Above that bound, it widens the group products and the
+cross-group sum before adding the bias. Compiled forwards keep the selection
+on the live activation.
+
+```mermaid
+flowchart TD
+    A["TwlaTorchLinear.forward"] --> B{"Fused device and layout?"}
+    B -->|Yes| C["Fused ternary GEMM"]
+    B -->|No| D{"FP32 product range safe?"}
+    D -->|Yes| E["FP32 group products"]
+    D -->|No| F["FP64 group products"]
+    E --> G["Accumulate groups and add bias"]
+    F --> G
+    G --> H["Round once to activation dtype"]
+```
+
 ## Forward dispatch
+
+A small nonzero activation step uses the existing affine grid arithmetic in
+FP64, then returns to the ordinary activation dtype. An exactly constant
+group reconstructs its clipped minimum directly.
+
+```mermaid
+flowchart LR
+    A["Before: span at or below epsilon"] --> B["Reconstruct the whole group as its minimum"]
+    C["Now: activation step below epsilon"] --> D{"Exactly constant?"}
+    D -->|Yes| E["Reconstruct its clipped minimum"]
+    D -->|No| F["Round the affine grid in FP64"]
+```
+
+For FP16 input with KOTMS enabled, the two activation rotations use FP32.
+CPU carries those values through the decoded FP32 matmul and rounds the
+visible output to FP16. On a fused device, the native path retains its usual
+FP16 tensor-core reduction for ordinary rows. A device-side mask selects
+rows whose rotated values overflow or round a nonzero coefficient to zero in FP16 and
+recomputes only those rows from the original FP32 rotation. Both paths add
+the checkpoint bias before output rounding.
+
+```mermaid
+flowchart TD
+  A["TwlaTorchLinear.forward: FP16 input with KOTMS"] --> B["apply_kronecker in FP32"]
+  B --> C{"_can_use_fused?"}
+  C -- No --> D["_forward_torch in FP32"]
+  C -- Yes --> E["twla_gemm: FP16 tensor-core pass and range mask"]
+  E --> F{"Does a row have a coefficient outside the usable FP16 range?"}
+  F -- No --> G["Keep ordinary result"]
+  F -- Yes --> H["Recompute and replace flagged rows from wide activations"]
+  D --> I["Visible FP16 result"]
+  G --> I
+  H --> I
+```
+
+| Stage | Before | After |
+| --- | --- | --- |
+| FP16 KOTMS activation | Each rotation product rounded to FP16 | Rotation is FP32 through activation processing |
+| Fused FP16 reduction | Read all rotated values as FP16 | Preserve the usual FP16 result for ordinary rows and replace range-risk rows before their visible output |
 
 The fused kernel decodes the packed words, applies the per-group scale and
 shift, and runs the contraction in one launch. The portable loop stays as the

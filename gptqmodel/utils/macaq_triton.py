@@ -34,7 +34,7 @@ from typing import Optional
 
 import torch
 
-from ..nn_modules.qlinear._numerics import linear_fp32_reduce
+from ..nn_modules.qlinear._numerics import linear_fp32_reduce, linear_wide_bias
 from .logger import setup_logger
 from .rocm import IS_ROCM
 
@@ -301,7 +301,7 @@ if TRITON_AVAILABLE:
 
     @triton_jit
     def _dequant_w4_to_bf16_kernel(pk_ptr, sc_ptr, out_ptr, K, BLOCK_G: tl.constexpr):
-        """Packed MXFP4 row -> bf16.  ``value = magnitude * 2 ** (e8m0 - 127)``."""
+        """Decode a packed MXFP4 row to the output dtype.  ``value = magnitude * 2 ** (e8m0 - 127)``."""
 
         row = tl.program_id(0).to(tl.int64)
         gid = tl.program_id(1) * BLOCK_G + tl.arange(0, BLOCK_G)
@@ -323,8 +323,8 @@ if TRITON_AVAILABLE:
         vlo = tl.where((lo >> 3) == 1, -1.0, 1.0) * maglo * factor
         vhi = tl.where((hi >> 3) == 1, -1.0, 1.0) * maghi * factor
         base = out_ptr + row * K + gid[:, None] * 32 + half[None, :] * 2
-        tl.store(base, vlo.to(tl.bfloat16), mask=mask)
-        tl.store(base + 1, vhi.to(tl.bfloat16), mask=mask)
+        tl.store(base, vlo, mask=mask)
+        tl.store(base + 1, vhi, mask=mask)
 
 
 def quantize_mxfp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -405,8 +405,12 @@ def dequantize_mxfp4(packed: torch.Tensor, e8m0: torch.Tensor, k: int) -> torch.
 
 
 def dequant_w4_to_bf16(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
-    """Decode packed MXFP4 weights to the exact bf16 rotated-frame matrix."""
+    """Decode packed MXFP4 weights to the BF16 rotated-frame matrix."""
 
+    return _dequant_w4(packed, scales, dtype=torch.bfloat16)
+
+
+def _dequant_w4(packed: torch.Tensor, scales: torch.Tensor, *, dtype: torch.dtype) -> torch.Tensor:
     if not TRITON_AVAILABLE:
         raise RuntimeError("MACaQ: Triton is not available.")
     if packed.dtype != torch.uint8 or packed.ndim != 2:
@@ -416,7 +420,7 @@ def dequant_w4_to_bf16(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tens
     if k % MXFP4_BLOCK:
         raise ValueError("MACaQ: MXFP4 requires 32-wide groups.")
     scale_bytes = scales.view(torch.uint8)[:rows, : k // MXFP4_BLOCK].contiguous()
-    out = torch.empty(rows, k, dtype=torch.bfloat16, device=packed.device)
+    out = torch.empty(rows, k, dtype=dtype, device=packed.device)
     with _launch_device(packed.device):
         _dequant_w4_to_bf16_kernel[(rows, triton.cdiv(k // MXFP4_BLOCK, 16))](
             packed.contiguous(), scale_bytes, out, k, BLOCK_G=16
@@ -472,7 +476,10 @@ def mxfp4_w4a4_linear(
     lead = x.shape[:-1]
     k = x.shape[-1]
     x2 = x.reshape(-1, k).contiguous()
-    if bh is not None and bh.shape[0] == MXFP4_BLOCK:
+    if bh is None and pre_scale is None:
+        # The activation grid is BF16 even when the caller supplies FP16.
+        a_packed, a_scales = quantize_mxfp4(x2.to(torch.bfloat16))
+    elif bh is not None and bh.shape[0] == MXFP4_BLOCK:
         a_packed, a_scales = rot_scale_quantize_mxfp4(x2, pre_scale, bh)
     else:
         work = x2.float()
@@ -560,6 +567,7 @@ def mxfp4_w4a16_linear(
     bh: Optional[torch.Tensor] = None,
     bias: Optional[torch.Tensor] = None,
     compute_dtype: Optional[torch.dtype] = None,
+    wide_weight: bool = False,
 ) -> torch.Tensor:
     """Packed MXFP4 weights with full-precision activations in ``compute_dtype``."""
 
@@ -571,7 +579,12 @@ def mxfp4_w4a16_linear(
         xb = xb * pre_scale.to(compute_dtype)
     if bh is not None:
         xb = rotate_blocks(xb, bh)
-    weight = dequant_w4_to_bf16(w_packed, w_scales).to(compute_dtype)
-    # Keep a wider stored bias out of the low-precision operands; the helper
-    # adds it in FP32 and rounds the output once (#5632).
+    weight_dtype = torch.float32 if wide_weight else compute_dtype
+    if weight_dtype == torch.bfloat16:
+        weight = dequant_w4_to_bf16(w_packed, w_scales)
+    else:
+        weight = _dequant_w4(w_packed, w_scales, dtype=weight_dtype)
+    if wide_weight:
+        # The packed scale range can exceed FP16 in either direction.
+        return linear_wide_bias(xb, weight, bias)
     return linear_fp32_reduce(xb, weight, bias)

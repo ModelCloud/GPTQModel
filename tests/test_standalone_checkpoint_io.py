@@ -181,20 +181,21 @@ def test_tiled_projection_and_sharded_output_match_single_pack(tmp_path, monkeyp
     monkeypatch.setattr(checkpoint, "_TILE_BYTES", 128)
     source, weights = _dense(tmp_path, tied=True)
     if tied_source == "one":
-        weights.pop("model.embed_tokens.weight")
+        weights.pop("model.token_embedding.weight")
     else:
-        weights["lm_head.weight"] = weights["model.embed_tokens.weight"].clone()
+        weights["lm_head.weight"] = weights["model.token_embedding.weight"].clone()
     save_file(weights, source / "model.safetensors")
     destination = checkpoint.quantize_llama_checkpoint(source, tmp_path / "output", group_size=16)
     assert (destination / "model.safetensors.index.json").is_file()
     output = dict(checkpoint.checkpoint_tensors(destination))
-    torch.testing.assert_close(output["model.embed_tokens.weight"], weights["lm_head.weight"], atol=0, rtol=0)
+    torch.testing.assert_close(output["model.token_embedding.weight"], weights["lm_head.weight"], atol=0, rtol=0)
     assert "lm_head.weight" not in output
-    for name, value in weights.items():
-        if ".layers." not in name or (name.split(".")[-2] not in {"q", "k", "v"} and "proj" not in name):
-            continue
-        for suffix, tensor in quantize_awq_weight(value, group_size=16).items():
-            torch.testing.assert_close(output[name.removesuffix("weight") + suffix], tensor, atol=0, rtol=0)
+    projections = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                   "mlp.gate", "mlp.up", "mlp.down")
+    for name in projections:
+        prefix = f"model.layers.0.{name}."
+        for suffix, tensor in quantize_awq_weight(weights[prefix + "weight"], group_size=16).items():
+            torch.testing.assert_close(output[prefix + suffix], tensor, atol=0, rtol=0)
     with pytest.raises(FileExistsError):
         checkpoint.quantize_llama_checkpoint(source, destination, group_size=16)
 
@@ -297,3 +298,38 @@ def test_standalone_checkpoint_streams_shards_beyond_the_reader_tensor_budget(tm
         assert torch.equal(value, values[name])
     with pytest.raises(ValueError, match="Too many tensor references in one shard"):
         list(index.load(["layer.0.weight"] * 3, limits=limits))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_standalone_load_keeps_awq_scale_dtype_for_wide_coefficients(tmp_path, device):
+    from safetensors.torch import load_file
+
+    from gptqmodel_torch import load_llama_checkpoint
+    from gptqmodel_torch.awq import pack_awq
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    source, weights = _dense(tmp_path)
+    save_file(weights, source / "model.safetensors")
+    packed = checkpoint.quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+    wire = packed / "model.safetensors"
+    state = load_file(wire)
+    name = "model.layers.0.self_attn.q"
+    scales = torch.full_like(state[name + ".scales"], 2.0**18, dtype=torch.float32)
+    zeros = torch.zeros_like(scales, dtype=torch.int32)
+    codes = torch.zeros((32, scales.shape[-1]), dtype=torch.int32)
+    codes[0] = 15
+    state[name + ".qweight"], state[name + ".qzeros"] = pack_awq(codes, zeros, 4)
+    state[name + ".scales"] = scales
+    save_file(state, wire)
+
+    model = load_llama_checkpoint(packed, device=device, dtype=torch.float16)
+    q = model.get_submodule(name)
+    x = torch.zeros((1, codes.shape[0]), device=device, dtype=torch.float16)
+    x[0, 0] = 2.0**-15
+    expected = torch.full((1, scales.size(1)), 120., dtype=x.dtype, device=device)
+    torch.testing.assert_close(q(x), expected, rtol=0, atol=0)
+    compiled = torch.compile(q, backend="eager", fullgraph=True)
+    torch.testing.assert_close(compiled(x), expected, rtol=0, atol=0)
+    torch.testing.assert_close(q.scales.cpu(), scales, rtol=0, atol=0)

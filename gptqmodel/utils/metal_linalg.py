@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Route ``torch.linalg`` calls through the JIT Metal kernels when they fit.
+"""Route ``torch.linalg`` calls through the measured native kernels.
 
 ``gptqmodel_torch.linalg`` implements the linear algebra GPT-QModel calls on
 Apple Silicon. This module is the torch-facing edge: every helper tries the
@@ -9,14 +9,8 @@ and otherwise calls the identical ``torch.linalg`` routine. A missing MLX
 install, a non-MPS host, an unsupported dtype/shape, a failed JIT compile or a
 ``torch.compile`` trace all fall back instead of raising.
 
-The dispatcher is deliberately separate from ``gptqmodel.utils.mlx_linalg``:
-that module owns the exact-FP32 Hessian factor, while this one covers the
-general ops (Cholesky, triangular solve, eig/SVD/QR, inverse, solve, norms).
-
-``solve_triangular`` has two envelopes: the FP32 MPS Metal kernel and a host
-FP64 one for the CPTC YAQA feedback solve. The latter is gated on
-``device.type == "cpu"`` *and* ``torch.float64``, so CUDA, ROCm and NPU
-tensors keep torch's solver regardless of their dtype.
+CUDA and ROCm tensors use the standalone GPU dispatcher. The Metal dispatcher
+also covers the host FP64 triangular solve for the CPTC YAQA feedback loop.
 """
 
 from __future__ import annotations
@@ -51,8 +45,18 @@ def _ok(module, predicate: str, *args, **kwargs) -> bool:
         return False
 
 
-def _metal_call(name: str, predicate: str, fallback, *args, **kwargs):
+def _linalg_call(name: str, predicate: str, fallback, *args, **kwargs):
     """Run ``name`` when ``predicate`` accepts the operands, else ``fallback``."""
+
+    if args[0].device.type == "cuda":
+        try:
+            from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+        except ImportError:  # pragma: no cover - depends on the installation
+            return fallback(*args, **kwargs)
+        result = try_gpu(name, *args, **kwargs)
+        if result is not None:
+            return result
+        return fallback(*args, **kwargs)
 
     module = _module()
     if module is not None and not torch.compiler.is_compiling() and _ok(
@@ -73,9 +77,9 @@ def available() -> bool:
 
 
 def cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
-    """``torch.linalg.cholesky`` with a Metal fast path."""
+    """``torch.linalg.cholesky`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "cholesky",
         "cholesky_supported",
         lambda matrix, upper=False: torch.linalg.cholesky(matrix, upper=upper),
@@ -85,9 +89,9 @@ def cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
 
 
 def cholesky_ex(matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False):
-    """``torch.linalg.cholesky_ex`` with a Metal fast path."""
+    """``torch.linalg.cholesky_ex`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "cholesky_ex",
         "cholesky_supported",
         lambda matrix, upper=False, check_errors=False: torch.linalg.cholesky_ex(
@@ -100,9 +104,9 @@ def cholesky_ex(matrix: torch.Tensor, *, upper: bool = False, check_errors: bool
 
 
 def cholesky_inverse(lower: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
-    """``torch.cholesky_inverse`` with a Metal fast path."""
+    """``torch.cholesky_inverse`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "cholesky_inverse",
         "cholesky_inverse_supported",
         lambda lower, upper=False: torch.cholesky_inverse(lower, upper=upper),
@@ -119,9 +123,9 @@ def solve_triangular(
     unitriangular: bool = False,
     left: bool = True,
 ) -> torch.Tensor:
-    """``torch.linalg.solve_triangular`` with a Metal fast path."""
+    """``torch.linalg.solve_triangular`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "solve_triangular",
         "solve_triangular_supported",
         lambda system, rhs, upper=False, unitriangular=False, left=True: (
@@ -145,9 +149,9 @@ def vector_norm(
     *,
     dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
-    """``torch.linalg.vector_norm`` with a Metal fast path."""
+    """``torch.linalg.vector_norm`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "vector_norm",
         "vector_norm_supported",
         lambda x, ord=2, dim=None, keepdim=False, dtype=None: torch.linalg.vector_norm(
@@ -162,9 +166,9 @@ def vector_norm(
 
 
 def qr(matrix: torch.Tensor, *, mode: str = "reduced"):
-    """``torch.linalg.qr`` with a Metal fast path."""
+    """``torch.linalg.qr`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "qr",
         "qr_supported",
         lambda matrix, mode="reduced": torch.linalg.qr(matrix, mode=mode),
@@ -174,9 +178,9 @@ def qr(matrix: torch.Tensor, *, mode: str = "reduced"):
 
 
 def eigh(matrix: torch.Tensor, *, UPLO: str = "L"):
-    """``torch.linalg.eigh`` with a Metal fast path."""
+    """``torch.linalg.eigh`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "eigh",
         "eigh_supported",
         lambda matrix, UPLO="L": torch.linalg.eigh(matrix, UPLO=UPLO),
@@ -186,9 +190,9 @@ def eigh(matrix: torch.Tensor, *, UPLO: str = "L"):
 
 
 def svd(matrix: torch.Tensor, *, full_matrices: bool = True):
-    """``torch.linalg.svd`` with a Metal fast path."""
+    """``torch.linalg.svd`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "svd",
         "svd_supported",
         lambda matrix, full_matrices=True: torch.linalg.svd(
@@ -200,9 +204,9 @@ def svd(matrix: torch.Tensor, *, full_matrices: bool = True):
 
 
 def inv(matrix: torch.Tensor) -> torch.Tensor:
-    """``torch.linalg.inv`` with a Metal fast path."""
+    """``torch.linalg.inv`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "inv",
         "inv_supported",
         torch.linalg.inv,
@@ -211,9 +215,9 @@ def inv(matrix: torch.Tensor) -> torch.Tensor:
 
 
 def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
-    """``torch.linalg.inv_ex`` with a Metal fast path."""
+    """``torch.linalg.inv_ex`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "inv_ex",
         "inv_ex_supported",
         lambda matrix, check_errors=False: torch.linalg.inv_ex(
@@ -225,9 +229,9 @@ def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
 
 
 def solve(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True) -> torch.Tensor:
-    """``torch.linalg.solve`` with a Metal fast path."""
+    """``torch.linalg.solve`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "solve",
         "solve_supported",
         lambda matrix, rhs, left=True: torch.linalg.solve(matrix, rhs, left=left),
@@ -244,9 +248,9 @@ def solve_ex(
     left: bool = True,
     check_errors: bool = False,
 ):
-    """``torch.linalg.solve_ex`` with a Metal fast path."""
+    """``torch.linalg.solve_ex`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "solve_ex",
         "solve_ex_supported",
         lambda matrix, rhs, left=True, check_errors=False: torch.linalg.solve_ex(
@@ -266,9 +270,9 @@ def pinv(
     atol: float | None = None,
     hermitian: bool = False,
 ) -> torch.Tensor:
-    """``torch.linalg.pinv`` with a Metal fast path."""
+    """``torch.linalg.pinv`` with a native fast path."""
 
-    return _metal_call(
+    return _linalg_call(
         "pinv",
         "pinv_supported",
         lambda matrix, rtol=None, atol=None, hermitian=False: torch.linalg.pinv(

@@ -13,8 +13,12 @@ accurate.
 
 ```mermaid
 flowchart TD
-    A["GGUF C++ CPU or CUDA forward"] --> B["Run selected GGML matmul"]
-    B --> C{"Bias and CUDA input or low-precision native output?"}
+    A["GGUFCudaKernel.forward"] --> M{"Bias present?"}
+    M -- Yes --> N["Resolve shared packed weight"]
+    N --> D
+    M -- No --> B
+    O["GGUFCppKernel native CPU path"] --> B["Run selected GGML matmul"]
+    B --> C{"Bias and low-precision native output?"}
     C -- Yes --> D["Temporarily decode packed weight to FP32"]
     D --> E["FP32 matmul plus FP32 bias"]
     E --> F["Round once to activation dtype"]
@@ -32,7 +36,7 @@ flowchart TD
 | --- | --- | --- |
 | CPU GGML FP32 output | Converted product to FP16/BF16 before adding bias | Adds original bias in FP32, then rounds output once |
 | GGML low-precision output | Added bias to an already rounded product | Recomputes this biased case with a temporary FP32 decoded weight |
-| CUDA GGML FP32 output | Trusted the FP32 container even when its product had overflow or finite error | Recomputes biased products from the packed weight in FP32 before adding bias |
+| CUDA GGML FP32 output | Ran and discarded the native product before recomputing biased output | Forms the biased FP32 product directly from shared packed weight |
 | CPU Torch fallback | Called fused/dense matmul without bias, then added it after rounding | Passes bias into the existing wide epilogue |
 | CPU autotuning | Timed the product without bias | Times the complete biased path, including rare fallback |
 
@@ -43,8 +47,9 @@ temporary; the module retains only packed checkpoint buffers.
 
 The CUDA regression also checks a finite 50000 product that GGML rounded to
 49984, and the 100000 case with FP16, BF16, and FP32 activations. Biased CUDA
-forwards still execute the selected GGML plan, then use a temporary FP32
-decoded weight and FP32 matmul for the bias epilogue. This costs an extra
+forwards resolve the canonical shared packed weight then go directly to the
+temporary FP32 decode and matmul. No native ggml plan is needed for that
+branch. This costs
 `4 × in_features × out_features` bytes of transient weight storage per call;
 no expanded weight survives the forward. Unbiased CUDA forwards keep the
 native result.

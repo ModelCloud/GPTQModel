@@ -133,13 +133,21 @@ void gemm_half_q_half(
 
     TORCH_CHECK(a.scalar_type() == at::kHalf || a.scalar_type() == at::kBFloat16 || a.scalar_type() == at::kFloat,
                 "ExLlamaV2 requires FP16, BF16 or FP32 activations");
-    const bool wide_output = a.scalar_type() == at::kHalf && c.scalar_type() == at::kFloat;
+    const bool wide_output = c.scalar_type() == at::kFloat;
     TORCH_CHECK(c.scalar_type() == a.scalar_type() || wide_output,
-                "output dtype must match input, or be FP32 for FP16 input");
+                "output dtype must match input, or be FP32");
     TORCH_CHECK_SHAPES(a, 0, c, 0, 1);
     TORCH_CHECK(qm->height == a.size(1), "a and b have incompatible shapes");
     TORCH_CHECK(qm->width == c.size(1), "b and c have incompatible shapes");
     const at::cuda::OptionalCUDAGuard device_guard(device_of(a));
+
+    if (qm->is_gptq && a.scalar_type() != at::kHalf) {
+        auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kFloat));
+        qm->reconstruct_gptq(weights.data_ptr<float>());
+        const c10::impl::ExcludeDispatchKeyGuard no_autocast(c10::DispatchKey::AutocastCUDA);
+        c.copy_(at::matmul(a.to(at::kFloat), weights));
+        return;
+    }
 
     if (a.scalar_type() != at::kHalf || (a.size(0) > MAX_Q_GEMM_ROWS && !force_cuda)) {
         auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kHalf));
@@ -172,6 +180,13 @@ void gemm_half_q_half(
                     a.size(1),
                     true
                 );
+            }
+            if (qm->is_gptq) {
+                qm->repair_gptq_prefill(
+                    reinterpret_cast<const half*>(a.data_ptr()),
+                    wide_output ? nullptr : reinterpret_cast<half*>(c.data_ptr()),
+                    wide_output ? c.data_ptr<float>() : nullptr,
+                    c.size(0));
             }
         } else {
             c.copy_(at::matmul(a.to(at::kFloat), weights.to(at::kFloat)));

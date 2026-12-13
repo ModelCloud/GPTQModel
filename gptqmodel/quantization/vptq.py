@@ -31,6 +31,8 @@ import torch
 import torch.nn as nn
 import transformers
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..looper.named_module import NamedModule
 from ..quantization.config import VPTQConfig
 from ..utils.fallback import should_use_fallback
@@ -44,6 +46,7 @@ from ..utils.vptq import (
     vptq_index_bits,
     vptq_outlier_enabled,
 )
+from .gptq import gather_symmetric_permutation
 from .quantizer import _neutralize_dead_columns
 
 
@@ -189,10 +192,14 @@ def _vectors_to_matrix(vectors: torch.Tensor, cols: int, padded_rows: int, rows:
     return data[:rows]
 
 
+_ScreenOperands = Tuple[torch.Tensor, torch.Tensor, torch.Tensor, float, torch.Tensor]
+_ScreenCache = Dict[Tuple[torch.Tensor, torch.dtype], _ScreenOperands]
+
+
 def _screen_setup(
     centroids: torch.Tensor,
     data: torch.Tensor,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> _ScreenOperands:
     """Prepare the mean-shifted screen and its rounding bound for a codebook.
 
     The screen is the expanded form `||c||^2 - 2 x.c`, which is what keeps a
@@ -280,6 +287,7 @@ def _exact_assign(
     centroids: torch.Tensor,
     *,
     chunk_bytes: int,
+    component_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Nearest centroid by direct float64 differences.
 
@@ -287,7 +295,7 @@ def _exact_assign(
     beats a one-ULP neighbour and a true tie resolves to the lowest index.
     Row and candidate tiles are both bounded by `chunk_bytes`, so neither a wide
     codebook nor a tall input can allocate `rows x centroids x vector_len` at
-    once.
+    once. Component scales measure distances in the original weight space.
 
     Returns `(index, squared_distance)`. The distance is the selected tile's
     minimum, so a caller that needs a residual gets it without a second pass and
@@ -313,14 +321,17 @@ def _exact_assign(
     for row_start in range(0, num_rows, rows_per_tile):
         row_end = min(row_start + rows_per_tile, num_rows)
         wide_rows = rows[row_start:row_end].to(torch.float64)
+        scale = None if component_scale is None else component_scale[row_start:row_end].double()
         tile_selected = None
         tile_best = None
         for start in range(0, num_centroids, candidates):
             end = min(start + candidates, num_centroids)
             difference = (
                 wide_rows.unsqueeze(1) - centroids[start:end].to(torch.float64).unsqueeze(0)
-            ).square()
-            distance = difference.sum(dim=2)
+            )
+            if scale is not None:
+                difference.mul_(scale.unsqueeze(1))
+            distance = difference.square_().sum(dim=2)
             del difference
             best_distance, best_index = distance.min(dim=1)
             best_index = best_index + start
@@ -349,6 +360,8 @@ def _chunked_assign(
     centroids: torch.Tensor,
     *,
     chunk_bytes: int = _DISTANCE_CHUNK_BYTES,
+    screen_cache: Optional[_ScreenCache] = None,
+    component_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Assign each row of `data` to its nearest centroid.
 
@@ -389,9 +402,9 @@ def _chunked_assign(
     # host read. See `_EXACT_ASSIGN_WORK` for why that matters to the caller
     # that assigns once per column.
     exact_bytes = min(chunk_bytes, _EXACT_DISTANCE_CHUNK_BYTES)
-    if num_rows * num_centroids * data.shape[1] <= _EXACT_ASSIGN_WORK:
+    if component_scale is not None or num_rows * num_centroids * data.shape[1] <= _EXACT_ASSIGN_WORK:
         assignment, distance = _exact_assign(
-            data, centroids, chunk_bytes=exact_bytes
+            data, centroids, chunk_bytes=exact_bytes, component_scale=component_scale,
         )
         # The distance is accumulated in float64, then stored in the row dtype
         # like every other residual this function returns.
@@ -404,9 +417,13 @@ def _chunked_assign(
         1, chunk_bytes // max(1, num_centroids * torch.finfo(screen_dtype).bits // 8)
     )
 
-    shifted_centroids_t, centroid_norms, reference, error_slope, centroid_norm_max = (
-        _screen_setup(centroids, data)
-    )
+    cache_key = (centroids, data.dtype)
+    screen = screen_cache.get(cache_key) if screen_cache is not None else None
+    if screen is None:
+        screen = _screen_setup(centroids, data)
+        if screen_cache is not None:
+            screen_cache[cache_key] = screen
+    shifted_centroids_t, centroid_norms, reference, error_slope, centroid_norm_max = screen
 
     assignment = torch.empty(num_rows, dtype=torch.int64, device=data.device)
     residual = torch.empty(num_rows, dtype=data.dtype, device=data.device)
@@ -425,11 +442,14 @@ def _chunked_assign(
         # result, its `-2 *` product and their difference. `alpha=-2.0` is a
         # power of two, so the fused form is bitwise identical to the expanded
         # one.
-        score = torch.addmm(
+        # The FP32 error bound assumes that autocast cannot narrow this score.
+        score = torch.empty((end - start, num_centroids), dtype=screen_dtype, device=data.device)
+        torch.addmm(
             centroid_norms.unsqueeze(0),
             shifted_block,
             shifted_centroids_t,
             alpha=-2.0,
+            out=score,
         )
         best_score, best_index = score.min(dim=1)
         # Blanking the winner in place reads the runner-up without a second
@@ -937,20 +957,27 @@ class VPTQ:
 
         weight_scale = None
         weight_bias = None
+        assignment_row_scale = None
         if qcfg.enable_norm:
             norm_dim = int(qcfg.norm_dim)
             weight_min = weight.amin(dim=norm_dim)
             weight_max = weight.amax(dim=norm_dim)
             scale = (weight_max - weight_min).clamp_min(_EPS)
-            weight = (weight - weight_min.unsqueeze(norm_dim)) / scale.unsqueeze(norm_dim)
             weight_scale = scale
             weight_bias = weight_min
+            if norm_dim == 1:
+                # Different components of one vector use different stored
+                # affine parameters. Normalize in that stored coordinate system.
+                assignment_row_scale = scale.to(target_dtype).float()
+                scale = torch.where(assignment_row_scale != 0, assignment_row_scale, 1.0)
+                weight_min = weight_min.to(target_dtype).float()
+            weight = (weight - weight_min.unsqueeze(norm_dim)) / scale.unsqueeze(norm_dim)
 
         perm = None
         if qcfg.enable_perm:
             perm = torch.argsort(torch.diagonal(hessian), descending=True, stable=True)
             weight = weight[:, perm]
-            hessian = hessian[perm][:, perm]
+            hessian = gather_symmetric_permutation(hessian, perm)
 
         # ``norm_dim=0`` divides each input channel by its own scale, so the
         # error in the original weight space is ``D * e`` with
@@ -1028,6 +1055,7 @@ class VPTQ:
             centroids=working_centroids,
             res_centroids=None,
             enable_residual=False,
+            assignment_row_scale=assignment_row_scale,
         )
 
         if enable_residual:
@@ -1060,6 +1088,7 @@ class VPTQ:
                 centroids=working_centroids,
                 res_centroids=working_res_centroids,
                 enable_residual=True,
+                assignment_row_scale=assignment_row_scale,
             )
 
         if perm is not None:
@@ -1120,7 +1149,7 @@ class VPTQ:
 
             if mlx_linalg.metal_factor_supported(damped):
                 return mlx_linalg.inverse_cholesky_factor(damped)
-            cholesky = torch.linalg.cholesky(damped)
+            cholesky = linalg_dispatch("cholesky", damped)
         except RuntimeError as exc:
             raise RuntimeError(
                 f"VPTQ: Hessian for `{self.name}` is not positive definite; "
@@ -1133,7 +1162,7 @@ class VPTQ:
         # Invert and re-factor in place. `cholesky_inverse` allocates its own
         # output, so reusing the factor buffer avoids one more `n x n`
         # temporary; the alias is bitwise identical to the out-of-place call.
-        torch.cholesky_inverse(cholesky, out=cholesky)
+        linalg_dispatch("cholesky_inverse", cholesky, out=cholesky)
         return cholesky_upper(cholesky, out=cholesky)
 
     @torch.no_grad()
@@ -1147,12 +1176,20 @@ class VPTQ:
         centroids: Dict[int, Optional[torch.Tensor]],
         res_centroids: Optional[Dict[int, Optional[torch.Tensor]]],
         enable_residual: bool,
+        assignment_row_scale: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, Dict[int, Optional[torch.Tensor]], Dict[int, Optional[torch.Tensor]]]:
         """Sequential vector-quantization pass with Hessian error compensation."""
 
         device = weight.device
         rows, columns = weight.shape
         block_size = max(1, int(self.qcfg.block_size))
+        row_metrics = {}
+        if assignment_row_scale is not None:
+            row_metrics = {
+                length: _matrix_to_vectors(assignment_row_scale.unsqueeze(1), length)[0]
+                for length in set(vector_lens)
+                if length > 0
+            }
 
         index_tensors: Dict[int, Optional[torch.Tensor]] = {}
         res_index_tensors: Dict[int, Optional[torch.Tensor]] = {}
@@ -1183,6 +1220,10 @@ class VPTQ:
         quantized = torch.zeros_like(weight)
         qerror = torch.zeros_like(weight)
 
+        # A pass visits groups in order. Keep only the fixed operands of the
+        # current main and residual codebooks, then release them at the boundary.
+        screen_cache: _ScreenCache = {}
+        screen_group = None
         for block_start in range(0, columns, block_size):
             block_end = min(block_start + block_size, columns)
             block_weight = weight[:, block_start:block_end].clone()
@@ -1193,6 +1234,12 @@ class VPTQ:
             for k in range(block_end - block_start):
                 column_index = block_start + k
                 column = block_weight[:, k : k + 1]
+                cidx = vptq_group_for_column(
+                    column_index, outlier_size=self._outlier_size, group_size=self._group_size
+                )
+                if cidx != screen_group:
+                    screen_cache.clear()
+                    screen_group = cidx
                 q_column, index, res_index = self._quantize_column(
                     column,
                     column_index,
@@ -1200,12 +1247,11 @@ class VPTQ:
                     vector_lens=vector_lens,
                     centroids=centroids,
                     res_centroids=res_centroids if enable_residual else None,
+                    screen_cache=screen_cache,
+                    row_metrics=row_metrics,
                 )
                 block_qweight[:, k : k + 1] = q_column
 
-                cidx = vptq_group_for_column(
-                    column_index, outlier_size=self._outlier_size, group_size=self._group_size
-                )
                 if index is not None and index_tensors.get(cidx) is not None:
                     group_start = group_bounds[cidx][0]
                     index_tensors[cidx][:, column_index - group_start] = index
@@ -1215,13 +1261,19 @@ class VPTQ:
 
                 error = (column - q_column) * inv_scale[column_index]
                 if k + 1 < block_end - block_start:
-                    block_weight[:, k + 1 :] -= error @ block_inv[k : k + 1, k + 1 :]
+                    trailing = block_weight[:, k + 1 :]
+                    trailing -= torch.mm(
+                        error, block_inv[k : k + 1, k + 1 :], out=torch.empty_like(trailing),
+                    )
                 block_error[:, k : k + 1] = error
 
             quantized[:, block_start:block_end] = block_qweight
             qerror[:, block_start:block_end] = block_weight - block_qweight
             if block_end < columns:
-                weight[:, block_end:] -= block_error @ inv_hessian[block_start:block_end, block_end:]
+                trailing = weight[:, block_end:]
+                trailing -= torch.mm(
+                    block_error, inv_hessian[block_start:block_end, block_end:], out=torch.empty_like(trailing),
+                )
 
         return quantized, qerror, index_tensors, res_index_tensors
 
@@ -1234,6 +1286,8 @@ class VPTQ:
         vector_lens,
         centroids: Dict[int, Optional[torch.Tensor]],
         res_centroids: Optional[Dict[int, Optional[torch.Tensor]]],
+        screen_cache: Optional[_ScreenCache] = None,
+        row_metrics: Optional[Dict[int, torch.Tensor]] = None,
     ):
         del group_bounds
         cidx = vptq_group_for_column(
@@ -1247,7 +1301,10 @@ class VPTQ:
         vector_len = vector_lens[0] if cidx == 0 else vector_lens[1]
         rows = column.shape[0]
         vectors, padded_rows = _matrix_to_vectors(column, vector_len)
-        assignment, _ = _chunked_assign(vectors, codebook)
+        component_scale = None if row_metrics is None else row_metrics.get(vector_len)
+        assignment, _ = _chunked_assign(
+            vectors, codebook, screen_cache=screen_cache, component_scale=component_scale,
+        )
         selected = codebook[assignment]
 
         res_assignment = None
@@ -1255,7 +1312,9 @@ class VPTQ:
         if res_codebook is not None:
             res_codebook = res_codebook.to(dtype=column.dtype)
             residual = vectors - selected
-            res_assignment, _ = _chunked_assign(residual, res_codebook)
+            res_assignment, _ = _chunked_assign(
+                residual, res_codebook, screen_cache=screen_cache, component_scale=component_scale,
+            )
             selected = selected + res_codebook[res_assignment]
 
         quantized_column = _vectors_to_matrix(selected, 1, padded_rows, rows)

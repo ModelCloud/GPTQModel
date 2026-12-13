@@ -230,17 +230,67 @@ def _tensors(path):
     return {tensor.name: tensor for tensor in gguf.GGUFReader(str(path)).tensors}
 
 
+@pytest.mark.parametrize("model_type", ("llama", "qwen2"))
+def test_package_canonical_dense_decoder_keys(tmp_path, model_type):
+    from safetensors.torch import save_file
+
+    _, source = _build_checkpoint(tmp_path, model_type=model_type)
+    released = _tensors(_run_package(tmp_path, tmp_path, out_name="released.gguf"))
+    names = {
+        "embed_tokens": "token_embedding",
+        "q_proj": "q",
+        "k_proj": "k",
+        "v_proj": "v",
+        "o_proj": "out",
+        "gate_proj": "gate",
+        "up_proj": "up",
+        "down_proj": "down",
+    }
+    canonical = {
+        ".".join(names.get(part, part) for part in key.split(".")): value
+        for key, value in source.items()
+    }
+    save_file(canonical, tmp_path / "model.safetensors")
+    written = _tensors(_run_package(tmp_path, tmp_path, out_name="canonical.gguf"))
+
+    assert written.keys() == released.keys()
+    for key, tensor in written.items():
+        assert tensor.tensor_type == released[key].tensor_type
+        np.testing.assert_array_equal(tensor.data, released[key].data)
+
+
 def _name_map(model_type):
     return gguf.get_tensor_name_map(ARCH_ENUM[model_type], LAYERS)
 
 
-def test_packed_rows_are_copied_byte_for_byte(tmp_path):
+@pytest.mark.parametrize("canonical", [False, True], ids=["released", "canonical"])
+def test_packed_rows_are_copied_byte_for_byte(tmp_path, canonical):
     root = tmp_path / "ckpt"
     root.mkdir()
-    _, tensors = _build_checkpoint(root, dynamic={".*down_proj": {"bits": "q6_k"}})
-    out = _run_package(root, tmp_path)
+    from safetensors.torch import save_file
 
+    down = "down" if canonical else "down_proj"
+    _, tensors = _build_checkpoint(root, dynamic={rf".*\.{down}$": {"bits": "q6_k"}})
+    if canonical:
+        names = {
+            "embed_tokens": "token_embedding",
+            "q_proj": "q",
+            "k_proj": "k",
+            "v_proj": "v",
+            "o_proj": "out",
+            "gate_proj": "gate",
+            "up_proj": "up",
+            "down_proj": "down",
+        }
+        canonical_tensors = {
+            ".".join(names.get(part, part) for part in key.split(".")): value
+            for key, value in tensors.items()
+        }
+        save_file(canonical_tensors, root / "model.safetensors")
+
+    out = _run_package(root, tmp_path)
     written = _tensors(out)
+    np.testing.assert_array_equal(written["token_embd.weight"].data, tensors["model.embed_tokens.weight"].numpy())
     name_map = _name_map("qwen3")
     packed = {name: value for name, value in tensors.items() if name.endswith(".qweight")}
     assert packed
@@ -337,6 +387,29 @@ def test_loads_the_tokenizer_from_the_checkpoint_directory(tmp_path):
     assert len(reader.get_field("tokenizer.ggml.tokens").contents()) == VOCAB
     assert reader.get_field("tokenizer.ggml.bos_token_id").contents() == 0
     assert reader.get_field("tokenizer.ggml.eos_token_id").contents() == 1
+
+
+def test_native_qwen3_loads_gguf_with_nondefault_head_width(tmp_path):
+    from gptqmodel import BACKEND, GPTQModel
+
+    source = tmp_path / "checkpoint"
+    source.mkdir()
+    _, tensors = _build_checkpoint(source, tied=False, include_lm_head=True)
+    path = _run_package(source, tmp_path)
+
+    loaded = GPTQModel.load(str(path), backend=BACKEND.GGUF_TORCH, device="cpu", dtype=torch.float16)
+    assert loaded.model.config.head_dim == HEAD_DIM == 64
+    for name, released_name in (
+        ("model.layers.0.self_attn.q", "model.layers.0.self_attn.q_proj"),
+        ("lm_head", "lm_head"),
+    ):
+        actual = loaded.model.get_submodule(name).qweight
+        assert torch.equal(actual, tensors[f"{released_name}.qweight"])
+
+    with torch.inference_mode():
+        logits = loaded.model(torch.tensor([[1, 2, 3]]), use_cache=False).logits
+    assert logits.shape == (1, 3, VOCAB)
+    assert logits.isfinite().all()
 
 
 def test_native_reader_agrees_with_the_oracle(tmp_path):

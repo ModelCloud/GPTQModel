@@ -94,6 +94,38 @@ def fp32_epilogue_context(device_type: str):
     return torch.autocast(device_type=device_type, enabled=False)
 
 
+def recover_nonfinite_cpu_linear(
+    out: torch.Tensor, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None,
+) -> torch.Tensor:
+    """Retry an overflowing CPU FP32 reduction on operation-local FP64 operands."""
+
+    finite = torch.isfinite(out).all()
+
+    def retry(out, x, weight, bias):
+        bias = None if bias is None else bias.double()
+        return torch.nn.functional.linear(x.double(), weight.double(), bias).to(out.dtype)
+
+    if dynamo_is_compiling():
+        return torch.cond(
+            finite,
+            lambda out, x, weight, bias: out.clone(),
+            retry,
+            (out, x, weight, bias),
+        )
+    if not bool(finite):
+        return retry(out, x, weight, bias)
+    return out
+
+
+def cpu_matmul_preserve_dtype(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Honor the kernel's explicit CPU activation dtype under autocast."""
+
+    if x.device.type == "cpu":
+        with fp32_epilogue_context("cpu"):
+            return torch.matmul(x, weight)
+    return torch.matmul(x, weight)
+
+
 def tensor_device_context(tensor: torch.Tensor):
     """Enter ``tensor``'s CUDA device for an op that launches on the current one.
 
@@ -110,7 +142,7 @@ def tensor_device_context(tensor: torch.Tensor):
     return contextlib.nullcontext()
 
 
-def _can_fuse_hip_bias(
+def _can_fuse_cpu_hip_bias(
     x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None
 ) -> bool:
     """Whether ``addmm`` must replace the separate bias add on this platform.
@@ -122,13 +154,8 @@ def _can_fuse_hip_bias(
     The branch is scoped to ROCm and CPU low-precision activations: NVIDIA FP32
     inputs never round before the add, so their expression stays unchanged.
 
-    Two shapes of input keep the unfused expression:
-
-    * an active autocast context narrows ``addmm`` operands to the autocast
-      dtype (a BF16 bias becomes FP16) while the standalone addition kept its
-      range through type promotion;
-    * a bias that needs broadcasting beyond the flattened output shape cannot
-      be expressed by the 2D ``addmm`` input.
+    A bias broadcasting beyond the flattened output shape cannot be expressed
+    by the 2-D ``addmm`` input.
     """
     if bias is None:
         return False
@@ -140,7 +167,7 @@ def _can_fuse_hip_bias(
         return False
     if weight.dtype != x.dtype:
         return False
-    if bias.device != x.device or autocast_active(x.device.type):
+    if bias.device != x.device:
         return False
     return bias.dim() == 1 or bias.shape == x.shape[:-1] + (weight.shape[-1],)
 
@@ -277,14 +304,25 @@ def matmul_fp32_reduce(
         else:
             output = torch.mm(flat_x, weight, out_dtype=torch.float32)
         return _reshape_reduced(output.to(x.dtype), shape)
-    if _can_fuse_hip_bias(x, weight, bias):
-        # Fuse the bias into the GEMM epilogue instead of rounding first.
+    if _can_fuse_cpu_hip_bias(x, weight, bias):
+        # Keep the GEMM and bias in one epilogue. Disable autocast so it cannot
+        # narrow an operand to a different dtype before the reduction.
         flat_x = x.reshape(-1, x.shape[-1])
         flat_bias = bias if bias.dim() == 1 else bias.reshape(-1, weight.shape[-1])
-        return _reshape_reduced(
-            torch.addmm(flat_bias, flat_x, weight), x.shape[:-1] + (weight.shape[-1],)
-        )
-    output = torch.matmul(x, weight)
+        with fp32_epilogue_context(x.device.type):
+            output = torch.addmm(flat_bias, flat_x, weight)
+        return _reshape_reduced(output, x.shape[:-1] + (weight.shape[-1],))
+    # No bias to fuse. For a low-precision activation, ambient autocast would
+    # still narrow this matmul and return *its* dtype (BF16 for an FP16
+    # activation), violating the kernel forward-dtype contract and rounding in
+    # a precision the caller did not request. Disable autocast for that case
+    # so the product uses the activation dtype; FP32 calls keep the previous
+    # expression.
+    if x.dtype in (torch.float16, torch.bfloat16):
+        with fp32_epilogue_context(x.device.type):
+            output = torch.matmul(x, weight)
+    else:
+        output = torch.matmul(x, weight)
     return output + bias if bias is not None else output
 
 

@@ -29,6 +29,38 @@ layout are unchanged.
 This implementation is clean-room from the published algorithm. The reference
 repository was read only to compare behavior; no reference code was copied.
 
+## A-SINQ capture
+
+Capture runs only the decoder when it owns every requested projection. A
+selected head or other outer projection requires the full model forward.
+Previously, any available decoder was selected even when a target was outside it.
+
+Sequence-aligned dense projections now exclude padding on their own captured
+inputs. Routed projections and shapes without an unambiguous tokenizer-row
+mapping keep their observed rows. The token count describes real input tokens
+when a matching two-dimensional attention mask is available.
+
+```mermaid
+flowchart TD
+    T["compute_sinq_awq_scales"] --> B{"Decoder owns all targets?"}
+    B -- yes --> D["Run the decoder"]
+    B -- no --> M["Run the full model"]
+    D --> C["capture_linear_inputs"]
+    M --> C
+    C --> A{"Dense rows align with padding mask?"}
+    A -- yes --> F["Select real rows"]
+    A -- no --> U["Retain observed rows"]
+    F --> H["Snapshot input on CPU"]
+    U --> H
+    H --> S["Share snapshots and complete matching capture sequences"]
+```
+
+Device-to-host copies used to be repeated for every module and every batch.
+Projections that receive the same version of a tensor and the same row policy
+now share a CPU snapshot. Mutations or distinct views retain independent
+snapshots. Concatenated CPU storage is shared only when the complete ordered
+snapshot sequence is identical. Every projection still searches its own weight.
+
 ## What ships
 
 - `SINQConfig` and `METHOD.SINQ` / `FORMAT.SINQ`.
@@ -50,6 +82,37 @@ repository was read only to compare behavior; no reference code was copied.
   2D mode.
 - Published `quant_method: "gptqmodel_sinq"` and a save-time warning because
   Transformers 5.23 owns the plain `sinq` name with a different layout.
+
+## A-SINQ search uses the resolved weight grid
+
+The activation pre-pass formerly prepared every candidate on the model-wide
+grid. Weight-only packing could later apply a dynamic bit width or group size
+to the same projection, so the candidate search measured a different grid from
+the one it exported. The pre-pass now resolves the same effective configuration
+as packing, using the projection's logical input width.
+
+```mermaid
+flowchart TD
+    C["compute_sinq_awq_scales"] --> D["clone_weight_only_config_for_module"]
+    D -- excluded --> E["Skip the target"]
+    D -- included --> S["compute_sinq_awq_scale<br/>resolved formats and groups"]
+    S --> F["FP32 score on plain SINQ plus candidate scales"]
+    F --> P["WeightOnlyProcessor.quantize_module<br/>same resolved grid"]
+    style E fill:#ffe9b3,stroke:#b38600
+```
+
+The candidate scorer disables ambient autocast for the reconstruction
+matmuls. Its shared AWQ weight statistic normalizes each group, including a
+short final group, by its own magnitude. Plain SINQ remains the baseline
+candidate on the resolved grid.
+
+For NF4/NF3, the scorer uses the fitted codebook indices and the FP16 row
+scales that the checkpoint stores. Previously the score used the unrounded
+working reconstruction, which could reverse the ordering of nearby
+candidates. SINQ produces the candidate replay from the stored step
+during the fit. `compute_sinq_awq_scale` folds the stored column multiplier
+into that replay and measures the output error. A candidate whose row scale cannot be stored receives infinite
+loss.
 
 ## Precision expectations
 
@@ -135,6 +198,11 @@ FP32 and walks multiplicative row/column scales toward a common target:
 - the best imbalance seen during the walk is retained, and a tile whose
   imbalance rises is frozen so later updates cannot make it worse.
 
+`_sinkhorn_scales` scores the unscaled tile and every proposed update within
+`sinkhorn_iters`. The previous order scored before updating, leaving the last
+proposal unused. A one-iteration fit now accepts its first proposal when its
+imbalance improves and retains the unscaled tile when it regresses.
+
 The stored output-row scale is folded into `scales`; the input-column scale is
 stored separately as `sinq_scale`. The 1D uniform affine forward passes
 `sinq_scale` into the shared GPTQ Torch fast paths instead of reconstructing a
@@ -178,8 +246,45 @@ keeps its own resolution. The stored `scales` tensor holds
 `qweight` holds the codebook index. The uniform path continues to store its
 integer zero points in `qzeros`.
 
+The quantizer sends the fitted indices to the packer as transient uint8
+tensors. The replay reconstructs floating weights independently. A large row
+mean can erase differences between two fitted levels in that reconstruction,
+so recovering indices from replay can select a different code. Callers that
+supply external affine operands without fitted indices still use the
+reconstruction-based pack path.
+
+| Path | Previous packing source | Current packing source |
+| --- | --- | --- |
+| Built-in NF4/NF3 quantizer | Reconstruct FP32 replay, recover its nearest indices, then pack | Pack the indices selected during the tile fit |
+| External affine operands | Recover indices from the caller's replay | Recover indices from the caller's replay |
+
+```mermaid
+flowchart TD
+    A["SINQ tile fit selects NF4 or NF3 indices"] --> B["Reconstruct the source-dtype replay"]
+    A --> C["Send uint8 indices to CPU"]
+    C --> D["SinqLinear.pack writes qweight"]
+    E["External replay and affine operands"] --> F["Recover codebook indices"]
+    F --> D
+```
+
 NF4 is only valid at 4 bits and NF3 only at 3 bits; any other combination is
 rejected when the config is constructed.
+
+#### Packing fitted codebook indices
+
+Before this change, the packer allocated and randomly initialized a temporary
+linear weight, then copied the fitted codes over all of its values.
+
+```mermaid
+flowchart LR
+    A[Fitted NF3 or NF4 indices] --> B[Expose indices as FP32 tensor to shared packer]
+    C[Source bias] --> B
+    B --> D[Pack indices into checkpoint words]
+    E[Fitted affine scale and zero] --> F[Store SINQ affine buffers]
+```
+
+The packer preserves fitted indices and the source bias without drawing random
+numbers.
 
 ### 4. Kurtosis gate
 
@@ -200,6 +305,28 @@ Sinkhorn walk.
   the FP32 Sinkhorn copy.
 - `"module"`: one decision per linear layer, using the kurtosis of the whole
   weight. A gated layer is bit-identical to RTN.
+
+```mermaid
+flowchart LR
+    A["Before: per-tile mask"] --> B["Read all and any decisions separately"]
+    B --> C["For mixed tiles, read each partition's nonempty flag"]
+    D["Now: per-tile mask"] --> E["Read the enabled tile count once"]
+    E --> F["Route all, none, or two nonempty partitions"]
+```
+
+The 1D and 2D layouts share `_fit_tile_batch`. The helper reads the
+selected tile count once when a chunk uses a tensor gate. `_fit_tiles` uses
+that count for the all-on, all-off or mixed path, and the outer layout uses
+the same value for telemetry. Previously the telemetry summed the CUDA
+mask again after fitting each chunk.
+
+```mermaid
+flowchart LR
+    A["1D or 2D tile batch"] --> B["_fit_tile_batch determines gate and count"]
+    B --> C["_fit_tiles reuses count to choose fit"]
+    B --> D["Layout aggregates selected tile totals"]
+    C --> E["Replay and stored parameters"]
+```
 
 ### 5. Inference dispatch
 
@@ -358,6 +485,12 @@ runs one calibration pre-pass before the weight-only looper mutates any layer:
    including the calibration-free plain-SINQ result as a baseline.
 5. Fold that scale into the weight and store its inverse in `sinq_scale`.
 
+`_candidate_step_error` reduces the squared activation-to-scale ratio within
+each input group, then multiplies the group total by each output row's squared
+step. Previously the proxy expanded each step back to every input column.
+The grouped reduction keeps the original per-element normalization and uses
+the actual width of a partial final group.
+
 The scale is folded before the affine fit:
 
 ```text
@@ -379,6 +512,24 @@ calibration-free result. The pre-pass moves the dense model to the calibration
 device for the capture, so A-SINQ requires the model to fit on that device; the
 weight-only quantization itself still streams layer by layer.
 
+#### Calibration score range
+
+Previously, the search squared projection residuals in their original FP32
+units. Large finite calibration rows could make every candidate score
+infinite before the winner was chosen.
+
+```mermaid
+flowchart LR
+    A[Calibration rows and source weights] --> B[Choose a power-of-two unit for each operand]
+    B --> C[Score dense and fitted projections in common units]
+    C --> D[Select the lowest calibration error]
+    D --> E[Restore the winning score to the original squared units]
+```
+
+Ordinary scores stay in their original units. When the range check needs
+normalization, candidate construction still uses the original input-channel
+statistics, and the two-stage proxy uses the same units as the dense reference.
+
 #### Search strategy
 
 The two-stage mode changes only which candidates reach the real affine fit; it
@@ -388,6 +539,14 @@ back into the weight domain, and weights it by the captured activation
 magnitude. The default keeps the top four candidates. 2D tiling and the
 NF4/NF3 codebooks use the full grid because their fit is not the 1D uniform
 affine step the proxy models.
+
+```mermaid
+flowchart LR
+    A["Before: fold the candidate scale into the weights"] --> B["Expand the measured steps into new buffers"]
+    C["Now: fold the candidate scale into the weights"] --> D["Write each group's unfolded step into the folded buffer"]
+    B --> E["Weight the squared steps by activation magnitude"]
+    D --> E
+```
 
 Old flow:
 
@@ -454,6 +613,22 @@ finite and may be negative; the kernel subtracts it from the codebook level
 before applying `scales` and `sinq_scale`. Uniform checkpoints do not carry
 this tensor, so existing checkpoints keep their original layout.
 
+### Dense checkpoint replay precision
+
+Before this change, exporting to FP64 widened the result after the affine
+decode and SINQ column scale product had already been computed in FP32.
+
+```mermaid
+flowchart LR
+    A[Packed codes and scales] --> B[Unpack integer codes]
+    B --> C[Decode affine weights in FP64 for FP64 export]
+    C --> D[Fold the 1D or 2D column scale in FP64]
+    D --> E[Write dense safetensors]
+```
+
+Other dense export dtypes use the FP32 decode. The codebook levels retain
+their canonical FP32 values when widened for the FP64 calculation.
+
 ## Loading and Transformers interoperability
 
 Transformers 5.23 registers `SinqHfQuantizer` for the plain `sinq` name. That
@@ -476,6 +651,16 @@ path emits that warning and names `GPTQModel.load` as the supported reader.
 The official HF `W_q` / `meta` layout is not exported in this version.
 
 ## Flow
+
+RTN and SINQ share the private FP32 source workspace. Flattening,
+transposition, and padding run after a single owned conversion.
+
+```mermaid
+flowchart LR
+    A["Before: narrow source"] --> B["Copy in the source dtype"]
+    B --> C["Widen the copy"]
+    D["Now: narrow source"] --> E["Convert directly into owned FP32 storage"]
+```
 
 ### Before
 
@@ -899,3 +1084,33 @@ calibration and evaluation windows; the applied ratios are collected from
 - [AFPQ](https://arxiv.org/abs/2311.01792): the 3-bit asymmetric
   floating-point codebook used by `codebook="nf3"`.
 - [Transformers SINQ documentation](https://huggingface.co/docs/transformers/main/quantization/sinq).
+
+### Folding replay scales with partial output tiles
+
+The quantization error folds column scales into the replay in panels and
+subtracts the resulting values from the owned source copy. A panel stays
+within 256 output rows, and the final mean reads the whole error tensor.
+
+```mermaid
+flowchart LR
+    A["Before: replay weights"] --> B["Fold a full effective projection"]
+    C["Now: replay weights"] --> D["Fold and subtract one row panel at a time"]
+    B --> E["Reduce mean absolute error"]
+    D --> E
+```
+
+Before this change, a partial final output tile caused replay to repeat every
+tile's FP32 column scale for each row, then multiply the whole projection and
+round to its replay dtype.
+
+```mermaid
+flowchart LR
+    A[2D scales and replay rows] --> B[View full row tiles and final short tile]
+    B --> C[Broadcast scales over full tiles]
+    B --> D[Broadcast final scale over short tile]
+    C --> E[Write replay dtype result]
+    D --> E
+```
+
+With gradients enabled, replay combines the two broadcast products before the
+final cast so both inputs retain their gradient paths.

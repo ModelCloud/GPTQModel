@@ -37,8 +37,18 @@ class Siglip2VisionEmbeddings(nn.Module):
         distance = (source - centers.unsqueeze(-1)).abs()
         weights = (1 - distance / scale.clamp_min(1).unsqueeze(-1)).clamp_min(0)
         weights = weights / weights.sum(-1, keepdim=True)
-        kernels = weights[:, :, 0, :, None] * weights[:, :, 1, None, :]
-        return kernels.flatten(2).to(positional_embeddings.dtype) @ positional_embeddings.flatten(0, 1)
+        embeddings = positional_embeddings.flatten(0, 1)
+        # Keep the two-axis product bounded while preserving the original weighted reduction.
+        max_kernel_bytes = 32 * 1024**2
+        bytes_per_position = weights.shape[0] * side**2 * weights.element_size()
+        if embeddings.dtype != weights.dtype:
+            bytes_per_position += weights.shape[0] * side**2 * embeddings.element_size()
+        chunk_size = max(1, max_kernel_bytes // max(bytes_per_position, 1))
+        result = []
+        for chunk in weights.split(chunk_size, dim=1):
+            kernels = chunk[:, :, 0, :, None] * chunk[:, :, 1, None, :]
+            result.append(kernels.flatten(2).to(embeddings.dtype) @ embeddings)
+        return result[0] if len(result) == 1 else torch.cat(result, dim=1)
 
     def forward(self, pixel_values, spatial_shapes):
         embedded = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype))

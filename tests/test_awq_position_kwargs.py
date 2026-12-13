@@ -143,7 +143,7 @@ REMOTE_AWQ_FAMILIES = {
             "pad_token_id": 0,
         },
         None,
-        "transformer.h.0.attn.attention.q_proj",
+        "transformer.h.0.self_attn.attention.q",
     ),
     "decilm": (
         Path("/monster/data/model/DeciLM-7B"),
@@ -162,7 +162,7 @@ REMOTE_AWQ_FAMILIES = {
             "pad_token_id": 0,
         },
         None,
-        "model.layers.0.self_attn.q_proj",
+        "model.layers.0.self_attn.q",
     ),
     "nanbeige": (
         Path("/monster/data/model/Nanbeige4.2-3B"),
@@ -182,7 +182,7 @@ REMOTE_AWQ_FAMILIES = {
             "pad_token_id": 0,
         },
         None,
-        "model.layers.0.self_attn.q_proj",
+        "model.layers.0.self_attn.q",
     ),
 }
 
@@ -191,11 +191,12 @@ REMOTE_AWQ_FAMILIES = {
 def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     """AWQ must not replay one sample's ``position_ids`` with another's ``x``."""
 
-    source, overrides, class_ref, q_proj_path = REMOTE_AWQ_FAMILIES[family]
+    source, overrides, class_ref, query_path = REMOTE_AWQ_FAMILIES[family]
     if not source.is_dir():
         pytest.skip(f"local {family} fixture is unavailable: {source}")
 
     from gptqmodel import GPTQModel
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import AWQConfig
     from tests.tiny_remote_models import build_tiny_remote_model
 
@@ -208,7 +209,7 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     )
     model = GPTQModel.load(
         str(path),
-        quantize_config=AWQConfig(bits=4, group_size=32, device="cpu"),
+        quantize_config=AWQConfig(bits=4, group_size=32, device="cpu", fallback=None),
         trust_remote_code=True,
         # The Torch AWQ linear only supports fp16/bf16.
         dtype=torch.float16,
@@ -225,5 +226,6 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     # activation, which is exactly what crashed before the fix.
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, sort="desc"))
 
-    q_proj = model.model.get_submodule(q_proj_path)
-    assert not isinstance(q_proj, nn.Linear)
+    query = model.model.get_submodule(query_path)
+    assert isinstance(query, BaseQuantLinear)
+    assert query.qweight.numel() > 0

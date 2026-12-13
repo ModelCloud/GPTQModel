@@ -166,6 +166,7 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     changed[:, -1] = 12
     torch.testing.assert_close(model(changed).logits[:, :-1], baseline[:, :-1], atol=2e-7, rtol=1e-5)
     attention = model(tokens, output_attentions=True, output_hidden_states=True)
+    torch.testing.assert_close(attention.logits, baseline, atol=2e-7, rtol=1e-5)
     # Attention probabilities are only materialized by the eager interface.
     assert len(attention.attentions) == (2 if implementation == "eager" else 0)
     assert len(attention.hidden_states) == 3
@@ -179,6 +180,32 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     torch.testing.assert_close(restored(tokens).logits, baseline, atol=2e-7, rtol=1e-5)
     assert set(restored.state_dict()) == set(model.state_dict())
     assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
+
+
+@torch.no_grad()
+def test_application_registered_attention_backend(monkeypatch):
+    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS as masks
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as backends
+
+    # Keep the application's registration local to this test.
+    for registry in (backends, masks):
+        monkeypatch.setattr(type(registry), "_global_mapping", registry._global_mapping.copy())
+    calls = []
+
+    def custom_sdpa(*args, **kwargs):
+        calls.append(1)
+        return backends["sdpa"](*args, **kwargs)
+
+    name = "exaone_test_sdpa"
+    backends.register(name, custom_sdpa)
+    masks.register(name, masks["sdpa"])
+    tokens = torch.tensor([[1, 3, 7, 8, 9]])
+    expected = tiny_model(attn_implementation="sdpa")(tokens, use_cache=False).logits
+    model = tiny_model(attn_implementation=name)
+    assert model.config._attn_implementation == name
+    actual = model(tokens, use_cache=False).logits
+    assert len(calls) == model.config.num_hidden_layers
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def write_tokenizer(path):
@@ -348,7 +375,7 @@ def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, 
         if failure_site == "loss":
             patch.setattr(model, "_loss_function", fail_after_write, raising=False)
         elif failure_site == "encoding":
-            from transformers.modeling_outputs import CausalLMOutputWithPast
+            from gptqmodel.models.ports.runtime import CausalLMOutputWithPast
             patch.setattr(CausalLMOutputWithPast, "to_tuple", fail_after_write)
         else:
             target = {"decoder": model.transformer.h[1].self_attn.attention.out,

@@ -234,6 +234,29 @@ independent FP32 packed-grid dequantization in
 Repeated fallback forwards keep only the packed `int32` buffers; the test
 asserts that no `(in_features, out_features)` tensor is retained by the module.
 
+## Triton plan autotuning by row count
+
+With autotuning enabled, the first eager call for a workload benchmarks the
+fused and dense plans. Decode uses one cached plan. Prefill previously reused
+one plan at every length. It now measures calls with up to 64 flattened rows
+and calls with more than 64 rows separately. The cache holds at most three
+plans. A traced call uses its bucket's eager result if present or the default
+fused plan.
+
+```mermaid
+flowchart TD
+    A["_select_plan with autotuning enabled"] --> B{"Decode or prefill?"}
+    B -->|Decode| C["Decode entry"]
+    B -->|Up to 64 prefill rows| D["Short prefill entry"]
+    B -->|More than 64 prefill rows| E["Long prefill entry"]
+    C --> F{"Entry measured?"}
+    D --> F
+    E --> F
+    F -->|Yes| G["Reuse cached plan"]
+    F -->|No and tracing| H["Use default fused plan"]
+    F -->|No and eager| I["Benchmark and cache plan"]
+```
+
 ## Native prefill dispatch and wide offsets
 
 Two independent 32-bit assumptions ended an NVIDIA or ROCm prefill once a

@@ -527,3 +527,42 @@ def test_fused_block_gemv_keeps_the_bias_gradient() -> None:
     with torch.no_grad():
         assert module._block_decode_eligible(x_flat, fused=True)
         assert torch.isfinite(module(x)).all()
+
+
+@_DECODE_SKIP
+@pytest.mark.parametrize("rows", [2, 129])
+def test_fp8_block_bf16_cancels_products_outside_fp32(rows):
+    layer = fp8_module.TorchFP8Linear(
+        bits=8, group_size=-1, desc_act=False, sym=True,
+        in_features=256, out_features=128, bias=True,
+        format="float8_e4m3fn", weight_scale_method="block",
+        weight_block_size=BLOCK, register_buffers=True,
+    ).cuda().eval()
+    weight = torch.zeros((128, 256), device="cuda")
+    weight[:, 0] = 8.0
+    weight[:, 128] = -8.0
+    layer.weight.copy_(weight.to(layer.weight.dtype))
+    layer.weight_scale_inv.fill_(1.0)
+    layer.bias.fill_(1.0)
+    layer.post_init()
+
+    x = torch.zeros((rows, 256), dtype=torch.bfloat16, device="cuda")
+    x[0, 0] = x[0, 128] = 2.0**127
+    x[1, 0] = x[1, 128] = 1.0
+    expected = (x.double() @ weight.double().t() + 1.0).to(x.dtype)
+    with torch.inference_mode():
+        assert layer._block_decode_eligible(x, fused=True) == (rows == 2)
+        assert layer._block_decode_eligible(x, fused=False)
+        output = layer(x)
+    torch.testing.assert_close(output, expected, atol=0, rtol=0)
+
+    # Capture the ordinary input, then introduce the overflowing products only
+    # after capture so replay must inspect the live reduction.
+    static_x = x.clone()
+    static_x[0].copy_(x[1])
+    graph = torch.cuda.CUDAGraph()
+    with torch.inference_mode(), torch.cuda.graph(graph):
+        captured = layer(static_x)
+    static_x.copy_(x)
+    graph.replay()
+    torch.testing.assert_close(captured, expected, atol=0, rtol=0)

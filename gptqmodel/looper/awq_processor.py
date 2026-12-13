@@ -22,7 +22,13 @@ import transformers
 from torch import nn
 from torch.nn import Module
 
-from gptqmodel_torch.awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes, _quantize_affine_groups
+from gptqmodel_torch.awq_quantize import (
+    _awq_affine_qparams,
+    _awq_bound_affine_codes,
+    _awq_round_affine_codes,
+    _awq_round_quotient,
+    _quantize_affine_groups,
+)
 from gptqmodel_torch.awq_search import (
     ScaleSearchError,
     activation_mean,
@@ -30,6 +36,7 @@ from gptqmodel_torch.awq_search import (
     replay_mse,
     search,
     weight_mean,
+    wide_float64,
 )
 
 from .._alloc_conf import clamp_budget_below_allocator_split
@@ -108,7 +115,7 @@ from ..utils.model import (
     set_moe_topk,
 )
 from ..utils.module_locks import parent_module_lock
-from ..utils.packing_math import awq_storage_dtype
+from ..utils.packing_math import awq_storage_dtype, scaled_zero_offset
 from ..utils.torch import CPU
 
 
@@ -636,6 +643,15 @@ def _awq_strategy_bounds(
     return _awq_strategy_bounds_typed(w.to(wide), strategy, sigma)
 
 
+def _awq_scaled_offset_replay(
+    codes: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor,
+) -> torch.Tensor:
+    """Simulate the packed FP16 scaled-zero FMA used by GEMV_FAST."""
+    stored_scales = scales.to(torch.float16)
+    offset = scaled_zero_offset(stored_scales, zeros, validate=False)
+    return (codes.float() * stored_scales.float() + offset.float()).to(torch.float16)
+
+
 def _awq_symmetric_decode_dtype(
     dtype: torch.dtype, fmt: Optional[FORMAT]
 ) -> torch.dtype:
@@ -654,7 +670,7 @@ def _awq_symmetric_decode_dtype(
 
 
 @functools.lru_cache(maxsize=None)
-def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.Tensor:
+def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
     """Largest ``decode_dtype`` scale whose top code decodes finitely.
 
     A symmetric group decodes code ``c`` as ``c * scale``, so its checkpoint is
@@ -676,16 +692,15 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.
     than this bound, so it stays their fail-closed guard and no scale is
     lowered here on its behalf.
 
-    The limit is a 0-d CPU tensor computed without a host read, so the
-    pseudo-quantize exit guard stays the only scalar read whether or not this
-    cache is already warm. It is built outside inference mode so the cached
-    tensor stays usable by later autograd-enabled callers.
+    Compute the limit once on the CPU. The resulting scalar lets the CUDA
+    selection run directly on the scales' ordinal without a mixed-device
+    tensor operand or a device synchronization.
     """
 
     with torch.inference_mode(False):
-        zero = torch.zeros((), dtype=decode_dtype)
+        zero = torch.zeros((), dtype=decode_dtype, device="cpu")
         limit = torch.tensor(
-            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
+            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64, device="cpu"
         ).to(decode_dtype)
         # The float64 division can land one step above the bound and the narrow
         # cast can round up to it, so step down until the top product is finite.
@@ -693,7 +708,7 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.
             limit = torch.where(
                 torch.isfinite(limit * factor), limit, torch.nextafter(limit, zero)
             )
-    return limit
+    return float(limit)
 
 
 def _awq_symmetric_code_bound(
@@ -712,17 +727,19 @@ def _awq_symmetric_code_bound(
     clamp a whole candidate tile without another reduction.
     """
 
-    limit = torch.tensor(
-        float(torch.finfo(decode_dtype).max),
-        dtype=torch.float64,
-        device=scales.device,
-    )
+    # MPS has no float64; the bound is a per-group column, so the quotient runs
+    # on the host there and the result returns to the scales' device. The
+    # finiteness recheck is computed in the same float64 domain, then cast back.
     stored = scales.to(decode_dtype)
-    bound = torch.floor(limit / stored.to(torch.float64)).clamp(max=max_code)
-    bound = torch.where(
-        torch.isfinite(bound.to(decode_dtype) * stored), bound, bound - 1
+    wide_stored = wide_float64(stored)
+    limit = torch.tensor(
+        float(torch.finfo(decode_dtype).max), dtype=torch.float64, device=wide_stored.device
     )
-    return bound.clamp_(min=0).to(scales.dtype)
+    bound = torch.floor(limit / wide_stored).clamp(max=max_code)
+    bound = torch.where(
+        torch.isfinite(bound.to(decode_dtype) * wide_stored.to(decode_dtype)), bound, bound - 1
+    )
+    return bound.clamp_(min=0).to(device=scales.device, dtype=scales.dtype)
 
 
 def _awq_bound_symmetric_codes(
@@ -771,7 +788,7 @@ def _awq_symmetric_grid(
     scales = _awq_repair_symmetric_scale(
         (amplitude / max_code).to(w.dtype), amplitude, max_code, decode_dtype
     )
-    codes = torch.round(w / scales)
+    codes = _awq_round_quotient(w, scales).to(w.dtype)
     codes = _awq_bound_symmetric_codes(
         codes, scales, min_code, max_code, decode_dtype
     )
@@ -5336,7 +5353,6 @@ class AWQProcessor(LoopProcessor):
                     inp = inp.to(next(module2inspect.parameters()).device)
                     with ctx(torch.inference_mode()):
                         fp16_output = self._module_forward(inp, module2inspect, module_kwargs)
-                    fp16_output = fp16_output.clip(torch.finfo(fp16_output.dtype).min, torch.finfo(fp16_output.dtype).max)
             except RuntimeError as exc:
                 # A replay whose packed geometry does not fit the module (GPT-Neo's
                 # fixed causal buffer, a stale mask, a squeezed batch) raises from
@@ -5551,9 +5567,18 @@ class AWQProcessor(LoopProcessor):
         input_feat = input_feat.view(-1, input_feat.shape[-1])
         input_feat = input_feat.reshape(1, input_feat.shape[0], -1, group_size)
 
-        # Compute input feature step size (minimum 1)
-        step_size = max(1, input_feat.shape[1] // n_sample_token)
-        input_feat = input_feat[:, ::step_size]
+        if n_sample_token <= 0:
+            raise ValueError("AWQ clip search requires a positive token budget.")
+        token_rows = input_feat.shape[1]
+        step_size = max(1, token_rows // n_sample_token)
+        if (token_rows + step_size - 1) // step_size <= n_sample_token:
+            input_feat = input_feat[:, ::step_size]
+        else:
+            # The old stride exceeds the cap. Spread the exact sample across
+            # the capture, including both endpoints when selecting multiple rows.
+            indices = torch.arange(n_sample_token, device=input_feat.device)
+            indices = indices * (token_rows - 1) // max(n_sample_token - 1, 1)
+            input_feat = input_feat.index_select(1, indices)
 
         w = w.reshape(org_w_shape[0], 1, -1, group_size)
 
@@ -5580,6 +5605,30 @@ class AWQProcessor(LoopProcessor):
             if w_all.dtype in (torch.float16, torch.bfloat16)
             else w_all.dtype
         )
+        if score_dtype == torch.float32:
+            # Keep the product, residual and token reduction below FP32's
+            # range on the ordinary lane. BF16/FP32 operands can individually
+            # be finite while their products or squared errors overflow.
+            score_limits = torch.finfo(score_dtype)
+            product_limit = math.sqrt(score_limits.max / n_tokens) / (4 * group_w)
+            dtype_product = float(torch.finfo(w_all.dtype).max) * float(torch.finfo(input_feat.dtype).max)
+            if dtype_product > product_limit:
+                # Each group ranks its candidates independently. A large
+                # activation in one group cannot protect small scores elsewhere.
+                peak_weight = w_all.detach().abs().amax(dim=-1).float()
+                peak_input = input_feat.detach().abs().amax(dim=(0, 1, 3)).to(device=device, dtype=torch.float32)
+                peak_product = peak_weight * peak_input
+                # Keep headroom for a residual substantially smaller than its
+                # dot product before squaring it. Exactly zero groups have no
+                # ranking to preserve.
+                product_floor = math.sqrt(score_limits.tiny) / score_limits.eps
+                small = (peak_weight > 0) & (peak_input > 0) & (peak_product < product_floor)
+                if bool((small | (peak_product > product_limit)).any()):
+                    score_dtype = torch.float64
+                    if device.type == "mps":
+                        # MPS cannot allocate FP64 scoring scratch.
+                        w_all = w_all.to("cpu")
+                        device = w_all.device
         input_feat = input_feat.to(device=device, dtype=score_dtype)
 
         # Batch the shrink candidates so each grid step no longer launches its
@@ -5628,6 +5677,12 @@ class AWQProcessor(LoopProcessor):
         )
 
         out_dtype = torch.result_type(input_feat, w_all)
+        # Every candidate clamps the original weights. One range check proves
+        # its extrema, affine span and largest finite grid endpoint all have
+        # headroom, including metadata rounding at the input dtype.
+        range_is_safe = (
+            not sym and bool(w_all.detach().abs().amax() <= torch.finfo(w_all.dtype).max / 4)
+        )
 
         def alloc_scratch(rows):
             clamp = torch.empty(
@@ -5655,14 +5710,15 @@ class AWQProcessor(LoopProcessor):
             device=device,
         )
 
+        def tail_view(workspace, rows):
+            candidates, full_rows, *rest = workspace.shape
+            elements = workspace.numel() // full_rows * rows
+            return workspace.view(-1)[:elements].view(candidates, rows, *rest)
+
         for i_b in range(0, org_w_shape[0], oc_batch_size):
-            # The final tile may be shorter than `oc_batch_size`. It gets its
-            # own exact-size set: cropping a full-size buffer to `co` rows
-            # leaves a non-contiguous slice whose `reshape` is a copy, so
-            # `_pseudo_quantize_tensor_into` wrote the quantized candidates
-            # into that copy and the error reduction read stale rows (#4540).
-            # A full tile takes the shared set, where `[:co]` is the whole
-            # extent and therefore still contiguous.
+            # A row slice across candidates is noncontiguous and can break the
+            # quantization write-through. Reinterpret a contiguous storage
+            # prefix at the tail geometry instead.
             w = w_all[i_b: i_b + oc_batch_size]
             co = w.shape[0]
             if co == oc_batch_size:
@@ -5672,13 +5728,11 @@ class AWQProcessor(LoopProcessor):
                 org_out = full_org_out
                 scratch_prod = full_scratch_prod
             else:
-                scratch_clamp, scratch_quant, scratch_out = alloc_scratch(co)
-                org_out = torch.empty_like(scratch_out[0])
-                scratch_prod = torch.empty(
-                    (cand_chunk, co, token_chunk, n_group, group_w),
-                    dtype=scratch_out.dtype,
-                    device=device,
-                )
+                scratch_clamp = tail_view(full_scratch_clamp, co)
+                scratch_quant = tail_view(full_scratch_quant, co)
+                scratch_out = tail_view(full_scratch_out, co)
+                org_out = full_org_out[:co]
+                scratch_prod = tail_view(full_scratch_prod, co)
 
             org_max_val = w.abs().amax(dim=-1, keepdim=True)  # [co_batch, 1, n_group, 1]
 
@@ -5732,6 +5786,8 @@ class AWQProcessor(LoopProcessor):
                 }
                 if format is not None and format != self._module_format(None):
                     quantize_kwargs["format"] = format
+                if range_is_safe:
+                    quantize_kwargs["range_is_safe"] = True
                 self._pseudo_quantize_tensor_into(
                     clamp_slice.reshape(-1, 1, n_group, group_w),
                     quant_slice.reshape(-1, 1, n_group, group_w),
@@ -5830,6 +5886,7 @@ class AWQProcessor(LoopProcessor):
 
         strategy = FallbackStrategy.RTN if strategy is None else FallbackStrategy(strategy)
         effective_format = self.qcfg.format if format is None else format
+        scaled_offset = effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
         # A symmetric grid decodes as `code * stored_scale` in this dtype, so the
         # exportable grid must be checked at the checkpoint's scale width, not
         # the source weight width.
@@ -5853,35 +5910,17 @@ class AWQProcessor(LoopProcessor):
                 scales, zeros, repair = _awq_affine_qparams(
                     w,
                     bits,
-                    scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+                    scaled_zero_offset=scaled_offset,
                     minimum=minimum,
                     maximum=maximum,
                 )
-                codes = torch.clamp(torch.round(w / scales) + zeros, 0, max_int)
+                codes = _awq_round_affine_codes(w, scales, zeros, max_int)
                 if repair:
                     codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
-                if narrowing_loses_codes(input_dtype, bits, sym):
-                    # The packers recover codes from the narrowed reconstruction
-                    # with `round(Q / scale) + zero`. BF16 cannot round-trip
-                    # every 8-bit asymmetric code, so keep the exact FP32
-                    # reconstruction for packing.
-                    pack_weight = (
-                        (codes.float() - zeros.float()) * scales.float()
-                    ).reshape(org_w_shape)
-                w = (codes - zeros) * scales
-                zeros = zeros.view(org_w_shape[0], -1)
         elif not sym:
             codes, scales, zeros = _quantize_affine_groups(
-                w, bits, scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
+                w, bits, scaled_zero_offset=scaled_offset
             )
-            if narrowing_loses_codes(input_dtype, bits, sym):
-                # See the strategy branch above: the packer must not recover
-                # codes from a BF16-rounded 8-bit asymmetric reconstruction.
-                pack_weight = (
-                    (codes.float() - zeros.float()) * scales.float()
-                ).reshape(org_w_shape)
-            w = (codes - zeros) * scales
-            zeros = zeros.view(org_w_shape[0], -1)
         else:
             max_val = w.abs().amax(dim=1, keepdim=True)
             max_val = max_val.clamp(min=1e-5)
@@ -5893,11 +5932,27 @@ class AWQProcessor(LoopProcessor):
                 w, max_val, -(2 ** (bits - 1)), max_int, decode_dtype
             )
 
+        if not sym:
+            if scaled_offset:
+                # Replay follows the stored offset, but the packer recovers
+                # preselected codes from a pure integer-origin grid.
+                stored_scales = scales.to(torch.float16)
+                pack_weight = ((codes.float() - zeros.float()) * stored_scales.float()).reshape(org_w_shape)
+                w = _awq_scaled_offset_replay(codes, stored_scales, zeros).to(input_dtype)
+            else:
+                if narrowing_loses_codes(input_dtype, bits, sym):
+                    # BF16 replay cannot round-trip every 8-bit affine code.
+                    pack_weight = ((codes.float() - zeros.float()) * scales.float()).reshape(org_w_shape)
+                w = (codes - zeros) * scales
+            zeros = zeros.view(org_w_shape[0], -1)
+
         # A single reduction and host read covers every guard. Non-finite
         # scales and NaN dequantized weights are independent failures, but each
         # full-tensor scan previously synchronized the stream separately. An
         # infinite scale is as fatal as NaN: it turns every code into 0 * inf.
         failures = ~torch.isfinite(scales) | torch.isnan(w)
+        if scaled_offset and not sym:
+            failures = failures | ~torch.isfinite(w) | ((scales != 0) & (stored_scales == 0))
         if sym:
             # The staged value must be the grid point the checkpoint stores, in
             # the dtype the kernel decodes. A value that only becomes finite
@@ -5936,6 +5991,7 @@ class AWQProcessor(LoopProcessor):
         group_size: Optional[int] = None,
         format: Optional[FORMAT] = None,
         sym: Optional[bool] = None,
+        range_is_safe: bool = False,
     ) -> None:
         """Writes pseudo-quantized values into a destination tensor without reallocating.
 
@@ -5962,23 +6018,23 @@ class AWQProcessor(LoopProcessor):
         if not sym:
             max_int = 2 ** bits - 1
             effective_format = self.qcfg.format if format is None else format
+            scaled_offset = effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
             scales, zeros, repair = _awq_affine_qparams(
                 src_view,
                 bits,
-                scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+                scaled_zero_offset=scaled_offset,
+                range_is_safe=range_is_safe,
             )
 
-            dst_view.copy_(src_view)
-            dst_view.div_(scales)
-            torch.round(dst_view, out=dst_view)
-            dst_view.add_(zeros)
-            dst_view.clamp_(0, max_int)
+            codes = _awq_round_affine_codes(src_view, scales, zeros, max_int)
             if repair:
-                dst_view.copy_(
-                    _awq_bound_affine_codes(dst_view, zeros, scales, max_int)
-                )
-            dst_view.sub_(zeros)
-            dst_view.mul_(scales)
+                codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
+            if scaled_offset:
+                dst_view.copy_(_awq_scaled_offset_replay(codes, scales, zeros))
+            else:
+                dst_view.copy_(codes)
+                dst_view.sub_(zeros)
+                dst_view.mul_(scales)
         else:
             if abs_max is None:
                 max_val = src_view.abs().amax(dim=1, keepdim=True)
@@ -6003,8 +6059,7 @@ class AWQProcessor(LoopProcessor):
                 scales, max_val, max_int, decode_dtype
             )
 
-            torch.div(src_view, scales, out=dst_view)
-            torch.round(dst_view, out=dst_view)
+            dst_view.copy_(_awq_round_quotient(src_view, scales))
             # Cap the candidate's codes exactly like the staged grid, so a
             # clipped `abs_max` scores the reconstruction the packer stores.
             bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
@@ -6034,7 +6089,7 @@ class AWQProcessor(LoopProcessor):
 
         with ctx(torch.inference_mode()):
             return [
-                output.clip(torch.finfo(output.dtype).min, torch.finfo(output.dtype).max).detach()
+                output.detach()
                 for output in self._iter_prepared_forward_outputs(
                     prepared_x,
                     module2inspect,
@@ -6114,17 +6169,15 @@ class AWQProcessor(LoopProcessor):
         master_to_host = master_bytes > self.max_chunk_memory
         orig_weights: Dict[nn.Linear, torch.Tensor] = {}
         for fc in linears2scale:
-            master = fc.weight.detach().to(dtype=fc.weight.dtype, copy=True)
+            weight = fc.weight.detach()
+            master = weight.to(device="cpu" if master_to_host else weight.device, copy=True)
             if master_to_host:
-                master = master.to("cpu").contiguous()
+                master = master.contiguous()
             orig_weights[fc] = master
 
         def restore_weights():
             for fc in linears2scale:
-                master = orig_weights[fc]
-                if master.device != fc.weight.device or master.dtype != fc.weight.dtype:
-                    master = master.to(device=fc.weight.device, dtype=fc.weight.dtype)
-                fc.weight.copy_(master)
+                fc.weight.copy_(orig_weights[fc])
 
         def apply_scaled_weights(scales_view: torch.Tensor) -> None:
             """Restore the pristine master and apply the candidate scale in one pass.
@@ -6132,13 +6185,14 @@ class AWQProcessor(LoopProcessor):
             `restore_weights` exists because `mul_` followed by `div_` is not an
             exact identity in floating point, so every grid step has to start from
             the untouched master. Forming the product from that master directly
-            keeps the guarantee and replaces the copy plus the multiply with a
-            single launch per linear.
+            keeps the guarantee. A host-backed master copies directly into
+            the live weight before multiplication.
             """
             for fc in linears2scale:
                 master = orig_weights[fc]
-                if master.device != fc.weight.device or master.dtype != fc.weight.dtype:
-                    master = master.to(device=fc.weight.device, dtype=fc.weight.dtype)
+                if master.device != fc.weight.device:
+                    fc.weight.copy_(master)
+                    master = fc.weight
                 # Members of one group can live on different devices when a
                 # balanced MoE pool splits a norm-anchored group (#5104). The
                 # channel scale is one tensor; each member reads it from its own
@@ -6197,7 +6251,6 @@ class AWQProcessor(LoopProcessor):
                     ),
                     strict=True,
                 ):
-                    int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
                     yield (
                         ref_chunk.to(device=int_w_output.device, dtype=int_w_output.dtype),
                         int_w_output,
@@ -6208,7 +6261,6 @@ class AWQProcessor(LoopProcessor):
         else:
             def replay_pairs():
                 int_w_output = self._module_forward(x, module2inspect, kwargs)
-                int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
                 fp16_flat = fp16_output.view(-1)
                 int_w_flat = int_w_output.view(-1)
                 chunk_size = self.max_chunk_memory // (fp16_output.element_size() * 2)

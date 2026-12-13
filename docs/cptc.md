@@ -48,6 +48,18 @@ with centroid updates on sampled weight blocks. A separate subset of weight
 blocks selects the final table. The packer encodes the projection using
 those exact BF16 levels and saves no scale tensor.
 
+The fitted BF16 Lloyd update counts and sums assignments by cell. When the
+training samples fit exactly in the FP64 accumulator in any addition order,
+the fit uses fixed-size indexed accumulators.
+
+```mermaid
+flowchart LR
+    A["Before: each sample's cell"] --> B["Expand into a sample-by-cell assignment matrix"]
+    C["Now: each sample's cell"] --> D{"FP64 cell sums are exact in any order?"}
+    D -->|Yes| E["Add to a fixed-size cell accumulator"]
+    D -->|No| F["Keep the original dense reduction order"]
+```
+
 Import `CPTCodebookConfig` from `gptqmodel` and set
 `codebook=CPTCodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
 FP32 block scales for a new quantization. Older checkpoints without a
@@ -114,9 +126,28 @@ feedback to form the tile targets for Viterbi. The tiles are 8 × 16 with
 128-weight blocks and 16 × 16 with 256-weight blocks. The default codebook
 fit uses the rotated projection before the two-sided feedback pass.
 The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
+It uses the same decoded tile for validation and two-sided feedback.
+
+```mermaid
+flowchart LR
+    A["Before: select E2M5 trellis path"] --> B["Decode and check the tile"]
+    A --> C["Decode the tile again for feedback"]
+    D["Now: select E2M5 trellis path"] --> E["Decode and check the tile"]
+    E --> F["Reuse the checked tile for feedback"]
+```
+
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
-width and must be divisible by their tile dimensions.
+width and must be divisible by their tile dimensions. The [CUDA/HIP
+triangular solver](gpu-triangular-solve.md) reads the Cholesky views
+directly for the measured FP64 block-feedback shapes.
+
+For a short token sequence, `HessianSketch.add` usually contracts the
+token Gram matrices in FP32. It checks the retained gradient energy for
+each input and output feature before updating the sketches. If either
+side shows cancellation, it contracts the token axis in FP64 before
+squaring and accumulates one 256-row gradient panel at a time. The
+previous short path always used the token Gram formulation.
 
 A layer whose MLP is conditional (dense or routed experts, such as Qwen3-MoE)
 lists both layouts in its module tree. Only one exists on a given layer, so
@@ -128,17 +159,62 @@ with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
 order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 ```mermaid
+flowchart LR
+    A["Before: finite positive projection RMS"] --> B["Use direct norm"]
+    C["Now: finite projection RMS"] --> D{"RMS stays above the square-underflow boundary?"}
+    D -->|Yes| E["Use direct norm"]
+    D -->|No| F["Normalize by the peak and accumulate energy"]
+```
+
+```mermaid
 flowchart TD
     A["GPTQModel.quantize"] --> B{"CPTCConfig.yaqa"}
     B -->|False| C["Choose codebook and encode source rows"]
     B -->|True| D["collect_hessian_sketches"]
-    D --> E["Rotate weights and both sketches"]
+    D --> J{"HessianSketch.add uses a short token axis?"}
+    J -->|No| K["Form the weight gradient"]
+    J -->|Yes| L{"Both projected sides retain per-feature energy?"}
+    L -->|Yes| M["Accumulate the short Gram contractions"]
+    L -->|No| N["_add_weight_gradient_panels contracts tokens before squaring"]
+    K --> E["Rotate weights and both sketches"]
+    M --> E
+    N --> E
     E --> F["Choose codebook and encode tiles with two-sided LDL feedback"]
     C --> G["Save packed CPTC checkpoint"]
     F --> G
 ```
 
+### Preserving small YAQA weight-gradient directions
+
+Previously, the direct long-sequence contraction accumulated an FP32
+weight gradient into both partial-trace sketches without checking whether
+cancellation erased a feature.
+
+```mermaid
+flowchart LR
+    A[Calibration input rows and output gradients] --> B[Contract in FP32]
+    B --> C[Compare feature gradient norms with unsigned operand bounds]
+    C -->|Retained| D[Accumulate both partial traces]
+    C -->|At risk| E[Recompute bounded weight-gradient panels in FP64]
+    E --> D
+```
+
+The short-sequence contraction retains its existing energy check. Both
+branches share the bounded wide fallback before updating the sketches.
+
 ## E2M5 rounding grid
+
+Offline Gaussian table fitting accumulates each Lloyd round by codebook cell.
+When PyTorch enables deterministic algorithms on CUDA or ROCm, the fit uses
+deterministic scatter-add for the weighted cell sums.
+
+```mermaid
+flowchart LR
+    A["Before: weighted cell sums"] --> B["Weighted bincount"]
+    C["Now: weighted cell sums"] --> D{"Accelerator fit with deterministic algorithms?"}
+    D -->|Yes| E["Scatter-add into a zeroed table"]
+    D -->|No| F["Weighted bincount"]
+```
 
 Each call to `fit_gaussian_table` builds one FP32 grid on the calling device
 and reuses it to round every candidate. A standalone `snap_e2m5` call builds
@@ -197,7 +273,10 @@ Other geometries initialize from Gaussian conditional means. Legacy E2M5
 encoding starts from a per-block RMS scale and raises it to bring the block's
 positive and negative extremes into the reachable codebook range. If the RMS
 scale would make a decoded code overflow FP32, the block is rejected instead of
-silently clamping the scale below the codebook range.
+silently clamping the scale below the codebook range. Both the non-finite-source
+and decoded-overflow tests stay as device-side flags across the encoder's waves;
+the owner observes them once after the last wave and rejects the weight before
+any packed output is published, so a tile wave never drains an accelerator stream.
 
 | Tensor | Checkpoint representation |
 | --- | --- |
@@ -340,10 +419,23 @@ every worker busy and lets the large projections overlap the small ones.
 module-level `encode_cptc_pack` worker entry point, and `install_pack_tensors`.
 `CPTCLinear.pack_original` is now those three steps back to back.
 
-The workers are started before calibration (`prewarm_cpu_process_pool` in
-`BaseQModel.quantize_weight_only`), which loads the CPTC CPU extension once in
-the parent so the workers reuse the cached binary instead of racing to build
-it. The pool is terminated when the run ends.
+`BaseQModel._quantize_weight_only` prewarms workers before calibration. The
+parent loads the CPTC CPU extension so the workers can reuse the cached
+binary. `shutdown_cpu_process_pool` runs when quantization returns or raises,
+including a rejection before packing. Shutdown clears the prewarm owner
+under the publication lock and terminates an already-published pool. A
+prewarm that finishes loading the extension later observes its expired owner
+and exits without publishing.
+
+```mermaid
+flowchart TD
+    Start["_quantize_weight_only"] --> Warm["prewarm_cpu_process_pool"]
+    Warm --> Calibrate["Validate calibration and capture sketches"]
+    Calibrate -->|valid| Pack["Run WeightOnlyLooper"]
+    Calibrate -->|raises| Exit["shutdown_cpu_process_pool"]
+    Pack -->|returns or raises| Exit
+    Exit --> Revoke["Revoke publication and terminate an existing pool"]
+```
 
 | Situation | Before | After |
 | --- | --- | --- |
@@ -385,6 +477,14 @@ and identical again to the checkpoint saved before the worker path existed.
 the layer-wide batching and the fallback decisions;
 `tests/test_threadx_cpu_pack_pool.py` pins the pool and thread-budget policy.
 
+The win grows with depth, because each layer contributes a full batch while
+calibration is paid once per layer either way. On a 4-layer, 8-expert fixture
+(same hidden 2048, `moe_intermediate_size` 768, CPU) the same comparison is
+56.099 s serial versus 22.191 s with the layer-wide batch, 2.53x, with 583 of
+583 state-dict tensors identical. `tests/test_cptc_layer_prepack.py` pins the
+end-to-end equality on a two-layer fixture by quantizing once serially and
+once with four workers, then comparing every published tensor.
+
 ## Encoder dispatch
 
 For a CPU trellis with carry bits, the quantizer can load the
@@ -392,6 +492,17 @@ For a CPU trellis with carry bits, the quantizer can load the
 `gptqmodel_cptc` for the selected device. When `trellis_depth == bits`, each
 symbol is independent and `viterbi_encode` selects the nearest codebook entry
 in Torch. CPU quantization skips the extension load for that geometry.
+
+The cached L16 FP16 encoder uses a transposed table layout. Quantization now
+prepares that layout once while a codebook is live. The ordinary, parity,
+and exact parity retry calls can all consume the prepared table.
+
+```mermaid
+flowchart LR
+    A["Before: one fixed codebook"] --> B["Each wave copies the native table layout"]
+    C["Now: one fixed codebook"] --> D["Prepare native layout once"]
+    D --> E["Encode waves and parity retries"]
+```
 
 ```mermaid
 flowchart TD
@@ -437,8 +548,11 @@ flowchart LR
 ```mermaid
 flowchart TD
     A["CPTCLinear.forward"] --> B{"native_ops supports this device ordinal and JIT loads?"}
-    B -->|Yes| C{"Resident packed weights and 1 to 16 FP16 or BF16 inference rows?"}
-    C -->|Yes| D["cptc_mma decodes into CUDA MMA or RDNA4 WMMA fragments"]
+    B -->|Yes| C{"Resident packed weights and eligible inference rows?"}
+    C -->|1 to 16 eligible FP16 or BF16 rows| Y{"YAQA FP16 rotation requires a wide path?"}
+    C -->|17 rows with the qualified Ada geometry| D
+    Y -->|No| D["cptc_mma decodes into CUDA MMA or RDNA4 WMMA fragments"]
+    Y -->|Yes| E
     C -->|No| E["cptc_decode builds one FP32 weight tile at a time"]
     B -->|CPU or unsupported GPU| F["decode_weight builds a Torch FP32 weight tile"]
     B -->|JIT build fails| W["Log the extension error"] --> F
@@ -458,8 +572,17 @@ flowchart TD
 | Tiled native decode with FP32 matmul | Same GPU families, prefill or FP32 input | RTX 4090, RTX 5090, R9700 |
 | Tiled Torch decode with FP32 matmul | CPU and fallback on other CUDA or ROCm architectures | CPU validated |
 
+At 17 rows, NVIDIA Ada uses one native launch for 4096-wide BF16 projections
+with 4096 or 11008 outputs, the 4-bit depth-16 BF16 codebook, 128-value blocks,
+table Q6, and no YAQA. This case previously decoded FP32 weight tiles. The
+native launch covers the extra row with a third input tile.
+
 The fused path multiplies the exact E2M5 values on the matrix units and
 applies the per-block scales in FP32. Bias joins the complete FP32 result.
+YAQA rotates the input in FP32. The eager FP16 matrix-unit path checks
+the rotated range before casting. Out-of-range values and FP16 calls
+under compilation or graph capture go through tiled decode with the
+FP32 rotations. Previously both paths cast the rotations before dispatch.
 Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.

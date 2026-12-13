@@ -3,10 +3,9 @@
 
 """GSQ AWQ code recovery must name the code the real packer stores.
 
-The AWQ packers build the affine offset from the checkpoint-stored scale in
-FP32, divide by that same scale in FP32, round, and saturate. GSQ scores hard
-candidates through the same reconstruction, so any drift in precision, operand
-order or saturation changes which weights the optimizer evaluates.
+The AWQ packers divide by the checkpoint-stored scale and round the
+zero-centered quotient before applying the integer zero point and saturation.
+GSQ scores candidates using the same packed-code decisions.
 """
 
 import pytest
@@ -77,13 +76,10 @@ def _unpack(module, packing):
 
 
 def _oracle(weight, scales, zeros, groups, scale_dtype):
-    """FP64 oracle with explicit rounding at each specified FP32 operation."""
-    stored_source = scales.to(scale_dtype)
-    stored = stored_source.double()[:, groups]
-    offset = (zeros.float().double() * stored_source.float().double()).float().double()
-    numerator = (weight.float().double() + offset[:, groups]).float().double()
-    quotient = (numerator / stored).float().double()
-    return quotient.round().clamp(0, (1 << BITS) - 1)
+    """Independent stored-scale quotient and zero-centered integer decision."""
+    stored = scales.to(scale_dtype).double()[:, groups]
+    quotient = (weight.double() / stored).float().double()
+    return (quotient.round() + zeros.double()[:, groups]).clamp(0, (1 << BITS) - 1)
 
 
 def _decode(codes, scales, zeros, groups, scale_dtype, packing):
@@ -213,10 +209,9 @@ def device(request):
 
 
 @pytest.mark.parametrize("packing,cls", PACKERS)
-def test_wide_source_codes_follow_each_fp32_rounding_step(device, packing, cls):
-    # A raw FP64 quotient on the stored grid falls below 1.5, while the
-    # packer's FP32 addition lands exactly on 1.5. The format specifies FP32
-    # round-to-even: code 2.
+def test_wide_source_codes_keep_the_immediate_neighbor_of_a_half_step(device, packing, cls):
+    # Adding the offset before division used to make a weight just below a
+    # centered half-step land on 1.5 and select code 2 instead of 1.
     stored = torch.tensor(0.1, dtype=torch.float32).to(torch.float16)
     weight_below_half_step = torch.nextafter(
         0.5 * stored.float(), torch.full((), float("-inf"))
@@ -226,11 +221,8 @@ def test_wide_source_codes_follow_each_fp32_rounding_step(device, packing, cls):
     )
     predicted = affine_codes(weight, scales, zeros, groups, BITS, packing=packing)
     expected = _oracle(weight, scales, zeros, groups, torch.float16)
-    ideal = ((weight.double() + zeros.double()[:, groups] * scales.half().double()[:, groups])
-             / scales.half().double()[:, groups]).round()
     assert torch.equal(predicted, expected)
-    assert torch.unique(predicted).tolist() == [2.0]
-    assert torch.unique(ideal).tolist() == [1.0]
+    assert torch.unique(predicted).tolist() == [1.0]
     assert torch.equal(predicted, _unpack(_packed_module(cls, weight, scales, zeros), packing))
 
 
@@ -327,6 +319,7 @@ def test_complete_packed_codes_at_dtype_thresholds(device, packing, cls, dtype):
     weight = weight[:OUT_FEATURES * IN_FEATURES].reshape(OUT_FEATURES, IN_FEATURES)
     scales = torch.ones((OUT_FEATURES, 1), dtype=dtype, device=device)
     zeros = torch.full_like(scales, 8)
+    zeros[1::2] = 7
     groups = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
     storage_dtype = dtype if packing == "awq_gemm" and dtype != torch.float32 else torch.float16
     predicted = affine_codes(weight, scales, zeros, groups, BITS, packing=packing, scale_dtype=storage_dtype)

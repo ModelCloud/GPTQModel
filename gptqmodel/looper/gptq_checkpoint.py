@@ -33,14 +33,14 @@ from ..utils.host import to_cpu
 from ..utils.model import set_module
 from ..utils.offload import _materialize_meta_nonpersistent_buffers
 from ..utils.tensor import tensor_bytes
-from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from ..weight_loader import CheckpointSession, safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
 from .checkpoint_modules import (
     is_packed_module,
     packed_module_config,
     restore_packed_module,
 )
-from .checkpoint_store import CheckpointError
+from .checkpoint_store import CheckpointError, CheckpointStore
 from .checkpoint_tensor_schema import (
     bundle_tensor_schema,
     parse_tensor_schema,
@@ -256,8 +256,19 @@ def _restore_checkpoint_runtime_dynamic_rules(config, rules):
     config._runtime_dynamic_exclusions = runtime_exclusions
 
 
+def checkpoint_calibration_batch_sizes(config, model) -> tuple[int | None, int | None] | None:
+    """Resolve published batch sizes before computing calibration identity."""
+    if config.resume == "never":
+        return None
+    root = config.resolve_path(model.quantize_config.offload_to_disk_path)
+    if not (Path(root) / "CURRENT").exists():
+        return None
+    with CheckpointStore(replace(config, path=root)) as store:
+        return store.published_calibration_batch_sizes()
+
+
 @contextmanager
-def checkpoint_session(config, model):
+def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_calibration_batch_size=None):
     from .checkpoint import CheckpointExtension
 
     if threading.current_thread() is not threading.main_thread():
@@ -272,7 +283,15 @@ def checkpoint_session(config, model):
         # root. An explicit path remains independent and can be durable across
         # separately loaded model/config objects.
         config = replace(config, path=checkpoint_root)
-    with CheckpointExtension(config, QuantizationCheckpointAdapter()) as extension:
+    checkpoint_options = {
+        name: size
+        for name, size in (
+            ("calibration_batch_size", calibration_batch_size),
+            ("adapter_calibration_batch_size", adapter_calibration_batch_size),
+        )
+        if size is not None
+    }
+    with CheckpointExtension(config, QuantizationCheckpointAdapter(), **checkpoint_options) as extension:
         attempt = tempfile.mkdtemp(prefix="attempt-", dir=extension.store.root)
         # Checkpointed quantization deliberately uses the same disk-offload
         # mechanism as ordinary quantization, but each attempt gets a private
@@ -352,16 +371,10 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
 
 
 def _source_identity(model):
-    root = Path(model.model_local_path)
-    index = root / "model.safetensors.index.json"
-    if index.exists():
-        shards = sorted(set(json.loads(index.read_text())["weight_map"].values()))
-    elif (root / "model.safetensors").exists():
-        shards = ["model.safetensors"]
-    else:
-        raise NotImplementedError(
-            "checkpoint requires a local safetensors source model"
-        )
+    source = getattr(model, "checkpoint_source", None)
+    session = source.session if source is not None else CheckpointSession(model.model_local_path)
+    root = Path(session.root)
+    shards = sorted(set(session.weight_map.values()))
     result = {}
     for name in ["config.json", *shards]:
         try:

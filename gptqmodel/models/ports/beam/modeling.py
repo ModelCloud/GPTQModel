@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
-from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter, WeightRenaming
 from transformers.generation import GenerationMixin
 from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -180,7 +180,7 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
     supports_gradient_checkpointing = True
     _supports_sdpa = True
     _no_split_modules = ["BeamLayer"]
-    _keep_in_fp32_modules_strict = ["mlp.gate.weight", "e_score_correction_bias"]
+    _keep_in_fp32_modules_strict = ["mlp.router.weight", "e_score_correction_bias"]
     _can_record_outputs = {"hidden_states": BeamLayer, "attentions": BeamAttention,
                            "router_logits": OutputRecorder(Router, index=0)}
 
@@ -207,6 +207,10 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
         # Iris stores separate expert projections. Pack experts in checkpoint index order.
         mappings = list(load_config.weight_mapping or [])
         mappings.extend([
+            WeightRenaming(
+                source_patterns=r"(\.mlp\.experts\.\d+\.(?:gate|up|down))_proj\.weight$",
+                target_patterns=r"\1.weight",
+            ),
             WeightConverter(
                 source_patterns=["mlp.experts.*.gate.weight", "mlp.experts.*.up.weight"],
                 target_patterns="mlp.experts.gate_up_proj",

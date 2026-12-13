@@ -235,6 +235,30 @@ context for the rest of the process.
 Valid IDs always select the exact decoded BF16 row, including signed zero and
 subnormal escapes.
 
+## Canonical CPU embedding lookup
+
+`AutoNF12Embedding.forward` gathers the canonical 16-row NF12 tiles needed
+by a narrow eager CPU lookup. The selected tiles keep their global escape
+indices and use the existing codec. Duplicate IDs share decoded tiles.
+The output returns to the query shape and uses the requested dtype. Invalid
+IDs yield positive zero rows.
+
+```mermaid
+flowchart LR
+    A["AutoNF12Embedding.forward"] --> B{"Narrow eager CPU lookup?"}
+    B -->|"Yes"| C["_gather_cpu_tiles"]
+    C --> D["Gather canonical tiles and decode with global escapes"]
+    D --> E["Select rows and mask invalid IDs"]
+    B -->|"Wide or compiled CPU lookup"| F["Decode canonical table then gather"]
+```
+
+| Canonical CPU path | Previous | Current |
+| --- | --- | --- |
+| Narrow eager lookup | Decode the whole table | Decode only the selected tiles |
+| Broad lookup or compiled execution | Decode the whole table | Decode the whole table |
+
+The checkpoint stays in the canonical packed layout between calls.
+
 ## Measured validation
 
 The real model was `unsloth/Llama-3.2-1B-Instruct` loaded as BF16. GPTQ

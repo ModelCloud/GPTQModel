@@ -161,7 +161,10 @@ flowchart TD
 ```
 
 Each cache layer appends packed chunks and materializes the current dense K/V
-for the attention call. The dense materialization is transient; the packed
+for the attention call. Each update previously left a new chunk for readout to
+concatenate. The new chunk now absorbs adjacent packed suffix chunks of the
+same or smaller size. A singleton can go directly to reconstruction. The
+dense materialization is transient and the packed
 chunks hold the persistent KV data. An update to a cache layer commits its
 new chunk and length after successful readout. Peak transient attention memory
 includes one layer's dense reconstruction, so the forward peak drops with the
@@ -180,7 +183,8 @@ flowchart LR
     D -->|no| F["b-bit MSE indices"]
     E --> G["packed chunks<br/>indices, norms, sketch"]
     F --> G
-    G --> H["materialize on attention call"]
+    G --> P["combine adjacent packed chunks by length"]
+    P --> H["materialize on attention call"]
     H --> I["inverse rotation and norm"]
     I --> P["keys: add frozen mu_k"]
 ```
@@ -377,16 +381,122 @@ window using a shared softmax normalization. Grouped queries share each
 decoded tile. Prefill, requests for attention weights and other model ports
 use the existing attention implementation.
 
+Eligible batch-one grouped decode writes the next dense tail from the split
+attention kernel when appending the token leaves the tail within its window.
+The layer publishes the new tail after dispatch. On CUDA with multiple
+sequences, a non-sealing append reserves a dense tail up to the configured
+window. The grouped attention kernel writes the new token directly into
+that reserve. Other non-sealing updates copy their incoming slices into
+unused slots. Earlier appends concatenated and copied the live tail on
+each step. The layer continues to publish the logical length after
+successful dispatch, and beam reordering discards the reserved storage.
+
+```mermaid
+flowchart TD
+    A[SealKVLayer._decode_attention] --> B{Eligible non-sealing grouped step?}
+    B -- Yes --> C[Reuse reserved tail or allocate the batch-one destination]
+    B -- No --> Q{Batched CUDA append fits window?}
+    Q -- Yes --> R[Reserve bounded tail and copy the incoming slice]
+    Q -- No --> D[SealKVLayer._stage and _stage_arena]
+    C --> E[Split attention with inline append]
+    R --> S[Split attention over the staged tail]
+    D --> S
+    E --> F{Dispatch succeeds?}
+    S --> F
+    F -- Yes --> G[Publish cache update and advance sequence length]
+    F -- No --> H[Propagate failure without publishing new tail]
+```
+
 Run the attention-only comparison against PyTorch BF16 SDPA with
 `python scripts/benchmark_sealkv_attention.py --batch 1 8 --context 16384 65536`.
 The benchmark uses the Qwen3-8B attention geometry and identical cached values
-for both paths. Model layers and the cost of appending and sealing tokens are
-outside its timing window.
+for both paths and includes K4V2 when both 2 and 4 are selected. Pass
+`--all-pairs` to benchmark every combination of selected widths,
+`--strip 1 2 4 8` to compare split sizes at each batch and context, or
+`--cuda-graph` to measure replay latency.
+Model layers and cache updates are outside this attention timing. Run
+`python scripts/benchmark_sealkv_attention.py --seal-latency --batch 1 8 --bits 2 4`
+to time cache append and arena staging on steps with and without sealing.
+Use `--decode-step` to time one decode step that appends to the dense tail
+without sealing a new block. Use `--prefill-seal` to time packed-cache
+construction for an initial prompt. Use `--materialize` to time reconstruction
+of a packed cache for dense attention, both after prefill and with an
+initialized packed arena.
+
+CUDA replay writes groups of blocks directly into the dense output. It can
+read existing arena storage and consecutive prefill group views. Reordered
+or otherwise separate block records are stacked before replay.
+
+```mermaid
+flowchart TD
+    A[SealKVLayer._materialize_cuda] --> B[Allocate dense destination and copy sink and tail]
+    B --> C{Packed source}
+    C --> D[Existing arena prefix]
+    C --> E[Consecutive prefill group views]
+    C --> F[Stack separate or replaced blocks]
+    D --> G[replay writes directly into dense output]
+    E --> G
+    F --> G
+```
+
+CUDA prefill groups complete 16-token blocks per `_seal` call. The group
+limit ranges from eight to 32 blocks based on the number of batch and head
+rows per block. Each block keeps its own mean and scale and is appended as an
+individual packed record. The CPU and non-CUDA paths seal one block at a time. A
+single complete block uses that same path on CUDA. The sink and remaining
+window stay dense.
+
+```mermaid
+flowchart LR
+    Stage["SealKVLayer._stage"] --> Divide["Copy sink and find complete blocks"]
+    Divide --> Groups["Group up to 32 CUDA blocks"]
+    Groups --> Seal["_seal emits independent block payloads"]
+    Seal --> Append["Append records in token order and copy dense tail"]
+```
 
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
+
+### SealKV codec tensors
+
+Previously, each layer created a fresh rotation-sign vector and codebook in
+its first update or early initialization. Identical layers held separate
+copies until their cache was released.
+
+```mermaid
+flowchart LR
+    A[SealKV layer initializes] --> B[Lookup by head width and device in its cache state]
+    B -->|First layer for this placement| C[Construct and place codec tensors]
+    C --> D[Share signs and codebook with matching layers]
+    B -->|Existing entry| D
+```
+
+The owning cache releases the tensors when its state is released. Layers with
+different widths or on different devices use distinct table entries.
+
+### SealKV update failure and retry
+
+`SealKVLayer.update` publishes new chunks and advances the sequence length
+only after staging and any dense readout succeed. A failed first ordinary
+update releases the layer's initial metadata. If an update fails after a
+previous commit, the previously published chunks remain available for retry.
+
+| Failure | Previous flow | Current flow |
+| --- | --- | --- |
+| First seal raises after lazy initialization | Record remains initialized at zero tokens | Roll back the uncommitted initialization |
+| Later update raises | Previously published chunks stay in place | Previously published chunks stay in place |
+
+```mermaid
+stateDiagram-v2
+    [*] --> Empty
+    Empty --> StagingFirst: update and lazy initialization
+    StagingFirst --> Empty: staging fails and reset clears metadata
+    StagingFirst --> Committed: publish chunks
+    Committed --> StagingNext: update
+    StagingNext --> Committed: stage and publish or retain prior commit on failure
+```
 
 ### TurboQuant on Apple Silicon
 
@@ -406,6 +516,53 @@ codebooks, QJL on/off and key centering on/off.
 
 Measured at head width 128, 2 KV heads, 4-bit keys and values with QJL. See
 [MLX runtime](mlx-runtime.md#turboquant-cache-on-metal).
+
+### SealKV CUDA residual scale range
+
+The CUDA codec computes the residual deviation in FP32 and passes it to
+`normalize_residual`. Ordinary rows use the same scale and encoder operand
+as the Torch arithmetic. If the variance exceeds FP32 range, the CUDA kernel
+first divides the residual by its peak and recomputes the centered deviation.
+It restores the units for the stored BF16 scale. The normalized trellis input
+stays in the bounded units.
+
+```mermaid
+flowchart LR
+    Residual["SealKVLayer._seal residual"] --> Std["Torch FP32 standard deviation"]
+    Std --> Normalizer{"normalize_residual sees a finite deviation"}
+    Normalizer -->|yes| Store["Pack encoder operand and BF16 scale"]
+    Normalizer -->|no| Bounded["Center residual divided by its peak"]
+    Bounded --> Store
+```
+
+### Precision for rotated grouped BF16 decode
+
+Previously, the early query rotation rounded the query to BF16. The grouped
+kernel also converted reconstructed keys, values and softmax probabilities
+to BF16 before the two tensor-core reductions. This also affected the
+batch-one output-only rotation path, which rotates each query inside the
+split before scoring the packed tiles.
+
+```mermaid
+flowchart LR
+    A[BF16 query] --> B[Rotate in FP32 before launch or inside each packed split]
+    C[Packed cache] --> D[Reconstruct K and V within each tile]
+    B --> E[Nearest-rounded TF32 score dot]
+    D --> E
+    E --> F[FP32 softmax]
+    F --> G[Nearest-rounded TF32 value dot]
+    D --> G
+    G --> H[Merge splits and inverse-rotate in FP32]
+    H --> I[Write BF16 output]
+```
+
+Grouped BF16 decode uses these wider dots when the query is rotated before
+launch or the split merge applies the output rotation. For the batch-one
+output-only case, each split evaluates one packed tile to keep more CTAs
+available for the wider reductions. The native CUDA path requires NVIDIA
+SM80 or newer, which supports
+the nearest-rounding TF32 instruction. Devices outside that CUDA path continue
+to use their existing Torch or Metal decode.
 
 ### SealKV quality versus BF16
 
@@ -447,8 +604,8 @@ These are live cache-tensor sizes for **one Qwen3-8B-shaped attention layer and
 one sequence** (8 KV heads, head width 128). Each measurement follows a prefill
 and one decode step. Counts include the dense sink and recent window, packed
 keys and values, means, scales, codebook, rotation signs and reserved packed
-capacity. Model weights, temporary attention buffers and CUDA allocator overhead
-are outside this metric.
+capacity. Model weights, the shared attention workspace and CUDA allocator
+overhead are outside this metric.
 
 | Cache | 4,096 tokens | 16,384 tokens | 65,536 tokens | Reduction at 65,536 | Compression at 65,536 |
 | --- | ---: | ---: | ---: | ---: | ---: |

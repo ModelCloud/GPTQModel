@@ -378,8 +378,7 @@ def test_awq_layer_train_mode_uses_differentiable_dequant_path(bias):
     assert layer.linear_mode == "inference"
     assert layer._cpu_transformed is True
     if bias:
-        # transform_cpu() keeps the fused kernel's bias in FP32.
-        assert layer.bias.dtype == torch.float32
+        assert layer.bias.dtype == torch.float16
 
     assert layer.train(True) is layer
     assert layer.training
@@ -419,6 +418,40 @@ def test_awq_layer_train_mode_uses_differentiable_dequant_path(bias):
     )
     expected_grad = torch.ones(5, out_features, dtype=torch.bfloat16) @ weight.t()
     torch.testing.assert_close(x.grad, expected_grad, atol=2e-3, rtol=2e-3)
+
+
+def test_awq_autocast_keeps_same_dtype_bias_in_reduction():
+    _skip_unless_avx512_bf16()
+    layer = TorchCpuAvx512AwqLinear(
+        bits=4, group_size=32, desc_act=False, sym=False, in_features=32,
+        out_features=32, bias=True, pack_dtype=torch.int32, dtype=torch.bfloat16,
+    ).eval()
+    codes = torch.ones((32, 32), dtype=torch.uint8)
+    zeros = torch.zeros((1, 32), dtype=torch.uint8)
+    qweight, qzeros = pack_awq(codes, zeros, 4)
+    layer.qweight.copy_(qweight)
+    layer.qzeros.copy_(qzeros)
+    layer.scales.fill_(1)
+    layer.bias = torch.full((32,), -256, dtype=torch.bfloat16)
+    x = torch.zeros((1, 32), dtype=torch.bfloat16)
+    x[0, :2] = torch.tensor([256.0, 1.0])
+    weight = codes.double() - zeros.double()
+    expected = (x.double() @ weight + layer.bias.double()).bfloat16()
+    x.requires_grad_(True)
+
+    torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = layer(x)
+        assert torch.is_autocast_enabled("cpu")
+    assert layer.linear_mode is None
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    actual.sum().backward()
+    torch.testing.assert_close(x.grad, weight.sum(dim=1).bfloat16()[None], atol=0, rtol=0)
+
+    with torch.inference_mode(), torch.autocast("cpu", dtype=torch.bfloat16):
+        native = layer(x.detach())
+    assert layer.linear_mode == "inference"
+    torch.testing.assert_close(native, expected, atol=0, rtol=0)
 
 
 def test_awq_training_bias_rounds_once_after_addition(monkeypatch):
@@ -721,7 +754,7 @@ def test_awq_auto_selection_prefers_shared_avx512_kernel():
 def test_fused_layer_keeps_fp32_affine_abi_after_forward(dtype):
     """Post-forward dtype moves are rejected; the FP32 affine ABI stays intact.
 
-    ``transform_cpu`` packs the weight once and keeps ``scales``/``bias`` in
+    ``transform_cpu`` packs the weight once and keeps ``scales`` in
     FP32 because the shared AVX512 kernel rejects any other ``absmax`` dtype.
     Weight dtypes are frozen after the first forward
     (contracts/kernel/forward-dtype.md), so a cast that would change any tensor
@@ -740,6 +773,7 @@ def test_fused_layer_keeps_fp32_affine_abi_after_forward(dtype):
         bias=True,
     )
     _fill_layer(layer, qweight, qzeros, scales)
+    source_bias = layer.bias.clone()
     x = torch.randn(2, 5, in_features, dtype=torch.bfloat16)
 
     with torch.inference_mode():
@@ -773,9 +807,10 @@ def test_fused_layer_keeps_fp32_affine_abi_after_forward(dtype):
                 cast()
         else:
             cast()
-        # The kernel operands stay FP32 either way.
+        # The launch uses FP32, while the checkpoint bias stays canonical.
         assert moved.scales.dtype == torch.float32, move
-        assert moved.bias is None or moved.bias.dtype == torch.float32, move
+        torch.testing.assert_close(moved.bias, source_bias, rtol=0, atol=0, msg=move)
+        torch.testing.assert_close(moved.state_dict()["bias"], source_bias, rtol=0, atol=0, msg=move)
         with torch.inference_mode():
             actual = moved(x)
         assert actual.dtype == torch.bfloat16, move

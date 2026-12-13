@@ -139,10 +139,27 @@ disabled value in a normalized config represents a valid feature state.
 Modeling code imports framework primitives from
 `gptqmodel/models/ports/runtime`: attention backends, gradient checkpointing,
 flash-attention kwargs, output dataclasses, and the generic task heads. It
-never imports `transformers.modeling_*` directly. `runtime/base.py` is the
-single bridge to the framework model base (`PreTrainedModel`,
-`PreTrainedAudioTokenizerBase`) and to legacy pickle shard reads; it is the
+never imports `transformers.modeling_*` directly. `runtime/model_base.py` is
+the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
+that every port inherits. The framework loader and saver are confined to
+`runtime/_framework_io.py`, the single checkpoint-boundary bridge; it is the
 next migration target, so a new modeling file must not add a second one.
+
+### Shared runtime contracts
+
+Some framework modules are not modeling code but *shared runtime objects*:
+they cross the boundary in both directions, so a package copy would split
+class identity and break `isinstance` against values the framework creates.
+
+| Module | Why it must stay the framework's class |
+| --- | --- |
+| `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. |
+
+Vendoring one of these is only correct **after** the counterpart entry point
+is package-owned. For `cache_utils` that means owning generation
+(`GenerationMixin`, `NEED_SETUP_CACHE_CLASSES_MAPPING`) first — copying the
+cache classes before then produces ports that silently reject the framework's
+own cache. Do not vendor such a module on its own.
 
 ## Registered modules and parameters
 
@@ -250,6 +267,10 @@ canonical term.
 | `post_attention_layernorm.weight` | `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
 | `final_layernorm.weight` | `ln_f.weight`, `norm_f.weight`, and `final_layer_norm.weight` |
 
+Dense FFN projection aliases also apply inside each numbered LongCat-Flash
+`mlps` block. The loader keeps the block index and normalizes the projection
+name before matching the receiving tensor.
+
 Alias matching belongs in the checkpoint loader. Modeling code must not try
 several spellings or inspect whether a module exists.
 
@@ -269,8 +290,18 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel_torch/dots3_note_media.py` (inline `FusedSwiGLU`) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/zamba2.py::_AdaptedMLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/beam/modeling.py::Experts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/chatglm.py::_ChatGLMMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/moshi.py::_MoshiMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/grinmoe/modeling_grinmoe.py::GRINMoEBlockSparseTop2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/kimi_k3/modeling_kimi_linear.py::KimiBlockSparseMLP` | `w1`, `w2`, `w3` | `gate`, `down`, `up` |
+| `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/internlm2/modeling_internlm2.py::InternLM2Model` | `tok_embeddings` | `token_embedding` |
+| `gptqmodel/models/ports/modernbert_decoder/__init__.py::ModernBertEmbeddings` | `tok_embeddings` | `token_embedding` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
 `down_name` / `up_multiplier` class attributes so the deviations above can
@@ -280,6 +311,25 @@ fused gate and up live in one tensor. Migrating a deviation means adding its
 released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
 own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
+
+Several rows are hand-written ports that duplicate a `gptqmodel_torch` class
+under the same released schema (LFM3-Omni, GRIN-MoE, Kimi-Linear, the DBRX
+converted port). Migrate them together: a boundary adapter that covers only
+the shared class leaves the port's own `w1`/`w2`/`w3` unregistered.
+
+Two deviations need more than a rename and must not be attempted piecemeal:
+
+- `_W1W3W2MLP` (LFM2, LFM2-MoE, LFM3-VL, Phi-MoE, GRIN-MoE). The runtime
+  rename also needs a save-side released-name export: `quantize_checkpoint`
+  writes runtime names. LFM2-MoE additionally names its router
+  `feed_forward.gate`, the same leaf a canonical dense FFN would use, so the
+  export has to distinguish dense layers from MoE layers. The defused
+  `_ExpertContainer` also materializes its `down` projection from the fused
+  checkpoint bank; that path must be fixed before the runtime rename or the
+  reloaded expert stays on the meta device.
+- `dbrx.py::_Expert` (`w1`, `v1`, `w2`). Renaming changes the order of the
+  routed-expert accumulation, which moves bit-exact logits by ~6e-7. The
+  rename needs deterministic accumulation first, not a tolerance change.
 
 ### Tower final norms
 

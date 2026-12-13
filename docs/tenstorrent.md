@@ -131,6 +131,13 @@ change. The `_tt_layout` is rebuilt for the new card after placement.
 
 ## Block-float checkpoint export and reload
 
+Projection geometry follows the stored block axis. Input-axis storage groups
+16 input features. Output-axis storage groups 16 output features and can keep
+an odd input width. The loader validates this geometry when it installs the
+packed linear, so output-axis checkpoints saved with widths such as K=49
+can reload without padding their input.
+
+
 `save_blockfloat_model()` writes a self-contained HF directory: packed
 `codes`/`exponents`/`code_shape` tensors, the dense remainder, and a
 `modeling_tt_blockfloat.py` that `config.json`'s `auto_map` points at. The
@@ -158,6 +165,44 @@ flowchart TD
     I --> J["swap_blockfloat_modules()"]
     J --> K["load packed state"]
 
+    classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+```
+
+When `embed_bits` is requested, `quantize_model_blockfloat()` rounds
+the model's input embedding to that grid. The quantizer and
+`save_blockfloat_model()` find its registered path through
+`get_input_embeddings()`. This handles both released and native module
+names and keeps the packed embedding width under the same path in
+`bits_per_layer`.
+
+```mermaid
+flowchart LR
+    A["get_input_embeddings"] --> B["_input_embedding_path"]
+    B --> C["_quantize_embedding_on_grid"]
+    B --> D["_quantized_prefixes"]
+    D --> E["save_blockfloat_model"]
+```
+
+For native reload, `build_blockfloat_model()` resolves checkpoint module
+names against the constructed native shell. It uses each packed module's
+logical weight key to find the registered owner and applies that mapping to
+the codes, exponents, shape, and bias together. Canonical keys resolve to
+themselves. The loader rejects duplicate source keys that target the same
+runtime tensor.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Native reload | Swap modules using names read directly from the checkpoint | Translate released names before module swap and load |
+| Tied head | Find the embedding by a legacy suffix | Tie to the replacement of the model's input embedding |
+
+```mermaid
+flowchart TD
+    A["build_blockfloat_model"] --> B["_resolve_layer_widths"]
+    B --> C["_translate_blockfloat_checkpoint"]
+    C -- "duplicate destination" --> D["ValueError"]:::fail
+    C --> E["swap_blockfloat_modules"]
+    E --> F["load_state_dict"]
+    F --> G["_validate_restored_geometry"]
     classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
 ```
 
@@ -189,6 +234,26 @@ flowchart LR
 
 A checkpoint whose architecture cannot be resolved fails at save time instead
 of writing an entry point that only loads Llama.
+
+### Source replay and exact grid validation
+
+A projection's block-float solve can produce a value that is finite on the
+packed grid but rounds to infinity when written back to an FP16 source.
+Quantization now validates the source-dtype result before writing the
+projection. A rejected projection stays dense and is omitted from the
+quantization report. The report computes error on the values used for replay.
+
+The grid predicate and checkpoint encoder use the same exact exponent
+recovery. Previously the approximate grid check could report a tiny off-grid
+matrix as packable even when the writer kept it dense.
+
+```mermaid
+flowchart LR
+    A[Wide solved weight] --> B[Cast to source dtype]
+    B --> C{Finite and exactly on grid}
+    C -->|Yes| D[Write replay weight and compute error]
+    C -->|No| E[Skip projection with a warning]
+```
 
 ## Native block-float checkpoint payload (`save_blockfloat_checkpoint`)
 
@@ -281,6 +346,23 @@ bias to the FP32 reduction before rounding to the activation dtype.
 CPU, ROCm, installations without Triton, and calls that need autograd use the
 Torch out-axis path. In-axis checkpoints retain the CUDA/HIP extension path.
 Out-axis embedding lookup continues to use the Torch path.
+
+For the CPU dense fallback, the linear and tied head share
+`_BlockfloatStorage._dense_linear()`. BF16 and FP32 inputs can overflow the
+FP32 reduction even when cancellation makes the output representable.
+The fallback retries non-finite results with FP64 operands. Normal finite
+results keep the existing FP32 reduction, and the reconstructed weight stays
+local to the call.
+
+```mermaid
+flowchart LR
+    A["_dense_linear"] --> B["Decode and reduce"]
+    B --> C{"CPU BF16 or FP32 and non-finite result?"}
+    C -- no --> D["Return reduction"]
+    C -- yes --> E["Retry reduction and bias in FP64"]
+    E --> D
+```
+
 
 `TTBlockfloatEmbedding` accepts a wider `block` than the hardware format so a
 converted table can still be exercised on CPU. The native block-float kernels,

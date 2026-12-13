@@ -377,3 +377,31 @@ def test_exllamav2_awq_biased_fp16_prefill_keeps_fp16_gemm_operands(monkeypatch)
         True,
         torch.device("cuda"),
     )
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="ExLlamaV2 kernels are CUDA-only")
+@pytest.mark.parametrize("rows", [1, 3, 129])
+def test_gptq_exllamav2_bf16_keeps_bias_cancellation_wide(rows):
+    if not exllamav2_utils.exllamav2_gptq_runtime_available():
+        pytest.skip(exllamav2_utils.exllamav2_gptq_runtime_error())
+    k = n = 128
+    layer = exllamav2_module.ExllamaV2Linear(
+        bits=4, group_size=128, sym=True, desc_act=False,
+        in_features=k, out_features=n, bias=True, register_buffers=True,
+    )
+    layer.qweight.fill_(0x99999999 - 2**32)
+    layer.qzeros.fill_(0x88888888 - 2**32)
+    layer.scales.fill_(1)
+    layer.g_idx.zero_()
+    layer.bias = torch.full((n,), -2048, dtype=torch.float32)
+    layer = gptqmodel_post_init(layer.eval().cuda(), use_act_order=False)
+    x = torch.full((rows, k), 16, device="cuda", dtype=torch.bfloat16)
+    x[:, 0] = 17
+    expected = ((9 - 8) * x.double().sum(dim=1, keepdim=True) - 2048).to(x.dtype).expand(-1, n)
+
+    with torch.inference_mode():
+        ordinary = layer(x)
+        with torch.autocast("cuda", dtype=torch.float16):
+            actual = layer(x)
+    torch.testing.assert_close(ordinary, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

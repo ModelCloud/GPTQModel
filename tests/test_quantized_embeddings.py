@@ -234,7 +234,7 @@ def test_embedding_row_decode_matches_full_table_on_device(bits, pack_dtype, dty
 )
 @pytest.mark.parametrize("pack_dtype", [torch.int8, torch.int16, torch.int32])
 @pytest.mark.parametrize("bits", [2, 4, 8])
-def test_embedding_row_index_metadata_tracks_pack_width(bits, fmt, pack_dtype):
+def test_cpu_embedding_derives_indices_for_each_pack_width(bits, fmt, pack_dtype):
     vocab = 256
     module = _pack_embedding(
         bits, fmt, vocab=vocab, dim=64, pack_dtype=pack_dtype
@@ -247,11 +247,11 @@ def test_embedding_row_index_metadata_tracks_pack_width(bits, fmt, pack_dtype):
         torch.int16: 16,
         torch.int32: 32,
     }[pack_dtype]
-    tokens = torch.arange(vocab, dtype=torch.int32)
-    expected_rows = torch.div(tokens, module.pack_factor, rounding_mode="floor").to(torch.int32)
-    expected_shifts = (tokens.remainder(module.pack_factor) * bits).to(torch.int32)
-    torch.testing.assert_close(state["word_rows"], expected_rows)
-    torch.testing.assert_close(state["shifts"], expected_shifts)
+    ids = _boundary_ids(vocab, module.pack_factor)
+    expected = F.embedding(ids, module.dequantize_weight())
+    assert torch.equal(module(ids), expected)
+    assert state.get("word_rows") is None
+    assert state.get("shifts") is None
 
 
 @pytest.mark.parametrize(

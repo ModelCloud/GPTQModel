@@ -511,6 +511,23 @@ accumulation), not from using two GPUs. Use
 `auto_forward_data_parallel=False` when a checkpoint must be bit-identical to
 the single-GPU result.
 
+## Completing replay batches independently
+
+Forward replay keeps one active batch per device. Previously the dispatcher
+waited for the slowest worker in a group before submitting another batch.
+Each completed result now releases its own device for further replay. The
+dispatcher still writes each result to its original batch slot and drains
+every active worker before returning from a failed pass.
+
+```mermaid
+flowchart LR
+    Old["Before: one batch per device"] --> Barrier["Wait for every device"]
+    Barrier --> NextGroup["Dispatch the next group"]
+    New["After: one batch per device"] --> Completion["Receive one device result"]
+    Completion --> Store["Store by original batch index"]
+    Store --> NextBatch["Dispatch next batch on that device"]
+```
+
 ## GPTAQ/FOEM per-device Hessian reduction
 
 `GPTAQ` and `FOEM` (with `alpha > 0`) accumulate a Hessian `H` and a native
@@ -1181,3 +1198,22 @@ nonblocking move. A staging dictionary may be reused between sequential calls
 and should be owned by one worker. The workaround applies only to transfers
 routed through these helpers. Direct third-party CUDA calls and implicit
 scalar reads have their own transfer behavior.
+
+## Serial replay placement
+
+`ForwardExecutor.run_single` stages the decoder at the first batch that
+needs computation. The same layer and target device serve subsequent
+batches of that pass. A pass whose caller manages model placement leaves it
+in place. Previously the executor acquired the rehome lock and scanned every
+tensor for every batch, even after the layer was resident.
+
+```mermaid
+flowchart TD
+    S["ForwardExecutor.run_single"] --> B["Find the next nonempty, uncommitted batch"]
+    B --> P{"Placement already resolved for this pass?"}
+    P -- "no" --> R["rehome_module_to_device and remember placement"]
+    P -- "yes" --> F["Forward current batch"]
+    R --> F
+    F -- "batches remain" --> B
+    F -- "pass complete" --> O["Finish replay output"]
+```

@@ -330,11 +330,11 @@ def _expected_hymba_groups(layer, options):
         return expected
     experts = range(options.get("num_experts", 1))
     gated = options.get("mlp_hidden_act", "silu") == "silu"
-    names = ("gate_proj", "up_proj") if gated else ("up_proj",)
+    names = ("gate", "up") if gated else ("up",)
     router = ["moe.router"] if layer.moe.router is not None else []
     expected.append(("pre_moe_layernorm", [f"moe.experts.{i}.{name}" for i in experts for name in names], router))
     if gated:
-        expected += [(f"moe.experts.{i}.up_proj", [f"moe.experts.{i}.down_proj"], []) for i in experts]
+        expected += [(f"moe.experts.{i}.up", [f"moe.experts.{i}.down"], []) for i in experts]
     return expected
 
 
@@ -355,7 +355,7 @@ def test_owned_hymba_awq_folds_preserve_layer_output(options):
         checked = assert_awq_folds_neutral(HymbaQModel, model, layer, forward)
         # in_proj feeds the conv/SSM/attention mixer and out_proj reads the
         # average of two normalized branches, so neither is a fold source or
-        # target. A relu2 expert's up_proj feeds a non-linear activation.
+        # target. A relu2 expert's up feeds a non-linear activation.
         assert checked == _expected_hymba_groups(layer, options)
 
 
@@ -373,8 +373,8 @@ def test_owned_hymba_drops_only_the_gateless_expert_up_to_down_fold():
     generic = wrapper._awq_nodes_from_declarations(layer, features, {}, derived)
     kept = wrapper.awq_get_modules_for_scaling(layer, features, {})
     names = lambda nodes: [get_op_name(layer, node["prev_op"]) for node in nodes]  # noqa: E731
-    assert "moe.experts.0.up_proj" in names(generic)
-    assert names(kept) == [name for name in names(generic) if name != "moe.experts.0.up_proj"]
+    assert "moe.experts.0.up" in names(generic)
+    assert names(kept) == [name for name in names(generic) if name != "moe.experts.0.up"]
     # in_proj is scored on its own output instead of a whole-mixer replay.
     in_proj = next(node for node in kept if get_op_name(layer, node["prev_op"]) == "input_layernorm")
     assert in_proj["module2inspect"] is layer.mamba.in_proj
@@ -383,7 +383,7 @@ def test_owned_hymba_drops_only_the_gateless_expert_up_to_down_fold():
 def test_hymba_fold_variant_keeps_the_derived_unrouted_expert_contract():
     """A variant of the derived folds hands an unrouted expert to the starved-member fallback.
 
-    The derived ``up_proj -> down_proj`` group of an expert whose ``down_proj``
+    The derived ``up -> down`` group of an expert whose ``down``
     captured no rows reaches the processor, whose starved-member fallback owns it
     (#4675). Hymba's ``awq_fold_declarations`` filters the derived folds, so it
     keeps that contract; hand-written declarations (``awq_hand_declared_folds``)
@@ -398,8 +398,8 @@ def test_hymba_fold_variant_keeps_the_derived_unrouted_expert_contract():
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     features = _features(layer, ModulePlan.from_tree(HymbaQModel.module_tree))
-    features["moe.experts.1.down_proj"] = torch.empty(0)
-    starved = layer.moe.experts[1].up_proj
+    features["moe.experts.1.down"] = torch.empty(0)
+    starved = layer.moe.experts[1].up
     names = lambda nodes: [get_op_name(layer, node["prev_op"]) for node in nodes]  # noqa: E731
 
     nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})

@@ -1,0 +1,206 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel_torch.linalg import _gpu_lu as native
+from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+
+@pytest.fixture
+def device():
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA or HIP GPU")
+    device = torch.device("cuda", torch.cuda.current_device())
+    if not supported_device(torch.empty(0, device=device)):
+        pytest.skip("requires RTX 4090 or Radeon AI PRO R9700")
+    return device
+
+
+def _system(batch, n, dtype, device):
+    matrix = torch.randn(batch, n, n, dtype=dtype, device=device)
+    matrix /= matrix.abs().sum(dim=-1, keepdim=True) * 2
+    matrix += torch.eye(n, dtype=dtype, device=device)
+    # Roll the dominant diagonal off the main diagonal to force pivot swaps.
+    return matrix.roll(1, dims=-2)
+
+
+def _assert_relative(actual, expected):
+    relative = torch.linalg.vector_norm((actual.double() - expected).flatten(1), dim=-1)
+    relative /= torch.linalg.vector_norm(expected.flatten(1), dim=-1)
+    assert relative.max() < 1e-6
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("n,batch,columns", [(8, 9, 1), (16, 128, 1), (32, 512, 1), (2, 7, 2)])
+def test_solve_ex_matches_oracle_on_pivoted_jointq_shapes(device, dtype, n, batch, columns):
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, columns, dtype=dtype, device=device)
+    result = native.solve_ex(matrix, rhs)
+    assert result.result.dtype == dtype
+    assert result.result.device == device
+    assert result.info.dtype == torch.int32
+    torch.testing.assert_close(result.info, torch.zeros_like(result.info))
+    _assert_relative(result.result, torch.linalg.solve(matrix.double(), rhs.double()))
+
+
+def test_solve_ex_singular_pivot_info(device):
+    n = 16
+    matrix = torch.eye(n, device=device).expand(2, -1, -1).clone()
+    matrix[1, 4, 4] = 0
+    rhs = torch.rand(2, n, 1, device=device)
+    expected = torch.tensor([0, 5], dtype=torch.int32, device=device)
+    torch.testing.assert_close(native.solve_ex(matrix, rhs).info, expected)
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.solve_ex(matrix, rhs, check_errors=True)
+
+
+def test_solve_ex_rejects_unqualified_inputs(device):
+    matrix = torch.eye(16, device=device).expand(2, -1, -1).clone()
+    rhs = torch.empty(2, 16, 1, device=device)
+    assert not native.solve_ex_supported(matrix, rhs, left=False)
+    assert not native.solve_ex_supported(matrix, rhs[0])
+    assert not native.solve_ex_supported(matrix, rhs[..., 0])
+    assert not native.solve_ex_supported(matrix[:0], rhs[:0])
+    assert not native.solve_ex_supported(matrix.half(), rhs.half())
+    assert not native.solve_ex_supported(matrix.requires_grad_(), rhs)
+
+
+def test_solve_ex_current_stream_and_graph(device):
+    # Warm the lazy compiler before capture, then ensure replay reads updated
+    # operands from the capture stream and uses the stream for all launches.
+    n = 16
+    matrix = torch.eye(n, device=device).expand(8, -1, -1).clone()
+    rhs = torch.ones(8, n, 1, device=device)
+    native.solve_ex(matrix, rhs)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(stream):
+        with torch.cuda.graph(graph, stream=stream):
+            answer = native.solve_ex(matrix, rhs)
+        rhs.fill_(3)
+        graph.replay()
+        ready = stream.record_event()
+    torch.cuda.current_stream(device).wait_event(ready)
+    torch.testing.assert_close(answer.result, rhs)
+    torch.testing.assert_close(answer.info, torch.zeros_like(answer.info))
+
+
+def test_solve_matches_oracle_and_checks_singularity(device):
+    matrix = _system(128, 16, torch.float32, device)
+    rhs = torch.rand(128, 16, 1, device=device)
+    _assert_relative(native.solve(matrix, rhs), torch.linalg.solve(matrix.double(), rhs.double()))
+    matrix[0, 4].zero_()
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.solve(matrix, rhs)
+
+
+def _exl3_diagonal_blocks(matrix):
+    batch, n, _ = matrix.shape
+    packed = torch.empty(batch * n, batch * n, dtype=matrix.dtype, device=matrix.device)
+    blocks = packed.view(batch, n, batch, n).diagonal(dim1=0, dim2=2).permute(2, 0, 1)
+    blocks.copy_(matrix)
+    return blocks
+
+
+def test_inv_ex_matches_oracle_on_strided_exl3_blocks(device):
+    batch, n = 128, 16
+    matrix = _system(batch, n, torch.float32, device).tril()
+    matrix.diagonal(dim1=-2, dim2=-1).add_(2)
+    blocks = _exl3_diagonal_blocks(matrix)
+    assert not blocks.is_contiguous()
+
+    result = native.inv_ex(blocks)
+    assert result.inverse.dtype == blocks.dtype
+    assert result.inverse.device == device
+    torch.testing.assert_close(result.info, torch.zeros_like(result.info))
+    _assert_relative(result.inverse, torch.linalg.inv(matrix.double()))
+
+
+def test_inv_ex_singular_pivot_info(device):
+    matrix = torch.eye(16, device=device).expand(2, -1, -1).clone()
+    matrix[1, 4, 4] = 0
+    expected = torch.tensor([0, 5], dtype=torch.int32, device=device)
+    torch.testing.assert_close(native.inv_ex(matrix).info, expected)
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.inv_ex(matrix, check_errors=True)
+
+
+def test_inv_matches_oracle_and_checks_singularity(device):
+    matrix = _system(128, 16, torch.float32, device)
+    blocks = _exl3_diagonal_blocks(matrix)
+    _assert_relative(native.inv(blocks), torch.linalg.inv(matrix.double()))
+    blocks[0, 4].zero_()
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.inv(blocks)
+
+
+@pytest.mark.parametrize("n,batch,dtype", [(48, 512, torch.float32), (64, 256, torch.float64)])
+def test_large_jointq_solve_matches_oracle_and_reports_singular_rows(device, n, batch, dtype):
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, 1, dtype=dtype, device=device)
+    _assert_relative(native.solve(matrix, rhs), torch.linalg.solve(matrix.double(), rhs.double()))
+
+    matrix[::2].copy_(torch.eye(n, dtype=dtype, device=device))
+    matrix[::2, n // 2, n // 2] = 0
+    result = native.solve_ex(matrix, rhs)
+    expected_info = torch.zeros(batch, dtype=torch.int32, device=device)
+    expected_info[::2] = n // 2 + 1
+    torch.testing.assert_close(result.info, expected_info)
+    _assert_relative(result.result[1::2], torch.linalg.solve(matrix[1::2].double(), rhs[1::2].double()))
+
+
+@pytest.mark.parametrize("n,batch,dtype", [
+    (6, 257, torch.float64),
+    (11, 31, torch.float32),
+    (15, 257, torch.float64),
+    (33, 64, torch.float64),
+    (44, 192, torch.float32),
+    (56, 320, torch.float32),
+])
+def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+
+    gen = torch.Generator(device=device).manual_seed(221)
+    x = torch.randn((batch, n, n), dtype=dtype, device=device, generator=gen) * .02
+    x.diagonal(dim1=-2, dim2=-1).add_(2)
+    x = x.roll(1, dims=-2).mT.contiguous().mT
+    rhs = torch.randn((batch, n, 1), dtype=dtype, device=device, generator=gen)
+    expected = torch.linalg.solve(x.double(), rhs.double())
+    result = try_gpu("solve_ex", x, rhs)
+    assert result is not None and not result.info.any()
+    _assert_relative(result.result, expected)
+    _assert_relative(linalg_dispatch("solve", x, rhs), expected)
+    x[-1].zero_()
+    failed = linalg_dispatch("solve_ex", x, rhs)
+    assert failed.info[-1].item() == 1
+    assert not failed.info[:-1].any()
+
+
+@pytest.mark.parametrize("n,batch,columns,dtype", [
+    (9, 5, 17, torch.float32),
+    (16, 3, 16, torch.float64),
+    (23, 9, 48, torch.float32),
+    (32, 17, 64, torch.float32),
+])
+def test_multi_rhs_dispatch_matches_pivoted_oracle(device, n, batch, columns, dtype):
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, columns, dtype=dtype, device=device)
+    expected = torch.linalg.solve(matrix.double(), rhs.double())
+    result = try_gpu("solve_ex", matrix, rhs)
+    assert result is not None and not result.info.any()
+    assert result.result.stride(-2) == 1
+    _assert_relative(result.result, expected)
+    _assert_relative(linalg_dispatch("solve", matrix, rhs), expected)
+
+    matrix[-1] = torch.eye(n, dtype=dtype, device=device)
+    matrix[-1, n // 2, n // 2] = 0
+    failed = linalg_dispatch("solve_ex", matrix, rhs)
+    assert failed.info[-1].item() == n // 2 + 1
+    assert not failed.info[:-1].any()
+    with pytest.raises(torch.linalg.LinAlgError):
+        linalg_dispatch("solve", matrix, rhs)

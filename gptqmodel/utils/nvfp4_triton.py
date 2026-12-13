@@ -124,10 +124,35 @@ if TRITON_AVAILABLE:
         return tl.where((raw & 128) != 0, -value, value)
 
     @triton_jit
+    def _nvfp4_wide_tile(
+        a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+        offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
+        HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
+        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        """Recover an exceptional tile's range through the global scale and bias."""
+        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
+        for column in range(K):
+            activation = tl.load(a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0)
+            packed = tl.load(b_ptr + offs_n * stride_bn + column // 2, mask=n_mask, other=0)
+            scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 16, mask=n_mask, other=0)
+            if CLAMP_ZERO_BLOCK_SCALES:
+                scales = tl.maximum(scales, 1)
+            code = (packed >> ((column % 2) * 4)) & 15
+            values = _decode_e2m1(code).to(tl.float64) * _decode_e4m3(scales).to(tl.float64)
+            acc += activation[:, None].to(tl.float64) * values[None, :]
+        acc *= tl.load(gs_ptr).to(tl.float64)
+        if HAS_BIAS:
+            bias = tl.load(bias_ptr + offs_n * stride_bias, mask=n_mask, other=0).to(tl.float64)
+            acc += bias[None, :]
+        return acc.to(tl.float32)
+
+
+    @triton_jit
     def _nvfp4_w4a16_kernel(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
         stride_am, stride_bn, stride_bsn, stride_cm,
-        HAS_BIAS: tl.constexpr,
+        HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
         BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
@@ -152,6 +177,8 @@ if TRITON_AVAILABLE:
             a = tl.load(a_ptrs, mask=a_mask, other=0.0)
             packed = tl.load(b_ptrs, mask=b_mask, other=0)
             scales = tl.load(bsc_ptrs, mask=s_mask, other=0)
+            if CLAMP_ZERO_BLOCK_SCALES:
+                scales = tl.maximum(scales, 1)
             # Even column in the low nibble, following column in the high one.
             codes = tl.interleave(packed & 15, packed >> 4)
             weight = _decode_e2m1(codes)
@@ -167,8 +194,63 @@ if TRITON_AVAILABLE:
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
+        invalid = ~(tl.abs(acc) <= 3.4028234663852886e38) & m_mask[:, None] & n_mask[None, :]
+        if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
+            acc = _nvfp4_wide_tile(
+                a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+                offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
+                HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
+            )
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
+
+    @triton_jit
+    def _nvfp4_repair_portable_tile(
+        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, N, K,
+        stride_am, stride_bn, stride_bsn, stride_cm, stride_bias,
+        HAS_BIAS: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        offs_m = tl.program_id(0).to(tl.int64) + tl.arange(0, 1)
+        offs_n = tl.program_id(1).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < N
+        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
+        current = tl.load(c_ptrs, mask=n_mask[None, :], other=0.0)
+        invalid = ~(tl.abs(current) <= 3.4028234663852886e38)
+        if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
+            result = _nvfp4_wide_tile(
+                a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+                offs_m, offs_n, offs_m >= 0, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
+                HAS_BIAS, True, 1, BLOCK_N,
+            )
+            tl.store(c_ptrs, result, mask=invalid & n_mask[None, :])
+
+
+    @triton_jit
+    def _decode_e8m0(byte):
+        # Byte 0 is 2**-127, a binary32 subnormal that exp2.approx flushes.
+        normal = byte.to(tl.int32) << 23
+        bits = tl.where(byte == 0, 0x00400000, tl.where(byte == 255, 0x7FC00000, normal))
+        return bits.to(tl.float32, bitcast=True)
+
+
+    @triton_jit
+    def _mxfp8_wide_tile(
+        a_ptr, b_ptr, bsc_ptr, bias_ptr, K,
+        offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+        HAS_BIAS: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
+        for column in range(K):
+            activation = tl.load(a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0)
+            raw = tl.load(b_ptr + offs_n * stride_bn + column, mask=n_mask, other=0)
+            scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 32, mask=n_mask, other=127)
+            weight = _decode_e4m3(raw).to(tl.float64) * _decode_e8m0(scales).to(tl.float64)
+            acc += activation[:, None].to(tl.float64) * weight[None, :]
+        if HAS_BIAS:
+            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float64)
+            acc += bias[None, :]
+        return acc
+
 
     @triton_jit
     def _mxfp8_w8a16_kernel(
@@ -191,6 +273,9 @@ if TRITON_AVAILABLE:
         bsc_ptrs = bsc_ptr + offs_n[:, None] * stride_bsn + offs_ks[None, :]
 
         acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+        FP16: tl.constexpr = a_ptr.dtype.element_ty == tl.float16
+        if FP16:
+            needs_wide = tl.full((BLOCK_N, BLOCK_K // 32), False, tl.int1)
         for block in range(0, tl.cdiv(K, BLOCK_K)):
             a_mask = m_mask[:, None] & (block * BLOCK_K + offs_ka < K)[None, :]
             s_mask = n_mask[:, None] & (block * (BLOCK_K // 32) + offs_ks < K // 32)[None, :]
@@ -198,9 +283,11 @@ if TRITON_AVAILABLE:
             raw = tl.load(b_ptrs, mask=n_mask[:, None] & (block * BLOCK_K + offs_ka < K)[None, :], other=0)
             exponents = tl.load(bsc_ptrs, mask=s_mask, other=127)
             weight = _decode_e4m3(raw)
-            # E8M0 0xFF is the format's NaN, not 2 ** 128.
-            factor = tl.exp2(exponents.to(tl.float32) - 127.0)
-            factor = tl.where(exponents == 255, float("nan"), factor)
+            if FP16:
+                # These exponents keep the entire finite E4M3 range, 2**-9
+                # through 448, exact in FP16. Byte 255 encodes a NaN.
+                needs_wide |= (exponents < 112) | ((exponents > 134) & (exponents != 255))
+            factor = _decode_e8m0(exponents)
             weight = tl.reshape(weight, (BLOCK_N, BLOCK_K // 32, 32))
             weight = weight * tl.expand_dims(factor, 2)
             weight = tl.reshape(weight, (BLOCK_N, BLOCK_K)).to(a.dtype)
@@ -213,7 +300,16 @@ if TRITON_AVAILABLE:
             bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-        tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
+        output = acc.to(c_ptr.dtype.element_ty)
+        if FP16:
+            if tl.sum(tl.sum(needs_wide.to(tl.int32), 1), 0) > 0:
+                wide = _mxfp8_wide_tile(
+                    a_ptr, b_ptr, bsc_ptr, bias_ptr, K,
+                    offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+                    HAS_BIAS, BLOCK_M, BLOCK_N,
+                )
+                output = wide.to(c_ptr.dtype.element_ty)
+        tl.store(c_ptrs, output, mask=m_mask[:, None] & n_mask[None, :])
 
 
 
@@ -301,6 +397,7 @@ def nvfp4_w4a16_linear(
     global_scale=1.0,
     *,
     bias: Optional[torch.Tensor] = None,
+    clamp_zero_block_scales: bool = False,
     out_dtype: Optional[torch.dtype] = None,
     block_m: Optional[int] = None,
     block_n: Optional[int] = None,
@@ -316,6 +413,9 @@ def nvfp4_w4a16_linear(
     on the device; a Python number is staged once for compatibility.  The
     weight is decoded one K tile at a time and never materialized, so a 4-bit
     expert keeps its 4-bit footprint for the whole forward.
+
+    Set `clamp_zero_block_scales` for GPT-QModel NVFP4 checkpoints, which
+    decode scale byte 0 as byte 1. ModelOpt callers use raw E4M3 semantics.
     """
 
     if not TRITON_AVAILABLE:
@@ -386,10 +486,29 @@ def nvfp4_w4a16_linear(
             x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
             x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
             HAS_BIAS=bias is not None,
+            CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
             BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
             num_warps=num_warps, num_stages=num_stages,
         )
     return out.reshape(*lead, n)
+
+
+def nvfp4_repair_portable_range(
+    x: torch.Tensor, w_packed: torch.Tensor, w_scales: torch.Tensor,
+    global_scale: torch.Tensor, bias: Optional[torch.Tensor], output: torch.Tensor,
+) -> None:
+    """Recompute nonfinite FP32 outputs in place without a host readback."""
+    n, k = w_packed.shape[0], x.shape[-1]
+    x2 = x.reshape(-1, k).contiguous()
+    output2 = output.reshape(-1, n)
+    block_n = 64
+    with _launch_device(x.device):
+        _nvfp4_repair_portable_tile[(x2.shape[0], triton.cdiv(n, block_n))](
+            x2, w_packed, w_scales, output2, bias if bias is not None else output2, global_scale,
+            n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
+            bias.stride(0) if bias is not None else 0,
+            HAS_BIAS=bias is not None, BLOCK_N=block_n, num_warps=2,
+        )
 
 
 def mxfp8_w8a16_linear(

@@ -13,6 +13,7 @@ dtype.
 
 import json
 
+import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
@@ -151,7 +152,7 @@ def test_gptq_resave_preserves_fp16_biases_under_bf16_config(tmp_path):
         assert torch.equal(after[name][1], payload), name
 
 
-def _write_synthetic_exl3_checkpoint(directory):
+def _write_synthetic_exl3_checkpoint(directory, *, source_projection):
     """Write a dense bf16 Llama whose q_proj is an fp16 EXL3 payload."""
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -169,7 +170,7 @@ def _write_synthetic_exl3_checkpoint(directory):
     LlamaForCausalLM(config).to(dtype=torch.bfloat16).save_pretrained(directory)
     _save_tokenizer(directory)
 
-    module_name = "model.layers.0.self_attn.q_proj"
+    module_name = f"model.layers.0.self_attn.{source_projection}"
     generator = torch.Generator().manual_seed(4379)
     tensors = {
         # 48 columns / 16 == 3 bits per weight.
@@ -206,8 +207,8 @@ def _write_synthetic_exl3_checkpoint(directory):
 
     shard = directory / "model.safetensors"
     state = load_file(str(shard))
-    state.pop(f"{module_name}.weight")
-    state.pop(f"{module_name}.bias", None)
+    state.pop("model.layers.0.self_attn.q_proj.weight")
+    state.pop("model.layers.0.self_attn.q_proj.bias", None)
     for name, tensor in module.state_dict().items():
         state[f"{module_name}.{name}"] = tensor
     save_file(state, str(shard), metadata={"format": "pt"})
@@ -222,8 +223,9 @@ def _write_synthetic_exl3_checkpoint(directory):
     return directory
 
 
-def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path):
-    checkpoint = _write_synthetic_exl3_checkpoint(tmp_path / "exl3")
+@pytest.mark.parametrize("source_projection", ["q_proj", "q"])
+def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path, source_projection):
+    checkpoint = _write_synthetic_exl3_checkpoint(tmp_path / "exl3", source_projection=source_projection)
     resaved = tmp_path / "resaved"
 
     before = _shard_tensors(checkpoint)
@@ -239,19 +241,82 @@ def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path):
         str(checkpoint), backend=BACKEND.EXL3_TORCH, device="cpu"
     )
     loaded_buffers = dict(loaded.model.named_buffers())
+    runtime = "model.layers.0.self_attn.q"
+    assert isinstance(loaded.model.get_submodule(runtime), ExllamaV3TorchLinear)
     for name, (_, payload) in sign_vectors.items():
-        assert loaded_buffers[name].dtype is torch.float16, name
+        runtime_key = f"{runtime}.{name.rsplit('.', 1)[-1]}"
+        assert loaded_buffers[runtime_key].dtype is torch.float16, runtime_key
         assert torch.equal(
-            loaded_buffers[name].contiguous().view(torch.uint8).cpu(), payload
-        ), name
+            loaded_buffers[runtime_key].contiguous().view(torch.uint8).cpu(), payload
+        ), runtime_key
 
     loaded.save(str(resaved))
     del loaded
 
     after = _shard_tensors(resaved)
     for name, (dtype, payload) in sign_vectors.items():
-        assert after[name][0] is torch.float16, (name, after[name][0])
-        assert torch.equal(after[name][1], payload), name
+        runtime_key = f"{runtime}.{name.rsplit('.', 1)[-1]}"
+        assert after[runtime_key][0] is dtype is torch.float16, runtime_key
+        assert torch.equal(after[runtime_key][1], payload), runtime_key
+
+    original_trellis = before[f"model.layers.0.self_attn.{source_projection}.trellis"]
+    saved_trellis = after[f"{runtime}.trellis"]
+    assert saved_trellis[0] is original_trellis[0] is torch.int16
+    assert torch.equal(saved_trellis[1], original_trellis[1])
 
     # The re-saved artifact must remain loadable.
     GPTQModel.load(str(resaved), backend=BACKEND.EXL3_TORCH, device="cpu")
+
+
+def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
+    import pytest
+
+    source = _tiny_source(tmp_path / "source")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+
+    destination = tmp_path / "published"
+    model.model.generation_config.eos_token_id = 2
+    model.save(str(destination), max_shard_size=None)
+    names = ("generation_config.json", "config.json", "quantize_config.json", "model.safetensors")
+    before = {name: (destination / name).read_bytes() for name in names}
+    assert json.loads(before["generation_config.json"])["eos_token_id"] == 2
+
+    model.model.generation_config.eos_token_id = 17
+    for invalid, error in (
+        ({"split_by": "layre"}, "split_by"),
+        ({"max_shard_size": "invalid"}, "shard"),
+        ({"safetensors_metadata": 42}, "safetensors_metadata"),
+    ):
+        with pytest.raises((TypeError, ValueError), match=error):
+            model.save(str(destination), **invalid)
+        assert {name: (destination / name).read_bytes() for name in names} == before
+
+    model.save(str(destination), max_shard_size=None)
+    assert json.loads((destination / "generation_config.json").read_text())["eos_token_id"] == 17
+
+
+def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
+    source = _tiny_source(tmp_path / "source")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+    live = model.model
+    runtime_config = live.config
+    assert runtime_config is live.model.config
+    ids = torch.tensor([[1, 3, 5, 7]])
+
+    runtime_config.use_cache = True
+    with torch.inference_mode():
+        assert live(ids).past_key_values is not None
+    target = tmp_path / "published"
+    model.save(str(target), max_shard_size=None)
+
+    live.config.use_cache = False
+    with torch.inference_mode():
+        assert live(ids).past_key_values is None
+    assert live.config is live.model.config is runtime_config
+    saved = json.loads((target / "config.json").read_text(encoding="utf-8"))
+    assert saved["quantization_config"]["bits"] == 4
+    assert saved["use_cache"] is True

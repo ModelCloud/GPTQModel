@@ -35,6 +35,66 @@ GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to cha
 - On the R9700 (gfx1201), the guarded INT8 digit path covers M=64, 128, 256, 512 and 1024 when N=4096 and K is 4096 or 8192. At N=8192 it covers M=64, 128 and 256 for K=4096, and M=64, 128, 256 and 512 for K=8192. It uses Triton and a zero-workspace hipBLASLt integer product. Unsupported ranges and unavailable emulation use the fused packed FP64 kernel for eligible 64- and 128-row projections or bounded native FP64 panels for larger batches. The digit path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. `fp64_mode="native"` selects native FP64 and `fp64_mode="dd"` selects two-limb FP32 arithmetic.
 - GPU NF28 defaults to `fp32_mode="auto"`. On Ada and RDNA4, the layer starts with the canonical packed layout. For layers whose input and output widths are each 4096 or 8192, its first eligible eager prefill (16 through 1024 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode. Ada and the larger RDNA4 projections stage the replacement layout in host RAM. During upload, host RAM also holds the original canonical bytes for recovery if allocation fails. The conversion waits for outstanding GPU work before releasing the old storage. Callers that retain checkpoint tensors on the GPU continue to own those allocations.
 
+### Forward-mode differentiation of canonical GPU weights
+
+For `torch.func.jvp` and PyTorch's forward AD, `NfxDeviceLinear` reads canonical
+packed weights in bounded output-row panels. Each transient panel feeds
+PyTorch linear, which propagates the activation tangent and keeps the output
+in the activation dtype. Ordinary forwards continue to use the selected
+native decode or prefill kernel.
+
+| Canonical forward | Previous path | Current path |
+| --- | --- | --- |
+| Active forward AD | Small decode or prefill could request the storage address of a transformed tensor and raise | Use the existing packed panel projection and propagate the tangent through Torch |
+| Ordinary execution | Existing native shape and precision dispatch | Existing native shape and precision dispatch |
+
+```mermaid
+flowchart TD
+    A["NfxDeviceLinear validates the input dtype and device"] --> B{"Canonical packed weights and active forward AD?"}
+    B -->|Yes| C["Decode one packed panel and use Torch linear"]
+    B -->|No| D["Run the ordinary native dispatch"]
+    C --> E["Return the primal output and tangent through PyTorch"]
+```
+
+### CPU launch policy
+
+The CPU wrapper handles gradient requirements before issuing a packed
+inference launch. A gradient-bearing call uses the operation-local decoded
+weight in a Torch linear. The ordinary packed path covers rectangular NF28
+projections whose work can amortize short-prefill VBMI panels, in addition
+to the larger prefill cases. Both packed CPU paths present a contiguous
+launch bias while retaining the checkpoint's logical bias.
+
+```mermaid
+flowchart LR
+    A[NfxCpuLinear forward] --> B{Input or bias needs gradients}
+    B -->|Yes| C[Torch linear with operation-local weight]
+    B -->|No| D{VBMI panels eligible}
+    D -->|Yes| E[Launch packed panels]
+    D -->|No| F[Use ordinary decode or existing wide fallback]
+```
+
+### Logical operands and GPU gradients
+
+Native CPU and GPU launches resolve a tensor's lazy sign before reading its
+storage. The CUDA launcher also reads a contiguous view of checkpoint bias
+when needed. The registered bias retains its original shape and values.
+
+For GPU reverse-mode gradients, the projection and backward reconstruct the
+weight from packed output-row panels. Backward saves only the packed tensors
+needed for the input gradient. Small decode batches now take this path when
+the input or bias requires a gradient, regardless of the normal prefill
+threshold.
+
+```mermaid
+flowchart LR
+    Input["NfxDeviceLinear.forward"] --> Grad{"Input or bias needs a gradient?"}
+    Grad -- No --> Normal["Existing decode and prefill selection"]
+    Normal --> Launch["Canonical native decode resolves sign and strides"]
+    Grad -- Yes --> Panels["packed_linear reconstructs one weight panel"]
+    Panels --> Backward["Backward reads packed buffers and reconstructs panels"]
+```
+
 ## Apple MLX and Metal arithmetic
 
 Metal Shading Language has no `double` type, and MLX allows `float64` operations only on its CPU stream. NF57's custom Metal decoder restores the original binary64 bits into `uint64` buffers. The default `MlxNF57Linear` projection (`backend="auto"`), `backend="cpu"` and `emulate=False` use MLX CPU FP64 matmul after decoding. [Apple Metal Shading Language specification, §2.1](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf#page=25) · [MLX data types](https://ml-explore.github.io/mlx/build/html/python/data_types.html#supported-data-types)
@@ -52,6 +112,21 @@ The Metal projection modes take FP64 inputs and return FP64 outputs. They use CP
 An eight-weight group occupies 28 bytes in the NF28 main stream or 57 bytes in the NF57 main stream. Each escaped group adds 32 bytes for NF28 or 64 bytes for NF57 to the side table.
 
 Each group stores eight five-bit sign/exponent fields in five bytes, followed by eight complete mantissas. A field is `(sign << 4) | (exponent - 2 * exp_base)`. Fields are emitted most-significant bit first. Stream bit `b` occupies bit `b % 8` of byte `b // 8`. Five zero metadata bytes signal an escape. Bytes 5 through 8 then contain the little-endian uint32 index of a row of eight original bit patterns.
+
+### Portable escape-only chunks
+
+The portable encoder identifies escape rows before bit packing. A chunk
+whose groups all escape writes their offsets and exact source bits directly.
+Previously that chunk computed both normal bit planes and then overwrote
+them with escape records. Mixed chunks use the existing bit-plane path.
+
+```mermaid
+flowchart LR
+    A[Grouped source bits] --> B{Every group in chunk escapes}
+    B -->|Yes| C[Write escape records]
+    B -->|No| D[Pack normal bit planes]
+    D --> C
+```
 
 ## Measuring throughput
 
@@ -93,6 +168,11 @@ flowchart TD
 ```
 
 ### AMD EPYC
+
+Bias-free packed CPU projections pass an absent launch bias. The native
+epilogue supplies zero without materializing a per-call vector. Projections
+with bias add the stored value once after their reduction.
+
 
 #### NF28 vs FP32
 
@@ -205,6 +285,53 @@ In a separate activation sequence, both revisions entered the guarded FP32 fallb
 Of 36 timed cases, 24 matched or exceeded the earlier kernel and 33 matched or exceeded dense. Geometric mean speedups were 1.163× over the earlier kernel and 2.243× over dense. Maximum relative L2 error against CPU FP64 was 3.04e-15.
 
 At M32 and K=N=8192 the full sweep measured 0.944× the earlier kernel. Two isolated reruns with opposite timing orders measured 0.999× and 0.999×.
+
+## CPU finite cancellation after range overflow
+
+Native NF28 and NF57 preserve their normal packed reductions. A non-finite
+result from finite operands is recomputed one output at a time in exponent
+scaled arithmetic. Each retry decodes one eight-weight group into local
+scratch, scales the products to a shared binary exponent, and adds the bias
+before bringing the sum back to the output range.
+
+```mermaid
+flowchart LR
+    A[Native packed CPU dot] --> B{Result finite}
+    B -->|Yes| C[Return native output]
+    B -->|No| D{Operands finite}
+    D -->|No| C
+    D -->|Yes| E[Retry with exponent-scaled products and bias]
+    E --> F[Round recovered output]
+```
+
+## Canonical accelerator cancellation after range overflow
+
+The canonical NF28 and NF57 packed reductions use their normal FMA and
+reduction order for finite outputs. `finish_dot` adds the canonical bias and
+checks the output before writing it. If the output is nonfinite,
+`recover_finite_dot` decodes one weight group at a time and accumulates the
+exact signed products and bias on an integer grid with unit `2**-2148`. That
+grid covers the full range of finite binary64 products, including two
+subnormal operands. The recovered value rounds once to the actual output
+dtype. A genuinely nonfinite operand keeps the original result.
+
+Previously the canonical CUDA and HIP kernels could publish a nonfinite
+intermediate even when the finite products cancel and leave a representable
+answer. The recovery requires no new launch, host synchronization or decoded
+weight buffer.
+
+```mermaid
+flowchart LR
+    A["Canonical packed NF28 or NF57 FMA"] --> B["finish_dot adds bias"]
+    B --> C{"Result finite?"}
+    C -->|yes| D["Write native result"]
+    C -->|no| E["recover_finite_dot reads one packed group at a time"]
+    E --> F{"Operands finite?"}
+    F -->|yes| G["Round exact products plus bias to output dtype"]
+    F -->|no| H["Keep original nonfinite result"]
+    classDef nonfinite fill:#fdd,stroke:#c00,color:#000;
+    class H nonfinite;
+```
 
 ## Peak memory for the revised dispatch
 

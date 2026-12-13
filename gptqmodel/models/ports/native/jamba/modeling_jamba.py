@@ -17,6 +17,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ...dbrx_ops import eager_attention_forward
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, MoeModelOutputWithPast
 from ..mistral import modeling_mistral as mistral
+from ..mamba_scan import parallel_mamba_scan, should_parallel_mamba_scan
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_jamba import JambaConfig
 
@@ -40,16 +41,20 @@ def causal_conv1d_forward(conv, signal, cache, layer_idx, activation="silu"):
     return ACT2FN[activation](filtered)
 
 
-def selective_scan(signal, dt, spectrum, b, c, direct, gate, previous=None):
-    # signal and dt are [batch, channels, time]. B/C carry a per-token state vector.
-    decay = torch.exp(dt.unsqueeze(-1) * spectrum[:, None, :])
-    drive = dt.unsqueeze(-1) * b.unsqueeze(1) * signal.unsqueeze(-1)
-    state = torch.zeros_like(drive[:, :, 0]) if previous is None else previous
-    outputs = []
-    for step in range(signal.size(-1)):
-        state = decay[:, :, step] * state + drive[:, :, step]
-        outputs.append(torch.matmul(state, c[:, step, :, None]).squeeze(-1))
-    values = torch.stack(outputs, dim=-1) + signal * direct[:, None]
+def selective_scan(signal, dt, spectrum, b, c, direct, gate, previous=None, *, use_associative_scan=False):
+    if should_parallel_mamba_scan(signal, use_associative_scan):
+        output, state = parallel_mamba_scan(signal, dt, spectrum, b, c, previous)
+    else:
+        # signal and dt are [batch, channels, time]. B/C carry a per-token state vector.
+        decay = torch.exp(dt.unsqueeze(-1) * spectrum[:, None, :])
+        drive = dt.unsqueeze(-1) * b.unsqueeze(1) * signal.unsqueeze(-1)
+        state = torch.zeros_like(drive[:, :, 0]) if previous is None else previous
+        outputs = []
+        for step in range(signal.size(-1)):
+            state = decay[:, :, step] * state + drive[:, :, step]
+            outputs.append(torch.matmul(state, c[:, step, :, None]).squeeze(-1))
+        output = torch.stack(outputs, dim=-1)
+    values = output + signal * direct[:, None]
     return values * F.silu(gate), state
 
 
@@ -61,6 +66,7 @@ class JambaMambaMixer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
+        self.use_associative_scan = config.use_associative_scan
         mixer = config.mixer
         self.intermediate_size = inner = config.hidden_size * mixer.expand
         self.ssm_state_size = state = mixer.state_size
@@ -102,6 +108,7 @@ class JambaMambaMixer(nn.Module):
             self.D.float(),
             gate,
             previous,
+            use_associative_scan=self.use_associative_scan,
         )
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)

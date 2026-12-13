@@ -400,3 +400,29 @@ def test_encoder_inputs_cannot_authorize_out_of_range_decoder_tokens(family):
             scheduler.submit("retry", [bad], max_new_tokens=1, processor_inputs=sources[0])
     scheduler.submit("retry", [1], max_new_tokens=1, processor_inputs=sources[0])
     assert scheduler.step()[0][2]
+
+
+@torch.inference_mode()
+def test_dynamic_rope_resets_at_original_context_limit():
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+
+    torch.manual_seed(121)
+    context_length = 16
+    config = LlamaConfig(
+        vocab_size=64, hidden_size=96, intermediate_size=192, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=4, max_position_embeddings=context_length,
+        rope_parameters={"rope_type": "dynamic", "rope_theta": 10000.0, "factor": 4.0},
+    )
+    model = LlamaForCausalLM(config).eval()
+    prompt = torch.randint(0, 64, (1, context_length))
+    long_prompt = torch.randint(0, 64, (1, 96))
+    rope = model.model.rotary_emb
+    original_frequencies = rope.inv_freq.clone()
+    expected = model(prompt, use_cache=False).logits
+    model(long_prompt, use_cache=False)
+    assert not torch.equal(rope.inv_freq, original_frequencies)
+
+    actual = model(prompt, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(rope.inv_freq, original_frequencies, rtol=0, atol=0)

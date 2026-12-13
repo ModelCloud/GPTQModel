@@ -3,13 +3,14 @@ import os
 from logging import getLogger
 from pathlib import Path
 from shutil import copyfile
-from typing import Dict, Iterator, List, Optional, Tuple, Union, cast
+from typing import Dict, List, Optional, Tuple, Union, cast
 
 from tokenizers import AddedToken
 from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
 from .encoding_k3 import build_chat_segments, is_batched_conversation
 
@@ -20,7 +21,7 @@ logger = getLogger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tiktoken.model"}
 
 
-class TikTokenTokenizer(PythonBackend):
+class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     """
     Tokenizing and encoding/decoding text using the Tiktoken tokenizer. See megatron/tokenizer/tiktoken_tokenizer.py.
 
@@ -195,13 +196,8 @@ class TikTokenTokenizer(PythonBackend):
         Returns:
             list[int]: A list of token IDs.
         """
-        # If there are other args, we should call super().encode because there are a lot of code
-        # to handle those args. supper().encode finally will call _tokenize and _convert_token_to_id.
-        # NOTE: our encode method is not compatible with the super().encode method,
-        #   e.g. split_special_tokens' default is True in our encode method.
-        if len(kwargs) > 0:
-            logger.warning(f"Calling super().encode with {kwargs}")
-            return super().encode(text, **kwargs)
+        if kwargs:
+            return self._encode_with_transformers_options(text, allow_special_tokens, kwargs)
 
         assert type(text) is str
         return self._encode_text_piece(text, allow_special_tokens=allow_special_tokens)
@@ -226,30 +222,6 @@ class TikTokenTokenizer(PythonBackend):
 
         return self.model.decode(cast(List[int], token_ids))
 
-    @staticmethod
-    def _split_whitespaces_or_nonwhitespaces(s: str, max_consecutive_slice_len: int) -> Iterator[str]:
-        """
-        Splits the string `s` so that each substring contains no more than `max_consecutive_slice_len`
-        consecutive whitespaces or consecutive non-whitespaces.
-        """
-        current_slice_len = 0
-        current_slice_is_space = s[0].isspace() if len(s) > 0 else False
-        slice_start = 0
-
-        for i in range(len(s)):
-            is_now_space = s[i].isspace()
-
-            if current_slice_is_space ^ is_now_space:
-                current_slice_len = 1
-                current_slice_is_space = is_now_space
-            else:
-                current_slice_len += 1
-                if current_slice_len > max_consecutive_slice_len:
-                    yield s[slice_start:i]
-                    slice_start = i
-                    current_slice_len = 1
-        yield s[slice_start:]
-
     def _encode_chat_segments(self, segments) -> List[int]:
         token_ids: List[int] = []
         for segment in segments:
@@ -261,24 +233,29 @@ class TikTokenTokenizer(PythonBackend):
             )
         return token_ids
 
-    @staticmethod
-    def _truncate(ids: List[int], truncation: bool = False, max_length: Optional[int] = None) -> List[int]:
-        if truncation and max_length is not None:
-            return ids[:max_length]
-        return ids
-
     def _format_chat_token_output(
         self,
         encoded_inputs: List[List[int]],
         *,
         is_batched: bool,
         padding=False,
-        truncation: bool = False,
+        truncation: bool | str = False,
         max_length: Optional[int] = None,
         return_tensors=None,
         return_dict: bool = False,
     ):
-        encoded_inputs = [self._truncate(ids, truncation=truncation, max_length=max_length) for ids in encoded_inputs]
+        _, truncation_strategy, max_length, _ = self._get_padding_truncation_strategies(
+            padding=padding, truncation=truncation, max_length=max_length, verbose=False,
+        )
+        if max_length is not None and truncation_strategy.value != "do_not_truncate":
+            encoded_inputs = [
+                self.truncate_sequences(
+                    ids,
+                    num_tokens_to_remove=len(ids) - max_length,
+                    truncation_strategy=truncation_strategy,
+                )[0]
+                for ids in encoded_inputs
+            ]
 
         needs_batch_encoding = is_batched or padding or return_tensors is not None or return_dict
         if not needs_batch_encoding:
@@ -346,7 +323,7 @@ class TikTokenTokenizer(PythonBackend):
         add_generation_prompt: bool = True,
         thinking: bool = True,
         padding=False,
-        truncation: bool = False,
+        truncation: bool | str = False,
         max_length: Optional[int] = None,
         return_tensors=None,
         return_dict: bool = False,

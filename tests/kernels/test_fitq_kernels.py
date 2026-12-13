@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native FITQ kernels (CUDA SM80+, ROCm RDNA4) against the portable Torch module."""
 
+import math
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -59,6 +62,39 @@ def test_native_matches_torch(name, shape):
     assert nat._native_state is not None and "ops" in nat._native_state
 
 
+def test_native_prefill_preserves_rotated_output_range():
+    _ops()
+    k = n = 16
+    result = _result("t3", n, k)
+    code = codec.get_code(result.code)
+    unit = codec.dequantize_rotated_rows(
+        result.streams, code, result.unit, torch.ones_like(result.s_row), n, k, 0, n
+    ).double()
+    scales = torch.full((n,), 2.0**-14, dtype=torch.float16)
+    scales[0] = 2.0**math.ceil(math.log2(10.0 / abs(unit[0, 0].item())))
+    result = replace(result, s_row=scales)
+    module = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+    x = (module.signs("in").float().unsqueeze(0).expand(65, -1) * 2048.0).half()
+    # Aligned signs produce one rotated coefficient of 8192. The independent
+    # packed decoder and Hadamard show why the final output still fits in FP16.
+    rotated_output = unit[:, 0] * scales.double() * 8192.0
+    assert rotated_output.abs().max().item() > torch.finfo(torch.float16).max
+    hadamard = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(n)] for i in range(n)],
+        dtype=torch.float64,
+        device=x.device,
+    ) / math.sqrt(n)
+    expected = ((rotated_output.to(x.device) @ hadamard) * module.signs("out")).to(x.dtype)
+    assert expected.isfinite().all()
+    with torch.inference_mode():
+        for rows in (64, 65):
+            actual = module(x[:rows])
+            assert actual.dtype == x.dtype
+            torch.testing.assert_close(actual, expected.expand(rows, -1), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
 def test_native_matches_torch_activation_dtype(dtype):
     """Compute dtype follows the activation dtype; fp32 never falls back to bf16."""
@@ -80,6 +116,23 @@ def test_native_matches_torch_activation_dtype(dtype):
         rel = ((y_nat.float() - y_ref.float()).norm() / y_ref.float().norm()).item()
         assert rel < limits[dtype], (dtype, m, rel)
     assert nat._native_state is not None and "ops" in nat._native_state
+
+
+def test_native_uses_subnormal_fp16_checkpoint_scales():
+    _ops()
+    result = _result("t4", 32, 32)
+    result.s_row.fill_(2.0**-20)
+    source = torch.nn.Linear(32, 32, bias=False)
+    reference = FITQLinear(bits=4, in_features=32, out_features=32)
+    native = FITQCudaLinear(bits=4, in_features=32, out_features=32)
+    for kernel in (reference, native):
+        kernel.pack(source, fitq_result=result)
+        kernel.cuda()
+    x = torch.eye(32, device="cuda")[:5] * 2.0**15
+    expected = x.double() @ reference.dequantize_weight().double().mT
+    assert torch.count_nonzero(expected)
+    torch.testing.assert_close(native(x).double(), expected, rtol=1e-5, atol=1e-7)
+    assert native._native_state is not None and "ops" in native._native_state
 
 
 @pytest.mark.parametrize("name", sorted(codec.CODES))

@@ -64,7 +64,7 @@ def packed(tmp_path_factory, request):
         packed = convert_sharded(root / "source", root / "packed", "calibrate_gptq_v2")
         # Compute the activation-order groups from the actual native Q projection inputs.
         activations = []
-        hook = model.layers[0].self_attn.q_proj.register_forward_pre_hook(
+        hook = model.layers[0].self_attn.q.register_forward_pre_hook(
             lambda module, args: activations.append(args[0].detach().reshape(-1, options["hidden_size"]))
         )
         try:
@@ -79,7 +79,7 @@ def packed(tmp_path_factory, request):
         expected[channels] = unpermuted_groups
         assert not torch.equal(expected, unpermuted_groups)
         state = dict(checkpoint_tensors(packed))
-        for name in ("q_proj", "k_proj", "v_proj"):
+        for name in ("q", "k", "v"):
             assert torch.equal(state[f"layers.0.self_attn.{name}.g_idx"], expected)
     elif mode == "gptq_v2":
         _worker("convert_gptq_v2", root / "source", "cpu", root / "packed")
@@ -130,7 +130,7 @@ def run(mode, checkpoint, device, destination):
     features["broadcast_axes"] = model(input_ids=paired, position_ids=axes, use_cache=False).last_hidden_state
     pad_mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1]], device=device)
     padded = model(
-        inputs_embeds=model.embed_tokens(tokens), attention_mask=pad_mask, position_ids=axes, use_cache=False
+        inputs_embeds=model.token_embedding(tokens), attention_mask=pad_mask, position_ids=axes, use_cache=False
     )
     features["padding"] = padded.last_hidden_state[:, 2:]
     if mode == "standalone":

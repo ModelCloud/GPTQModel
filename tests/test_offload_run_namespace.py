@@ -267,8 +267,20 @@ def test_rebinding_private_offload_root_releases_the_previous_run_dir(tmp_path):
 
 
 def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+
     shared = _shared_config(tmp_path)
     model = _dummy_qmodel(shared)
+    model.model = LlamaForCausalLM(LlamaConfig(
+        vocab_size=32,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        use_cache=True,
+    ))
     released = []
     # ``loop()`` releases every processor's run workspace on failure too
     # (``LoopProcessor.release_run_workspace``), so the stub needs the hook.
@@ -278,6 +290,7 @@ def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
     assert run_root.is_dir()
 
     def fail(**_kwargs):
+        model.model.config.use_cache = False
         raise RuntimeError("quantization failed")
 
     monkeypatch.setattr(looper, "_loop_impl", fail)
@@ -287,6 +300,7 @@ def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
 
     assert not run_root.exists()
     assert released == [True]
+    assert model.model.config.use_cache is True
 
 
 def test_base_model_save_keeps_private_run_dir_for_in_session_use(tmp_path):

@@ -49,7 +49,7 @@ def _reject_materialization(*_args, **_kwargs):
 
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-@pytest.mark.parametrize("m,k", [(1, 272), (3, 272), (7, 784), (36, 272)])
+@pytest.mark.parametrize("m,k", [(1, 49), (7, 49), (1, 272), (3, 272), (7, 784), (36, 272)])
 def test_out_axis_linear_uses_packed_storage(device, monkeypatch, bits, dtype, m, k):
     n = 48
     generator = torch.Generator().manual_seed(43)
@@ -97,6 +97,28 @@ def test_out_axis_float16_range_and_wide_bias(device, monkeypatch, m):
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         actual = layer(x)
     assert torch.equal(actual, torch.arange(16, dtype=x.dtype, device=device).expand(m, -1))
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("m", [1, 5])
+@pytest.mark.parametrize("negative_operand", ["activation", "bias"])
+def test_out_axis_linear_reads_logical_values_from_negative_views(device, monkeypatch, bits, m, negative_operand):
+    signed = torch.ones(64, 32, dtype=torch.int32)
+    exponents = torch.zeros(64, 2, dtype=torch.int8)
+    layer, grid = _layer(bits, signed, exponents, torch.float32, device, torch.arange(32) / 32)
+    x = torch.ones(m, 64, device=device)
+    if negative_operand == "activation":
+        x = torch._neg_view(x)
+    else:
+        layer.bias = torch._neg_view(layer.bias)
+    bias = layer.bias
+    expected = (x.double() @ grid + bias.double()).float()
+    monkeypatch.setattr(layer, "dequantize", _reject_materialization)
+    with torch.inference_mode():
+        control = layer._kernel_linear(x.resolve_neg(), bias.resolve_neg())
+        torch.testing.assert_close(control, expected, rtol=0, atol=0)
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+    assert layer.bias is bias
 
 
 @pytest.mark.parametrize("m", [1, 9])

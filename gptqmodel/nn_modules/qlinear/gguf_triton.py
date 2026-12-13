@@ -241,46 +241,15 @@ def triton_available() -> bool:
 
 
 if _TRITON_AVAILABLE:
-    @triton_jit
-    def _gguf_cast_wide_input_kernel(
-        x_ptr, half_ptr, scale_ptr, K: tl.constexpr, BLOCK_K: tl.constexpr,
-    ):
-        # rows * K can exceed 2^31 for a very large prefill batch; compute
-        # the row offset in 64-bit so the load/store addresses do not wrap.
-        row = tl.program_id(0).to(tl.int64)
-        columns = tl.arange(0, BLOCK_K)
-        values = tl.load(x_ptr + row * K + columns, columns < K, other=0).to(tl.float32)
-        maximum = tl.max(tl.abs(values), 0)
-        # FP16 cannot represent the full BF16/FP32 activation range. Keep the
-        # largest element inside FP16's finite range; for a tiny
-        # row, lift it out of the FP16 subnormal/underflow range instead.
-        # A power-of-two scale preserves BF16 activation values exactly when
-        # they are moved into FP16's exponent range.
-        wide_scale = tl.exp2(tl.ceil(tl.log2(maximum / 65504.0)))
-        scale = tl.where(maximum > 65504.0, wide_scale,
-                         tl.where((maximum > 0) & (maximum < 1.0 / 16384.0), maximum * 2.0, 1.0))
-        scale = tl.where((scale > 0) & (scale < 3.4028235e38), scale, 1.0)
-        tl.store(half_ptr + row * K + columns, values / scale, columns < K)
-        tl.store(scale_ptr + row, scale)
-
     @triton_jit(do_not_specialize=["N", "ELEMENTS"])
-    def _gguf_restore_wide_output_kernel(
-        output_ptr, scale_ptr, bias_ptr, result_ptr,
-        N, ELEMENTS, HAS_BIAS: tl.constexpr,
-        BLOCK: tl.constexpr,
+    def _gguf_bias_cast_output_kernel(
+        output_ptr, bias_ptr, result_ptr, N, ELEMENTS, BLOCK: tl.constexpr,
     ):
-        # `N` and `ELEMENTS` depend on the token count. Keeping them as
-        # `tl.constexpr` forced a full recompile for every new M; as runtime
-        # ints the same binary serves every batch size.
         offsets = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         mask = offsets < ELEMENTS
         result = tl.load(output_ptr + offsets, mask, other=0).to(tl.float32)
-        scale = tl.load(scale_ptr + offsets // N, mask, other=1)
-        result = result * scale
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offsets % N, mask, other=0).to(tl.float32)
-            result = result + bias
-        tl.store(result_ptr + offsets, result, mask)
+        bias = tl.load(bias_ptr + offsets % N, mask, other=0).to(tl.float32)
+        tl.store(result_ptr + offsets, result + bias, mask)
 
     _GGUF_TRITON_SMALL_CONFIGS = [
         triton.Config(
@@ -403,6 +372,16 @@ if _TRITON_AVAILABLE:
 
 
     @triton_jit
+    def _gguf_dot_bf16(activation, weight, accumulator):
+        # BF16 activations use their original exponent range. Two BF16 weight
+        # fragments preserve the precision of the decoded FP32 coefficient.
+        high = weight.to(tl.bfloat16)
+        low = (weight.to(tl.float32) - high.to(tl.float32)).to(tl.bfloat16)
+        accumulator = tl.dot(activation, high, accumulator)
+        return tl.dot(activation, low, accumulator)
+
+
+    @triton_jit
     def _gguf_q1_0_g128_fused_matmul_kernel_impl(
         x_ptr,
         sign_ptr,
@@ -462,6 +441,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -528,6 +509,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -596,6 +579,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -661,6 +646,8 @@ if _TRITON_AVAILABLE:
                 weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a, weight.to(tl.float32), input_precision="ieee")
+                elif x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
                 else:
                     accumulator += tl.dot(a, weight)
 
@@ -769,7 +756,9 @@ if _TRITON_AVAILABLE:
                 )
 
                 weight = tl.cast(q, scale.dtype) * scale[None, :] - min_value[None, :]
-                if scale_ptr.dtype.element_ty == tl.float32:
+                if x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
+                elif scale_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a.to(tl.float32), weight, input_precision="ieee")
                 else:
                     accumulator += tl.dot(a, weight)
@@ -871,7 +860,9 @@ if _TRITON_AVAILABLE:
                 )
 
                 weight = tl.cast(q, scale.dtype) * scale[None, :] - min_value[None, :]
-                if scale_ptr.dtype.element_ty == tl.float32:
+                if x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
+                elif scale_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a.to(tl.float32), weight, input_precision="ieee")
                 else:
                     accumulator += tl.dot(a, weight)
@@ -969,11 +960,12 @@ if _TRITON_AVAILABLE:
                     other=0.0,
                 )
 
-                if scale_ptr.dtype.element_ty == tl.float32:
-                    weight = tl.cast(q, tl.float32) * scale[None, :]
+                weight = tl.cast(q, scale.dtype) * scale[None, :]
+                if x_ptr.dtype.element_ty == tl.bfloat16:
+                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
+                elif scale_ptr.dtype.element_ty == tl.float32:
                     accumulator += tl.dot(a.to(tl.float32), weight, input_precision="ieee")
                 else:
-                    weight = tl.cast(q, tl.float16) * scale[None, :]
                     accumulator += tl.dot(a, weight)
 
         tl.store(
@@ -2450,48 +2442,25 @@ class GGUFTritonKernel(GGUFTorchLinear):
         x_flat = x.reshape(-1, x.shape[-1])
 
         input_dtype = x_flat.dtype
-        wide_dot = input_dtype != torch.float16 and self.bias is not None
-        row_scales = None
-        if wide_dot:
-            # Bias can nearly cancel a large dot. In that case even a small
-            # FP16 weight reconstruction error dominates the visible result.
-            # Keep both activation and compact scale metadata in FP32.
+        wide_dot = input_dtype in (torch.float32, torch.bfloat16)
+        if wide_dot and self.bias is not None:
             x_work = x_flat.float().contiguous()
-        elif input_dtype != torch.float16:
-            # A plain .half() can turn a finite BF16/FP32 input into inf or
-            # zero. The unbiased fused matmul still receives FP16 activations,
-            # with a per-row scale restored before output rounding.
-            x_dense = x_flat.contiguous()
-            x_work = torch.empty(x_dense.shape, device=x_dense.device, dtype=torch.float16)
-            row_scales = torch.empty((x_dense.shape[0],), device=x_dense.device, dtype=torch.float32)
-            with torch.cuda.device(x_dense.device):
-                _gguf_cast_wide_input_kernel[(x_dense.shape[0],)](
-                    x_dense, x_work, row_scales, x_dense.shape[-1],
-                    triton.next_power_of_2(x_dense.shape[-1]),
-                    num_warps=4 if x_dense.shape[-1] <= 4096 else 8,
-                )
         else:
             x_work = x_flat
 
         output = self._forward_triton(
-            x_work, output_dtype=torch.float32 if row_scales is not None or self.bias is not None else None,
+            x_work, output_dtype=torch.float32 if self.bias is not None else None,
             wide_dot=wide_dot,
         )
-
-        if row_scales is not None:
+        if self.bias is not None:
+            bias = self.bias.to(device=output.device, dtype=torch.float32).contiguous()
             result = torch.empty(output.shape, device=output.device, dtype=input_dtype)
-            bias = None if self.bias is None else self.bias.to(device=output.device, dtype=torch.float32).contiguous()
             with torch.cuda.device(output.device):
-                _gguf_restore_wide_output_kernel[(triton.cdiv(output.numel(), 256),)](
-                    output, row_scales, output if bias is None else bias, result,
-                    output.shape[-1], output.numel(), bias is not None, 256,
+                _gguf_bias_cast_output_kernel[(triton.cdiv(output.numel(), 256),)](
+                    output, bias, result, output.shape[-1], output.numel(), 256,
                 )
             output = result
-        elif self.bias is not None:
-            bias = self.bias.to(device=output.device, dtype=torch.float32)
-            output = output + bias
-
-        if input_dtype != output.dtype:
+        elif input_dtype != output.dtype:
             output = output.to(dtype=input_dtype)
 
         if self.adapter:

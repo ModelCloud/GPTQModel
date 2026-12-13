@@ -15,17 +15,24 @@ model lifecycle live outside this file.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass
 from functools import lru_cache
 from numbers import Integral
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..utils.logger import setup_logger
 from ..utils.torch_linalg import cholesky_upper
+
+
+if TYPE_CHECKING:
+    from .gptq import SharedHessianFactorCache
 
 
 log = setup_logger()
@@ -230,9 +237,13 @@ def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     if not torch.is_tensor(amax):
         amax = torch.tensor(float(amax), dtype=torch.float32)
     amax = amax.to(torch.float32)
-    if not bool(torch.isfinite(amax).all()):
+    return _global_scale_from_peak(amax, float(amax))
+
+
+def _global_scale_from_peak(amax: torch.Tensor, peak: float) -> torch.Tensor:
+    if not math.isfinite(peak):
         raise ValueError("NVFP4 global scale requires a finite weight maximum")
-    if float(amax) <= 0.0:
+    if peak <= 0.0:
         return torch.ones((), dtype=torch.float32, device=amax.device)
     return (amax / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE)
 
@@ -301,7 +312,7 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
     grid = e4m3_positive_values(device=scale.device) * global_scale
-    return (_nearest_grid_index(scale, grid) + 1).to(torch.uint8)
+    return _scale_codes_on_grid(scale, grid)
 
 
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
@@ -360,14 +371,11 @@ def dequantize_nvfp4(
             f"NVFP4 scale grid {tuple(scale_codes.shape)} does not match "
             f"packed weight {tuple(packed.shape)}"
         )
+    compute_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
     codes = unpack_e2m1_codes(packed)
-    values = _e2m1_levels(packed.device, torch.float32)[
-        (codes & 0x07).to(torch.int64)
-    ]
-    values = torch.where(
-        (codes & 0x08) != 0, -values, values
-    )
-    scale = (decode_e4m3_codes(scale_codes) * global_scale.to(torch.float32)).to(torch.float32)
+    values = _e2m1_levels(packed.device, compute_dtype)[(codes & 0x07).to(torch.int64)]
+    values = torch.where((codes & 0x08) != 0, -values, values)
+    scale = decode_e4m3_codes(scale_codes).to(compute_dtype) * global_scale.to(compute_dtype)
     blocks = values.view(rows, columns // block_size, block_size)
     return (blocks * scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)
 
@@ -383,6 +391,10 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
     return torch.where(upper_distance < lower_distance, upper, lower)
 
 
+def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+    return (_nearest_grid_index(scales, grid) + 1).to(torch.uint8)
+
+
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid.
 
@@ -394,12 +406,33 @@ def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch
     return grid[_nearest_grid_index(scale, grid)]
 
 
+def _block_absolute_max(blocks: torch.Tensor) -> torch.Tensor:
+    """Per-block absolute maxima with one reduction pass over the weight.
+
+    ``abs().amax(-1)`` is the fastest form on the CPU allocator, while a fused
+    ``aminmax`` wins on Metal; both return the same values and neither
+    materializes a second full-size absolute copy (#8665).
+    """
+
+    if blocks.device.type == "cpu":
+        return blocks.abs().amax(-1)
+    low, high = blocks.aminmax(dim=-1)
+    return torch.maximum(low.abs(), high.abs())
+
+
 def max_scale_per_block(
     weight: torch.Tensor,
     global_scale: torch.Tensor,
     block_size: int = NVFP4_BLOCK,
+    *,
+    block_amax: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Max-scaled NVFP4 initialization, one scale per output row and block."""
+    """Max-scaled NVFP4 initialization, one scale per output row and block.
+
+    ``block_amax`` optionally carries the per-block absolute maxima when the
+    caller already reduced them for the global scale, so the live weight is not
+    scanned and materialized as an absolute copy twice (#8665).
+    """
 
     if weight.shape[-1] % block_size:
         raise ValueError(
@@ -408,9 +441,22 @@ def max_scale_per_block(
         )
     rows = weight.shape[0]
     blocks = weight.shape[-1] // block_size
-    amax = weight.detach().to(torch.float32).reshape(rows, blocks, block_size).abs().amax(-1)
+    if block_amax is None:
+        amax = weight.detach().to(torch.float32).reshape(rows, blocks, block_size).abs().amax(-1)
+    else:
+        amax = block_amax.to(torch.float32)
     scale = amax / E2M1_MAX
     return project_e4m3_scale(scale, global_scale)
+
+
+def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    # One scalar read validates every block and gives GPTQ the feedback range.
+    amax = block_amax.amax()
+    peak = float(amax)
+    global_scale = _global_scale_from_peak(amax, peak)
+    grid = e4m3_positive_values(device=block_amax.device) * global_scale
+    scales = grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)]
+    return global_scale, grid, scales, peak
 
 
 def _candidate_indices(
@@ -513,25 +559,38 @@ def schur_replay_group(
     # S_G = (U_GG^T U_GG)^-1, the conditional curvature after the future is
     # eliminated. U_GG is upper triangular.
     if s_g is None:
-        s_g = torch.cholesky_inverse(u_gg, upper=True)
+        s_g = linalg_dispatch("cholesky_inverse", u_gg, upper=True)
         s_g = (s_g + s_g.transpose(-1, -2)) * 0.5
     else:
         s_g = s_g.to(device=device, dtype=torch.float32)
 
+    # Express the positive-curvature check in normalized units. A purely
+    # dimensional scale change must not disable otherwise valid proposals.
+    curvature_divisor = _pow2_divisor(s_g.abs().amax())
+    normalized_curvature = s_g / curvature_divisor
+
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
-    for _ in range(max(1, int(iterations))):
-        codes = round_fn(w0 / scale[:, None])
-        weighted = codes @ s_g
-        numerator = (weighted * w0).sum(-1)
-        denominator = (weighted * codes).sum(-1)
-        updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
-        usable = (
-            (denominator > 1e-12)
-            & torch.isfinite(updated)
-            & (updated > 0.0)
-        )
-        scale = torch.where(usable, updated, scale)
+    # Scale each row before its numerator reduction, then restore its units
+    # after division. A finite proposed scale can have an FP32-overflowing
+    # numerator even when the curvature is already normalized.
+    # Keep the divisor an exact power of two even when the next power exceeds FP32.
+    proposal_divisor = _pow2_divisor(w0.abs().amax(dim=1)).clamp_max_(2.0**127)
+    proposal_target = w0 / proposal_divisor[:, None]
+    # Autocast can narrow the FP32 matmul that sets the candidate window.
+    with torch.autocast(device.type, enabled=False):
+        for _ in range(max(1, int(iterations))):
+            codes = round_fn(w0 / scale[:, None])
+            weighted = codes @ normalized_curvature
+            numerator = (weighted * proposal_target).sum(-1)
+            denominator = (weighted * codes).sum(-1)
+            updated = (numerator / denominator.clamp_min(_SCORE_FLOOR)) * proposal_divisor
+            usable = (
+                (denominator > 1e-12)
+                & torch.isfinite(updated)
+                & (updated > 0.0)
+            )
+            scale = torch.where(usable, updated, scale)
 
     if grid is None:
         grid = e4m3_positive_values(device=device) * global_scale
@@ -564,11 +623,12 @@ def schur_replay_group(
     # candidate order and exact ties are unchanged; a power-of-two division is
     # exact for normal values.  The physical scores are restored in float64.
     row_divisor = _pow2_divisor(residual.abs().amax(dim=(1, 2)))
-    curvature_divisor = _pow2_divisor(s_g.abs().amax())
     normalized = residual / row_divisor[:, None, None]
-    scores = torch.einsum(
-        "mkb,bc,mkc->mk", normalized, s_g / curvature_divisor, normalized
-    )
+    # Rank all candidates in FP32 even under the caller's autocast context.
+    with torch.autocast(device.type, enabled=False):
+        scores = torch.einsum(
+            "mkb,bc,mkc->mk", normalized, normalized_curvature, normalized
+        )
     old_scores = scores[:, 0]
     best_scores = scores.min(dim=-1).values
     # Exact ties prefer the old scale (candidate 0).  The tolerance only
@@ -607,12 +667,25 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
 
             if mlx_linalg.metal_factor_supported(work):
                 return mlx_linalg.inverse_cholesky_factor(work)
-            cholesky = torch.linalg.cholesky(work)
-            inverse = torch.cholesky_inverse(cholesky)
+            cholesky = linalg_dispatch("cholesky", work)
+            inverse = linalg_dispatch("cholesky_inverse", cholesky)
             return cholesky_upper(inverse)
         except (torch._C._LinAlgError, RuntimeError) as exc:
             last_error = exc
     raise RuntimeError("NVFP4 Hessian inverse failed after increasing damping") from last_error
+
+
+def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Tensor, float]:
+    # A covariance's off-diagonal magnitude is bounded by its largest
+    # diagonal. Leave ordinary solves bit-identical. Extreme covariances
+    # need headroom for symmetrization, damping, inversion and Schur products.
+    peak = float(hessian.diagonal().amax())
+    if math.isfinite(peak) and peak > 0 and not 2.0**-120 <= peak <= 2.0**120:
+        factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
+        hessian = (hessian.double() / factor).float()
+    else:
+        factor = 1.0
+    return _damped_inverse_factor(hessian, damp_percent), factor
 
 
 @torch.no_grad()
@@ -624,6 +697,7 @@ def gptq_nvfp4_quantize(
     half_window: int = _DEFAULT_HALF_WINDOW,
     iterations: int = _DEFAULT_ITERATIONS,
     damp_percent: float = _DEFAULT_DAMP_PERCENT,
+    _factor_cache: SharedHessianFactorCache | None = None,
 ) -> NVFP4QuantResult:
     """Quantize one weight matrix with GPTQ and NVFP4 block scales.
 
@@ -645,19 +719,45 @@ def gptq_nvfp4_quantize(
     if weight.shape[1] % NVFP4_BLOCK:
         raise ValueError(f"NVFP4 requires input width divisible by {NVFP4_BLOCK}.")
 
-    work = weight.detach().to(torch.float32).clone()
+    # ``to(torch.float32)`` already allocates the mutable work buffer when the
+    # source is BF16/FP16. Clone only when it would alias the caller's tensor,
+    # so a BF16 projection is promoted once instead of copying twice (#8384).
+    work = weight.detach().to(torch.float32)
+    if work.data_ptr() == weight.data_ptr():
+        work = work.clone()
     rows, columns = work.shape
     groups = columns // NVFP4_BLOCK
 
     # A calibration-null column cannot contribute to the output, but can
     # consume the shared E4M3 grid before Schur replay can select a scale.
     work.masked_fill_((hessian.diagonal() == 0).to(work.device).unsqueeze(0), 0)
-    amax = work.abs().amax()
-    global_scale = nvfp4_global_scale(amax)
-    initial_scales = max_scale_per_block(work, global_scale)
-    u = _damped_inverse_factor(hessian.to(work.device), damp_percent)
-
-    grid = e4m3_positive_values(device=work.device) * global_scale
+    # One block reduction serves both the global multiplier and the per-block
+    # scales; ``abs()`` on the whole matrix would allocate a second copy.
+    block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
+    global_scale, grid, initial_scales, peak = _initialize_scale_grid(block_amax)
+    replay_divisor = 1.0
+    replay_global_scale = global_scale
+    # The inverse-factor diagonal division can amplify column errors by up
+    # to 1 / _SCORE_FLOOR. Keep substantial FP32 headroom for the following
+    # feedback multiply and subtract when the weights are unusually large.
+    if peak > 2.0**16:
+        # Bring the maximum into [2, 4); the reciprocal is normal in FP32
+        # even when the source is near its largest finite value.
+        replay_divisor = math.ldexp(1.0, math.frexp(peak)[1] - 2)
+        work.div_(replay_divisor)
+        grid.div_(replay_divisor)
+        initial_scales.div_(replay_divisor)
+        replay_global_scale = global_scale / replay_divisor
+    hessian = hessian.to(work.device)
+    if _factor_cache is None:
+        u, hessian_scale = _solve_factor(hessian, damp_percent)
+    else:
+        # The capture cohort fixes the Hessian values. Device and damping
+        # still vary with each projection's effective configuration.
+        (u, hessian_scale) = _factor_cache.get_or_compute(
+            (work.device, damp_percent),
+            lambda: _solve_factor(hessian, damp_percent),
+        )
 
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     units = torch.empty((rows, columns), dtype=torch.float32, device=work.device)
@@ -675,7 +775,7 @@ def gptq_nvfp4_quantize(
                 group_state,
                 u[start:stop, start:stop],
                 old_scale,
-                global_scale,
+                replay_global_scale,
                 grid=grid,
                 finite=True,
                 half_window=half_window,
@@ -700,22 +800,44 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    quantized = units * scales.repeat_interleave(NVFP4_BLOCK, dim=1)
+    scale_codes = _scale_codes_on_grid(scales, grid)
+    if replay_divisor != 1.0:
+        scales.mul_(replay_divisor)
+    # The codes already own their storage. Broadcast scales over the
+    # 16-column groups in the now-unused replay buffer.
+    units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
 
     stats = None
     if selector == "schur_replay":
+        score_scale = hessian_scale * replay_divisor**2
         stats = SchurReplayStats(
             groups=groups * rows,
             changed_groups=int(changed.item()),
-            old_score=float(old_score_total.item()),
-            new_score=float(new_score_total.item()),
+            old_score=float(old_score_total.item()) * score_scale,
+            new_score=float(new_score_total.item()) * score_scale,
         )
     return NVFP4QuantResult(
-        weight=quantized,
+        weight=units,
         packed=pack_e2m1_codes(codes),
-        scale_codes=encode_e4m3_codes(scales, global_scale),
+        scale_codes=scale_codes,
         global_scale=global_scale.detach(),
         stats=stats,
+    )
+
+
+
+def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
+    """Max-scaled independent rounding for a projection without calibration."""
+    blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
+    block_amax = _block_absolute_max(blocks)
+    global_scale, grid, scales, _ = _initialize_scale_grid(block_amax)
+    units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
+    return NVFP4QuantResult(
+        weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
+        packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
+        scale_codes=_scale_codes_on_grid(scales, grid),
+        global_scale=global_scale.detach(),
+        stats=None,
     )
 
 
@@ -774,8 +896,12 @@ class NVFP4Task:
         self.hessian: Optional[torch.Tensor] = None
         self._device_partials: dict = {}
         self._device_counts: dict = {}
+        self._shared_hessian_cache: SharedHessianFactorCache | None = None
+        self._captured_hessian: tuple[torch.Tensor, SharedHessianFactorCache] | None = None
 
     def free(self) -> None:
+        self._shared_hessian_cache = None
+        self._captured_hessian = None
         self.hessian = None
         self._device_partials.clear()
         self._device_counts.clear()
@@ -798,6 +924,8 @@ class NVFP4Task:
         flat = flat.to(dtype=torch.float32)
 
         with self.lock:
+            self._shared_hessian_cache = None
+            self._captured_hessian = None
             self.fwd_counter += 1
             partial = self._device_partials.get(device)
             if partial is None:
@@ -812,9 +940,15 @@ class NVFP4Task:
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
         """Merge per-device partials into the summed Hessian on ``target_device``."""
 
-        if target_device is None:
-            target_device = self.dev
-        target_device = torch.device(target_device)
+        with self.lock:
+            return self._materialize_hessian_locked(target_device)
+
+    def _materialize_hessian_locked(self, target_device: Optional[torch.device]) -> torch.Tensor:
+        target_device = torch.device(self.dev if target_device is None else target_device)
+        if self._captured_hessian is not None:
+            source, copies = self._captured_hessian
+            (snapshot,) = copies.get_or_compute((target_device,), lambda: (source.to(target_device),))
+            return snapshot
         if not self._device_partials:
             if self.hessian is not None:
                 return self.hessian.to(target_device, dtype=torch.float32)
@@ -823,9 +957,13 @@ class NVFP4Task:
             )
             return self.hessian
 
-        merged = torch.zeros(
-            (self.columns, self.columns), dtype=torch.float32, device=target_device
-        )
+        if self.hessian is None:
+            merged = torch.zeros(
+                (self.columns, self.columns), dtype=torch.float32, device=target_device
+            )
+        else:
+            # Earlier callers or cohort followers can still own this snapshot.
+            merged = self.hessian.to(target_device, dtype=torch.float32, copy=True)
         while self._device_partials:
             device, partial = self._device_partials.popitem()
             merged.add_(partial.to(target_device) if partial.device != target_device else partial)
@@ -834,7 +972,7 @@ class NVFP4Task:
         return self.hessian
 
     def adopt_hessian_from(self, leader: "NVFP4Task") -> None:
-        """Replace this task's Hessian with a private copy of ``leader``'s."""
+        """Share the completed cohort covariance, with one copy per device."""
 
         if leader is self:
             return
@@ -843,25 +981,34 @@ class NVFP4Task:
                 f"NVFP4: cannot share Hessian from `{leader.name}` ({leader.columns} columns) "
                 f"with `{self.name}` ({self.columns} columns)."
             )
-        source = leader.materialize_hessian(self.dev)
+        from .gptq import SharedHessianFactorCache
+
         with leader.lock:
+            captured = leader._captured_hessian
+            if captured is None:
+                source = leader._materialize_hessian_locked(leader.dev)
+                captured = source, SharedHessianFactorCache(0, leader.name)
+                leader._captured_hessian = captured
             nsamples = leader.nsamples
             fwd_counter = leader.fwd_counter
-            copy = source.detach().to(self.dev, dtype=torch.float32, copy=True)
         with self.lock:
-            self.hessian = copy
+            self._shared_hessian_cache = None
+            self._captured_hessian = captured
+            self._device_partials.clear()
+            self.hessian = self._materialize_hessian_locked(self.dev)
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
-            self._device_partials.clear()
             self._device_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
+        """Return the live source weight; the solver owns the FP32 work copy."""
+
         import transformers
 
         weight = self.layer.weight.data
         if isinstance(self.layer, transformers.Conv1D):
             weight = weight.t()
-        return weight.float()
+        return weight
 
     @torch.no_grad()
     def quantize(self) -> tuple[NVFP4QuantResult, float, float]:
@@ -871,21 +1018,10 @@ class NVFP4Task:
 
         started = time.time()
         weight = self._layer_weight().to(self.dev)
-        hessian = self.materialize_hessian(self.dev)
-
-        usable = bool(torch.isfinite(hessian).all()) and bool(
-            hessian.diagonal().abs().sum() != 0
-        )
         fallback_requested = should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
         )
-        if not usable and not fallback_requested:
-            raise ValueError(
-                f"NVFP4: Hessian for `{self.name}` has no usable calibration signal; "
-                "increase calibration data or set a `fallback` threshold."
-            )
-        fallback_used = fallback_requested or not usable
-        if fallback_used:
+        if fallback_requested:
             strategy = resolve_fallback_strategy(self.fallback)
             log.warning(
                 "NVFP4: Module `%s` -> using `%s` fallback quantization "
@@ -894,21 +1030,40 @@ class NVFP4Task:
                 strategy.value,
                 self.nsamples,
             )
-            hessian = torch.eye(self.columns, dtype=torch.float32, device=self.dev)
+            # RTN's scale search runs in FP32; the GPTQ solve above keeps the
+            # live source dtype and promotes once inside the solver.
+            result = _quantize_rtn(weight.float())
+            error = float((result.weight - weight).double().square().sum().item())
+            energy = float(weight.double().square().sum().item())
+        else:
+            hessian = self.materialize_hessian(self.dev)
+            if not bool(torch.isfinite(hessian).all()) or not bool(hessian.diagonal().abs().sum() != 0):
+                raise ValueError(
+                    f"NVFP4: Hessian for `{self.name}` has no usable calibration signal; "
+                    "increase calibration data or set a `fallback` threshold."
+                )
 
-        result = gptq_nvfp4_quantize(
-            weight,
-            hessian,
-            selector="max" if fallback_used else str(self.qcfg.scale_selector),
-            half_window=self.qcfg.half_window,
-            iterations=int(self.qcfg.iterations),
-            damp_percent=float(self.qcfg.damp_percent),
-        )
-
-        delta = (result.weight - weight).to(torch.float64)
-        metric = hessian.to(torch.float64)
-        error = float((delta @ metric * delta).sum().item())
-        energy = float((weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum().item())
+            result = gptq_nvfp4_quantize(
+                weight,
+                hessian,
+                selector=str(self.qcfg.scale_selector),
+                half_window=self.qcfg.half_window,
+                iterations=int(self.qcfg.iterations),
+                damp_percent=float(self.qcfg.damp_percent),
+                _factor_cache=self._shared_hessian_cache,
+            )
+            metric = hessian.double()
+            # The quadratic form is independent across output rows. Keep its
+            # FP64 reduction while bounding projection-sized scratch space.
+            error_sum = metric.new_zeros(())
+            energy_sum = metric.new_zeros(())
+            for source_rows, replay_rows in zip(weight.split(256), result.weight.split(256), strict=True):
+                delta = (replay_rows - source_rows).double()
+                source = source_rows.double()
+                error_sum += (delta @ metric * delta).sum()
+                energy_sum += (source @ metric * source).sum()
+            error = float(error_sum.item())
+            energy = float(energy_sum.item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss

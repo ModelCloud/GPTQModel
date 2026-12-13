@@ -946,7 +946,7 @@ _CALIBRATION_PLANS.update({
     "phi3": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),
     "ricursive": _RicursivePlan(),
-    "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
+    "starcoder2": _TWO_PROJECTION,
     "telechat": CalibrationPlan(
         (("self_attn.q", "self_attn.fused_kv"), ("self_attn.out",), *_GROUPS[2:]),
         "transformer.h", ("transformer.token_embedding_layernorm",),

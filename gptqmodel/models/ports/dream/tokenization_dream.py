@@ -20,12 +20,14 @@
 import json
 import os
 import unicodedata
-from functools import lru_cache
 from typing import Optional, Tuple
 
 import pcre
 from transformers.tokenization_utils import AddedToken, PreTrainedTokenizer
 from transformers.utils import logging
+
+from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
+from gptqmodel_torch.tokenization.local_asset import _bind_native_bytelevel_bpe
 
 
 logger = logging.get_logger(__name__)
@@ -41,45 +43,24 @@ MAX_MODEL_INPUT_SIZES = {"dream/dream-tokenizer": 32768}
 PRETOKENIZE_REGEX = r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
 
 
-@lru_cache()
-# Copied from transformers.models.gpt2.tokenization_gpt2.bytes_to_unicode
-def bytes_to_unicode():
-    """
-    Returns list of utf-8 byte and a mapping to unicode strings. We specifically avoids mapping to whitespace/control
-    characters the bpe code barfs on.
-
-    The reversible bpe codes work on unicode strings. This means you need a large # of unicode characters in your vocab
-    if you want to avoid UNKs. When you're at something like a 10B token dataset you end up needing around 5K for
-    decent coverage. This is a significant percentage of your normal, say, 32K bpe vocab. To avoid that, we want lookup
-    tables between utf-8 bytes and unicode strings.
-    """
-    bs = (
-        list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
-    )
-    cs = bs[:]
-    n = 0
-    for b in range(2**8):
-        if b not in bs:
-            bs.append(b)
-            cs.append(2**8 + n)
-            n += 1
-    cs = [chr(n) for n in cs]
-    return dict(zip(bs, cs))
+_DREAM_BYTE_ENCODER = bytes_to_unicode().copy()
 
 
-# Copied from transformers.models.gpt2.tokenization_gpt2.get_pairs
-def get_pairs(word):
-    """
-    Return set of symbol pairs in a word.
+class _LegacyBPEMapping:
+    """Keep legacy mappings writable and invalidate the native snapshot when exposed."""
 
-    Word is represented as tuple of symbols (symbols being variable-length strings).
-    """
-    pairs = set()
-    prev_char = word[0]
-    for char in word[1:]:
-        pairs.add((prev_char, char))
-        prev_char = char
-    return pairs
+    def __set_name__(self, owner, name):
+        self.storage = "_" + name
+
+    def __get__(self, tokenizer, owner):
+        if tokenizer is None:
+            return self
+        tokenizer._native_bpe = None
+        return getattr(tokenizer, self.storage)
+
+    def __set__(self, tokenizer, value):
+        tokenizer._native_bpe = None
+        setattr(tokenizer, self.storage, value)
 
 
 class DreamBPETokenizer(PreTrainedTokenizer):
@@ -135,6 +116,12 @@ class DreamBPETokenizer(PreTrainedTokenizer):
 
     vocab_files_names = VOCAB_FILES_NAMES
     model_input_names = ["input_ids", "attention_mask"]
+    encoder = _LegacyBPEMapping()
+    decoder = _LegacyBPEMapping()
+    byte_encoder = _LegacyBPEMapping()
+    byte_decoder = _LegacyBPEMapping()
+    bpe_ranks = _LegacyBPEMapping()
+    cache = _LegacyBPEMapping()
 
     def __init__(
         self,
@@ -172,11 +159,11 @@ class DreamBPETokenizer(PreTrainedTokenizer):
         )
 
         with open(vocab_file, encoding="utf-8") as vocab_handle:
-            self.encoder = json.load(vocab_handle)
-        self.decoder = {v: k for k, v in self.encoder.items()}
+            self._encoder = json.load(vocab_handle)
+        self._decoder = {v: k for k, v in self._encoder.items()}
         self.errors = errors  # how to handle errors in decoding
-        self.byte_encoder = bytes_to_unicode()
-        self.byte_decoder = {v: k for k, v in self.byte_encoder.items()}
+        self._byte_encoder = bytes_to_unicode()
+        self._byte_decoder = {v: k for k, v in self._byte_encoder.items()}
         bpe_merges = []
         with open(merges_file, encoding="utf-8") as merges_handle:
             for i, line in enumerate(merges_handle):
@@ -184,12 +171,13 @@ class DreamBPETokenizer(PreTrainedTokenizer):
                 if (i == 0 and line.startswith("#version:")) or not line:
                     continue
                 bpe_merges.append(tuple(line.split()))
-        self.bpe_ranks = dict(zip(bpe_merges, range(len(bpe_merges))))
+        self._bpe_ranks = dict(zip(bpe_merges, range(len(bpe_merges))))
         # NOTE: the cache can grow without bound and will get really large for long running processes
         # (esp. for texts of language that do not use space between word, e.g. Chinese); technically
         # not a memory leak but appears as one.
         # GPT2Tokenizer has the same problem, so let's be consistent.
-        self.cache = {}
+        self._cache = {}
+        self._native_bpe = None
 
         self.pat = pcre.compile(PRETOKENIZE_REGEX)
 
@@ -208,19 +196,25 @@ class DreamBPETokenizer(PreTrainedTokenizer):
             split_special_tokens=split_special_tokens,
             **kwargs,
         )
+        if (
+            type(self) is DreamBPETokenizer
+            and self._byte_encoder == _DREAM_BYTE_ENCODER
+            and len(self._encoder) == len(self._decoder)
+        ):
+            self._native_bpe = _bind_native_bytelevel_bpe(self._encoder, self._bpe_ranks, self._byte_decoder)
 
     @property
     def vocab_size(self) -> int:
-        return len(self.encoder)
+        return len(self._encoder)
 
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.get_vocab
     def get_vocab(self):
-        return dict(self.encoder, **self.added_tokens_encoder)
+        return dict(self._encoder, **self.added_tokens_encoder)
 
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.bpe
     def bpe(self, token):
-        if token in self.cache:
-            return self.cache[token]
+        if token in self._cache:
+            return self._cache[token]
         word = tuple(token)
         pairs = get_pairs(word)
 
@@ -228,8 +222,8 @@ class DreamBPETokenizer(PreTrainedTokenizer):
             return token
 
         while True:
-            bigram = min(pairs, key=lambda pair: self.bpe_ranks.get(pair, float("inf")))
-            if bigram not in self.bpe_ranks:
+            bigram = min(pairs, key=lambda pair: self._bpe_ranks.get(pair, float("inf")))
+            if bigram not in self._bpe_ranks:
                 break
             first, second = bigram
             new_word = []
@@ -257,16 +251,28 @@ class DreamBPETokenizer(PreTrainedTokenizer):
             else:
                 pairs = get_pairs(word)
         word = " ".join(word)
-        self.cache[token] = word
+        self._cache[token] = word
         return word
 
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer._tokenize
     def _tokenize(self, text):
         """Tokenize a string."""
+        spans = pcre.findall(self.pat, text)
+        native_bpe = self._native_bpe
+        if native_bpe is not None and "bpe" not in self.__dict__ and self._byte_encoder == _DREAM_BYTE_ENCODER:
+            try:
+                return [
+                    self._decoder[token_id]
+                    for span in spans
+                    for token_id in native_bpe.encode_single_piece(span.encode("utf-8"))
+                ]
+            except KeyError:
+                # A span with missing bytes keeps the legacy unknown handling.
+                pass
         bpe_tokens = []
-        for token in pcre.findall(self.pat, text):
+        for token in spans:
             token = "".join(
-                self.byte_encoder[b] for b in token.encode("utf-8")
+                self._byte_encoder[b] for b in token.encode("utf-8")
             )  # Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)
             bpe_tokens.extend(bpe_token for bpe_token in self.bpe(token).split(" "))
         return bpe_tokens
@@ -274,19 +280,60 @@ class DreamBPETokenizer(PreTrainedTokenizer):
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer._convert_token_to_id
     def _convert_token_to_id(self, token):
         """Converts a token (str) in an id using the vocab."""
-        return self.encoder.get(token, self.encoder.get(self.unk_token))
+        return self._encoder.get(token, self._encoder.get(self.unk_token))
 
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer._convert_id_to_token
     def _convert_id_to_token(self, index):
         """Converts an index (integer) in a token (str) using the vocab."""
-        return self.decoder.get(index)
+        return self._decoder.get(index)
 
     # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.convert_tokens_to_string
     def convert_tokens_to_string(self, tokens):
         """Converts a sequence of tokens (string) in a single string."""
         text = "".join(tokens)
-        text = bytearray([self.byte_decoder[c] for c in text]).decode("utf-8", errors=self.errors)
+        text = bytearray([self._byte_decoder[c] for c in text]).decode("utf-8", errors=self.errors)
         return text
+
+    def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
+        native_bpe = self._native_bpe
+        if (
+            native_bpe is not None
+            and type(self.errors) is str
+            and self.errors == "replace"
+            and type(token_ids) in (list, tuple)
+            and type(skip_special_tokens) is bool
+            and not (kwargs.keys() - {"spaces_between_special_tokens"})
+            and kwargs.get("spaces_between_special_tokens", False) is False
+            and not self.__dict__.keys() & {"convert_ids_to_tokens", "_convert_id_to_token", "convert_tokens_to_string"}
+        ):
+            skipped = set(self.all_special_ids) if skip_special_tokens else ()
+            ids = []
+            for token_id in token_ids:
+                if type(token_id) is not int:
+                    break
+                if token_id in skipped:
+                    continue
+                if token_id in self._added_tokens_decoder or token_id not in self._decoder:
+                    break
+                ids.append(token_id)
+            else:
+                try:
+                    text = native_bpe.decode_str(ids)
+                except KeyError:
+                    pass
+                else:
+                    cleanup = (
+                        self.clean_up_tokenization_spaces
+                        if clean_up_tokenization_spaces is None
+                        else clean_up_tokenization_spaces
+                    )
+                    return self.clean_up_tokenization(text) if cleanup else text
+        return super()._decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
 
     def decode(
         self,
@@ -319,12 +366,12 @@ class DreamBPETokenizer(PreTrainedTokenizer):
         )
 
         with open(vocab_file, "w", encoding="utf-8") as f:
-            f.write(json.dumps(self.encoder, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+            f.write(json.dumps(self._encoder, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
 
         index = 0
         with open(merge_file, "w", encoding="utf-8") as writer:
             writer.write("#version: 0.2\n")
-            for bpe_tokens, token_index in sorted(self.bpe_ranks.items(), key=lambda kv: kv[1]):
+            for bpe_tokens, token_index in sorted(self._bpe_ranks.items(), key=lambda kv: kv[1]):
                 if index != token_index:
                     logger.warning(
                         f"Saving vocabulary to {merge_file}: BPE merge indices are not consecutive."

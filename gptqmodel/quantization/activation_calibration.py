@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 import torch
@@ -43,14 +44,35 @@ class _LayerSample:
 
 class BoundaryMaximum:
     def __init__(self):
-        self.amax = 0.0
+        self._amax = 0.0
+        self._amax_tensor: torch.Tensor | None = None
         self.tokens = 0
         self.calls = 0
 
+    @property
+    def amax(self) -> float:
+        if self._amax_tensor is not None:
+            observed = float(self._amax_tensor)
+            if not math.isfinite(observed):
+                raise ValueError("Activation calibration requires nonempty finite token tensors")
+            self._amax = max(self._amax, observed)
+            self._amax_tensor = None
+        return self._amax
+
     def observe(self, value):
-        if value.ndim < 2 or not value.numel() or not bool(torch.isfinite(value).all()):
+        if value.ndim < 2 or not value.numel():
             raise ValueError("Activation calibration requires nonempty finite token tensors")
-        self.amax = max(self.amax, float(value.detach().abs().amax()))
+        # Retain one device-side scalar with a NaN/inf-propagating maximum so
+        # per-sample observation neither allocates a finiteness mask nor forces
+        # a host-device synchronization until the producer scale is finalized.
+        sample_amax = value.detach().abs().amax()
+        if self._amax_tensor is None:
+            self._amax_tensor = sample_amax
+        elif sample_amax.device == self._amax_tensor.device:
+            self._amax_tensor = torch.maximum(self._amax_tensor, sample_amax)
+        else:
+            _ = self.amax
+            self._amax_tensor = sample_amax
         self.tokens += value.numel() // value.shape[-1]
         self.calls += 1
 

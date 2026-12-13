@@ -196,6 +196,9 @@ def move_module_to_device(
     return module
 
 
+LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
+
+
 def move_nested_to_device(value, device: torch.device | str):
     """Move a nested input structure, using runtime peer copies when possible."""
 
@@ -205,14 +208,22 @@ def move_nested_to_device(value, device: torch.device | str):
     return nested_move_to(value, device=device)
 
 
+def move_replay_kwarg_to_device(key: str, value, device: torch.device):
+    # The model selects the current attention type before transferring its payload.
+    if key == LAYER_TYPE_REPLAY_KWARGS_KEY:
+        return value
+    return move_nested_to_device(value, device=device)
+
+
 def find_last_quantized_layer_index(
     quantize_config: "BaseQuantizeConfig",
     *,
     layer_modules: List[List[str]],
     layer_names: Optional[List[str]],
     layer_count: int,
+    layers: Optional[Sequence[torch.nn.Module]] = None,
 ) -> Optional[int]:
-    """Return the final layer containing a module not excluded by dynamic config."""
+    """Return the final layer containing a live module eligible for quantization."""
 
     if quantize_config.lm_head or not layer_names:
         return None
@@ -226,16 +237,22 @@ def find_last_quantized_layer_index(
     if not layer_module_names:
         return None
 
-    last_quantized_layer_index = -1
-    for candidate_layer_index in range(layer_count):
+    if layers is not None and not getattr(quantize_config, "dynamic", None):
+        return layer_count - 1
+
+    for candidate_layer_index in range(layer_count - 1, -1, -1):
         layer_name = get_layer_name(layer_names, candidate_layer_index)
+        candidates = layer_module_names
+        if layers is not None:
+            module_names = {name for name, _ in layers[candidate_layer_index].named_modules()}
+            candidates = layer_module_names & module_names
         if any(
             quantize_config.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
-            for module_name in layer_module_names
+            for module_name in candidates
         ):
-            last_quantized_layer_index = candidate_layer_index
+            return candidate_layer_index
 
-    return last_quantized_layer_index
+    return -1
 
 
 def plan_layer_count(
@@ -521,6 +538,9 @@ def _canonical_device(device: torch.device) -> torch.device:
     if device.type in {"cuda", "xpu", "npu"}:
         index = device.index if device.index is not None else 0
         return torch.device(f"{device.type}:{index}")
+    if device.type == "mps" and device.index is None:
+        # torch reports an MPS tensor as ``mps:0``; keep the two spellings equal.
+        return torch.device("mps", 0)
     return device
 
 
@@ -751,6 +771,29 @@ def clone_module_for_devices(
     return clones
 
 
+def copy_capture_example(example):
+    """Give device movers mutable containers without copying source tensors."""
+    return {
+        key: value.copy() if isinstance(value, list) else value
+        for key, value in example.items()
+    }
+
+
+def normalize_replay_keep_mask(attention_mask, layer_input):
+    if attention_mask is None:
+        return None
+    seq_len = layer_input[0].shape[1] if layer_input and layer_input[0].ndim >= 2 else None
+    return normalize_seq_mask(attention_mask, seq_len=seq_len)
+
+
+def replay_keep_mask(keep_mask, attention_mask, layer_input, device):
+    """Reuse the compact capture mask when replay retains its token grid."""
+
+    if torch.is_tensor(keep_mask) and layer_input and keep_mask.shape == layer_input[0].shape[:2]:
+        return move_nested_to_device(keep_mask, device=device)
+    return normalize_replay_keep_mask(attention_mask, layer_input)
+
+
 def bind_processor_masks(processor, mask, padding_mask=None):
     """Publish the active calibration/padding masks and their derived flags.
 
@@ -804,6 +847,7 @@ def forward_batch_worker(
     reuse_kv: bool,
     prev_kv,
     write_shared_kv_cache: bool = False,
+    captured_keep_mask: Optional[torch.Tensor] = None,
 ):
     processor._set_current_batch_index(batch_index)
     module_device = getattr(module, "_gptqmodule_device_hint", None) or get_device(module)
@@ -834,18 +878,16 @@ def forward_batch_worker(
     if supports_attention_mask:
         # Some layers, such as ChatGLM blocks, still require the kwarg even
         # when the effective mask is `None`.
-        additional_inputs["attention_mask"] = attn_tensor if support_batch_quantize else None
+        # Dataset batching eligibility does not change a captured layer's mask.
+        additional_inputs["attention_mask"] = attn_tensor
 
     if position_ids is not None:
         additional_inputs["position_ids"] = move_nested_to_device(position_ids, device=module_device)
 
     for key, value in layer_input_kwargs.items():
-        additional_inputs[key] = move_nested_to_device(value, device=module_device)
+        additional_inputs[key] = move_replay_kwarg_to_device(key, value, module_device)
 
-    keep_mask = None
-    if attn_tensor is not None:
-        seq_len = inputs[0].shape[1] if (len(inputs) > 0 and inputs[0].dim() >= 2) else None
-        keep_mask = normalize_seq_mask(attn_tensor, seq_len=seq_len)
+    keep_mask = replay_keep_mask(captured_keep_mask, attn_tensor, inputs, module_device)
 
     if reuse_kv and prev_kv is not None:
         additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=module_device)

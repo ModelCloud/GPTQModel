@@ -219,3 +219,60 @@ def test_hip_kernel_adds_the_float32_bias_before_the_final_cast(case):
     assert got.dtype is x.dtype
     assert torch.isfinite(got).all()
     assert torch.equal(got, expected)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_cpu_bf16_rescale_keeps_pre_bias_product_finite(compiled):
+    grid = torch.zeros(1, 16)
+    grid[0, 0] = 2
+    x = torch.zeros(2, 16, dtype=torch.bfloat16)
+    x[0, 0] = torch.finfo(x.dtype).max
+    x[1, 0] = 1
+    bias = -x[0, :1].float()
+    layer = _packed(grid, bias).eval()
+    expected = (x.double() @ grid.double().T + bias.double()).to(x.dtype)
+    run = torch.compile(layer, backend="inductor") if compiled else layer
+    with torch.inference_mode():
+        ordinary = run(torch.ones_like(x))
+        actual = run(x)
+    assert torch.equal(ordinary, bias.to(x.dtype).expand_as(ordinary))
+    assert torch.isfinite(expected).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_pack_keeps_bias_independent_of_dense_source():
+    source = torch.nn.Linear(32, 4, bias=True, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.fill_(0.5)
+        source.bias.fill_(1.25)
+    packed = TTBlockfloatLinear(
+        bits=8, in_features=32, out_features=4, bias=True,
+        dtype=torch.float32, backend=BACKEND.TT_BLOCKFLOAT,
+    ).pack(source).eval()
+    with torch.no_grad():
+        source.bias.fill_(2.5)
+        got = packed(torch.ones(1, 32))
+    torch.testing.assert_close(got, torch.full((1, 4), 17.25), rtol=0, atol=0)
+    torch.testing.assert_close(packed.state_dict()["bias"], torch.full((4,), 1.25), rtol=0, atol=0)
+    assert packed.bias.data_ptr() != source.bias.data_ptr()
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_cpu_fp16_output_recovers_fp32_accumulation_overflow(bits):
+    levels = 1 << (bits - 2)
+    codes = torch.full((1, 16), 2 * levels - 1, dtype=torch.uint8)
+    codes[:, :2] += levels
+    layer = TTBlockfloatLinear(
+        bits=bits, in_features=16, out_features=1, bias=True,
+        backend=BACKEND.TT_BLOCKFLOAT, dtype=torch.float16,
+    ).eval()
+    layer.set_quantized_state(codes, torch.tensor([[127]], dtype=torch.int8))
+    layer.bias.fill_(1)
+    x = torch.zeros((1, 16), dtype=torch.float16)
+    x[0, :2] = torch.tensor([2, -2], dtype=x.dtype)
+    weight = torch.zeros((1, 16), dtype=torch.float64)
+    weight[0, :2] = 2.0**127
+    assert torch.equal(layer.dequantize().double(), weight)
+    expected = (x.double() @ weight.T + 1).half()
+    assert expected.item() == 1
+    assert torch.equal(layer(x), expected)

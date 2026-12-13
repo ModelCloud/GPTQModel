@@ -11,6 +11,7 @@ import sys
 import threading
 import weakref
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -390,6 +391,37 @@ class _GGMLCudaScratch:
         self.size = 0
 
 
+@dataclass(slots=True)
+class _GGMLCpuMatmulPlan:
+    owner: torch.Tensor
+    weight_address: int
+    ctx: int | None
+    backend_buffer: int | None
+    weight_buffer: int | None
+    input_tensor: int
+    output_tensor: int
+    graph: int
+    lib: object
+
+    def close(self) -> None:
+        if self.backend_buffer is not None:
+            self.lib.ggml_backend_buffer_free(self.backend_buffer)
+            self.backend_buffer = None
+        if self.weight_buffer is not None:
+            self.lib.ggml_backend_buffer_free(self.weight_buffer)
+            self.weight_buffer = None
+        if self.ctx is not None:
+            self.lib.ggml_free(self.ctx)
+            self.ctx = None
+
+    def __del__(self) -> None:  # pragma: no cover - best effort cleanup
+        try:
+            self.close()
+        except Exception:
+            # Destructors must not raise during GC or interpreter shutdown.
+            pass
+
+
 class _GGMLMatmulPlan:
     """Per-batch-size ggml graph.
 
@@ -457,6 +489,9 @@ class _GGMLMatmulPlan:
 # for an F32 source, so the CPU backend must never hand them to ggml either:
 # ggml_mul_mat dereferences the missing pointer instead of raising.
 _GGML_CPU_MATMUL_UNSUPPORTED = frozenset({"Q8_1", "Q8_K"})
+# The Q8_0 activation scale is max(abs(x)) / 127, stored in FP16.
+_GGML_Q8_0_ACTIVATION_BLOCK = 32
+_GGML_Q8_0_SCALE_ZERO_AMAX = 127.0 * (2.0 ** -25)
 
 # The CUDA backend has no convert/vec_dot kernel for the ternary types on top of
 # the two above, and `GGML_ASSERT(convert_func != nullptr)` in ggml-cuda.cu
@@ -562,6 +597,20 @@ class _GGMLBridge:
         self._bind(self._ggml_base, "ggml_mul_mat", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_void_p)
         self._bind(self._ggml_base, "ggml_set_input", [ctypes.c_void_p], None)
         self._bind(self._ggml_base, "ggml_new_graph", [ctypes.c_void_p], ctypes.c_void_p)
+        # Compact single-node plans avoid retaining a full GGML work graph
+        # per quantized projection. Older builds keep the uncached path.
+        self._cpu_single_row_context_bytes = 0
+        self._cpu_new_graph = getattr(self._ggml_base, "ggml_new_graph_custom", None)
+        graph_overhead = getattr(self._ggml_base, "ggml_graph_overhead_custom", None)
+        tensor_overhead = getattr(self._ggml_base, "ggml_tensor_overhead", None)
+        if self._cpu_new_graph and graph_overhead and tensor_overhead:
+            self._cpu_new_graph.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_bool]
+            self._cpu_new_graph.restype = ctypes.c_void_p
+            graph_overhead.argtypes = [ctypes.c_size_t, ctypes.c_bool]
+            graph_overhead.restype = ctypes.c_size_t
+            tensor_overhead.argtypes = []
+            tensor_overhead.restype = ctypes.c_size_t
+            self._cpu_single_row_context_bytes = 3 * tensor_overhead() + graph_overhead(8, False) + 256
         self._bind(self._ggml_base, "ggml_build_forward_expand", [ctypes.c_void_p, ctypes.c_void_p], None)
         self._bind(self._ggml_base, "ggml_nbytes", [ctypes.c_void_p], ctypes.c_size_t)
         self._bind(self._ggml_base, "ggml_get_data", [ctypes.c_void_p], ctypes.c_void_p)
@@ -868,7 +917,8 @@ class _GGMLBridge:
 
     @staticmethod
     def _normalize_qweight_cpu(qweight: torch.Tensor) -> torch.Tensor:
-        qweight_cpu = qweight.detach()
+        # Packed CPU weights are uint8, so they cannot participate in autograd.
+        qweight_cpu = qweight
         if qweight_cpu.device.type != "cpu":
             qweight_cpu = qweight_cpu.to(device="cpu")
         if not qweight_cpu.is_contiguous():
@@ -958,11 +1008,35 @@ class _GGMLBridge:
         out_features: int,
         kernel_name: str,
         zero_copy_weight: bool = False,
+        plan_cache: dict | None = None,
     ) -> torch.Tensor:
+
+        cache_key = None
+        if (
+            plan_cache is not None
+            and zero_copy_weight
+            and x_cpu.shape[0] == 1
+            and self._cpu_single_row_context_bytes
+        ):
+            cache_key = (backend, gguf_tensor_qtype, padded_in_features, out_features)
+            plan = plan_cache.get(cache_key)
+            if plan is not None and plan.owner is qweight_cpu and plan.weight_address == qweight_cpu.data_ptr():
+                try:
+                    return self._execute_cpu_matmul(
+                        backend, plan.graph, plan.input_tensor, plan.output_tensor,
+                        x_cpu, out_features, kernel_name,
+                    )
+                except Exception:
+                    plan_cache.clear()
+                    raise
+            plan_cache.clear()
 
         ctx = self._ggml_base.ggml_init(
             _GGMLInitParams(
-                mem_size=self.GGML_METADATA_BYTES,
+                mem_size=(
+                    self._cpu_single_row_context_bytes
+                    if cache_key is not None else self.GGML_METADATA_BYTES
+                ),
                 mem_buffer=None,
                 no_alloc=True,
             )
@@ -1020,7 +1094,10 @@ class _GGMLBridge:
             if not output_tensor:
                 raise RuntimeError(f"{kernel_name} failed to create GGML matmul node.")
 
-            graph = self._ggml_base.ggml_new_graph(ctx)
+            graph = (
+                self._cpu_new_graph(ctx, 8, False)
+                if cache_key is not None else self._ggml_base.ggml_new_graph(ctx)
+            )
             if not graph:
                 raise RuntimeError(f"{kernel_name} failed to allocate GGML graph.")
             self._ggml_base.ggml_build_forward_expand(graph, output_tensor)
@@ -1036,49 +1113,49 @@ class _GGMLBridge:
                     0,
                     qweight_cpu.numel() * qweight_cpu.element_size(),
                 )
-            self._ggml_base.ggml_backend_tensor_set(
-                input_tensor,
-                ctypes.c_void_p(x_cpu.data_ptr()),
-                0,
-                x_cpu.numel() * x_cpu.element_size(),
+            output = self._execute_cpu_matmul(
+                backend, graph, input_tensor, output_tensor, x_cpu, out_features, kernel_name,
             )
-
-            status = self._ggml_base.ggml_backend_graph_compute(backend, graph)
-            if status != 0:
-                raise RuntimeError(f"{kernel_name} GGML graph compute failed with status={status}.")
-            self._ggml_base.ggml_backend_synchronize(backend)
-
-            output_nbytes = self._ggml_base.ggml_nbytes(output_tensor)
-            output_element_size = self._ggml_base.ggml_element_size(output_tensor)
-            if output_element_size == 4:
-                output_dtype = torch.float32
-            elif output_element_size == 2:
-                output_dtype = torch.float16
-            else:
-                raise RuntimeError(
-                    f"{kernel_name} received unsupported GGML output element size `{output_element_size}`."
+            if cache_key is not None:
+                plan_cache[cache_key] = _GGMLCpuMatmulPlan(
+                    qweight_cpu, qweight_cpu.data_ptr(), ctx, buffer, weight_buffer,
+                    input_tensor, output_tensor, graph, self._ggml_base,
                 )
-
-            output = torch.empty((x_cpu.shape[0], out_features), dtype=output_dtype, device="cpu")
-            expected_nbytes = output.numel() * output.element_size()
-            if expected_nbytes != output_nbytes:
-                raise RuntimeError(
-                    f"{kernel_name} GGML output size mismatch: expected {expected_nbytes}, got {output_nbytes}."
-                )
-
-            self._ggml_base.ggml_backend_tensor_get(
-                output_tensor,
-                ctypes.c_void_p(output.data_ptr()),
-                0,
-                output_nbytes,
-            )
+                ctx = buffer = weight_buffer = None
             return output
         finally:
             if buffer:
                 self._ggml_base.ggml_backend_buffer_free(buffer)
             if weight_buffer:
                 self._ggml_base.ggml_backend_buffer_free(weight_buffer)
-            self._ggml_base.ggml_free(ctx)
+            if ctx:
+                self._ggml_base.ggml_free(ctx)
+
+    def _execute_cpu_matmul(
+        self, backend, graph, input_tensor, output_tensor,
+        x_cpu: torch.Tensor, out_features: int, kernel_name: str,
+    ) -> torch.Tensor:
+        self._ggml_base.ggml_backend_tensor_set(
+            input_tensor, ctypes.c_void_p(x_cpu.data_ptr()), 0, x_cpu.numel() * x_cpu.element_size(),
+        )
+        status = self._ggml_base.ggml_backend_graph_compute(backend, graph)
+        if status != 0:
+            raise RuntimeError(f"{kernel_name} GGML graph compute failed with status={status}.")
+        self._ggml_base.ggml_backend_synchronize(backend)
+        output_nbytes = self._ggml_base.ggml_nbytes(output_tensor)
+        output_dtype = self._torch_dtype_from_ggml_element_size(
+            self._ggml_base.ggml_element_size(output_tensor), kernel_name=kernel_name,
+        )
+        output = torch.empty((x_cpu.shape[0], out_features), dtype=output_dtype, device="cpu")
+        expected_nbytes = output.numel() * output.element_size()
+        if expected_nbytes != output_nbytes:
+            raise RuntimeError(
+                f"{kernel_name} GGML output size mismatch: expected {expected_nbytes}, got {output_nbytes}."
+            )
+        self._ggml_base.ggml_backend_tensor_get(
+            output_tensor, ctypes.c_void_p(output.data_ptr()), 0, output_nbytes,
+        )
+        return output
 
     def build_cuda_weight(
         self,
@@ -1363,10 +1440,10 @@ class _GGMLBridge:
             0,
             x.numel() * x.element_size(),
         )
+        # The synchronous compute API waits on the backend before returning.
         status = self._ggml_base.ggml_backend_graph_compute(backend, plan.graph)
         if status != 0:
             raise RuntimeError(f"{kernel_name} GGML graph compute failed with status={status}.")
-        self._ggml_base.ggml_backend_synchronize(backend)
 
         output = torch.empty((plan.rows, plan.out_features), dtype=plan.output_dtype, device=x.device)
         expected_nbytes = output.numel() * output.element_size()
@@ -1395,6 +1472,7 @@ class _GGMLBridge:
         padded_in_features: int,
         out_features: int,
         threads: Optional[int] = None,
+        plan_cache: dict | None = None,
     ) -> torch.Tensor:
         if x.device.type != "cpu":
             raise RuntimeError("GGUFCppKernel only supports CPU input tensors.")
@@ -1438,6 +1516,7 @@ class _GGMLBridge:
                         out_features=out_features,
                         kernel_name="GGUFCppKernel",
                         zero_copy_weight=True,
+                        plan_cache=plan_cache,
                     )
                 except Exception as exc:  # pragma: no cover - backend-specific
                     log.debug(
@@ -1584,6 +1663,17 @@ def _ggml_native_output_needs_exact_epilogue(
     return device_type == "cuda" or native_dtype in (torch.float16, torch.bfloat16)
 
 
+def _ggml_exact_bias_product(
+    module: GGUFTorchLinear, x_flat: torch.Tensor, bias: torch.Tensor,
+) -> torch.Tensor:
+    """Form the full biased product in FP32 and round once on return."""
+    with torch.autocast(device_type=x_flat.device.type, enabled=False):
+        weight = module.dequantize_weight(device=x_flat.device, dtype=torch.float32)
+        output = x_flat.float() @ weight
+        output = output + bias.to(device=x_flat.device, dtype=torch.float32)
+    return output.to(x_flat.dtype)
+
+
 def _finish_ggml_output(
     module: GGUFTorchLinear, x_flat: torch.Tensor, output: torch.Tensor
 ) -> torch.Tensor:
@@ -1611,12 +1701,7 @@ def _finish_ggml_output(
         # GGML CUDA can also return an FP32 tensor whose product has already
         # overflowed or lost precision, including inf for a finite result.
         # Recompute these biased cases before rounding to the input dtype.
-        with torch.autocast(device_type=x_flat.device.type, enabled=False):
-            weight = module.dequantize_weight(device=x_flat.device, dtype=torch.float32)
-            output = x_flat.float() @ weight
-            output = output + bias.to(device=x_flat.device, dtype=torch.float32)
-            del weight
-        return output.to(x_flat.dtype)
+        return _ggml_exact_bias_product(module, x_flat, bias)
 
     if output.device != x_flat.device:
         output = output.to(device=x_flat.device)
@@ -1704,6 +1789,22 @@ class GGUFCppKernel(GGUFTorchLinear):
         if self.kernel.gguf_cpp_threads is None:
             self.kernel.gguf_cpp_threads = torch.get_num_threads()
         self._gguf_cpu_autotune_cache: Dict[tuple, bool] = {}
+        self._gguf_cpu_plan_cache = {}
+
+    def clear_weight_cache(self):
+        super().clear_weight_cache()
+        if hasattr(self, "_gguf_cpu_plan_cache"):
+            self._gguf_cpu_plan_cache.clear()
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        # GGML handles point at this process's packed storage.
+        state["_gguf_cpu_plan_cache"] = {}
+        return state
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        self._gguf_cpu_plan_cache = {}
 
     def post_init(self):
         super().post_init()
@@ -1762,6 +1863,7 @@ class GGUFCppKernel(GGUFTorchLinear):
             padded_in_features=self.padded_in_features,
             out_features=self.out_features,
             threads=self.kernel.gguf_cpp_threads,
+            plan_cache=self._gguf_cpu_plan_cache,
         )
 
     def _forward_torch_cpu(
@@ -1820,14 +1922,40 @@ class GGUFCppKernel(GGUFTorchLinear):
         # the native kernel.
         needs_grad = torch.is_grad_enabled() and x_flat.requires_grad
         if not needs_grad and self._use_ggml_cpu_matmul(x_flat):
+            q8_0 = self.gguf_tensor_qtype == "Q8_0"
             try:
-                output = _finish_ggml_output(self, x_flat, self._forward_ggml_cpu(x_flat))
+                # Reuse the FP32 activations that GGML needs for the scale check.
+                native_input = x_flat.float() if q8_0 else x_flat
+                native = self._forward_ggml_cpu(native_input)
+                output = _finish_ggml_output(self, x_flat, native)
             except Exception:
                 # A layout the backend cannot actually run must not make the
                 # path depend on timing or on call order: remember it and take
                 # the exact torch path from here on.
                 self._gguf_cpu_autotune_cache[self._ggml_cpu_matmul_key(x_flat)] = False
                 output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
+            else:
+                # Q8 activation metadata may overflow even for a finite
+                # weight dot. Recover only those rows, without marking the
+                # kernel unsupported for subsequent ordinary inputs.
+                finite = np.isfinite(native.detach().numpy())
+                invalid = None
+                if q8_0:
+                    # A nonzero activation block can acquire a zero FP16
+                    # scale and produce a finite but incomplete native dot.
+                    values = np.abs(native_input.detach().numpy())
+                    # Single-token decode usually has no value in this range.
+                    # Prefill checks block maxima in one pass across its rows.
+                    if values.shape[0] != 1 or ((values > 0) & (values <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any():
+                        starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
+                        maxima = np.maximum.reduceat(values, starts, axis=1)
+                        invalid = ((maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any(axis=1)
+                if not finite.all():
+                    nonfinite = ~finite.all(axis=1)
+                    invalid = nonfinite if invalid is None else invalid | nonfinite
+                if invalid is not None and invalid.any():
+                    replay = torch.from_numpy(invalid)
+                    output[replay] = self._forward_torch_cpu(x_flat[replay], bias=self.bias)
         else:
             output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
 
@@ -2074,6 +2202,21 @@ class GGUFCudaKernel(GGUFTorchLinear):
                 "Load GGUF models on CUDA or use BACKEND.GGUF_CPP_CPU or BACKEND.GGUF_TORCH for CPU inference."
             )
 
+        if self.bias is not None:
+            # Keep the canonical shared packed storage, without constructing
+            # a CUDA plan for a native product that the epilogue cannot use.
+            self._cuda_weight(x_flat)
+            output = _ggml_exact_bias_product(self, x_flat, self.bias)
+        else:
+            output = _finish_ggml_output(self, x_flat, self._forward_native(x_flat))
+
+        if self.adapter:
+            output = self.adapter.apply(x=x_flat, out=output)
+
+        return output.reshape(original_shape)
+
+
+    def _forward_native(self, x_flat: torch.Tensor) -> torch.Tensor:
         device_index = 0 if x_flat.device.index is None else x_flat.device.index
         # ggml-cuda keeps cuBLAS handles and memory pools in process-global
         # state shared by every device, so weight/plan cache mutation and the
@@ -2113,12 +2256,7 @@ class GGUFCudaKernel(GGUFTorchLinear):
                 cached=cached_plan is not None,
             )
             self._ggml_cuda_plan_generation = current_generation
-        output = _finish_ggml_output(self, x_flat, output)
-
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return output
 
 
 __all__ = ["GGUFCppKernel", "GGUFCudaKernel"]

@@ -48,6 +48,7 @@ from ...utils.marlin import (
     marlin_repeat_scales_on_all_ranks,
     marlin_runtime_available,
     marlin_runtime_error,
+    marlin_scale_cast_is_exact,
     marlin_sort_g_idx,
     marlin_stream_workspace,
     marlin_validate_runtime_device,
@@ -58,7 +59,8 @@ from ...utils.marlin import (
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
-from .torch import TorchLinear
+from ._numerics import linear_wide_bias
+from .torch import TorchLinear, triton_dequant
 from .tritonv2 import TritonV2Linear
 
 
@@ -465,6 +467,14 @@ class MarlinLinear(GPTQQuantLinear):
                 "instantiation; load this layer with a non-Marlin backend."
             )
 
+        # The native Marlin kernel requires the activation and scales to
+        # share a dtype. Keep the original packed layout when a conversion
+        # would change the reconstructed checkpoint weight.
+        if not marlin_scale_cast_is_exact(self.scales, self.compute_dtype):
+            self._marlin_scale_fallback = True
+            super().post_init()
+            return
+
         self.is_k_full = marlin_is_k_full(effective_desc_act, is_row_parallel=False)
 
         # Allocate marlin workspace. Each CUDA stream that runs this module
@@ -512,7 +522,7 @@ class MarlinLinear(GPTQQuantLinear):
 
         def transform_w_s(x):
             padded = marlin_pad_scales(
-                x.data.contiguous(),
+                x.data.to(self.compute_dtype).contiguous(),
                 self.out_features,
                 self.in_features,
                 padded_n,
@@ -628,15 +638,44 @@ class MarlinLinear(GPTQQuantLinear):
             bias = bias.reshape(-1)
         return marlin_permute_bias(marlin_pad_dim(bias, source, padded))
 
+    def _forward_checkpoint_scales(self, x: torch.Tensor) -> torch.Tensor:
+        groups = self.g_idx
+        if groups is None or groups.numel() == 0:
+            groups = torch.arange(self.in_features, device=x.device) // self.group_size
+        if triton_dequant is not None and (self.sym or self.out_features % self.pack_factor == 0):
+            weight = triton_dequant(
+                torch.float32, self.qweight, self.scales, self.qzeros, groups,
+                self.bits, self.pack_dtype_bits, self.maxq, implicit_zero=self.sym,
+            )
+        else:
+            weight = self._unpack_checkpoint_weight(groups)
+        return linear_wide_bias(x, weight.t(), self.bias)
+
+    def _unpack_checkpoint_weight(self, groups: torch.Tensor) -> torch.Tensor:
+        from ...utils.model_dequant import unpack_cols as unpack_checkpoint_cols
+        from ...utils.model_dequant import unpack_rows
+
+        codes = unpack_rows(self.qweight, self.bits)[:self.in_features]
+        if self.sym:
+            codes.sub_(1 << (self.bits - 1))
+        else:
+            zeros = unpack_checkpoint_cols(self.qzeros, self.bits)[:, :self.out_features]
+            codes.sub_(zeros[groups])
+        return codes * self.scales.float()[groups]
+
     def forward(self, x: torch.Tensor):
         # TODO FIXME: parent should never call us if there is no data to process
         # check: https://github.com/ModelCloud/GPTQModel/issues/1361
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 
-        # make sure scales is synced with x/input
-        if x.dtype != self.scales.dtype:
-            replace_parameter(self, "scales", self.scales.to(dtype=x.dtype))
+        if getattr(self, "_marlin_scale_fallback", False):
+            out = self._forward_checkpoint_scales(x)
+            return self.adapter.apply(x=x, out=out) if self.adapter else out
+
+        scales = self.scales
+        if scales.dtype != x.dtype:
+            scales = scales.to(x.dtype)
         bias = self._kernel_bias(x)
         workspace = marlin_stream_workspace(self)
 
@@ -645,7 +684,7 @@ class MarlinLinear(GPTQQuantLinear):
             out = apply_gptq_marlin_linear(
                 input=x.contiguous() if self.is_lm_head else x,
                 weight=self.qweight,
-                weight_scale=self.scales,
+                weight_scale=scales,
                 weight_zp=self.qzeros,
                 g_idx=self.g_idx,
                 g_idx_sort_indices=self.g_idx_sort_indices,
@@ -663,7 +702,7 @@ class MarlinLinear(GPTQQuantLinear):
                 tile_padding=self._marlin_tile_padding,
                 input=x.contiguous() if self.is_lm_head else x,
                 weight=self.qweight,
-                weight_scale=self.scales,
+                weight_scale=scales,
                 weight_zp=self.qzeros,
                 g_idx=self.g_idx,
                 g_idx_sort_indices=self.g_idx_sort_indices,

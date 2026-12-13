@@ -37,6 +37,8 @@ from typing import Dict, Optional, Sequence, Tuple
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..utils.logger import setup_logger
 from .gptq import GPTQ
 from .quantizer import _neutralize_dead_columns
@@ -75,7 +77,7 @@ def _cayley(skew: torch.Tensor) -> torch.Tensor:
     """Return the Cayley transform ``(I + A)^-1 (I - A)`` of a skew matrix."""
 
     eye = torch.eye(skew.shape[-1], device=skew.device, dtype=skew.dtype)
-    return torch.linalg.solve(eye + skew, eye - skew)
+    return linalg_dispatch("solve", eye + skew, eye - skew)
 
 
 def apply_kronecker(x: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
@@ -417,9 +419,7 @@ def e2m_atq(
         # keeps the Gram determinant away from machine precision.
         if ridge > 0.0:
             diagonal_mass = s.diagonal().mean()
-            s = s + (float(ridge) * diagonal_mass) * torch.eye(
-                cols, dtype=s.dtype, device=s.device
-            )
+            s.diagonal().add_(float(ridge) * diagonal_mass)
         t64 = trits.to(torch.float64)
         w64 = w.to(torch.float64)
         s_t = s @ t64.t()  # [cols, rows]
@@ -524,21 +524,28 @@ def twla_block_quantize(
     alpha_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
     mu_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
 
+    valid_diagonal = None
+    if hinv is not None:
+        diagonal = hinv.diagonal()
+        valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
+
     for block_index, start in enumerate(range(0, cols, blocksize)):
         end = min(start + blocksize, cols)
-        w1 = w[:, start:end].clone()
+        w1 = w[:, start:end]
         s = None if hessian is None else hessian[start:end, start:end]
         trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
         if metadata_dtype is not None:
             alpha_meta = alpha.to(metadata_dtype)
             mu_meta = mu.to(metadata_dtype)
-            if not bool(torch.isfinite(alpha_meta).all()) or not bool(torch.isfinite(mu_meta).all()):
+            finite = torch.isfinite(alpha_meta).all() & torch.isfinite(mu_meta).all()
+            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
+            status = int((~finite).int().mul_(2).add_(underflowed.any()))
+            if status & 2:
                 raise ValueError(
                     "TWLA scale/shift overflowed the metadata dtype; "
                     "the layer needs a wider scale/shift storage type."
                 )
-            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
-            if bool(underflowed.any()):
+            if status & 1:
                 raise ValueError(
                     f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
                     "the layer needs a wider scale/shift storage type."
@@ -556,9 +563,9 @@ def twla_block_quantize(
         hinv1 = hinv[start:end, start:end]
         count = end - start
         for column in range(count):
-            diagonal = hinv1[column, column]
-            if not torch.isfinite(diagonal) or diagonal == 0:
+            if not valid_diagonal[start + column]:
                 continue
+            diagonal = hinv1[column, column]
             error = (w1[:, column] - recon[:, column]) / diagonal
             if column + 1 < count:
                 w1[:, column + 1:] -= error[:, None] * hinv1[column, column + 1:][None, :]
@@ -676,6 +683,13 @@ def unpack_trits(qweight: torch.Tensor, in_features: int) -> torch.Tensor:
     return (codes - TERNARY_OFFSET).to(torch.int8)
 
 
+def _round_activation_groups(groups, minimum, scale, levels):
+    zero = torch.round(-minimum / scale).unsqueeze(-1)
+    scale = scale.unsqueeze(-1)
+    codes = torch.round(groups / scale + zero).clamp_(0.0, levels)
+    return (codes - zero) * scale
+
+
 @torch.no_grad()
 def quantize_activation(
     x: torch.Tensor,
@@ -701,6 +715,9 @@ def quantize_activation(
     the offset into the code range would silently compress such a group toward
     zero.
 
+    ``eps`` selects the FP64 path for small grid steps so nonconstant groups
+    can use their actual range.
+
     Infinities are saturated to the source dtype's finite range before the
     range fit, because an upstream rotation can overflow the activation dtype
     even when every source value is finite.  NaN is left to propagate.
@@ -722,7 +739,10 @@ def quantize_activation(
     # An upstream rotation can overflow the activation dtype even when every
     # source value is finite.  Saturate those infinities before the range fit;
     # NaN is left untouched so non-finite inputs still surface.
-    wide = wide.clamp(min=-limit, max=limit)
+    if x.dtype == torch.float32:
+        wide = wide.clamp(min=-limit, max=limit)
+    else:
+        wide.clamp_(min=-limit, max=limit)
     rows, cols = wide.shape
     if group_size is None or int(group_size) <= 0:
         group = cols
@@ -732,12 +752,13 @@ def quantize_activation(
     pad = groups * group - cols
     if pad:
         work = torch.nn.functional.pad(wide, (0, pad))
-        # Padding must not win either extremum, so the min view pads with
-        # ``+inf`` and the max view with ``-inf``.
-        min_pad = wide.new_full((rows, pad), float("inf"))
-        max_pad = wide.new_full((rows, pad), float("-inf"))
-        grouped_min = torch.cat((wide, min_pad), dim=1).reshape(rows, groups, group).amin(-1)
-        grouped_max = torch.cat((wide, max_pad), dim=1).reshape(rows, groups, group).amax(-1)
+        # Only the quantization buffer needs padding. Reduce the actual tail
+        # separately so padded values cannot contribute either extremum.
+        prefix = (groups - 1) * group
+        full = wide[:, :prefix].reshape(rows, groups - 1, group)
+        tail = wide[:, prefix:]
+        grouped_min = torch.cat((full.amin(-1), tail.amin(1, keepdim=True)), dim=1)
+        grouped_max = torch.cat((full.amax(-1), tail.amax(1, keepdim=True)), dim=1)
     else:
         work = wide
         grouped_min = wide.reshape(rows, groups, group).amin(-1)
@@ -750,22 +771,26 @@ def quantize_activation(
     # widened dtype can hold, so the FP32 subtraction would become ``inf`` and
     # every reconstruction below would collapse to ``0 * inf = NaN``.  Compute
     # the per-group span in FP64 and narrow only the scale.
-    span = xmax.double() - xmin.double()
-    scale = (span / levels).clamp_min(eps).to(wide.dtype)
-    zero = torch.round(-xmin / scale)
-    codes = torch.round(grouped / scale.unsqueeze(-1) + zero.unsqueeze(-1)).clamp(0.0, levels)
-    dequant = (codes - zero.unsqueeze(-1)) * scale.unsqueeze(-1)
-    # A constant group has no span to resolve.  Dividing by ``eps`` would put
-    # ``x / scale`` and ``zero`` at the same huge magnitude, so the rounded sum
-    # loses every significant bit.  Reproduce the group directly instead.
-    degenerate = span <= eps
-    if bool(degenerate.any()):
-        fallback = xmin.unsqueeze(-1).expand_as(dequant)
-        dequant = torch.where(degenerate.unsqueeze(-1), fallback, dequant)
+    step = (xmax.double() - xmin.double()) / levels
+    scale = step.clamp_min(eps).to(wide.dtype)
+    dequant = _round_activation_groups(grouped, xmin, scale, levels)
+    small_step = step < eps
+    if bool(small_step.any()):
+        selected = small_step.nonzero(as_tuple=True)
+        minimum = xmin[selected].double()
+        precise_scale = step[selected]
+        constant = precise_scale == 0
+        # Keep the real nonzero step in FP64. An exactly constant group
+        # has no grid to resolve, so publish its clipped minimum directly.
+        precise = _round_activation_groups(
+            grouped[selected].double(), minimum, torch.where(constant, 1.0, precise_scale), levels,
+        )
+        precise = torch.where(constant.unsqueeze(-1), minimum.unsqueeze(-1), precise)
+        dequant[selected] = precise.to(dequant.dtype)
     # Rounding the integer offset to the nearest code can place an endpoint up
     # to half a step outside the source range.  At the dtype maximum that
     # reconstruction is not representable, so saturate it before narrowing.
-    dequant = dequant.clamp(min=-limit, max=limit)
+    dequant.clamp_(min=-limit, max=limit)
     dequant = dequant.reshape(rows, -1)
     if pad:
         dequant = dequant[:, :cols]
@@ -880,16 +905,20 @@ class TWLA(GPTQ):
 
     @torch.inference_mode()
     def _quantize_impl(self, blocksize=128):
-        del blocksize  # TWLA's E2M block is exactly one quantization group.
         if isinstance(self.module, torch.nn.Embedding):
             raise NotImplementedError("TWLA does not quantize embedding layers")
 
-        start = time.time()
         target_device = getattr(self.module, "target_device", None)
         if target_device is None:
             target_device = self.module.weight.device
         target_device = torch.device(target_device)
+        # KOTMS trains on a private FP32 copy. Keep its rotation, Hessian and
+        # replay reconstruction in that precision under model autocast.
+        with torch.autocast(device_type=target_device.type, enabled=False):
+            return self._quantize_fp32(target_device)
 
+    def _quantize_fp32(self, target_device: torch.device):
+        start = time.time()
         if self._named_module is not None and self._named_module.state.get("capture_only"):
             return self._capture_only_result(start)
 

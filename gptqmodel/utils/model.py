@@ -66,6 +66,7 @@ from ..quantization import FORMAT, QuantizeConfig
 from ..quantization.config import (
     FORMAT_FIELD_CHECKPOINT,
     FORMAT_FIELD_CODE,
+    META_FIELD_EXPORT_ID,
     META_FIELD_QUANTIZER,
     META_QUANTIZER_GPTQMODEL,
     METHOD,
@@ -1160,6 +1161,108 @@ def _retag_converted_legacy_int3_checkpoint(model: nn.Module) -> None:
     meta[META_FIELD_QUANTIZER] = kept
 
 
+
+def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
+    """Read canonical GPT-QModel keys into the external HF model's existing slots."""
+
+    if not isinstance(meta, dict):
+        return
+    producers = meta.get(META_FIELD_QUANTIZER)
+    if isinstance(producers, str):
+        producers = (producers,)
+    if not isinstance(producers, (list, tuple)) or not any(
+        isinstance(item, str) and item.split(":", 1)[0].lower() == META_QUANTIZER_GPTQMODEL
+        for item in producers
+    ):
+        return
+
+    external_quantizer = getattr(model, "hf_quantizer", None)
+    if external_quantizer is None or not external_quantizer.pre_quantized:
+        return
+
+    source = getattr(model, "name_or_path", None)
+    if not source:
+        return
+
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    from ..weight_loader.session import CheckpointSession
+
+    checkpoint = next(
+        (
+            path for name in ("model.safetensors", "model.safetensors.index.json")
+            if (path := cached_file(
+                source, name, local_files_only=True,
+                _commit_hash=getattr(model.config, "_commit_hash", None),
+                _raise_exceptions_for_missing_entries=False,
+                _raise_exceptions_for_connection_errors=False,
+            )) is not None
+        ),
+        None,
+    )
+    export_id = meta.get(META_FIELD_EXPORT_ID)
+    if checkpoint is None:
+        if export_id is not None:
+            raise RuntimeError(
+                "The Transformers GPTQ bridge could not identify the selected GPT-QModel export. "
+                "Load this checkpoint with GPTQModel.load."
+            )
+        return
+    session = CheckpointSession(os.path.dirname(checkpoint), checkpoint_file=checkpoint)
+    if export_id is not None and any(
+        (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID) != export_id
+        for shard in set(session.weight_map.values())
+    ):
+        raise RuntimeError(
+            "The Transformers GPTQ bridge found a different GPT-QModel export than the loaded config. "
+            "Load this checkpoint with GPTQModel.load."
+        )
+    live = model.state_dict(keep_vars=True)
+    replacements = {}
+    for name, tensor in live.items():
+        if session.has(name):
+            continue
+        canonical = canonicalize_checkpoint_key(name)
+        if canonical != name and session.has(canonical):
+            replacements[canonical] = (name, tensor)
+    if not replacements:
+        return
+    if export_id is None:
+        raise RuntimeError(
+            "This canonical GPT-QModel checkpoint lacks the Transformers bridge export identifier. "
+            "Load with GPTQModel.load and re-save to enable plain Transformers loading."
+        )
+
+    missing_packed = sorted(
+        name for name in session.weight_map
+        if name.endswith(".qweight") and name not in live and name not in replacements
+    )
+    if missing_packed:
+        raise RuntimeError(
+            f"The Transformers GPTQ bridge has no live owner for packed tensors {missing_packed[:4]}. "
+            "Load this checkpoint with GPTQModel.load."
+        )
+
+    refs = {}
+    for canonical, (name, tensor) in replacements.items():
+        ref = session.ref(canonical)
+        if tensor.is_meta or tuple(tensor.shape) != ref.shape:
+            raise RuntimeError(
+                f"The Transformers GPTQ bridge cannot restore {canonical!r} into {name!r} "
+                f"with shape {tuple(tensor.shape)} on {tensor.device}. "
+                "Load this checkpoint with GPTQModel.load."
+            )
+        refs[canonical] = ref
+
+    # Optimum calls the conversion hook before converting the qzeros words or
+    # locking the kernel in post_init. Preserve tied and already placed slots
+    # by copying into their existing storage.
+    with torch.no_grad():
+        for canonical, (_, tensor) in replacements.items():
+            tensor.copy_(refs[canonical].load(device=tensor.device))
+    log.info("Transformers GPTQ bridge restored %s canonical checkpoint tensors.", len(replacements))
+
+
 # public/stable api exposed to transformer/optimum
 def hf_convert_gptq_v1_to_v2_format(
     model: nn.Module,
@@ -1174,6 +1277,7 @@ def hf_convert_gptq_v1_to_v2_format(
         source_format = None
     converted = False
     if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+        _restore_hf_bridge_canonical_weights(model, meta)
         # Optimum calls this before `save_pretrained()` can run. Record the
         # on-disk layout here so the state-dict hook emits the checkpoint
         # convention instead of the kernel's runtime one.
@@ -1637,6 +1741,7 @@ def pack_module(
     quantize_config: Optional[QuantizeConfig] = None,
     quant_result: Optional[Dict[str, Any]] = None,
     device: Optional[Union[str, torch.device]] = None,
+    q_codes: Optional[torch.Tensor] = None,
 ):
     # Limit pack() thread usage to avoid auto-parallizataion regression
     # with ctx(tctl.threadpool_limits(limits=1), lock):
@@ -1679,7 +1784,7 @@ def pack_module(
 
     if module_cls.PACK_ARGS:
         s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
-        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra}
+        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra, "codes": q_codes}
         packer_label = "module.pack"
         with log_time_block(packer_label, logger=log, module_name=name):
             module.pack(linear=layer, **{arg: tensors[arg] for arg in module_cls.PACK_ARGS})
@@ -2196,7 +2301,9 @@ def _single_resident_device(model: nn.Module, device: torch.device) -> Optional[
     return device
 
 
-def _place_non_persistent_buffers(model: nn.Module, device: torch.device) -> int:
+def _place_non_persistent_buffers(
+    model: nn.Module, device: torch.device, *, excluded_paths=(),
+) -> int:
     """Move shell-created buffers that no checkpoint entry can place.
 
     A non-persistent buffer (rotary ``inv_freq``/``cos_cached``, a Paro
@@ -2209,12 +2316,26 @@ def _place_non_persistent_buffers(model: nn.Module, device: torch.device) -> int
     while the rest of its layer is on the accelerator.
 
     A buffer shared by two modules is copied once, so sharing is preserved.
+    Explicitly placed subtrees and tensor paths can be excluded from a
+    root-rule placement.
     """
+
+    excluded = set(excluded_paths)
+
+    def excluded_from_root(path):
+        while path:
+            if path in excluded:
+                return True
+            path = path.rpartition(".")[0]
+        return False
 
     moved: Dict[int, torch.Tensor] = {}
     placed = 0
-    for module in model.modules():
+    for module_path, module in model.named_modules():
         for name in getattr(module, "_non_persistent_buffers_set", ()):
+            path = f"{module_path}.{name}" if module_path else name
+            if excluded and excluded_from_root(path):
+                continue
             buffer = module._buffers.get(name)
             if not isinstance(buffer, torch.Tensor) or buffer.device == device:
                 continue
@@ -2390,6 +2511,15 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     # an offload hook would move their full weights back to the accelerator.
     resident_cpu_modules = no_placement_module_names(model)
     module_names = dict(model.named_modules())
+
+    root_target = entries.get("")
+    if root_target is not None and not root_target.offloaded:
+        # The root rule has no execution hook under mixed placement. Its
+        # shell-created buffers still need a resident execution device.
+        _place_non_persistent_buffers(
+            model, root_target.execution,
+            excluded_paths=(entries.keys() - {""}) | resident_cpu_modules,
+        )
 
     disk_entries = [(name, target) for name, target in entries.items() if target.on_disk]
     if disk_entries:
@@ -5031,6 +5161,8 @@ def _prepare_variable_quant_buffers(model, headers, key_converter=None) -> None:
         if not dot or buffer_name not in declared:
             continue
         runtime_key = key_converter(key) if callable(key_converter) else key
+        if not isinstance(runtime_key, str):
+            continue
         module_name = runtime_key[: -len(dot + buffer_name)]
         try:
             module = model.get_submodule(module_name)
@@ -5702,6 +5834,7 @@ def load_checkpoint_in_model_then_tie_weights(
         # legacy floor-width qzeros buffer first, then restore the current
         # width after the copy.
         _prepare_legacy_qzeros_buffers(model, headers, key_converter=key_converter)
+        _prepare_variable_quant_buffers(model, headers, key_converter=key_converter)
     if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
         # Rename the header keys lazily instead of copying every shard
         # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
@@ -5752,11 +5885,10 @@ def load_checkpoint_in_model_then_tie_weights(
             headers if converted_checkpoint is None
             else _checkpoint_tensor_headers(converted_checkpoint)
         )
-        # Lazily loaded source shards still use the legacy names, so the
-        # buffers are looked up through the same converter as the placement.
-        _prepare_variable_quant_buffers(
-            model, load_headers, key_converter if lazy_loaded else None,
-        )
+        if converted_checkpoint is not None:
+            # A materialized converter can introduce buffers not present in
+            # the source inventory, so size those from its resulting header.
+            _prepare_variable_quant_buffers(model, load_headers)
         if not lazy_loaded:
             _load_with_weight_loader(
                 model,
@@ -6214,6 +6346,17 @@ def _validate_offload_sources_outside_save_dir(
         )
 
 
+def _physical_shard_identity(path: str) -> Optional[tuple[int, int, int, int]]:
+    """Recognize unchanged files across generation authentication and staging."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def streaming_state_dict_to_shards(
     state_dict: Dict[str, TensorSource],
     save_dir: str,
@@ -6221,6 +6364,9 @@ def streaming_state_dict_to_shards(
     single_file_name: str,
     metadata: Dict[str, str],
     max_shard_size: Optional[int],
+    *,
+    staging_dir: Optional[str] = None,
+    authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> Tuple[List[str], Dict[str, str], int]:
     _validate_offload_sources_outside_save_dir(state_dict, save_dir)
     entries = list(state_dict.values())
@@ -6236,11 +6382,17 @@ def streaming_state_dict_to_shards(
         else:
             filename = f"{model_base_name}-{idx:05d}-of-{num_shards:05d}.safetensors"
 
-        path = os.path.join(save_dir, filename)
-        if _existing_shard_matches(path, shard_entries, metadata):
+        path = os.path.abspath(os.path.join(save_dir, filename))
+        authenticated = authenticated_shards is not None and authenticated_shards.get(path) == (
+            tuple(entry.name for entry in shard_entries), _physical_shard_identity(path),
+        )
+        if authenticated or _existing_shard_matches(path, shard_entries, metadata):
             log.info(f"Reusing authenticated safetensors shard: {filename}")
         else:
-            _write_shard_file(path, shard_entries, metadata)
+            write_path = path if staging_dir is None else os.path.join(staging_dir, filename)
+            if staging_dir is not None:
+                os.makedirs(staging_dir, exist_ok=True)
+            _write_shard_file(write_path, shard_entries, metadata)
         # Hugging Face's index describes the tensor payload, not the on-disk
         # file size. The latter includes the safetensors header and padding and
         # made `metadata.total_size` disagree with every other writer.

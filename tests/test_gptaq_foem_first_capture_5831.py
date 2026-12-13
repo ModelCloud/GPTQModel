@@ -199,7 +199,7 @@ def test_declared_calibration_side_modules_disable_reuse(tmp_path, monkeypatch, 
     # hook-identity check alone would call this model generic.
     model_dir = _tiny_model(tmp_path / "tiny")
     rows = _rows()
-    paths = ("model.embed_tokens", "model.rotary_emb")
+    paths = ("model.token_embedding", "model.rotary_emb")
     if declaration == "calibration_device_modules":
         monkeypatch.setattr(Qwen2QModel, declaration, paths, raising=False)
     else:
@@ -216,7 +216,7 @@ def test_declared_calibration_side_modules_disable_reuse(tmp_path, monkeypatch, 
 def test_declared_vision_tower_disables_reuse(tmp_path, monkeypatch):
     # A declared vision tower drives the inherited base input cast.
     model_dir = _tiny_model(tmp_path / "tiny")
-    monkeypatch.setattr(Qwen2QModel, "calibration_vision_module", "model.embed_tokens")
+    monkeypatch.setattr(Qwen2QModel, "calibration_vision_module", "model.token_embedding")
     assert "move_input_capture_example" not in vars(Qwen2QModel)
 
     _model, forwards = _quantize(model_dir, _rows(), {"gptaq": CONFIGS["gptaq"]})

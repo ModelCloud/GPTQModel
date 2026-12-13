@@ -98,7 +98,7 @@ without the capture observing the change. Tests:
 `desc_act=True` disables `act_group_aware`, so a few massive-activation
 ("attention sink") rows own the largest Hessian diagonal and `desc_act`
 saturates the columns correlated with them (issue #4742).
-`GPTQ.resolve_sink_row_cap_threshold` bounds each row's norm at
+`GPTQ._sink_row_cap_state` bounds each row's norm at
 `min(p99.9, HessianConfig.sink_row_cap_median_multiple x median)` and
 `GPTQ.compute_hessian_xtx` scales the row before the fp32 `X^T X` GEMM.
 `add_batch` runs inside the layer forward hooks, so the whole decision is
@@ -108,16 +108,19 @@ tensor-only: a `bool()`/`float()` there drains the CUDA queue on every batch
 ```mermaid
 flowchart TD
     A["compute_hessian_xtx(matrix)"] --> B["resolve_hessian_chunk_size"]
-    B --> C["resolve_sink_row_cap_threshold(matrix, chunk_size)"]
+    B --> C["resolve_sink_row_cap_scale(matrix, chunk_size)"]
     C --> D{"sink_row_cap_median_multiple()"}
     D -- None --> E["no cap"]
-    D -- "N > 0" --> F["_sink_row_norms: fp32 row L2, chunk-staged"]
-    F --> G["torch.sort(norms) once"]
+    D -- "N > 0" --> F["_sink_row_norms: chunked row L2"]
+    F --> R{"FP32 sum of squares outside its usable range?"}
+    R -- Yes --> Wide["Recompute the affected rows in FP64 where available"]
+    R -- No --> G["torch.sort(norms) once"]
+    Wide --> G
     G --> H["threshold = min(ordered[p99.9], N x ordered[median])"]
     H --> I{"every norm finite and threshold > 0?"}
     I -- No --> J["threshold = +inf, so every scale is 1"]
     I -- Yes --> K["keep threshold"]
-    K --> L["_sink_row_cap_scale_from_threshold: clamp(threshold / norm, max=1)"]
+    K --> L["Reuse row norms to clamp(threshold / norm, max=1)"]
     J --> L
     L --> M{"chunk_size is None?"}
     M -- Yes --> N["fp32 fast path: (X * s)^T (X * s)"]
@@ -133,11 +136,83 @@ flowchart TD
 | Quantiles | two `kthvalue` calls | one `torch.sort` |
 | Numerics | per-batch `min(p99.9, N x median)` | unchanged: bitwise `H`, same PPL |
 
+The previous FP32 reduction could overflow while squaring finite BF16 or
+FP32 inputs. One overflowing sum caused the non-finite policy to disable the
+cap for that batch. CPU and qualified native GPU paths now recompute rows
+whose squared norms overflow or enter the subnormal range. The CUDA/HIP
+recompute is a device-side branch within the same launch. Other CUDA/ROCm
+devices use PyTorch FP64 row norms. Devices without FP64 scale by the row
+maximum before squaring to retain finite norms in the FP32 output range.
+The same row norms drive both the threshold and the row scales.
+
 Caching the threshold on the first batch (the cheapest way to skip the sort) is
 rejected: it decides later batches against a stale bound, and on
 Qwen2.5-0.5B-Instruct it moved wikitext-2 PPL from 20.32 to 20.78. The
 regression is `tests/test_descact_cap_sync_4950.py`; the quality contract stays
 `tests/test_descact_sink_4742.py`.
+
+## Native GPTAQ and FOEM input pairing
+
+The per-module GPTQ config applies the same correction normalizers as the
+run-level config. A Boolean true enables the correction with its defaults,
+and false clears an inherited correction for the matching projection.
+
+| Dynamic correction | Before | After |
+| --- | --- | --- |
+| Legacy Boolean | The run accepted the field but task construction rejected it | The task uses the shared correction normalizer |
+| Dataclass or mapping | The task built or copied a correction config | The same config reaches the task through the shared normalizer |
+
+```mermaid
+flowchart TD
+  A["resolve_module_config"] --> B["clone_gptq_config_for_module"]
+  B --> C{"Does the rule specify GPTAQ or FOEM?"}
+  C -- No --> D["Keep inherited correction"]
+  C -- Yes --> E["_normalize_gptaq or _normalize_foem"]
+  E --> F["Apply normalized per-module correction"]
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Tagged capture lookup | Both solvers scanned the remaining list for each replay sample | GPTQ's shared consumer builds the batch index once |
+| Repeated batch index | The first matching entry won | A FIFO preserves the sample order inside the batch |
+| Missing batch | Raise when the pending entry is tagged | Raise with the same batch identifier |
+
+```mermaid
+flowchart TD
+  A["NativeProcessor.process hands off tagged inputs"] --> B["_take_native_input creates _NativeInputQueue on first read"]
+  B --> C{"Matching batch in _positions?"}
+  C -- Yes --> D["Consume oldest capture of that batch"]
+  C -- No --> E{"Is a legacy untagged entry next?"}
+  E -- Yes --> F["Consume the legacy FIFO entry"]
+  E -- No --> G["Raise for missing native input"]
+  classDef error fill:#fdd,stroke:#c33
+  class G error
+```
+
+An unkeyed caller takes the earliest tagged capture if one exists. Consuming
+a capture removes its tensor reference. The solver's existing adoption and
+fallback paths discard all outstanding entries.
+
+## FOEM raw-weight feedback
+
+FOEM uses the unmodified weight only for its beta term. A positive beta
+keeps the raw snapshot through the solve and moves it during a CPU retry.
+With beta zero, the solve uses its ordinary Hessian and optional alpha
+correction without capturing the unmodified weight.
+
+| FOEM beta | Before | After |
+| --- | --- | --- |
+| Zero | Copy the raw layer and each raw block, then apply zero-valued updates | Allocate neither raw copy and omit those updates |
+| Positive | Retain the raw reference during block feedback | Retain the same reference and feedback |
+
+```mermaid
+flowchart TD
+  A["FOEM.quantize: prepare working weights"] --> B{"Beta nonzero?"}
+  B -- Yes --> C["Copy raw weights for beta feedback and any CPU retry"]
+  B -- No --> D["Keep ordinary and alpha feedback"]
+  C --> E["Block pass and pack"]
+  D --> E
+```
 
 ## Shared-input dedup for calibrated quantizers
 
@@ -218,6 +293,28 @@ would have held (leader statistic plus the follower's private copy), so peak
 allocated memory does not grow with the group size. CUDA peak measured on the
 same fixture stayed within 0.02% of `origin/main` for every method (allocator
 noise; no directional regression).
+
+## Bounded Hessian permutation
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Apply the ordering | Index every row into a full intermediate, then gather columns | `gather_symmetric_permutation` gathers both axes one row chunk at a time |
+| Scratch | One extra full-size row-gather matrix | One reusable row workspace bounded by `_PERMUTE_CHUNK_VALUES` |
+| GPTQ retry | Restart on CPU with the original unpermuted operands | Keep the original operands until the gather and weight scratch preparation succeed |
+
+```mermaid
+flowchart TD
+  A["Use the selected stable input order"] --> B["gather_symmetric_permutation allocates result and row scratch"]
+  B --> C["Gather source rows for one chunk"]
+  C --> D["Gather selected columns directly into the output slice"]
+  D -- Rows remain --> C
+  D -- Complete --> E["Return the fully gathered matrix"]
+  B -- Allocation failure --> F["Caller handles the existing fallback"]
+  C -- Allocation failure --> F
+  D -- Allocation failure --> F
+  classDef error fill:#fdd,stroke:#c33
+  class F error
+```
 
 ## Hessian release before the block pass
 

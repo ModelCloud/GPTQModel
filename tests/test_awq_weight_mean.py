@@ -165,7 +165,7 @@ def _oracle_pseudo_quantize_tensor_(
         )
 
 
-def _legacy_awq_best_scale(
+def _host_awq_best_scale(
     processor: AWQProcessor,
     x: torch.Tensor,
     w_mean: torch.Tensor,
@@ -177,7 +177,7 @@ def _legacy_awq_best_scale(
     chunked: bool,
     replay_batch_size: int,
 ) -> tuple[int, torch.Tensor, float, list[torch.Tensor]]:
-    """Host-loop oracle for the pre-device-selection AWQ scale search."""
+    """Independent host-loop selection over FP64 replay losses."""
 
     device = next(module2inspect.parameters()).device
     x_mean = x_mean.view(-1).to(device)
@@ -247,8 +247,8 @@ def _legacy_awq_best_scale(
                         device=int_w_output.device,
                         dtype=int_w_output.dtype,
                     )
-                    diff = (reference_chunk - int_w_output).float()
-                    chunk_sq = diff.pow(2).sum().double()
+                    diff = reference_chunk.double() - int_w_output.double()
+                    chunk_sq = diff.square().sum()
                     total = chunk_sq if total is None else total + chunk_sq
                     total_elements += diff.numel()
                 loss = (0.0 if total is None else total.item()) / max(total_elements, 1)
@@ -275,9 +275,8 @@ def _legacy_awq_best_scale(
                     torch.split(int_w_flat, chunk_size),
                 ):
                     loss += (
-                        (fp16_chunk.to(device) - int_w_chunk.to(device))
-                        .float()
-                        .pow(2)
+                        (fp16_chunk.to(device).double() - int_w_chunk.to(device).double())
+                        .square()
                         .sum()
                         .item()
                     )
@@ -1843,7 +1842,7 @@ def test_awq_best_scale_selection_matches_host_oracle(device, sym, chunked):
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
     original = linear.weight.detach().clone()
 
-    expected_ratio, expected_scales, expected_loss, candidates = _legacy_awq_best_scale(
+    expected_ratio, expected_scales, expected_loss, candidates = _host_awq_best_scale(
         processor,
         x,
         w_mean,
@@ -1888,7 +1887,7 @@ def test_awq_best_scale_first_minimum_tie_keeps_first_ratio(device):
     w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
 
-    expected_ratio, expected_scales, expected_loss, candidates = _legacy_awq_best_scale(
+    expected_ratio, expected_scales, expected_loss, candidates = _host_awq_best_scale(
         processor,
         x,
         w_mean,
@@ -2318,3 +2317,79 @@ def test_awq_best_scale_all_nan_losses_raise_scale_group_error():
     message = str(excinfo.value)
     assert "_NaNLinear" in message
     assert "no finite reconstruction loss" in message
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_awq_activation_mean_reduces_without_explicit_fp32_tile(device, dtype):
+    from gptqmodel_torch.awq_search import activation_mean
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class WidenedTiles(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self):
+            self.copies = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func.overloadpacket in (torch.ops.aten.to, torch.ops.aten._to_copy)
+                and isinstance(result, torch.Tensor)
+                and result.ndim == 2
+                and result.dtype == torch.float32
+            ):
+                self.copies += 1
+            return result
+
+    gen = torch.Generator(device=device).manual_seed(4212)
+    values = torch.randn(99, 64, device=device, dtype=dtype, generator=gen)
+    expected = values.double().abs_().mean(dim=0).to(dtype)
+    with WidenedTiles() as probe:
+        result = activation_mean(values, 31)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert probe.copies == 0
+
+
+@torch.inference_mode()
+def test_awq_host_master_replays_without_new_cuda_weight_storage():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    torch.manual_seed(732)
+    processor = _make_scale_search_processor(sym=True, chunked=True)
+    linear = nn.Linear(128, 128, device="cuda", dtype=torch.float16, bias=False).eval()
+    original = linear.weight.detach().cpu()
+    x = torch.randn(5, 128, device="cuda", dtype=torch.float16)
+    w_mean = original.float().abs().mean(0).cuda()
+    x_mean = x.float().abs().mean(0)
+    args = (x, w_mean, x_mean, linear, [linear], linear(x), {})
+    kwargs = {"replay_batch_size": 2, "prepared_forward": (x, {})}
+
+    processor.max_chunk_memory = original.nbytes
+    resident_scales, resident_loss = processor._compute_best_scale(*args, **kwargs)
+
+    class CUDAMasterCopies(torch.utils._python_dispatch.TorchDispatchMode):
+        def __init__(self):
+            self.copies = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func.overloadpacket in (torch.ops.aten.to, torch.ops.aten._to_copy)
+                and isinstance(result, torch.Tensor)
+                and result.shape == original.shape
+                and result.dtype == args[0].dtype == original.dtype
+                and result.device.type == "cuda"
+                and result.data_ptr() != args[0].data_ptr()
+            ):
+                self.copies += 1
+            return result
+
+    processor.max_chunk_memory = original.nbytes // 2
+    with CUDAMasterCopies() as probe:
+        host_scales, host_loss = processor._compute_best_scale(*args, **kwargs)
+
+    torch.testing.assert_close(host_scales, resident_scales, rtol=0, atol=0)
+    assert host_loss == resident_loss
+    torch.testing.assert_close(linear.weight.cpu(), original, rtol=0, atol=0)
+    assert probe.copies == 0

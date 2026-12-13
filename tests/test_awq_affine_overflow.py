@@ -152,7 +152,7 @@ def test_gsq_awq_gemm_predicts_the_packed_codes_after_affine_overflow():
     assert torch.equal(_packed_codes(module), predicted)
 
 
-def test_affine_helper_preserves_fp32_rounding_for_ordinary_groups():
+def test_affine_helper_matches_zero_centered_rounding_for_ordinary_groups():
     from gptqmodel_torch.awq import awq_affine_codes
 
     generator = torch.Generator().manual_seed(0)
@@ -162,9 +162,7 @@ def test_affine_helper_preserves_fp32_rounding_for_ordinary_groups():
     scale = scales.expand(-1, IN_FEATURES)
     zero = zeros.expand(-1, IN_FEATURES)
 
-    expected = torch.round(
-        (weight.float() + zero.float() * scale.float()) / scale.float()
-    ).clamp_(0, 15).to(torch.int32)
+    expected = ((weight.double() / scale.double()).round() + zero).clamp_(0, 15).int()
 
     groups = torch.zeros(IN_FEATURES, dtype=torch.long)
     assert torch.equal(awq_affine_codes(weight, scales, zeros, groups, 15), expected)
@@ -186,31 +184,22 @@ def test_affine_helper_recovers_when_only_the_sum_overflows():
     )
 
 
-@pytest.mark.parametrize("host_recovery", [False, True], ids=["same-device", "host-fallback"])
-def test_affine_recovery_rounds_before_narrowing(host_recovery):
+def test_large_affine_scale_does_not_shift_a_tie():
     from gptqmodel_torch.awq import awq_affine_codes
 
     scale = torch.tensor(2.0**125, dtype=torch.float32)
     above = torch.nextafter(scale, torch.tensor(torch.inf))
-    scales = torch.stack((scale, above)).unsqueeze(0)
-    zeros = torch.full((1, 2), 9, dtype=torch.int32)
-    weight = torch.tensor([[2.0**124, -(2.0**124)] * 2], dtype=torch.bfloat16)
-    groups = torch.tensor([0, 0, 1, 1])
+    below = torch.nextafter(scale, torch.tensor(-torch.inf))
+    scales = torch.stack((scale, above, below)).unsqueeze(0)
+    zeros = torch.full((1, 3), 9, dtype=torch.int32)
+    weight = torch.tensor([[2.0**124, -(2.0**124)] * 3], dtype=torch.bfloat16)
+    groups = torch.tensor([0, 0, 1, 1, 2, 2])
 
-    if host_recovery:
-        # Select the host fallback while keeping the actual arithmetic on CPU.
-        class TensorOnDeviceWithoutFp64(torch.Tensor):
-            @property
-            def device(self):
-                return torch.device("mps")
-
-        weight = weight.as_subclass(TensorOnDeviceWithoutFp64)
-
-    # With the first scale the ratios are half-integers. With its FP32 successor
-    # both ratios move toward 9 and should round to 9.
+    # Scale at the midpoint and its successor produce the center code. The
+    # smaller scale places both source weights just outside the midpoint.
     assert torch.equal(
         awq_affine_codes(weight, scales, zeros, groups, 15),
-        torch.tensor([[10, 8, 9, 9]]),
+        torch.tensor([[9, 9, 9, 9, 10, 8]]),
     )
 
 
@@ -299,3 +288,69 @@ def test_allspark_8bit_affine_offset_overflow_recovers_codes():
         torch.arange(in_features) % 3
     ]
     assert torch.equal(codes, expected.unsqueeze(1).expand(-1, out_features))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_awq_regular_affine_packing_keeps_group_metadata_small(device):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel_torch.awq import AWQ_ORDER
+
+    class ExpandedGroups(TorchDispatchMode):
+        allocations = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten.index_select.default and result.shape == (64, 128):
+                self.allocations += 1
+            return result
+
+    source = torch.nn.Linear(128, 64, bias=False, device=device, dtype=torch.float16)
+    generator = torch.Generator().manual_seed(9015)
+    weight = torch.randn((64, 128), generator=generator).half()
+    scales = (torch.rand((64, 4), generator=generator) + 0.125).half()
+    zeros = torch.randint(0, 16, (64, 4), generator=generator).int()
+    with torch.no_grad():
+        source.weight.copy_(weight)
+
+    kernel = AwqTorchLinear(bits=4, group_size=32, sym=False, desc_act=False, in_features=128, out_features=64)
+    with ExpandedGroups() as expanded:
+        kernel.pack(source, scales.to(device), zeros.to(device))
+
+    codes = (
+        ((weight.double().reshape(64, 4, 32) / scales.double().unsqueeze(-1)).round() + zeros.unsqueeze(-1))
+        .clamp(0, 15)
+        .reshape(64, 128)
+        .int()
+        .T.tolist()
+    )
+    words = [
+        [
+            sum((row[start + lane] & 15) << (4 * slot) for slot, lane in enumerate(AWQ_ORDER))
+            for start in range(0, 64, 8)
+        ]
+        for row in codes
+    ]
+    assert torch.equal(kernel.qweight.cpu(), torch.tensor(words, dtype=torch.int64).int())
+    assert expanded.allocations == 0
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+)])
+def test_awq_affine_codes_preserve_partial_and_explicit_groups(device):
+    from gptqmodel_torch.awq import awq_affine_codes
+
+    weight = torch.arange(-12, 12, dtype=torch.float16, device=device).reshape(3, 8).T
+    scales = torch.tensor([[0.5, 2.0]] * 8, device=device, dtype=torch.float16)
+    zeros = torch.tensor([[2, 7]] * 8, device=device, dtype=torch.int32)
+    for mapping, indices in ((2, [0, 0, 1]), (torch.tensor([1, 0, 1], device=device), [1, 0, 1])):
+        expected = torch.stack([
+            (weight[:, column].double() / scales[:, group].double()).round() + zeros[:, group]
+            for column, group in enumerate(indices)
+        ], dim=1).clamp(0, 15).float()
+        actual = awq_affine_codes(weight, scales, zeros, mapping, 15)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)

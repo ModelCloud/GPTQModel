@@ -582,3 +582,43 @@ packing to decoding: `65504`, `-65504`, `65472` and `60000` in GEMM and GEMV
 layouts, exact `qweight`/`qzeros` words, the in-place candidate-search parity,
 the offset layouts' rejection, an FP32 source narrowed to FP16 storage, a
 subnormal-scale control, and a bit-identical ordinary-range control.
+
+## AWQ affine clip range validation
+
+The affine clip search validates the source magnitude once. Every candidate
+clamps those weights, so the same conservative bound applies to every
+candidate chunk. If the bound is too wide to prove a finite code grid, each
+candidate uses the existing affine range repair. The prior scorer always read
+the candidate repair verdict back to the host, even with a safely bounded weight.
+
+```mermaid
+flowchart TD
+    A["AWQProcessor._compute_best_clip"] --> B{"Asymmetric weights within the safe bound?"}
+    B -- yes --> F["_awq_affine_qparams<br/>use the proven finite grid"]
+    B -- no --> R["_awq_affine_qparams<br/>check and repair if required"]
+    F --> C["Score candidate reconstructions"]
+    R --> C
+```
+
+## Asymmetric AWQ scaled offsets in GEMV_FAST and LLM-AWQ
+
+These formats store the affine zero as an FP16 offset. Rounding that offset
+can leave a small residual even when a code equals the logical zero point.
+The native decoder uses a half-precision FMA with the stored scale and offset.
+AWQ scale and clip simulations now use that same weight reconstruction.
+Previously they scored an integer-zero grid and could rank a candidate using
+a different weight than its checkpoint decoded.
+
+```mermaid
+flowchart TD
+    A["Fit asymmetric AWQ integer codes"] --> C{"Scaled-offset format?"}
+    C -- no --> Z["Decode integer-zero grid"]
+    C -- yes --> F["_awq_scaled_offset_replay<br/>reconstruct the native FP16 grid"]
+    F --> R["Replay and score"]
+    C -- yes --> P["Retain original code grid for packing"]
+    P --> K["Pack the existing codes, scale, and rounded offset"]
+```
+
+The asymmetric scaled-offset path uses the existing temporary packing-weight
+handoff to preserve the exact preselected code when replay values include the
+rounded offset. The packed checkpoint stores only its original payload.

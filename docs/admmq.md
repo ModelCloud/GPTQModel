@@ -67,7 +67,7 @@ its own Hessian for damping and activation ordering.
 
 1. Damp `H` once and precondition it by its diagonal:
    `Sigma = diag(H)^(-1/2)`, `H' = Sigma H Sigma`, `W' = W Sigma^(-1)`.
-2. Factorize `H'` once per grid start with a float64 symmetric eigendecomposition
+2. Factorize `H'` once per successful layer attempt with a float64 symmetric eigendecomposition
    (`H' = Q Lambda Q^T`). The adaptive-penalty and PairSwap gates read the
    float64 spectrum before it is cast to the weight dtype. The iteration runs
    in the weight dtype.
@@ -107,6 +107,35 @@ its own Hessian for damping and activation ordering.
    non-finite reconstruction loss, stop the layer solve and keep the GPTQ
    family's RTN quantization for that layer. The run continues; only a
    non-finite RTN fallback is an error.
+
+Both grid starts share the configured Hessian damping. The FP32 diagonal
+mean supplies the ordinary damping value. If its internal sum overflows,
+`ADMMQ._admm_weight_solve` recovers the damping from a FP64 diagonal mean.
+The solve still receives FP32 Hessian storage. Previously the initial
+reduction could introduce infinity before either grid reached eigensolve.
+
+### Grid preparation and retry
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Successful factorization | Every grid start prepared and factorized the same damped Hessian | Subsequent starts reuse the successful preparation for this solve attempt |
+| Failed factorization | The alternate grid could attempt another factorization | A failed preparation leaves the next attempt free to retry |
+| Candidate selection | The lower final objective wins | The lower final objective wins |
+
+```mermaid
+flowchart TD
+  A["_admm_weight_solve damps the Hessian"] --> B["_admm_solve_with_norm selects a grid start"]
+  B --> C{"Has prepare_system succeeded?"}
+  C -- No --> D["_prepare_admm_system"]
+  D -- Success --> E["Retain the prepared system for this attempt"]
+  D -- Failure --> F["Record failed start and try the alternate if eligible"]
+  F -- Alternate --> B
+  F -- Exhausted --> G["Existing RTN fallback"]
+  C -- Yes --> H["Fit and solve candidate with shared system"]
+  E --> H
+  H -- Next grid --> B
+  H -- Complete --> I["Return the eligible result with lowest objective"]
+```
 
 With `pairswap_mode="auto"`, the condition number uses the full preconditioned
 spectrum. A zero eigenvalue gives an infinite condition number and enables
@@ -545,6 +574,41 @@ by Transformers, vLLM and SGLang as a standard GPTQ artifact.
   accepted (see [Bit-width support](#bit-width-support)).
 - Definitions with their own projection quantizer (for example DeepSeek V4.1
   Flash) keep their existing GPTQ/EXL3 gate.
+
+### PairSwap host decision
+
+For each batch, `ADMMQ._pairswap` selects the winning pair ordinal on the
+device and returns it together with the rejection decision as one scalar.
+An applied batch then reads the original column IDs from the seeded CPU
+draw. Previously acceptance and the column IDs required separate
+device-to-host transfers.
+
+```mermaid
+flowchart LR
+    A["Seeded CPU column pairs"] --> B["Score batches on device"]
+    B --> C["Read winning ordinal or rejection sentinel"]
+    C --> D{"Accepted?"}
+    D -->|yes| E["Read original CPU column pair and update codes"]
+    D -->|no| F["Continue with next batch"]
+```
+
+### PairSwap grid workspace
+
+| Step | Previous | Current |
+| --- | --- | --- |
+| Initialize codes | Build four full-width scale, zero and code-bound tensors | Broadcast per-group scales and zeros into the code buffer |
+| Score sampled pairs | Index full-width grid metadata by input column | Map the sampled columns to their groups and gather the compact metadata |
+| Apply a winning pair | Decode with the selected entries of the full-width scales and zeros | Decode with the scales and zeros from the selected groups |
+
+```mermaid
+flowchart TD
+    Groups[_pairswap receives compact fitted grids] --> Init[Broadcast scales and zeros into the code buffer]
+    Init --> Samples[Draw seeded pairs and look up their groups]
+    Samples --> Gain{A pair decreases the objective}
+    Gain -- yes --> Apply[Update the selected codes and decode them using group metadata]
+    Gain -- no --> Continue[Continue with the next batch or finish]
+    Apply --> Continue
+```
 
 ## Citation
 

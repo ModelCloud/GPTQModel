@@ -131,3 +131,31 @@ def test_reshard_ignores_an_adapter_reference_outside_the_checkpoint(tmp_path):
     # The escaping reference is not copied, and the outside file is untouched.
     assert not (out / "adapter_model.safetensors").exists()
     assert sorted(path.name for path in outside.iterdir()) == ["adapter_model.safetensors"]
+
+
+@pytest.mark.parametrize("base_shards", [1, 2])
+def test_reshard_keeps_unindexed_base_and_referenced_adapter_separate(tmp_path, base_shards):
+    source = tmp_path / "source"
+    source.mkdir()
+    state = {
+        "model.layers.0.self_attn.qweight": torch.arange(4, dtype=torch.int32),
+        "model.layers.0.self_attn.scales": torch.ones(2, dtype=torch.float16),
+    }
+    if base_shards == 1:
+        save_file(state, str(source / "model.safetensors"))
+    else:
+        for index, name in enumerate(state):
+            save_file({name: state[name]}, str(source / f"part-{index}.safetensors"))
+    _, adapter_state = _write_adapter_dir(source)
+    _write_config(source, {"rank": 8, "path": "adapter"})
+    target = tmp_path / "target"
+
+    reshard(source, target, ShardLayout.SINGLE)
+
+    base = load_file(str(target / "model.safetensors"))
+    adapter = load_file(str(target / "adapter" / "adapter_model.safetensors"))
+    assert set(base) == set(state)
+    assert set(adapter) == set(adapter_state)
+    for loaded, expected in ((base, state), (adapter, adapter_state)):
+        for name, tensor in loaded.items():
+            assert torch.equal(tensor, expected[name])

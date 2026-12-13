@@ -232,6 +232,8 @@ class VisionTransformer(nn.Module):
     """
 
     dynamic_img_size: Final[bool]
+    is_first_stage: bool = True
+    is_last_stage: bool = True
 
     def __init__(
         self,
@@ -520,7 +522,7 @@ class VisionTransformer(nn.Module):
         return tuple(outputs)
 
     def forward_features(self, x: torch.Tensor) -> torch.Tensor:
-        if getattr(self, "is_first_stage", True):
+        if self.is_first_stage:
             x = self.patch_embed(x)
             x = self._pos_embed(x)
             x = self.patch_drop(x)
@@ -530,12 +532,12 @@ class VisionTransformer(nn.Module):
             x = checkpoint_seq(self.blocks, x, skip_last=skip_last)
         else:
             x = self.blocks(x)
-        if getattr(self, "is_last_stage", True):
+        if self.is_last_stage:
             x = self.norm(x)
         return x
 
     def forward_head(self, x: torch.Tensor, pre_logits: bool = False) -> torch.Tensor:
-        if not getattr(self, "is_last_stage", True):
+        if not self.is_last_stage:
             return x
         if self.attn_pool is not None:
             x = self.attn_pool(x)

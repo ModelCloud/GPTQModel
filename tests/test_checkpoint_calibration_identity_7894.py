@@ -141,3 +141,23 @@ def test_store_load_accepts_a_legacy_manifest_through_the_compat_hook(tmp_path):
         )
     assert manifest is not None
     assert manifest["cursor"] == 1
+
+
+def test_captured_token_mask_does_not_change_checkpoint_identity(tmp_path):
+    from gptqmodel.looper.input_cache import CapturedAttentionMasks
+
+    hidden = torch.arange(12, dtype=torch.float32).reshape(1, 3, 4)
+    full_mask = torch.ones((1, 1, 3, 3), dtype=torch.bool).tril()
+    compact = torch.ones((1, 3), dtype=torch.bool)
+    masks = CapturedAttentionMasks()
+    masks.capture(full_mask, compact)
+    original = InputCache([[hidden]], [{}], [None], [full_mask])
+    cached = InputCache([[hidden]], [{}], [None], masks)
+
+    assert ContinuationCodec.sha256(cached, tmp_path) == ContinuationCodec.sha256(original, tmp_path)
+    packed = ContinuationCodec.dumps(cached)
+    assert packed == ContinuationCodec.dumps(original)
+
+    restored = ContinuationCodec.loads(packed)
+    assert type(restored.attention_masks) is list
+    assert torch.equal(restored.attention_masks[0], full_mask)

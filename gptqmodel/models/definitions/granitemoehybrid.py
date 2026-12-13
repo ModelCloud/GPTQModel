@@ -11,6 +11,8 @@ from ..local import LocalModelLoader
 
 
 class GraniteMoeHybridQModel(BaseQModel):
+    published_moe_router_name = "router"
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

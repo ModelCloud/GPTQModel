@@ -160,20 +160,22 @@ _GGUF_SCALAR_TO_NP: dict[GGUFValueType, type[np.generic]] = {
     GGUFValueType.BOOL: np.bool_,
 }
 
-_QWEN3_DIRECT_NAME_MAP = {
-    "model.embed_tokens": "token_embd",
+_DENSE_DECODER_DIRECT_NAME_MAP = {
+    "model.token_embedding": "token_embd",
+    "model.final_layernorm": "output_norm",
     "model.norm": "output_norm",
+    "lm_head": "output",
 }
-_QWEN3_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q_proj$"), "blk.{bid}.attn_q"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k_proj$"), "blk.{bid}.attn_k"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.v_proj$"), "blk.{bid}.attn_v"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.o_proj$"), "blk.{bid}.attn_output"),
+_DENSE_DECODER_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q$"), "blk.{bid}.attn_q"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k$"), "blk.{bid}.attn_k"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.v$"), "blk.{bid}.attn_v"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.out$"), "blk.{bid}.attn_output"),
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q_norm$"), "blk.{bid}.attn_q_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k_norm$"), "blk.{bid}.attn_k_norm"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate_proj$"), "blk.{bid}.ffn_gate"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up_proj$"), "blk.{bid}.ffn_up"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down_proj$"), "blk.{bid}.ffn_down"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate$"), "blk.{bid}.ffn_gate"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
     (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
 )
@@ -392,9 +394,22 @@ def dequantize_to_torch(
     if resolved_qtype == GGMLQuantizationType.F32:
         tensor = torch.from_numpy(np.array(data, dtype=np.float32, copy=True, order="C"))
     elif resolved_qtype == GGMLQuantizationType.F16:
-        tensor = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C")).to(torch.float32)
+        narrow = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C"))
+        # A same-dtype destination needs only the owned narrow copy; widening to
+        # FP32 first doubles the traffic for no precision gain (#8697).
+        tensor = narrow if dtype == torch.float16 else narrow.to(torch.float32)
     elif resolved_qtype == GGMLQuantizationType.BF16:
-        tensor = torch.from_numpy(_decode_gguf_bf16(data).copy())
+        if dtype == torch.bfloat16:
+            # BF16 bit patterns pass through unchanged; NumPy's FP32 expansion
+            # would allocate a full-width copy only to narrow it again (#8697).
+            raw = np.asarray(data)
+            if raw.dtype == np.uint8:
+                bits = np.ascontiguousarray(raw).view(np.uint16)
+            else:
+                bits = np.ascontiguousarray(raw, dtype=np.uint16)
+            tensor = torch.from_numpy(bits.copy()).view(torch.bfloat16)
+        else:
+            tensor = torch.from_numpy(_decode_gguf_bf16(data).copy())
     else:
         tensor = torch.from_numpy(np.ascontiguousarray(_dequantize_gguf_tensor_numpy(np.asarray(data), resolved_qtype)))
 
@@ -431,14 +446,14 @@ class _MinimalTensorNameMap:
         self.n_blocks = n_blocks
 
     def get_name(self, hf_name: str):
-        if self.arch != MODEL_ARCH_QWEN3:
+        if self.arch not in ("llama", "qwen2", MODEL_ARCH_QWEN3):
             return None
 
-        direct = _QWEN3_DIRECT_NAME_MAP.get(hf_name)
+        direct = _DENSE_DECODER_DIRECT_NAME_MAP.get(hf_name)
         if direct is not None:
             return direct
 
-        for pattern, template in _QWEN3_BLOCK_PATTERNS:
+        for pattern, template in _DENSE_DECODER_BLOCK_PATTERNS:
             match = pattern.fullmatch(hf_name)
             if match is None:
                 continue

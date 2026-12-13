@@ -35,13 +35,19 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         expected_extras = {
             'timm>=1.0.22; extra == "gemma3n"', 'timm>=1.0.22; extra == "fastvlm"',
             'sacremoses>=0.2; extra == "moses"', 'rjieba; extra == "roformer"',
+            'triton>=3.8.0; python_version < "3.15" and extra == "triton"',
         }
         assert set(map(Requirement, metadata.get_all("Requires-Dist"))) == {
             *(main_requirements[name] for name in expected_base_names), *map(Requirement, expected_extras),
         }
-        assert metadata.get_all("Provides-Extra") == ["engram", "fastvlm", "gemma3n", "moses", "roformer"]
+        assert set(metadata.get_all("Provides-Extra")) == {"engram", "fastvlm", "gemma3n", "moses", "roformer", "triton"}
         assert {name.split("/")[0] for name in files} == {"gptqmodel_torch", metadata_path.split("/")[0]}
-        sources = {path.relative_to(repo).as_posix(): path for path in (repo / "gptqmodel_torch").rglob("*.py")}
+        package = repo / "gptqmodel_torch"
+        sources = {
+            path.relative_to(repo).as_posix(): path
+            for path in package.rglob("*")
+            if path.is_file() and path.suffix in {".py", ".cu", ".cuh", ".h"}
+        }
         assert {name for name in files if name.startswith("gptqmodel_torch/")} == sources.keys()
         for name, path in sources.items():
             assert archive.read(name) == path.read_bytes()

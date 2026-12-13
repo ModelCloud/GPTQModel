@@ -93,7 +93,8 @@ def test_bind_ignores_undeclared_pairs_of_an_untied_config():
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="needs two CUDA devices",
 )
-def test_quantized_load_with_split_tied_head_forwards():
+@pytest.mark.parametrize("rotary_device", [None, "accel:1"])
+def test_quantized_load_with_split_tied_head_forwards(rotary_device):
     from gptqmodel import GPTQModel
 
     prompt = ["The capital of France is", "GPUs are"]
@@ -103,7 +104,7 @@ def test_quantized_load_with_split_tied_head_forwards():
     encoded = tokenizer(prompt, return_tensors="pt", padding=True)
     with torch.inference_mode():
         expected = reference.model(**encoded.to("cuda:0")).logits.float().cpu()
-    kernel = type(reference.model.model.layers[0].self_attn.q_proj)
+    kernel = type(reference.model.model.layers[0].self_attn.q)
     del reference
     torch.cuda.empty_cache()
 
@@ -113,18 +114,22 @@ def test_quantized_load_with_split_tied_head_forwards():
             "": "accel:0",
             "model.layers.[8:]": "accel:1",
             "model.norm": "accel:1",
-            "lm_head": "accel:1",
+            "model.token_embedding.weight": "accel:0",
+            **({"model.rotary_emb": rotary_device} if rotary_device else {}),
+            "lm_head.weight": "accel:1",
         }),
     )
     inner = model.model
     # The trigger: the request really splits the work across two devices.
-    assert inner.model.layers[0].self_attn.q_proj.qweight.device == torch.device("cuda:0")
-    assert inner.model.layers[8].self_attn.q_proj.qweight.device == torch.device("cuda:1")
-    assert type(inner.model.layers[0].self_attn.q_proj) is kernel
+    assert inner.model.layers[0].self_attn.q.qweight.device == torch.device("cuda:0")
+    assert inner.model.layers[8].self_attn.q.qweight.device == torch.device("cuda:1")
+    assert type(inner.model.layers[0].self_attn.q) is kernel
     # The tie survives the load and sits with the embedding.
-    assert inner.lm_head.weight is inner.model.embed_tokens.weight
-    assert inner.model.embed_tokens.weight.device == torch.device("cuda:0")
+    assert inner.lm_head.weight is inner.model.token_embedding.weight
+    assert inner.model.token_embedding.weight.device == torch.device("cuda:0")
     assert inner.hf_device_map["lm_head"] == "cuda:0"
+    expected_rotary_device = torch.device("cuda:1" if rotary_device else "cuda:0")
+    assert inner.model.rotary_emb.inv_freq.device == expected_rotary_device
 
     with torch.inference_mode():
         actual = inner(**encoded.to("cuda:0")).logits.float().cpu()

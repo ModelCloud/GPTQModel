@@ -1252,3 +1252,87 @@ def test_spilled_layer_inputs_are_bit_identical_and_resume(tmp_path, monkeypatch
             quantize("interrupted", checkpoint, spill_path=spill)
     resumed = quantize("resumed", checkpoint, spill_path=spill)
     assert_identical_tensors(baseline, resumed)
+
+
+def test_checkpoint_preserves_calibration_shuffle_across_ambient_rng_states(tmp_path, monkeypatch):
+    import random
+
+    native, samples = _tiny_native(tmp_path, "llama")
+    calibration = CalibrationConfig(dataset=samples, sort="shuffle", min_length=1, batch_size=1)
+    resume = CheckpointConfig(tmp_path / "shuffle-checkpoint")
+
+    def quantize(name, seed, checkpoint):
+        random.seed(seed)
+        model = GPTQModel.load(str(native), quantize_config=QuantizeConfig(
+            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
+            offload_to_disk_path=str(tmp_path / f"offload-{name}"),
+        ), backend=BACKEND.TORCH)
+        model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
+        model.save(tmp_path / name)
+        return load_file(tmp_path / name / "model.safetensors")
+
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            extension.request_stop()
+        return original(extension, boundary)
+
+    rng_state = random.getstate()
+    try:
+        expected = quantize("uninterrupted", 123, CheckpointConfig(tmp_path / "fresh-checkpoint"))
+        with monkeypatch.context() as patch:
+            patch.setattr(CheckpointExtension, "on_boundary", stop)
+            with pytest.raises(CheckpointStopped):
+                quantize("interrupted", 123, resume)
+        actual = quantize("resumed", 999, resume)
+    finally:
+        random.setstate(rng_state)
+
+    assert_identical_tensors(expected, actual)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA auto batch sizing")
+def test_checkpoint_reuses_resolved_auto_batch_size_when_cuda_memory_changes(tmp_path, monkeypatch):
+    from gptqmodel.models.base import BaseQModel
+
+    native, samples = _tiny_native(tmp_path, "llama")
+    checkpoint = CheckpointConfig(tmp_path / "auto-checkpoints")
+    calibration = CalibrationConfig(dataset=samples, batch_size="auto", min_length=1)
+    original_estimator = BaseQModel._auto_calibration_batch_size
+    estimator_inputs = []
+
+    def quantize(label, free, state):
+        def estimate(model, config):
+            with monkeypatch.context() as patch:
+                patch.setattr(torch.cuda, "mem_get_info", lambda index: (free, 24 * 2**30))
+                estimator_inputs.append(free)
+                return original_estimator(model, config)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
+            qcfg = QuantizeConfig(
+                bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=True,
+                offload_to_disk_path=str(tmp_path / f"offload-{label}"),
+            )
+            model = GPTQModel.load(str(native), quantize_config=qcfg, backend=BACKEND.TORCH)
+            model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=state)
+            model.save(tmp_path / label)
+        return load_file(tmp_path / label / "model.safetensors")
+
+    original_boundary = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            extension.request_stop()
+        return original_boundary(extension, boundary)
+
+    expected = quantize("full-auto", 16384, CheckpointConfig(tmp_path / "full-auto-checkpoints"))
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            quantize("interrupted-auto", 16384, checkpoint)
+    actual = quantize("resumed-auto", 2**30, checkpoint)
+
+    assert estimator_inputs == [16384, 16384]
+    assert_identical_tensors(expected, actual)

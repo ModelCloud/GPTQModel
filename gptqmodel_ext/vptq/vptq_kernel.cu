@@ -33,11 +33,26 @@ __device__ __forceinline__ float load_float(const scalar_t* p, int64_t i) {
 }
 
 template <typename scalar_t>
+__device__ __forceinline__ float load_bias(const void* bias, bool bias_is_fp32, int row) {
+  if (bias_is_fp32) return load_float(static_cast<const float*>(bias), row);
+  return load_float(static_cast<const scalar_t*>(bias), row);
+}
+
+template <typename scalar_t>
 __device__ __forceinline__ scalar_t rounded(float v) {
   return static_cast<scalar_t>(v);
 }
 
-template <typename weight_t>
+template <typename T, bool PreserveHalfRange>
+__device__ __forceinline__ float reconstructed_rounding(float value) {
+  float narrow = static_cast<float>(rounded<T>(value));
+  if constexpr (PreserveHalfRange && std::is_same_v<T, c10::Half>) {
+    if (isfinite(value) && !isfinite(narrow)) return value;
+  }
+  return narrow;
+}
+
+template <typename weight_t, bool PreserveHalfRange>
 __device__ __forceinline__ float reconstructed_weight(
     int row,
     int channel,
@@ -111,7 +126,7 @@ __device__ __forceinline__ float reconstructed_weight(
     value = value * scale;
     value = value + bias;
   }
-  return static_cast<float>(rounded<weight_t>(value));
+  return reconstructed_rounding<weight_t, PreserveHalfRange>(value);
 }
 
 template <typename scalar_t, typename weight_t>
@@ -149,7 +164,7 @@ __global__ void vptq_dequantize_kernel(
        linear += static_cast<int64_t>(blockDim.x) * gridDim.x) {
     const int row = linear / in_features;
     const int channel = linear - static_cast<int64_t>(row) * in_features;
-    const float w = reconstructed_weight(
+    const float w = reconstructed_weight<weight_t, !std::is_same_v<scalar_t, weight_t>>(
         row, channel, indices, centroids, res_centroids, outlier_indices,
         outlier_centroids, inverse_perm, weight_scale, weight_bias,
         group_size, in_features, out_features, vector_len, outlier_size,
@@ -172,7 +187,7 @@ __global__ void vptq_linear_kernel(
     const int32_t* inverse_perm,
     const weight_t* weight_scale,
     const weight_t* weight_bias,
-    const scalar_t* bias,
+    const void* bias,
     int batch,
     int group_size,
     int in_features,
@@ -192,7 +207,7 @@ __global__ void vptq_linear_kernel(
     bool has_outlier,
     bool has_perm,
     bool has_norm,
-    bool has_bias) {
+    bool bias_is_fp32) {
   const int linear = blockIdx.x;
   const int b = linear / out_features;
   const int row = linear - b * out_features;
@@ -202,7 +217,7 @@ __global__ void vptq_linear_kernel(
   using acc_t = std::conditional_t<std::is_same_v<scalar_t, c10::BFloat16>, double, float>;
   acc_t sum = 0.0;
   for (int channel = threadIdx.x; channel < in_features; channel += blockDim.x) {
-      const float w = reconstructed_weight(
+      const float w = reconstructed_weight<weight_t, true>(
           row, channel, indices, centroids, res_centroids, outlier_indices,
           outlier_centroids, inverse_perm, weight_scale, weight_bias,
           group_size, in_features, out_features, vector_len, outlier_size,
@@ -230,7 +245,7 @@ __global__ void vptq_linear_kernel(
     for (int offset = 16; offset > 0; offset >>= 1)
       total += __shfl_down_sync(0xffffffff, total, offset);
     if (threadIdx.x == 0) {
-      if (has_bias) total += load_float(bias, row);
+      if (bias != nullptr) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
       output[linear] = rounded<scalar_t>(static_cast<float>(total));
     }
   }
@@ -249,7 +264,7 @@ __global__ void vptq_linear_vec4_kernel(
     const int32_t* inverse_perm,
     const weight_t* weight_scale,
     const weight_t* weight_bias,
-    const scalar_t* bias,
+    const void* bias,
     int batch,
     int group_size,
     int in_features,
@@ -265,7 +280,7 @@ __global__ void vptq_linear_vec4_kernel(
     bool has_residual,
     bool has_perm,
     bool has_norm,
-    bool has_bias) {
+    bool bias_is_fp32) {
   const int b = blockIdx.y;
   const int first_row = blockIdx.x * 4;
   const int vector = first_row / 4;
@@ -316,7 +331,7 @@ __global__ void vptq_linear_vec4_kernel(
         weight = weight * load_float(weight_scale, norm_index);
         weight = weight + load_float(weight_bias, norm_index);
       }
-      weight = static_cast<float>(rounded<weight_t>(weight));
+      weight = reconstructed_rounding<weight_t, true>(weight);
       sums[component] = fmaf(activation, weight, sums[component]);
     }
   }
@@ -341,7 +356,7 @@ __global__ void vptq_linear_vec4_kernel(
         total += __shfl_down_sync(0xffffffff, total, offset);
       const int row = first_row + component;
       if (threadIdx.x == 0 && row < out_features) {
-        if (has_bias) total += load_float(bias, row);
+        if (bias != nullptr) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
         output[static_cast<int64_t>(b) * out_features + row] =
             rounded<scalar_t>(static_cast<float>(total));
       }
@@ -394,6 +409,8 @@ void launch_linear(
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
     int64_t norm_dim) {
+  const bool bias_is_fp32 = bias.has_value() && bias->scalar_type() == at::kFloat;
+  const void* bias_data = bias.has_value() ? bias->const_data_ptr() : nullptr;
   const bool vectorized = vector_len == 4 && !outlier_indices.has_value();
   if (vectorized) {
     const dim3 blocks((out_features + 3) / 4, batch);
@@ -403,11 +420,11 @@ void launch_linear(
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
       weight_scale.has_value() ? weight_scale->data_ptr<weight_t>() : nullptr,
       weight_bias.has_value() ? weight_bias->data_ptr<weight_t>() : nullptr,
-      bias.has_value() ? bias->data_ptr<scalar_t>() : nullptr, batch, group_size,
+      bias_data, batch, group_size,
       in_features, out_features, outlier_size, num_centroids, num_res_centroids,
       index_bits, res_bits, indices.size(2),
       (out_features + vector_len - 1) / vector_len, norm_dim, res_centroids.has_value(),
-      inverse_perm.has_value(), weight_scale.has_value(), bias.has_value());
+      inverse_perm.has_value(), weight_scale.has_value(), bias_is_fp32);
   } else {
     const int64_t n = batch * out_features;
     const int blocks = static_cast<int>(n);
@@ -419,14 +436,46 @@ void launch_linear(
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
       weight_scale.has_value() ? weight_scale->data_ptr<weight_t>() : nullptr,
       weight_bias.has_value() ? weight_bias->data_ptr<weight_t>() : nullptr,
-      bias.has_value() ? bias->data_ptr<scalar_t>() : nullptr, batch, group_size,
+      bias_data, batch, group_size,
       in_features, out_features, vector_len, outlier_size, outlier_vector_len,
       num_centroids, num_res_centroids, index_bits, res_bits, norm_dim,
       indices.size(2), outlier_indices.has_value() ? outlier_indices->size(1) : 0,
       (out_features + vector_len - 1) / vector_len, res_centroids.has_value(),
       outlier_indices.has_value(), inverse_perm.has_value(), weight_scale.has_value(),
-      bias.has_value());
+      bias_is_fp32);
   }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+__device__ void record_packed_bounds_error(int32_t* flag) {
+  if (flag != nullptr) {
+    atomicExch(flag, 1);
+  } else {
+    CUDA_KERNEL_ASSERT_MSG(false, "VPTQ CUDA packed index is outside the codebook range");
+  }
+}
+
+__global__ void check_index_vector_kernel(const int32_t* values, int64_t count, int64_t bound, bool permutation) {
+  const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < count) {
+    const int32_t value = values[index];
+    if (permutation) {
+      CUDA_KERNEL_ASSERT_MSG(value >= 0 && value < bound,
+                             "VPTQ CUDA inverse_perm is outside the feature range");
+    } else {
+      CUDA_KERNEL_ASSERT_MSG(value >= 0 && value < bound,
+                             "VPTQ CUDA outlier index is outside the codebook range");
+    }
+  }
+}
+
+static void check_index_vector_on_stream(const at::Tensor& values, int64_t bound, bool permutation) {
+  const int64_t count = values.numel();
+  if (count == 0) return;
+  const int64_t blocks = (count + kThreads - 1) / kThreads;
+  check_index_vector_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+                              at::cuda::getCurrentCUDAStream()>>>(
+      values.data_ptr<int32_t>(), count, bound, permutation);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -466,7 +515,7 @@ __global__ void check_packed_indices_kernel(
     const uint32_t main_mask = index_bits == 32 ? 0xffffffffu : ((1u << index_bits) - 1u);
     const uint32_t main_index = packed_index & main_mask;
     if (main_index >= static_cast<uint32_t>(num_centroids)) {
-      atomicExch(out_of_range, 1);
+      record_packed_bounds_error(out_of_range);
       return;
     }
   }
@@ -474,7 +523,7 @@ __global__ void check_packed_indices_kernel(
     const uint32_t res_mask = res_bits == 32 ? 0xffffffffu : ((1u << res_bits) - 1u);
     const uint32_t residual_index = (packed_index >> index_bits) & res_mask;
     if (residual_index >= static_cast<uint32_t>(num_res_centroids)) {
-      atomicExch(out_of_range, 1);
+      record_packed_bounds_error(out_of_range);
     }
   }
 }
@@ -489,7 +538,7 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
                                   int64_t out_features,
                                   int64_t outlier_size,
                                   int64_t outlier_vector_len,
-                                  bool capturing) {
+                                  bool device_checks) {
   if (!outlier_indices.has_value()) return;
   TORCH_CHECK(outlier_centroids.has_value() && outlier_vector_len > 0,
               "VPTQ CUDA outlier indices need an outlier codebook with positive vector_len");
@@ -502,12 +551,11 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
   const int64_t count = outlier_centroids->numel() / outlier_vector_len;
   TORCH_CHECK(count > 0 && outlier_centroids->numel() >= count * outlier_vector_len,
               "VPTQ CUDA outlier codebook is empty");
-  const auto [min_index, max_index] = at::aminmax(*outlier_indices);
-  if (capturing) {
-    at::_assert_async(min_index.ge(0).logical_and(max_index.lt(count)),
-                      "VPTQ CUDA outlier index is outside the codebook range");
+  if (device_checks) {
+    check_index_vector_on_stream(*outlier_indices, count, false);
     return;
   }
+  const auto [min_index, max_index] = at::aminmax(*outlier_indices);
   const int64_t low = min_index.item<int64_t>();
   const int64_t high = max_index.item<int64_t>();
   TORCH_CHECK(low >= 0 && high < count,
@@ -524,7 +572,7 @@ static void check_packed_indices_bounds(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    bool capturing) {
+    bool device_checks) {
   if (main_channels <= 0 || expected_num_indices <= 0) return;
   const bool check_main =
       (index_bits == 32) || (static_cast<uint64_t>(num_centroids) < (1ULL << index_bits));
@@ -534,12 +582,12 @@ static void check_packed_indices_bounds(
   if (!check_main && !check_res) return;
 
   const int64_t total = main_channels * expected_num_indices;
-  auto flag = at::zeros({1}, indices.options().dtype(at::kInt));
+  auto flag = device_checks ? at::Tensor() : at::zeros({1}, indices.options().dtype(at::kInt));
   const int64_t blocks = (total + kThreads - 1) / kThreads;
   check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
                                 at::cuda::getCurrentCUDAStream()>>>(
       indices.data_ptr<int32_t>(),
-      flag.data_ptr<int32_t>(),
+      device_checks ? nullptr : flag.data_ptr<int32_t>(),
       static_cast<int>(main_channels),
       static_cast<int>(group_size),
       static_cast<int>(indices.size(1)),
@@ -551,12 +599,10 @@ static void check_packed_indices_bounds(
       check_main,
       check_res);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
-  if (capturing) {
-    at::_assert_async(flag.eq(0), "VPTQ CUDA packed index is outside the codebook range");
-    return;
+  if (!device_checks) {
+    TORCH_CHECK(flag.item<int32_t>() == 0,
+                "VPTQ CUDA packed index is outside the codebook range");
   }
-  TORCH_CHECK(flag.item<int32_t>() == 0,
-              "VPTQ CUDA packed index is outside the codebook range");
 }
 
 static void validate_vptq_inputs(
@@ -578,7 +624,7 @@ static void validate_vptq_inputs(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim, bool validate_on_device = false) {
   TORCH_CHECK(indices.is_cuda() && indices.is_contiguous() && indices.dim() == 3 &&
                   indices.scalar_type() == at::kInt,
               "VPTQ CUDA indices must be contiguous 3D int32 on CUDA");
@@ -666,18 +712,18 @@ static void validate_vptq_inputs(
                 " elements, need at least ", expected_norm);
   }
 
-  // During graph replay, validate values on the stream before any kernel
-  // consumes them. Reading a CUDA scalar on the host would invalidate capture.
-  const bool capturing = at::cuda::currentStreamCaptureStatus() != at::cuda::CaptureStatus::None;
+  // Check values on the stream before the kernel consumes them. Both a
+  // prepared module and a graph can use asynchronous device assertions.
+  const bool device_checks = validate_on_device ||
+      at::cuda::currentStreamCaptureStatus() != at::cuda::CaptureStatus::None;
   if (inverse_perm.has_value()) {
     TORCH_CHECK(inverse_perm->numel() == in_features,
                 "VPTQ CUDA inverse_perm must have ", in_features, " elements, got ",
                 inverse_perm->numel());
-    const auto [min_index, max_index] = at::aminmax(*inverse_perm);
-    if (capturing) {
-      at::_assert_async(min_index.ge(0).logical_and(max_index.lt(in_features)),
-                        "VPTQ CUDA inverse_perm is outside the feature range");
+    if (device_checks) {
+      check_index_vector_on_stream(*inverse_perm, in_features, true);
     } else {
+      const auto [min_index, max_index] = at::aminmax(*inverse_perm);
       const int64_t perm_min = min_index.item<int64_t>();
       const int64_t perm_max = max_index.item<int64_t>();
       TORCH_CHECK(perm_min >= 0 && perm_max < in_features,
@@ -687,9 +733,9 @@ static void validate_vptq_inputs(
   }
 
   check_outlier_indices(outlier_indices, outlier_centroids, out_features,
-                        outlier_size, outlier_vector_len, capturing);
+                        outlier_size, outlier_vector_len, device_checks);
   check_packed_indices_bounds(indices, main_channels, group_size, expected_num_indices,
-                              num_centroids, num_res_centroids, index_bits, res_bits, capturing);
+                              num_centroids, num_res_centroids, index_bits, res_bits, device_checks);
 }
 
 at::Tensor vptq_dequantize_cuda(
@@ -703,19 +749,21 @@ at::Tensor vptq_dequantize_cuda(
     int64_t in_features, int64_t out_features, int64_t vector_len,
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim, bool preserve_half_range, bool validate_on_device) {
   TORCH_CHECK(indices.is_cuda(), "VPTQ CUDA indices must be a CUDA tensor");
   c10::cuda::CUDAGuard guard(indices.device());
   validate_vptq_inputs(
       indices, centroids, res_centroids, outlier_indices, outlier_centroids,
       inverse_perm, weight_scale, weight_bias, group_size, in_features,
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
-      num_res_centroids, index_bits, res_bits, norm_dim);
+      num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
 
-  auto out = at::empty({out_features, in_features}, centroids.options());
+  const auto out_dtype = preserve_half_range ? at::kFloat : centroids.scalar_type();
+  auto out = at::empty({out_features, in_features}, centroids.options().dtype(out_dtype));
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, centroids.scalar_type(), "vptq_dequantize", [&] {
+    using weight_t = scalar_t;
     AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out.scalar_type(), "vptq_dequantize_out", [&] {
-      launch_dequantize<scalar_t, scalar_t>(out, indices, centroids, res_centroids,
+      launch_dequantize<scalar_t, weight_t>(out, indices, centroids, res_centroids,
           outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
           group_size, in_features, out_features, vector_len, outlier_size,
           outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
@@ -736,7 +784,7 @@ at::Tensor vptq_linear_cuda(
     int64_t in_features, int64_t out_features, int64_t vector_len,
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim, bool validate_on_device) {
   TORCH_CHECK(x.is_cuda() && x.is_contiguous(), "VPTQ CUDA expects contiguous CUDA activations");
   TORCH_CHECK(x.dim() >= 1, "VPTQ CUDA activations must have at least one dimension");
   TORCH_CHECK(in_features > 0 && out_features > 0, "VPTQ CUDA feature sizes must be positive");
@@ -749,11 +797,11 @@ at::Tensor vptq_linear_cuda(
       indices, centroids, res_centroids, outlier_indices, outlier_centroids,
       inverse_perm, weight_scale, weight_bias, group_size, in_features,
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
-      num_res_centroids, index_bits, res_bits, norm_dim);
+      num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
   if (bias.has_value()) {
     TORCH_CHECK(bias->is_cuda() && bias->device() == x.device() && bias->is_contiguous(),
                 "VPTQ CUDA bias must be contiguous and on the activation device");
-    TORCH_CHECK(bias->scalar_type() == x.scalar_type(),
+    TORCH_CHECK(bias->scalar_type() == x.scalar_type() || bias->scalar_type() == at::kFloat,
                 "VPTQ CUDA bias has an unexpected dtype");
     TORCH_CHECK(bias->numel() == out_features, "VPTQ CUDA bias width mismatch");
   }

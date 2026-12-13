@@ -113,6 +113,22 @@ no known transform set, so it is refused by default. `allow_unverified_arch=True
 uses the generic name map and metadata with **no** weight transform; use it only
 when the layout is known to need none.
 
+For the verified dense decoders, the planner resolves GPT-QModel's canonical
+paths through the package-owned map before consulting the GGUF library's
+released checkpoint map. Per-module quantization rules still read the original
+checkpoint path. Llama's Q and K row order and Qwen2's projection biases use
+the target graph after either name mapping.
+
+```mermaid
+flowchart LR
+    Source["Checkpoint path"] --> Canonical["Canonical map"]
+    Canonical -->|Unknown path| Released["Released map"]
+    Canonical -->|Known path| Graph["TargetGraph checks shape"]
+    Released -->|Known path| Graph
+    Released -->|Unknown path| Refuse["Refuse export"]
+    Graph --> Payload["Preserve packed bytes and apply declared row order"]
+```
+
 Mixture-of-experts checkpoints are refused in this version: packing routed
 experts needs an architecture-specific fusion (per-expert tensors are merged and
 renamed differently per model family) that the writer does not implement.

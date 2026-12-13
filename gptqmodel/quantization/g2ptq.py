@@ -132,7 +132,23 @@ def trust_region_beta(
     c = torch.where(diag.abs() > tiny, c, torch.zeros_like(c))
     # Eq. 13 saturates at one when c <= 2 * alpha * |dL_gptq|.
     budget = 2.0 * alpha * loss_gptq
-    fraction = budget / c.clamp_min(budget).clamp_min(tiny)
+    denominator = c.clamp_min(budget).clamp_min(tiny)
+    if weight.dtype == torch.float32 and not math.isfinite(
+        float(torch.maximum(denominator, torch.maximum(c.abs(), diag)).amax())
+    ):
+        # The row-wise ratio can fit in FP32 even if its curvature does not.
+        # Use host scratch only on this range failure to avoid doubling the
+        # device's factor allocation. Keep the factor form on the retry.
+        wide = {"device": "cpu", "dtype": torch.float64}
+        return trust_region_beta(
+            weight.to(**wide),
+            inverse_hessian=matrix.to(**wide) if factor is None else None,
+            gradient=gradient.to(**wide),
+            fake_quantized=fake_quantized.to(**wide),
+            alpha=alpha,
+            factor=matrix.to(**wide) if factor is not None else None,
+        ).to(device=weight.device, dtype=weight.dtype)
+    fraction = budget / denominator
     # Rationalize 1 - sqrt(1 - x) to retain small positive budgets in FP32.
     beta = fraction / (1.0 + torch.sqrt(1.0 - fraction))
     return beta.mean(dim=-1, keepdim=True)
@@ -141,8 +157,8 @@ def trust_region_beta(
 def g2ptq_compensate(
     weight: torch.Tensor,
     factor: torch.Tensor,
-    gradient: torch.Tensor,
-    beta: torch.Tensor,
+    gradient: Optional[torch.Tensor],
+    beta: Optional[torch.Tensor],
     quantize_column: Callable[[int], torch.Tensor],
     *,
     blocksize: int,
@@ -154,6 +170,7 @@ def g2ptq_compensate(
     ``weight`` is mutated in place, exactly like GPTQ's block pass. Returns the
     quantized weights ``Q`` and the per-column errors ``E``. A positive
     ``dynamic_group_size`` gives the width read by a group grid refit.
+    Omit both ``gradient`` and ``beta`` to run grouped second-order feedback only.
     """
 
     if weight.ndim != 3:
@@ -161,25 +178,29 @@ def g2ptq_compensate(
     groups, rows, columns = weight.shape
     if factor.shape != (groups, columns, columns):
         raise ValueError("G2PTQ: `factor` must be [groups, columns, columns].")
-    if gradient.shape != weight.shape:
+    if (gradient is None) != (beta is None):
+        raise ValueError("G2PTQ: gradient and beta must both be provided or omitted.")
+    if gradient is not None and gradient.shape != weight.shape:
         raise ValueError("G2PTQ: `gradient` must match `weight`.")
-    if beta.shape != (groups, rows, 1):
+    if beta is not None and beta.shape != (groups, rows, 1):
         raise ValueError("G2PTQ: `beta` must be [groups, rows, 1].")
     if blocksize < 1:
         raise ValueError("G2PTQ: `blocksize` must be positive.")
 
     # Eq. 17: M = (beta . G) L and F = M L^T. With this port's upper factor
     # ``U = L^T`` that is ``M = (G @ U^T) * beta`` and ``F = M @ U``.
-    m = torch.bmm(gradient, factor.transpose(1, 2)) * beta
-    f = torch.bmm(m, factor)
+    m = f = lazy_diag = None
+    if gradient is not None and beta is not None:
+        m = torch.bmm(gradient, factor.transpose(1, 2)) * beta
+        # Per-row zero trust factors may coexist with enabled rows. Keep an
+        # inactive row zero even if the intermediate gradient product overflowed.
+        m.masked_fill_(beta == 0, 0)
+        f = torch.bmm(m, factor)
+        offsets = torch.arange(blocksize, dtype=torch.long, device=weight.device)
+        lazy_diag = (blocksize - 1 - offsets).to(weight.dtype)
 
     q = torch.zeros_like(weight)
     error = torch.zeros_like(weight)
-    offsets = torch.arange(
-        blocksize, dtype=torch.long, device=weight.device
-    )
-    lazy_diag = (blocksize - 1 - offsets).to(weight.dtype)
-
     block_start = 0
     while block_start < columns:
         block_end = min(block_start + blocksize, columns)
@@ -198,9 +219,10 @@ def g2ptq_compensate(
                 raise ValueError("G2PTQ: `quantize_column` returned the wrong shape.")
             q[:, :, column] = quantized
             # Eq. 18: E_t = (W_t - Q_t - F_t) / U[t, t].
-            column_error = (
-                w - quantized - f[:, :, column]
-            ) / factor[:, column, column].unsqueeze(-1)
+            column_error = w - quantized
+            if f is not None:
+                column_error.sub_(f[:, :, column])
+            column_error.div_(factor[:, column, column].unsqueeze(-1))
             error[:, :, column] = column_error
             if loss_terms is not None:
                 loss_terms[:, :, column] = (
@@ -209,25 +231,27 @@ def g2ptq_compensate(
                 )
             if column + 1 < block_end:
                 # Eq. 16/17 inside the block. W uses F before line 14 moves it.
-                weight[:, :, column + 1:block_end] -= (
+                update = (
                     column_error.unsqueeze(-1)
                     * factor[:, column:column + 1, column + 1:block_end]
-                    + f[:, :, column + 1:block_end]
                 )
-                f[:, :, column + 1:block_end] -= (
-                    m[:, :, column:column + 1]
-                    * factor[:, column:column + 1, column + 1:block_end]
-                )
+                if f is not None:
+                    update.add_(f[:, :, column + 1:block_end])
+                    f[:, :, column + 1:block_end] -= (
+                        m[:, :, column:column + 1]
+                        * factor[:, column:column + 1, column + 1:block_end]
+                    )
+                weight[:, :, column + 1:block_end] -= update
 
         if block_end < columns:
             # Eq. 19. D = diag(B-1, ..., 0) for the block actually solved.
             block_factor = factor[:, block_start:block_end, block_end:]
-            weight[:, :, block_end:] -= (
-                error[:, :, block_start:block_end] @ block_factor
-                + count * f[:, :, block_end:]
-                - (m[:, :, block_start:block_end] * lazy_diag[-count:]) @ block_factor
-            )
-            f[:, :, block_end:] -= m[:, :, block_start:block_end] @ block_factor
+            update = error[:, :, block_start:block_end] @ block_factor
+            if f is not None:
+                update.add_(count * f[:, :, block_end:])
+                update -= (m[:, :, block_start:block_end] * lazy_diag[-count:]) @ block_factor
+                f[:, :, block_end:] -= m[:, :, block_start:block_end] @ block_factor
+            weight[:, :, block_end:] -= update
 
         block_start = block_end
 
@@ -391,6 +415,13 @@ class G2PTQ(GPTQ):
         return groups
 
     def _g2ptq_quantize(self, blocksize: int = 128):
+        compute_device = self._select_hessian_target_device(getattr(self.module, "target_device", None))
+        # The trust region and grouped feedback are defined on FP32
+        # statistics, regardless of the model's calibration autocast.
+        with torch.autocast(device_type=compute_device.type, enabled=False):
+            return self._solve_grouped_quantization(compute_device, blocksize)
+
+    def _solve_grouped_quantization(self, compute_device: torch.device, blocksize: int):
         config = self._g2ptq_config()
         start = time.time()
         result_device = torch.device(self.module.weight.data.device)
@@ -421,7 +452,6 @@ class G2PTQ(GPTQ):
                 )
         gradient = gradient.reshape(num_groups, rows_per_group, self.columns)
 
-        compute_device = self._select_hessian_target_device(getattr(self.module, "target_device", None))
         hessians = safe_move_to(hessians, compute_device, dtype=torch.float32)
         gradient = safe_move_to(gradient, compute_device, dtype=torch.float32)
 
@@ -453,7 +483,20 @@ class G2PTQ(GPTQ):
 
         # Symmetrize before writes, since the grouped input may be a shared
         # expansion or a tensor held by the processor.
-        hessians = 0.5 * (hessians + hessians.transpose(1, 2))
+        transpose = hessians.transpose(1, 2)
+        symmetric = (hessians + transpose).mul_(0.5)
+        minimum, maximum = torch.stack(torch.aminmax(symmetric)).tolist()
+        nonfinite = not (math.isfinite(minimum) and math.isfinite(maximum))
+        factor_groups = None
+        if nonfinite:
+            overflow = torch.isinf(symmetric)
+            # Average before adding only at overflowed entries. Summing
+            # first keeps the original FP32 rounding for subnormal entries.
+            symmetric[overflow] = 0.5 * hessians[overflow] + 0.5 * transpose[overflow]
+            factor_groups = overflow.any(dim=-1).any(dim=-1)
+        del transpose
+        hessians = symmetric
+        del symmetric
         self.group_hessians = None
         dead = input_energy == 0
         W.masked_fill_(dead, 0)
@@ -465,12 +508,37 @@ class G2PTQ(GPTQ):
         diagonal = hessians.diagonal(dim1=-2, dim2=-1)
         live = diagonal > 0
         live_count = live.sum(dim=-1, keepdim=True)
-        live_mean = diagonal.sum(dim=-1, keepdim=True) / live_count.clamp_min(1)
+        count = live_count.clamp_min(1)
+        live_mean = diagonal.sum(dim=-1, keepdim=True) / count
+        # Reuse the symmetrization range check to avoid another host read
+        # on ordinary Hessians. Reserve margin for FP32 reduction rounding.
+        sum_limit = torch.finfo(diagonal.dtype).max / (2 * self.columns)
+        if nonfinite or max(abs(minimum), abs(maximum)) >= sum_limit:
+            overflow = torch.isinf(live_mean)
+            if bool(overflow.any()):
+                # The sum may overflow even when the live diagonal average fits.
+                peak = diagonal.abs().amax(dim=-1, keepdim=True)
+                normalizer = torch.where(peak > 0, peak, 1.0)
+                recovered = ((diagonal / normalizer).sum(dim=-1, keepdim=True) / count) * normalizer
+                live_mean = torch.where(overflow, recovered, live_mean)
+                affected = overflow.squeeze(-1)
+                factor_groups = affected if factor_groups is None else factor_groups | affected
         # A zero Fisher diagonal has no correlations. Give it a positive
         # diagonal for Cholesky while keeping any calibration-live weight.
         diagonal.copy_(torch.where(live, diagonal, torch.where(live_count > 0, live_mean, 1.0)))
         gradient.masked_fill_(live_count.unsqueeze(-1) == 0, 0)
         del diagonal
+
+        inverse_scale = None
+        if factor_groups is not None:
+            # Factor high-range groups in a power-of-two-scaled domain.
+            # Restoring the inverse factors preserves the original solve.
+            peak = hessians.abs().amax(dim=(-2, -1))
+            _, exponent = torch.frexp(peak)
+            exponent = torch.where(factor_groups, (exponent - 1) & ~1, 0)
+            factor_scale = torch.ldexp(torch.ones_like(peak), exponent)
+            hessians.div_(factor_scale.reshape(-1, 1, 1))
+            inverse_scale = factor_scale.rsqrt()
 
         if self.qcfg.group_size == -1:
             self._fit_weight_params(W)
@@ -531,18 +599,24 @@ class G2PTQ(GPTQ):
         del W
 
         def _invert_groups():
-            factors, damps = [], []
+            factors = hessians.new_empty(hessians.shape)
+            damps = []
             for group_index in range(num_groups):
                 group_factor, group_damp = self.hessian_inverse(hessians[group_index])
                 if group_factor is None:
                     return None, 1.0
-                factors.append(group_factor)
+                if inverse_scale is not None:
+                    group_factor.mul_(inverse_scale[group_index])
+                factors[group_index].copy_(group_factor)
+                del group_factor
                 damps.append(group_damp)
-            return torch.stack(factors), max(damps)
+            return factors, max(damps)
 
         def _prepare_cpu(cpu_device):
-            nonlocal hessians, gradient, weight_groups, scale, zero
+            nonlocal hessians, gradient, weight_groups, scale, zero, inverse_scale
             hessians = hessians.to(device=cpu_device)
+            if inverse_scale is not None:
+                inverse_scale = inverse_scale.to(cpu_device)
             gradient = gradient.to(device=cpu_device)
             # Keep the pre-inversion activation ordering and dead-column mask.
             weight_groups = weight_groups.to(device=cpu_device)
@@ -579,7 +653,7 @@ class G2PTQ(GPTQ):
             )
             del fake
         else:
-            beta = weight_groups.new_zeros((num_groups, rows_per_group, 1))
+            gradient = beta = None
 
         # Release the full Hessian: only the factor and the gradient are read
         # from here on.
@@ -641,8 +715,9 @@ class G2PTQ(GPTQ):
             nonlocal factor, gradient, beta, scale, zero, now_idx, loss_terms
             _restore_pre_pass_weights(cpu_device)
             factor = factor.to(device=cpu_device)
-            gradient = gradient.to(device=cpu_device)
-            beta = beta.to(device=cpu_device)
+            if gradient is not None:
+                gradient = gradient.to(device=cpu_device)
+                beta = beta.to(device=cpu_device)
             if static_groups:
                 scale, zero = _move_static_groups(groups, cpu_device)
             else:

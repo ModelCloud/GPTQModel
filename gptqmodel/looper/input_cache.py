@@ -3,21 +3,47 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import hashlib
 import json
 import os
 import shutil
 import tempfile
 import threading
 import weakref
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional
 
 import torch
 
 from ..utils._xxh3 import xxh3_128_file as _xxh3_128_file
 from ..utils.safe import safetensors_save_file as save_safetensors_file
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+
+
+class CapturedAttentionMasks(Sequence):
+    """Decoder masks with compact per-batch keep masks from the same capture."""
+
+    def __init__(self):
+        self._entries = []
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [attention_mask for attention_mask, _ in self._entries[index]]
+        return self._entries[index][0]
+
+    def capture(self, attention_mask, keep_mask):
+        self._entries.append((attention_mask, keep_mask))
+
+    @staticmethod
+    def keep_for_batch(masks, batch_index):
+        if isinstance(masks, CapturedAttentionMasks):
+            return masks._entries[batch_index][1]
+        return None
 
 
 @dataclass
@@ -32,7 +58,7 @@ class InputCache:
     # by the rotary embeddings); replay then omits the kwarg so the layer
     # takes the same default it took during capture (#6355).
     position_ids: List[Optional[torch.Tensor]]
-    attention_masks: List[torch.Tensor]
+    attention_masks: Sequence[torch.Tensor]
     src_inputs: Optional[List[List[torch.Tensor]]] = None
     # Concurrent module-tree branches are replayed independently.  The first
     # layer of each branch maps to the cache captured by that branch's own
@@ -51,6 +77,29 @@ class InputCache:
         result["position_ids"] = self.position_ids
         result["attention_masks"] = self.attention_masks
         return result
+
+    def reuse_captured_keep_masks(self, fresh: "InputCache") -> None:
+        """Attach compact masks from the fresh capture to matching restored masks."""
+        captured = fresh.attention_masks
+        if isinstance(captured, CapturedAttentionMasks) and len(captured) == len(self.attention_masks):
+            restored = CapturedAttentionMasks()
+            for index, mask in enumerate(self.attention_masks):
+                keep = CapturedAttentionMasks.keep_for_batch(captured, index)
+                fresh_mask = captured[index]
+                if (
+                    keep is not None and torch.is_tensor(mask) and torch.is_tensor(fresh_mask)
+                    and mask.device == fresh_mask.device and mask.dtype == fresh_mask.dtype
+                    and torch.equal(mask, fresh_mask)
+                ):
+                    restored.capture(mask, keep)
+                else:
+                    restored.capture(mask, None)
+            self.attention_masks = restored
+
+        fresh_branches = fresh.branch_first_layer_inputs or {}
+        for index, decoded in (self.branch_first_layer_inputs or {}).items():
+            if index in fresh_branches:
+                decoded.reuse_captured_keep_masks(fresh_branches[index])
 
     def cleanup(self):
         """Release captured tensors so a per-layer caller can reclaim them.
@@ -173,6 +222,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         self.manifest = manifest
         self._path_resolver = path_resolver
         self._shards = list(manifest["shards"])
+        self._checkpoint_digests: dict[Path, tuple[tuple[int, ...], str]] = {}
         self._batch_count = int(manifest["batch_count"])
         self._shard_batches = int(manifest["shard_batches"])
         self._row_counts = [0] * self._batch_count
@@ -302,6 +352,26 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
             return self._path_resolver(shard["path"])
         return _contained_path(self.root, shard["path"])
 
+    def checkpoint_shard_digest(self, path: Path) -> str:
+        """SHA-256 of a finalized shard, reused while the file identity matches."""
+
+        def identity(stat: os.stat_result) -> tuple[int, ...]:
+            return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+        current = identity(path.stat())
+        cached = self._checkpoint_digests.get(path)
+        if cached is not None and current == cached[0]:
+            return cached[1]
+
+        with path.open("rb") as stream:
+            before = identity(os.fstat(stream.fileno()))
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = identity(os.fstat(stream.fileno()))
+        if before != after or after != identity(path.stat()):
+            raise ValueError("disk-backed calibration shard changed during checkpoint capture")
+        self._checkpoint_digests[path] = (after, digest)
+        return digest
+
     def batch_placement(self, index: int) -> tuple[bool, torch.device]:
         """Return one batch's presence and device without opening its shard.
 
@@ -401,6 +471,7 @@ class DiskBackedLayerOutputWriter:
         self._complete: DiskBackedLayerOutputSequence | None = None
         self._on_finalize = on_finalize
         self._on_finalize_called = False
+        self._scratch_cleanup: weakref.finalize | None = None
 
         if self.destination.exists():
             complete = DiskBackedLayerOutputSequence.open(
@@ -579,7 +650,9 @@ class DiskBackedLayerOutputWriter:
             if isinstance(value, _StagedLayerOutputBatch):
                 value.path.unlink(missing_ok=True)
 
-    def put(self, index: int, value: List[torch.Tensor]) -> None:
+    def put(
+        self, index: int, value: List[torch.Tensor], *, restore_device: torch.device | None = None
+    ) -> None:
         with self._lock:
             if self._closed:
                 raise RuntimeError("disk-backed output writer is closed")
@@ -596,7 +669,7 @@ class DiskBackedLayerOutputWriter:
                 or not isinstance(value[0], torch.Tensor)
             ):
                 raise TypeError("disk-backed output writer requires one tensor batch")
-            self._devices[index] = value[0].device
+            self._devices[index] = restore_device if restore_device is not None else value[0].device
             tensor = value[0].detach().to(device="cpu").contiguous()
             if tensor.ndim == 0 or int(tensor.shape[0]) <= 0:
                 raise ValueError("disk-backed output batch has no rows")
@@ -708,11 +781,14 @@ class DiskBackedLayerOutputWriter:
         return self._complete
 
     def abort(self) -> None:
-        # Complete shards and their progress manifest deliberately survive.
         with self._lock:
             self._pending.clear()
             self._closed = True
-            self._discard_uncommitted_stages()
+            if self._scratch_cleanup is not None:
+                self._scratch_cleanup()
+            else:
+                # Durable shards and their progress manifest survive an abort.
+                self._discard_uncommitted_stages()
 
 
 def spill_writer(
@@ -752,4 +828,5 @@ def spill_writer(
         shutil.rmtree(root, True)
         raise
     unfinished = weakref.finalize(writer, shutil.rmtree, root, True)
+    writer._scratch_cleanup = unfinished
     return writer

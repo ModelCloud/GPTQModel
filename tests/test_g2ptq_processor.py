@@ -4,6 +4,7 @@
 """G2PTQ configuration, block statistics, and end-to-end lifecycle tests."""
 
 import json
+import weakref
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -28,6 +29,29 @@ from gptqmodel.quantization.config import (
 from gptqmodel.quantization.g2ptq import G2PTQ, g2ptq_compensate
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.backend import BACKEND
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_fisher_accumulates_fp32_with_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(8664)
+    rows = torch.randn(127, 32, generator=generator)
+    saliency = torch.randn(127, 24, generator=generator).square()
+    rows[:, :9] += 0.5 * rows[:, 9:18]
+    saliency[:, 8:16] = 0
+    expected_weights = saliency.double().reshape(127, 3, 8).mean(-1)
+    reference = torch.stack([rows.double().T @ (rows.double() * w[:, None]) for w in expected_weights.T])
+    samples = rows.to(device)
+    weights = saliency.to(device)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        actual = None
+        for begin, end in ((0, 63), (63, 127)):
+            actual = G2PTQProcessor._accumulate_grouped_hessian(
+                actual, samples[begin:end], weights[begin:end], num_groups=3,
+            )
+    assert not torch.count_nonzero(actual[1])
+    assert (actual.cpu().double() - reference).norm() / reference.norm() <= 1e-6
 
 
 class _WarningRecorder:
@@ -1039,6 +1063,35 @@ def test_fp16_statistics_widen_before_reductions_and_squaring(device):
     )
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("alpha", [0.0, 0.4])
+def test_grouped_g2ptq_packet_is_exact_under_model_autocast(device, alpha):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(844)
+    layer = nn.Linear(32, 16, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(16, 32, generator=generator) * 0.2)
+    samples = torch.randn(128, 32, generator=generator).to(device)
+    features = torch.randn(2, 64, 32, generator=generator)
+    fisher = (features.mT @ features / 64 + torch.eye(32)).to(device)
+    gradient = (torch.randn(16, 32, generator=generator) * 0.4).to(device)
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=alpha, num_groups=2),
+    )
+
+    def run(enabled):
+        solver = G2PTQ(layer, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(samples, None)
+        solver.set_block_statistics(group_hessians=fisher, weight_gradient=gradient)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return solver.quantize(blocksize=8)[:4]
+
+    for actual, expected in zip(run(True), run(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("static_groups", [False, True])
 def test_grouped_fisher_does_not_erase_a_live_input_channel(static_groups):
     module = nn.Linear(4, 2, bias=False)
@@ -1060,6 +1113,37 @@ def test_grouped_fisher_does_not_erase_a_live_input_channel(static_groups):
     # With 4-bit symmetric quantization and max |w| = 7, zero point is 8,
     # scale is 1, and the live outlier is exactly representable at code 15.
     torch.testing.assert_close(codes, torch.tensor([[9, 15, 9, 9], [9, 15, 9, 9]], dtype=torch.int))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA grouped factors")
+def test_grouped_inverse_consumes_each_factor_before_computing_next(monkeypatch):
+    device = torch.device("cuda")
+    groups, width = 4, 16
+    layer = nn.Linear(width, 16, bias=False, device=device)
+    config = GPTQConfig(
+        bits=4, group_size=8, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.2, num_groups=groups),
+    )
+    task = G2PTQ(layer, qcfg=config)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(torch.eye(width, device=device), None)
+    task.set_block_statistics(
+        group_hessians=torch.eye(width, device=device).repeat(groups, 1, 1),
+        weight_gradient=torch.full_like(layer.weight, 0.1),
+    )
+    inverse = task.hessian_inverse
+    observed = []
+
+    def track(hessian):
+        assert all(reference() is None for reference in observed)
+        result, damp = inverse(hessian)
+        observed.append(weakref.ref(result))
+        return result, damp
+
+    monkeypatch.setattr(task, "hessian_inverse", track)
+    replay, *_ = task.quantize()
+    assert len(observed) == groups
+    assert torch.isfinite(replay).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Accelerator required")
@@ -1219,6 +1303,39 @@ def test_grouped_block_non_memory_error_is_not_retried(monkeypatch):
     with pytest.raises(RuntimeError, match="not an allocation failure"):
         task.quantize(blocksize=2)
     assert calls["count"] == 1
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_g2ptq_zero_alpha_ignores_large_finite_gradient(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    generator = torch.Generator().manual_seed(8559)
+    module = nn.Linear(16, 8, bias=False, device=device)
+    module.weight.data.copy_(torch.randn(8, 16, generator=generator) * 0.15)
+    features = torch.randn(32, 16, generator=generator).to(device)
+    identity = torch.eye(16, device=device)
+    fisher = (features.mT @ features / 32 + 0.1 * identity) * 2.0**-24
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
+    )
+
+    def run(gradient):
+        solver = G2PTQ(module, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(identity, None)
+        solver.set_block_statistics(
+            group_hessians=fisher.unsqueeze(0),
+            weight_gradient=torch.full_like(module.weight, gradient),
+        )
+        return solver.quantize(blocksize=8)
+
+    expected = run(0.0)
+    actual = run(2.0**120)
+    assert expected[5] > 0
+    assert actual[5] == expected[5]
+    for tensor, reference in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(tensor, reference, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("fallback", [None, Fallback(threshold=1)])
@@ -1586,3 +1703,78 @@ def test_refresh_preserves_shared_weights_and_index_parameters(integer_parameter
     assert task.weight_gradient is not None
     torch.testing.assert_close(task.weight_gradient, torch.full((2, 2), 4.5))
     assert block.left.weight is block.right.weight and block.left.weight.is_inference()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    module = nn.Linear(4, 4, bias=False, device=device)
+    module.weight.data.copy_(torch.tensor([
+        [1.0, 0.14, -0.37, 0.62], [-0.22, 0.38, 0.13, 0.88],
+        [0.5625, 0.75, 1.0, 0.21], [-0.12, -0.55, 0.25, 0.3625],
+    ], device=device))
+    fisher = torch.tensor([
+        [1.0, 0.2, 0.1, 0.1], [0.2, 0.125, 0.025, 0.025],
+        [0.1, 0.025, 0.0625, 0.015625], [0.1, 0.025, 0.015625, 0.0625],
+    ], dtype=torch.float64, device=device)
+    assert torch.linalg.eigvalsh(fisher).amin() > 0
+    config = GPTQConfig(
+        bits=4, group_size=4, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
+    )
+
+    def run(power):
+        solver = G2PTQ(module, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(torch.eye(4, device=device), None)
+        captured = (fisher * 2.0**power).float()
+        assert torch.isfinite(captured).all()
+        solver.set_block_statistics(group_hessians=captured.unsqueeze(0), weight_gradient=torch.zeros_like(module.weight))
+        return solver.quantize(blocksize=4)
+
+    reference = run(125)
+    actual = run(127)
+    assert actual[6] == reference[6] == config.damp_percent
+    for tensor, expected in zip(actual[:4], reference[:4]):
+        torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+    assert actual[5] == pytest.approx(4.0 * reference[5], rel=5e-7)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_g2ptq_replaces_zero_fisher_with_finite_live_mean(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    torch.manual_seed(5601)
+    layer = nn.Linear(32, 8, bias=False, device=device)
+    fisher = torch.eye(32, dtype=torch.float64, device=device)
+    fisher[:8, 8:16] = 0.0625
+    fisher[8:16, :8] = 0.0625
+    fisher[-1, -1] = 0
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
+    )
+
+    def solve(curvature):
+        task = G2PTQ(layer, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(torch.eye(32, device=device), None)
+        task.set_block_statistics(
+            group_hessians=curvature.unsqueeze(0),
+            weight_gradient=torch.zeros_like(layer.weight),
+        )
+        return task.quantize(blocksize=8)
+
+    actual_fisher = (fisher * 2.0**124).float()
+    expected_fisher = fisher.clone()
+    diagonal = expected_fisher.diagonal()
+    diagonal[-1] = diagonal[diagonal > 0].mean()
+    assert torch.isfinite(actual_fisher + actual_fisher.mT).all()
+
+    reference = solve(expected_fisher.float())
+    actual = solve(actual_fisher)
+    assert actual[6] == reference[6] == config.damp_percent
+    for tensor, expected in zip(actual[:4], reference[:4]):
+        torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+    assert actual[5] == pytest.approx(2.0**124 * reference[5], rel=5e-7)

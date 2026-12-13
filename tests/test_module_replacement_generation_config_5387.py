@@ -90,3 +90,88 @@ def test_module_replacement_save_does_not_invent_a_generation_config(tmp_path):
     writer.save_quantized_embeddings(str(output))
 
     assert not (output / "generation_config.json").exists()
+
+
+def test_module_replacement_index_counts_exact_payload_bytes(tmp_path):
+    from safetensors.torch import load_file
+
+    writer = _writer(tmp_path)
+    source = tmp_path / "source"
+    norm = source / "norm.safetensors"
+    save_file({"norm.weight": torch.arange(32)}, norm)
+    weight_map = {"proj.weight": "model.safetensors", "norm.weight": norm.name}
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": weight_map}), encoding="utf-8"
+    )
+    writer._module_replacement_source.weight_map = weight_map
+    output = tmp_path / "saved"
+
+    writer.save_quantized_embeddings(str(output))
+
+    index = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))
+    assert "proj.weight" not in index["weight_map"]
+    assert index["weight_map"]["norm.weight"] == norm.name
+    assert (output / norm.name).read_bytes() == norm.read_bytes()
+    payload_bytes = sum(
+        load_file(output / shard)[name].nbytes for name, shard in index["weight_map"].items()
+    )
+    assert index["metadata"]["total_size"] == payload_bytes
+
+
+def test_endpoint_export_refreshes_source_shards_without_precopy(tmp_path, monkeypatch):
+    import shutil
+
+    from safetensors.torch import load_file
+
+    copied = []
+    copy2 = shutil.copy2
+
+    def track(source, target, *args, **kwargs):
+        if Path(source).suffix == ".safetensors":
+            copied.append(Path(source).name)
+        return copy2(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", track)
+    output = tmp_path / "saved"
+    for value in (1, 2):
+        fixture = tmp_path / f"source-{value}"
+        fixture.mkdir()
+        writer = _writer(fixture)
+        source = fixture / "source"
+        torch_value = torch.full((32,), float(value))
+        save_file({"proj.weight": torch.ones(32, 32), "norm.weight": torch_value}, source / "model.safetensors")
+        save_file({"untouched.weight": torch_value + 2}, source / "untouched.safetensors")
+        weight_map = {
+            "proj.weight": "model.safetensors", "norm.weight": "model.safetensors",
+            "untouched.weight": "untouched.safetensors",
+        }
+        (source / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": weight_map}), encoding="utf-8"
+        )
+        writer._module_replacement_source.weight_map = weight_map
+        writer.model.proj.scales.fill_(value)
+
+        writer.save_quantized_embeddings(str(output))
+
+        rewritten = load_file(output / "model.safetensors")
+        untouched = load_file(output / "untouched.safetensors")
+        assert torch.equal(rewritten["norm.weight"], torch_value)
+        assert torch.equal(rewritten["proj.scales"], writer.model.proj.scales)
+        assert torch.equal(untouched["untouched.weight"], torch_value + 2)
+    assert copied == ["untouched.safetensors", "untouched.safetensors"]
+
+
+def test_endpoint_export_rejects_shadowing_checkpoint_layout_before_writing(tmp_path):
+    import pytest
+
+    writer = _writer(tmp_path)
+    output = tmp_path / "saved"
+    output.mkdir()
+    previous = output / "pytorch_model.safetensors"
+    save_file({"previous.weight": torch.ones(4)}, previous)
+    before = previous.read_bytes()
+    with pytest.raises(ValueError, match="another checkpoint layout"):
+        writer.save_quantized_embeddings(str(output))
+
+    assert list(output.iterdir()) == [previous]
+    assert previous.read_bytes() == before

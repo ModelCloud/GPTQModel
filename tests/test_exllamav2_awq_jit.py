@@ -139,3 +139,31 @@ def test_replaced_awq_checkpoint_buffers_repack_before_handle_rebind(monkeypatch
     assert torch.equal(actual_zeros, expected_zeros)
     assert kwargs == {}
     assert module._awq_repacked
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("rows", [1, 8, 129])
+def test_awq_bf16_cancels_bias_before_rounding(rows):
+    from gptqmodel.quantization import FORMAT
+    from gptqmodel.utils.exllamav2 import ScratchSpace
+
+    module = exllamav2_awq_module.AwqExllamaV2Linear(
+        bits=4, group_size=128, sym=True, desc_act=False, in_features=128,
+        out_features=128, bias=True, dtype=torch.bfloat16, register_buffers=True,
+        checkpoint_format=FORMAT.GEMM,
+    ).cuda().eval()
+    module.qweight.fill_(0x99999999 - 2**32)
+    module.qzeros.fill_(0x88888888 - 2**32)
+    module.scales.fill_(1.0)
+    module.bias = torch.full_like(module.bias, -256.0, dtype=torch.float32)
+    module.post_init(ScratchSpace(module.scratch_space_fixed(), 0))
+    x = torch.zeros((rows, 128), device="cuda", dtype=torch.bfloat16)
+    x[:, 0] = 256.0
+    x[:, 1] = 1.0
+    expected = (x.double().sum(dim=1, keepdim=True) - 256.0).to(x.dtype).expand(-1, 128)
+
+    with torch.inference_mode():
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+        with torch.autocast("cuda", dtype=torch.float16):
+            torch.testing.assert_close(module(x), expected, rtol=0, atol=0)

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 
 # Appendix A.2, 16-bit coefficients in rate order, then the unified pair.
 _SCALAR_COEFFS = (0x8000, 0xC000, 0xA000, 0x5000, 0x2800, 0xA400)
@@ -259,9 +261,23 @@ def _encode_batch_size(spec: CPTCSpec) -> int:
     return min(4096, max(1, _SCRATCH_BYTES // per_block))
 
 
+def prepare_encode_table(decoded: torch.Tensor, spec: CPTCSpec, native):
+    """Prepare the cached search layout while the caller owns the codebook."""
+    if native is not None and decoded.is_cuda and decoded.dtype == torch.float16 and spec.trellis_depth == 16:
+        return native.prepare_encode_table(decoded.contiguous(), spec.bits)
+    return decoded
+
+
 def viterbi_encode(blocks: torch.Tensor, decoded: torch.Tensor, spec: CPTCSpec, *, native=None) -> torch.Tensor:
     """Run the two-pass tail-biting search and return its L-bit windows."""
-    if blocks.ndim != 2 or blocks.shape[1] != spec.block_size or decoded.shape != (1 << spec.trellis_depth,):
+    prepared_shape = (1 << (spec.bits - 1), 1 << (spec.trellis_depth - spec.bits), 2)
+    prepared = (
+        native is not None and decoded.is_cuda and decoded.dtype == torch.float16
+        and spec.trellis_depth == 16 and decoded.shape == prepared_shape
+    )
+    if blocks.ndim != 2 or blocks.shape[1] != spec.block_size or (
+        decoded.shape != (1 << spec.trellis_depth,) and not prepared
+    ):
         raise ValueError("CPTC Viterbi input geometry does not match the spec")
     if blocks.shape[0] == 0:
         return torch.empty_like(blocks, dtype=torch.int32)
@@ -321,7 +337,7 @@ def fit_gaussian_table(
     native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     rng = torch.Generator(device=device).manual_seed(seed)
     validation = torch.randn((512, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
-    best_loss = math.inf
+    best_loss = torch.full((), math.inf, device=device)
     # Scope the grid to this fit so its initialization and all candidate
     # rounding stay ordered on the calling stream.
     grid = _e2m5_grid(table.device)
@@ -331,9 +347,12 @@ def fit_gaussian_table(
             candidate = _snap_e2m5(table, grid)
             decoded = _lookup(indices, decode_e2m5(candidate))
             states = viterbi_encode(validation, decoded, spec, native=native)
-            loss = (decoded[states.long()] - validation).square().mean().item()
-            if loss < best_loss:
-                best_loss, best = loss, candidate
+            loss = (decoded[states.long()] - validation).square().mean()
+            # Compare and select on the device; draining the scalar to the host
+            # costs a synchronization per candidate and changes nothing (#8669).
+            improved = loss < best_loss
+            best = torch.where(improved, candidate, best)
+            best_loss = torch.where(improved, loss, best_loss)
         if step == rounds:
             break
         samples = torch.randn((sample_blocks, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
@@ -343,7 +362,11 @@ def fit_gaussian_table(
         cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
         targets = torch.where(mirrored, -samples.flatten(), samples.flatten())
         counts = torch.bincount(cells, minlength=spec.table_size)
-        sums = torch.bincount(cells, weights=targets, minlength=spec.table_size)
+        if targets.is_cuda and torch.are_deterministic_algorithms_enabled():
+            # Weighted CUDA bincount has no deterministic implementation.
+            sums = targets.new_zeros(spec.table_size).scatter_add_(0, cells, targets)
+        else:
+            sums = torch.bincount(cells, weights=targets, minlength=spec.table_size)
         means = torch.where(counts > 0, sums / counts.clamp_min(1), table)
         if spec.trellis_depth > 6:
             means[-1] = 0
@@ -361,8 +384,9 @@ def gaussian_table(spec: CPTCSpec, device) -> torch.Tensor:
 
 def _projection_rms(weight):
     dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    rms = (torch.linalg.vector_norm(weight, dtype=dtype) / math.sqrt(weight.numel())).float()
-    if bool(torch.isfinite(rms) & (rms > 0)):
+    rms = (linalg_dispatch("vector_norm", weight, dtype=dtype) / math.sqrt(weight.numel())).float()
+    # A positive FP32 norm can still lose energy to subnormal squares.
+    if bool(torch.isfinite(rms) & (rms >= math.sqrt(torch.finfo(dtype).tiny))):
         return rms
     low, high = torch.aminmax(weight)
     peak = torch.maximum(low.abs(), high.abs()).float()
@@ -413,6 +437,18 @@ def absolute_search_table(table, indices, spec, native, units):
     return decoded
 
 
+def _exact_cell_sum_range(samples, source_dtype):
+    # A power-of-two search scale preserves the source significand width.
+    # If even the worst partial sum fits in 53 bits at the smallest sample's
+    # precision, indexed FP64 additions give the same result in every order.
+    significand_bits = {torch.bfloat16: 8, torch.float16: 11}.get(source_dtype, 24)
+    max_span = 53 - significand_bits - (samples.numel() - 1).bit_length()
+    _, exponents = torch.frexp(samples)
+    highest = exponents.amax()
+    lowest = torch.where(samples != 0, exponents, highest).amin()
+    return bool(highest - lowest <= max_span)
+
+
 def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0, loading=0.9):
     """Fit absolute BF16 levels by alternating trellis assignment and Lloyd updates."""
     indices = _indices(spec, device)
@@ -429,25 +465,36 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
     samples = (samples * units).clamp(-2048, 2048)
     train = samples[:count]
     validation = samples[count:] if count < samples.shape[0] else train
-    entries = torch.arange(spec.table_size, device=device)
     accumulator_dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
-    best, best_loss = table, math.inf
+    use_cell_sums = accumulator_dtype == torch.float64 and _exact_cell_sum_range(train, weight.dtype)
+    if not use_cell_sums:
+        entries = torch.arange(spec.table_size, device=device)
+    best = table
+    best_loss = torch.full((), math.inf, device=device)
     for step in range(7):
         decoded = absolute_search_table(table, indices, spec, native, units)
-        paths = viterbi_encode(validation, decoded, spec, native=native)
-        loss = (validation - decoded[paths.long()].float()).square().mean().item()
-        if loss < best_loss:
-            best, best_loss = table, loss
+        search_table = prepare_encode_table(decoded, spec, native)
+        paths = viterbi_encode(validation, search_table, spec, native=native)
+        loss = (validation - decoded[paths.long()].float()).square().mean()
+        improved = loss < best_loss
+        best = torch.where(improved, table, best)
+        best_loss = torch.where(improved, loss, best_loss)
         if step == 6:
             break
-        paths = viterbi_encode(train, decoded, spec, native=native)
+        paths = viterbi_encode(train, search_table, spec, native=native)
         cells = indices[paths.long()].flatten()
         mirrored = cells >= spec.table_size
         cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
         targets = torch.where(mirrored, -train.flatten(), train.flatten())
-        assigned = cells[:, None] == entries
-        counts = assigned.sum(0)
-        sums = (targets[:, None] * assigned).sum(0, dtype=accumulator_dtype)
+        if use_cell_sums:
+            counts = torch.zeros(spec.table_size, dtype=torch.int32, device=device)
+            sums = torch.zeros(spec.table_size, dtype=torch.float64, device=device)
+            counts.scatter_add_(0, cells, torch.ones_like(cells, dtype=torch.int32))
+            sums.scatter_add_(0, cells, targets.double())
+        else:
+            assigned = cells[:, None] == entries
+            counts = assigned.sum(0)
+            sums = (targets[:, None] * assigned).sum(0, dtype=accumulator_dtype)
         means = ((sums / counts.clamp_min(1)).float() / units).clamp(-limit, limit)
         means = torch.where(counts > 0, means, table.float())
         if spec.trellis_depth > 6:
@@ -491,7 +538,7 @@ def _encode_scaled_blocks(blocks, scales, decoded, spec, native):
     return viterbi_encode(targets, decoded, spec, native=native)
 
 
-def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
+def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native, search_table=None):
     """Encode a batch of blocks without letting a decoded code overflow FP32.
 
     The RMS scale is a codebook loading heuristic; it can exceed the scale
@@ -501,23 +548,21 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     instead of emitting silently distorted weights.
     """
     scale, finite = _block_scales(blocks, count, loading, limits)
-    paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
-    if bool(finite):
-        # ``paths`` is int32; indexing accepts it directly, and the gathered
-        # values are a fresh tensor we can scale in place.
-        decoded_values = decoded[paths]
-        if decoded_values.dtype == scale.dtype:
-            decoded_values.mul_(scale.unsqueeze(-1))
-        else:
-            decoded_values = decoded_values * scale.unsqueeze(-1)
-        if not bool(torch.isfinite(decoded_values).all()):
-            peak = decoded_values.abs().max()
-            raise ValueError(
-                f"CPTC cannot encode this weight: a decoded block value reaches {float(peak):.6g}, "
-                "which exceeds the float32 range; use a method with a wider scale format or keep "
-                "the layer dense"
-            )
-    return scale, paths, finite
+    paths = _encode_scaled_blocks(blocks, scale, decoded if search_table is None else search_table, spec, native)
+    # ``paths`` is int32; indexing accepts it directly, and the gathered
+    # values are a fresh tensor we can scale in place.
+    decoded_values = decoded[paths]
+    if decoded_values.dtype == scale.dtype:
+        decoded_values.mul_(scale.unsqueeze(-1))
+    else:
+        decoded_values = decoded_values * scale.unsqueeze(-1)
+    # Keep both rejections as device-side flags so a tile wave does not drain
+    # the stream: ``finite`` reports a non-finite source and ``overflow`` a
+    # decoded value outside FP32. The owning caller observes them once after
+    # the last wave (#8574).
+    peak = torch.linalg.vector_norm(decoded_values, ord=math.inf)
+    overflow = finite & ~torch.isfinite(peak)
+    return scale, paths, finite, overflow, peak, decoded_values
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -601,6 +646,7 @@ def quantize_weight(
             decoded = decoded.half()
         scales = (anchor.to(storage_device) if instream else
                   torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device))
+    search_table = prepare_encode_table(decoded, spec, native)
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)
     batch_size = _encode_batch_size(spec)
     padding = blocks_per_row * spec.block_size - in_features
@@ -613,6 +659,8 @@ def quantize_weight(
         counts[-1] -= padding
         counts_all = counts.repeat(out_features)
     invalid = torch.zeros((), device=device, dtype=torch.bool)
+    overflow = torch.zeros((), device=device, dtype=torch.bool)
+    overflow_peak = torch.zeros((), device=device, dtype=torch.float32)
     rows_per_batch = max(1, batch_size // blocks_per_row)
     for start in range(0, out_features, rows_per_batch):
         end = min(start + rows_per_batch, out_features)
@@ -621,19 +669,30 @@ def quantize_weight(
         blocks = torch.nn.functional.pad(rows, (0, padding)).view(-1, spec.block_size)
         if fitted:
             invalid |= ~torch.isfinite(blocks).all()
-            path = encode_absolute_blocks(blocks, decoded, spec, native, units)
+            path = encode_absolute_blocks(blocks, search_table, spec, native, units)
         elif instream:
             path, _, finite = encode_scaled_parity(
-                blocks, counts_all[block_start:block_end], loading, limits, decoded, spec, native, anchor,
+                blocks, counts_all[block_start:block_end], loading, limits, decoded, spec, native, anchor, search_table,
             )
             invalid |= ~finite
         else:
-            scale, path, finite = _encode_block_batch(
-                blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
+            scale, path, finite, block_overflow, block_peak, decoded_values = _encode_block_batch(
+                blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native, search_table,
             )
+            del decoded_values
             invalid |= ~finite
+            overflow |= block_overflow
+            overflow_peak = torch.maximum(
+                overflow_peak, torch.where(block_overflow, block_peak, overflow_peak.new_zeros(()))
+            )
             scales[start:end].copy_(scale.view(end - start, blocks_per_row))
         packed[start:end].copy_(pack_states(path, spec).view(end - start, blocks_per_row, spec.block_bytes))
+    if bool(overflow):
+        raise ValueError(
+            f"CPTC cannot encode this weight: a decoded block value reaches {float(overflow_peak):.6g}, "
+            "which exceeds the float32 range; use a method with a wider scale format or keep "
+            "the layer dense"
+        )
     if bool(invalid):
         raise ValueError("CPTC cannot encode non-finite weights")
     return packed, table.to(storage_device).contiguous(), coeffs, scales

@@ -10,10 +10,13 @@ import zlib
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
 from ..utils.triangular import solve_triangular as _solve_triangular
+from ..utils.triangular import try_cptc_feedback as _try_cptc_feedback
 from .cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
@@ -29,6 +32,7 @@ from .cptc import (
     fit_projection_codebook,
     gaussian_table,
     pack_states,
+    prepare_encode_table,
     projection_scale_anchor,
     validate_codebook_format,
 )
@@ -146,24 +150,24 @@ def rotate_matrix(matrix, input_signs, output_signs, *, inverse=False):
 
 
 def _cholesky(matrix):
-    """Lower Cholesky factor, through MLX's CPU stream when that is faster.
+    """Lower Cholesky factor through the native dispatchers.
 
     The trailing update in a factorization cancels against the damping floor,
     so reduced precision is not an option here; the win comes from shaping the
-    exact FP64 factorization around MLX's faster LAPACK. Host FP64 only: a
-    CUDA/ROCm/NPU matrix keeps torch's own FP64 solver.
+    exact FP64 factorization around MLX's faster LAPACK. The GPU dispatcher also covers measured FP64
+    shapes on CUDA and ROCm.
     """
 
     try:
         from gptqmodel_torch.linalg import fp64_cholesky, fp64_cholesky_supported
     except ImportError:  # pragma: no cover - standalone runtime without gptqmodel_torch
-        return torch.linalg.cholesky(matrix)
+        return linalg_dispatch("cholesky", matrix)
     if fp64_cholesky_supported(matrix):
         try:
             return fp64_cholesky(matrix)
         except (RuntimeError, ValueError):
             pass
-    return torch.linalg.cholesky(matrix)
+    return linalg_dispatch("cholesky", matrix)
 
 
 def block_feedback(sketch, signs, tile, damping):
@@ -185,6 +189,9 @@ def block_feedback(sketch, signs, tile, damping):
     hessian.div_(2 * mean)
     hessian.diagonal().add_(damping)
     chol = _cholesky(hessian)
+    feedback = _try_cptc_feedback(chol, tile)
+    if feedback is not None:
+        return feedback
     width = chol.shape[0]
     groups = width // tile
     diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)
@@ -240,7 +247,9 @@ def quantize_calibrated_weight(
     shape = (n // tile_rows, k // TILE_COLUMNS)
     packed = torch.empty((*shape, spec.block_bytes), dtype=torch.uint8, device=device)
     valid = torch.ones((), dtype=torch.bool, device=device)
-    with tf32_high_precision_guard():
+    overflow = torch.zeros((), dtype=torch.bool, device=device)
+    overflow_peak = torch.zeros((), dtype=torch.float32, device=device)
+    with tf32_high_precision_guard(), torch.autocast(device_type=device.type, enabled=False):
         rotated = rotate_matrix(weight.to(device=device, dtype=torch.float32), input_signs, output_signs)
         indices = _indices(spec, device)
         if codebook_format == CPTC_CODEBOOK_BF16:
@@ -250,12 +259,13 @@ def quantize_calibrated_weight(
             )
             units = absolute_search_units(table)
             decoded = absolute_search_table(table, indices, spec, native, units)
+            search_table = prepare_encode_table(decoded, spec, native)
             values = _lookup(indices, table.float())
             scales = None
 
             def encode(target, rows, cols):
                 valid.logical_and_(torch.isfinite(target).all())
-                paths = encode_absolute_blocks(target.flatten(1), decoded, spec, native, units)
+                paths = encode_absolute_blocks(target.flatten(1), search_table, spec, native, units)
                 packed[rows, cols] = pack_states(paths, spec)
                 return values[paths.long()].reshape_as(target)
 
@@ -267,12 +277,13 @@ def quantize_calibrated_weight(
             table_loading = decoded.square().mean().sqrt() * loading
             if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
                 decoded = decoded.half()
+            search_table = prepare_encode_table(decoded, spec, native)
             if codebook_format == CPTC_CODEBOOK_INSTREAM:
                 scales = projection_scale_anchor(rotated, table_loading, device)
 
                 def encode(target, rows, cols):
                     paths, reconstructed, finite = encode_scaled_parity(
-                        target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales,
+                        target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales, search_table,
                     )
                     valid.logical_and_(finite)
                     packed[rows, cols] = pack_states(paths, spec)
@@ -282,17 +293,30 @@ def quantize_calibrated_weight(
 
                 def encode(target, rows, cols):
                     blocks = target.flatten(1)
-                    scale, paths, finite = _encode_block_batch(
-                        blocks, spec.block_size, table_loading, limits, decoded, spec, native
+                    scale, paths, finite, block_overflow, block_peak, reconstructed = _encode_block_batch(
+                        blocks, spec.block_size, table_loading, limits, decoded, spec, native, search_table,
                     )
                     valid.logical_and_(finite)
+                    overflow.logical_or_(block_overflow)
+                    overflow_peak.copy_(
+                        torch.maximum(
+                            overflow_peak,
+                            torch.where(block_overflow, block_peak, overflow_peak.new_zeros(())),
+                        )
+                    )
                     packed[rows, cols] = pack_states(paths, spec)
                     scales[rows, cols] = scale
-                    return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
+                    return reconstructed.reshape_as(target)
 
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)
         _wavefront_tiles(rotated, input_feedback, output_feedback, tile_rows, encode)
+    if bool(overflow):
+        raise ValueError(
+            f"CPTC cannot encode this weight: a decoded block value reaches {float(overflow_peak):.6g}, "
+            "which exceeds the float32 range; use a method with a wider scale format or keep "
+            "the layer dense"
+        )
     if not bool(valid):
         raise ValueError("CPTC YAQA cannot encode non-finite weights or feedback")
     return packed, table, coefficients, scales, input_signs, output_signs

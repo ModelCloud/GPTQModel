@@ -32,7 +32,10 @@ from .gptq import (
     _device_reduction_key,
     _move_static_groups,
     _static_group_of_column,
+    accumulate_native_hessian_products,
     conv_patch_matrix,
+    gather_symmetric_permutation,
+    native_correction_precision,
 )
 
 
@@ -64,13 +67,24 @@ class GPTAQ(GPTQ):
         self._gptaq_active_device = None
         self._gptaq_active_count = 0
 
-        self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
+        # ``alpha == 0`` zeroes the whole correction term, so the native pass
+        # and its ``dXXT`` product cannot change a weight. Keep the plain GPTQ
+        # recurrence and packet path, but skip the capture pairing and the
+        # matrix accumulation (#8286). A config without a ``gptaq`` section
+        # keeps the historical behaviour for direct callers.
+        gptaq_config = getattr(self.qcfg, "gptaq", None)
+        alpha_active = gptaq_config is None or float(gptaq_config.alpha) > 0.0
         # Routed experts receive a different token subset on the quantized path
         # than they did on the full-precision pass, so `native_inps` cannot be
         # paired by call order. Fall back to dXXT = 0 (plain GPTQ) for them;
         # the structural mark comes from the model's module plan.
-        self._use_native_delta = not bool(module.state.get("is_routed_expert", False))
-        if not self._use_native_delta:
+        self._use_native_delta = alpha_active and not bool(
+            module.state.get("is_routed_expert", False)
+        )
+        if self._use_native_delta:
+            self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
+        else:
+            module.state.pop(NATIVE_INPUTS_STATE_KEY, None)
             self.native_inps = []
 
     def add_batch(
@@ -85,70 +99,6 @@ class GPTAQ(GPTQ):
         with self.lock:
             self.fwd_counter += 1
             self.process_batch(inp, batch_index=batch_index)
-
-    def _take_native_input(self, batch_index: Optional[int]) -> torch.Tensor:
-        """Consume the native entry belonging to ``batch_index``.
-
-        ``NativeProcessor`` tags each per-sample entry with its calibration
-        batch. Scanning for that key makes pairing independent of the order in
-        which data-parallel batches complete. A plain list is still accepted
-        for direct callers and older captures.
-        """
-
-        entries = self.native_inps
-        if not entries:
-            raise RuntimeError(
-                f"Quantization: Module `{self.name}` -> no native calibration input "
-                f"remains for batch `{batch_index}`."
-            )
-
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, tuple) or len(entry) != 2:
-                continue
-            entry_batch, tensor = entry
-            if batch_index is None or entry_batch == batch_index:
-                del entries[index]
-                return tensor
-
-        if batch_index is not None and not isinstance(entries[0], tuple):
-            # Legacy capture without batch keys: keep the historical pop order.
-            return entries.pop(0)
-        if batch_index is not None:
-            raise RuntimeError(
-                f"Quantization: Module `{self.name}` -> no native calibration input "
-                f"for batch `{batch_index}`."
-            )
-        entry = entries.pop(0)
-        return entry[1] if isinstance(entry, tuple) else entry
-
-    # TODO FIXME: using v1 new process_batch kills v2 quantization quality, use original process_batch
-    # sample counter based on batch request # instead of batched token #.
-    #  def process_batch(self, inp):
-    #     batch_token_size, reshaped_inp, alpha, beta = super().process_batch(inp)
-    #     del inp
-    #
-    #     native_inp = self.native_inps.pop(0).to(device=DEVICE_1, dtype=torch.float32)
-    #
-    #     # input reshaping
-    #     if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
-    #         native_inp = native_inp.reshape(-1, native_inp.shape[-1])
-    #     else:
-    #         unfold = nn.Unfold(
-    #             self.module.kernel_size,
-    #             dilation=self.module.dilation,
-    #             padding=self.module.padding,
-    #             stride=self.module.stride,
-    #         )
-    #         # output size (batch_size, channels * \prod kernel_size, num_patches)
-    #         native_inp = unfold(native_inp).transpose(1, 2).flatten(0, 1)
-    #
-    #     if self.dXXT is None:
-    #         self.dXXT = torch.zeros((self.columns, self.columns),
-    #                              dtype=torch.float32,
-    #                              device=DEVICE_1)
-    #
-    #     self.dXXT.addmm_((native_inp.T-reshaped_inp.T), reshaped_inp, beta=beta, alpha=alpha)
-    #     del native_inp, reshaped_inp
 
     def process_batch(
         self, inp: torch.Tensor, batch_index: Optional[int] = None
@@ -270,10 +220,7 @@ class GPTAQ(GPTQ):
 
         device_count += batch_request_count
         scale = math.sqrt(2 / device_count)
-        scaled_inp = scale * inp.float()
-        hessian.add_(scaled_inp.matmul(scaled_inp.t()))
-        if use_native:
-            dxxT.add_((scale * native_inp - scaled_inp).matmul(scaled_inp.t()))
+        accumulate_native_hessian_products(hessian, dxxT, inp, native_inp, scale)
 
         if self._gptaq_active_device is not None:
             self._gptaq_active_count = device_count
@@ -490,6 +437,10 @@ class GPTAQ(GPTQ):
             self.dXXT = None
             return self._fallback_quantize(strategy, blocksize)
 
+        with native_correction_precision(self.H.device):
+            return self._quantize_calibrated(blocksize)
+
+    def _quantize_calibrated(self, blocksize: int):
         # self.H = self.H.to(device=CUDA_0)
         # log.info(f"Quantization `{self.name}` using samples: `{self.nsamples}`")
         start = time.time()
@@ -541,9 +492,9 @@ class GPTAQ(GPTQ):
         if self.qcfg.desc_act:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
-            H = H[perm][:, perm]
+            H = gather_symmetric_permutation(H, perm)
             if self._use_native_delta:
-                self.dXXT = self.dXXT[perm][:, perm]
+                self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
             invperm = torch.argsort(perm, stable=True)
         elif self.qcfg.act_group_aware:
             diag_h = torch.diag(H)
@@ -559,9 +510,9 @@ class GPTAQ(GPTQ):
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             W = W[:, final_perm]
-            H = H[final_perm][:, final_perm]
+            H = gather_symmetric_permutation(H, final_perm)
             if self._use_native_delta:
-                self.dXXT = self.dXXT[final_perm][:, final_perm]
+                self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
 
         static_group_perm = None
         if self.qcfg.static_groups:

@@ -5,8 +5,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 `NF12Linear.forward` keeps the stored bias dtype and the full BF16 weight
 range until after the temporary decoded weight and activation have been
-multiplied. A native BF16 kernel receives bias only when its dtype matches the
-BF16 activation; other cases use the wide fallback. Introduced in PR #3730,
+multiplied. Native BF16 CUDA can use a BF16-equivalent FP32 bias. At load
+time it verifies a lossless conversion and records the checkpoint tensor’s
+identity and version. Each native launch converts only the call’s bias operand.
+A version change or an inexact conversion calls the wide fallback. Introduced in PR #3730,
 corrected for mixed-dtype bias in PR #3735, and corrected for FP16 activation
 range loss in the follow-up that added `test_linear_fallback_preserves_bf16_weight_range`.
 
@@ -23,7 +25,7 @@ flowchart TD
     M -- No --> R["Apply online Hadamard rotation if enabled"]
     R --> Z{"Zero logical rows?"}
     Z -- Yes --> Z1["empty_linear_output empty result"]
-    Z -- No --> B{"Input BF16 and bias dtype matches or absent?"}
+    Z -- No --> B{"BF16 input and bias absent, BF16, or verified exact for CUDA?"}
     B -- Yes --> C["_native_forward attempts HIP or CUDA kernel"]
     B -- No --> D["Use decoded fallback"]
     C --> E{"Native result available?"}
@@ -47,7 +49,7 @@ already applies the adapter exactly once.
 | Mechanism | Before | After |
 | --- | --- | --- |
 | Bias cast | `gptqmodel/nn_modules/qlinear/nf12.py:377-378` (pre-#3735) converted bias to input dtype before dispatch | The stored bias retains its dtype through the fallback epilogue |
-| Native eligibility | `_native_forward` received the narrowed bias | It declines a mismatched bias dtype, then uses fallback |
+| Native eligibility | `_native_forward` received the narrowed bias | Verified exact CUDA bias operands use native BF16. Inexact or changed operands use the wide fallback |
 | Fallback operands | The wide branch cast `x` with `.float()`, so a float64 activation re-entered the GEMM as float32 | The wide product multiplies `x` in the scratch dtype and adds the bias in that same dtype before one output rounding |
 | Decoded weight dtype | `nf12.py:392` decoded to `x.dtype` on any non-CPU device, so FP16 activation narrowed BF16 weights to `inf` or zero | `_weight_dtype_is_lossless()` sends FP16 activations to the wide decode and product |
 | Wide scratch dtype | FP32 only | Follows the activation: `float64` keeps a float64 decode and GEMM on an accelerator, every other wide case uses FP32, and CPU stays FP32 by design |
@@ -117,3 +119,22 @@ hold no values; decoding them or reading `exp_base` would raise
 shape/dtype-correct empty output from `empty_linear_output()` before the online
 rotation and before the decode path, matching the zero-row contract and the
 other quant-linear layers.
+
+### NVIDIA packed output range
+
+The native BF16 dot and decoded prefill dot accumulate in FP32.
+Their biased output can still be nonfinite when the pre-bias FP32 product
+overflows, even if adding the checkpoint bias gives a finite BF16 value.
+The PyTorch native operator now checks biased packed outputs on device.
+Only nonfinite entries are recomputed from the packed checkpoint with an
+FP64 dot and bias, then rounded directly to BF16. The repair uses no
+dense weight, temporary buffer or host read.
+
+```mermaid
+flowchart LR
+    A["Packed NF12 linear or decoded prefill dot"] --> B["Write BF16 output"]
+    B --> C{"Biased packed output is nonfinite?"}
+    C -- Yes --> D["Decode requested weights and reduce in FP64"]
+    D --> E["Add BF16 bias and round to BF16"]
+    C -- No --> F["Keep native output"]
+```

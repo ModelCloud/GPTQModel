@@ -30,6 +30,8 @@ import torch
 import torch.nn as nn
 import transformers
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..looper.named_module import NamedModule
 from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
@@ -46,49 +48,49 @@ log = setup_logger()
 #: ``None`` as the second key component means per-channel quantization.
 _PAPER_REGULARIZATION = {
     (4, 128): {
-        "q_proj": 0.0,
-        "k_proj": 0.0,
-        "v_proj": 0.01,
-        "o_proj": 0.0,
-        "gate_proj": 0.01,
-        "up_proj": 0.01,
-        "down_proj": 0.0,
+        "q": 0.0,
+        "k": 0.0,
+        "v": 0.01,
+        "o": 0.0,
+        "gate": 0.01,
+        "up": 0.01,
+        "down": 0.0,
     },
     (4, None): {
-        "q_proj": 0.0,
-        "k_proj": 0.0,
-        "v_proj": 0.15,
-        "o_proj": 0.0,
-        "gate_proj": 0.15,
-        "up_proj": 0.15,
-        "down_proj": 0.01,
+        "q": 0.0,
+        "k": 0.0,
+        "v": 0.15,
+        "o": 0.0,
+        "gate": 0.15,
+        "up": 0.15,
+        "down": 0.01,
     },
     (3, 128): {
-        "q_proj": 0.01,
-        "k_proj": 0.01,
-        "v_proj": 0.01,
-        "o_proj": 0.0,
-        "gate_proj": 0.01,
-        "up_proj": 0.01,
-        "down_proj": 0.0,
+        "q": 0.01,
+        "k": 0.01,
+        "v": 0.01,
+        "o": 0.0,
+        "gate": 0.01,
+        "up": 0.01,
+        "down": 0.0,
     },
     (3, None): {
-        "q_proj": 0.15,
-        "k_proj": 0.15,
-        "v_proj": 0.15,
-        "o_proj": 0.15,
-        "gate_proj": 0.15,
-        "up_proj": 0.15,
-        "down_proj": 0.01,
+        "q": 0.15,
+        "k": 0.15,
+        "v": 0.15,
+        "o": 0.15,
+        "gate": 0.15,
+        "up": 0.15,
+        "down": 0.01,
     },
     (2, 32): {
-        "q_proj": 0.1,
-        "k_proj": 0.1,
-        "v_proj": 0.1,
-        "o_proj": 0.0,
-        "gate_proj": 0.0,
-        "up_proj": 0.0,
-        "down_proj": 0.0,
+        "q": 0.1,
+        "k": 0.1,
+        "v": 0.1,
+        "o": 0.0,
+        "gate": 0.0,
+        "up": 0.0,
+        "down": 0.0,
     },
 }
 
@@ -104,6 +106,8 @@ def paper_regularization(
     group_size: int,
     columns: int,
     layer_name: str,
+    *,
+    roles: Optional[Tuple[str, ...]] = None,
 ) -> float:
     """Return the paper's layer-type strength, or ``0`` when untuned."""
 
@@ -112,7 +116,17 @@ def paper_regularization(
     table = _PAPER_REGULARIZATION.get(key)
     if table is None:
         return 0.0
-    return table.get(layer_name.rsplit(".", 1)[-1], 0.0)
+    if roles is None:
+        # Direct solver users and legacy calls may lack a compiled model plan.
+        role = layer_name.rsplit(".", 1)[-1].removesuffix("_proj")
+        if role == "out":
+            role = "o"
+    elif len(roles) == 1:
+        role = roles[0]
+    else:
+        # A multi-role fused projection has no single table row.
+        return 0.0
+    return table.get(role, 0.0)
 
 
 @dataclass(frozen=True)
@@ -344,8 +358,8 @@ def _solve_scales(
 
     size = gram.shape[-1]
 
-    def solve(matrix: torch.Tensor):
-        solution, info = torch.linalg.solve_ex(matrix, rhs.unsqueeze(-1))
+    def solve(matrix: torch.Tensor, target: torch.Tensor):
+        solution, info = linalg_dispatch("solve_ex", matrix, target.unsqueeze(-1))
         solution = solution.squeeze(-1)
         ok = (
             (info == 0)
@@ -354,14 +368,16 @@ def _solve_scales(
         )
         return solution, ok
 
-    solution, solved = solve(gram)
+    solution, solved = solve(gram, rhs)
     if not bool(solved.all()):
+        retry_rows = (~solved).nonzero().flatten()
+        selected = gram.index_select(0, retry_rows)
         eye = torch.eye(size, dtype=gram.dtype, device=gram.device).unsqueeze(0)
-        damping = (0.01 * gram.diagonal(dim1=1, dim2=2).amax(dim=1)).clamp_min(1e-6)
-        damped = gram + damping.unsqueeze(1).unsqueeze(2) * eye
-        damped_solution, damped_solved = solve(damped)
-        solution = torch.where(solved.unsqueeze(1), solution, damped_solution)
-        solved = solved | damped_solved
+        damping = (0.01 * selected.diagonal(dim1=1, dim2=2).amax(dim=1)).clamp_min(1e-6)
+        selected.add_(damping.unsqueeze(1).unsqueeze(2) * eye)
+        damped_solution, damped_solved = solve(selected, rhs.index_select(0, retry_rows))
+        solution.index_copy_(0, retry_rows, damped_solution)
+        solved.index_copy_(0, retry_rows, damped_solved)
     return solution, solved
 
 
@@ -619,7 +635,8 @@ class JointQ(GPTQ):
         if not isinstance(setting, str):
             return float(setting)
         bits, group_size, _ = self._paper_setting()
-        return paper_regularization(bits, group_size, self.columns, self.name)
+        roles = self._named_module.state.get("projection_roles") if self._named_module is not None else None
+        return paper_regularization(bits, group_size, self.columns, self.name, roles=roles)
 
     def _retry_enabled(self, regularization: float) -> bool:
         config = self.qcfg.jointq
@@ -680,7 +697,9 @@ class JointQ(GPTQ):
         weight = self.clone_module(device=hessian.device)
         weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
         regularization = self._resolve_regularization()
-        result = self._run(weight, hessian, regularization, blocksize)
+        solver_device = hessian.device if config.device == "auto" else torch.device(config.device)
+        work_dtype = self._work_dtype(config, solver_device)
+        result = self._run(weight, hessian, regularization, blocksize, solver_device, work_dtype)
         if self._retry_enabled(regularization):
             relative_error = self._relative_weight_error(result[0], weight)
             self.jointq_diagnostics["relative_error"] = relative_error
@@ -692,13 +711,16 @@ class JointQ(GPTQ):
                     config.retry_regularization,
                     relative_error,
                 )
-                result = self._run(weight, hessian, config.retry_regularization, blocksize)
+                result = self._run(
+                    weight, hessian, config.retry_regularization, blocksize, solver_device, work_dtype
+                )
                 self.jointq_diagnostics["retried"] = True
 
         quantized, scales, zeros, g_idx, damp, nsamples = result
         # The capture already holds 2 X^T X / n. Keep the reported loss in
         # per-token squared output-error units.
-        phi = _row_objectives(weight, quantized.float(), hessian)
+        with torch.autocast(device_type=hessian.device.type, enabled=False):
+            phi = _row_objectives(weight, quantized.float(), hessian)
         avg_loss = 0.5 * phi.sum().item()
         self.jointq_diagnostics.update(dead_columns=int(dead_columns.sum()), avg_loss=avg_loss)
 
@@ -717,29 +739,31 @@ class JointQ(GPTQ):
         hessian: torch.Tensor,
         regularization: float,
         blocksize: int,
+        solver_device: torch.device,
+        work_dtype: torch.dtype,
     ):
-        config = self.qcfg.jointq
-        solver_device = hessian.device if config.device == "auto" else torch.device(config.device)
-
         # GPTQ mutates its Hessian and weight during the warm start. Keep
         # the captured Hessian and reference weight for the solve and retry.
         try:
             self.H = self._regularized_hessian(hessian, regularization, torch.float32)
             self.module_copy = weight.clone()
-            candidate = super().quantize(blocksize=blocksize)
+            with torch.autocast(device_type=hessian.device.type, enabled=False):
+                candidate = super().quantize(blocksize=blocksize)
         finally:
             self.H = None
             self.module_copy = None
 
-        work_dtype = self._work_dtype(config, solver_device)
         solver_hessian = self._regularized_hessian(hessian, regularization, work_dtype, device=solver_device)
         # The paper's search and damping tolerances are in unnormalized
         # Hessian units. The warm start above uses GPTQ's normalized units.
         solver_hessian.mul_(self.nsamples / 2.0)
         solver_weight = safe_move_to(weight, solver_device, dtype=work_dtype)
-        quantized, scales, zeros, g_idx, damp, nsamples = self._refine(
-            solver_weight, solver_hessian, candidate, regularization
-        )
+        # An explicit FP32 solver (including an FP64 fallback) still needs
+        # the same quadratic objective when called under model autocast.
+        with torch.autocast(device_type=solver_device.type, enabled=False):
+            quantized, scales, zeros, g_idx, damp, nsamples = self._refine(
+                solver_weight, solver_hessian, candidate, regularization
+            )
         return safe_move_to(quantized, hessian.device), scales, zeros, g_idx, damp, nsamples
 
     def _regularized_hessian(

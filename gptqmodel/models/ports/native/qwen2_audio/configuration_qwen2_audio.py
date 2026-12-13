@@ -117,6 +117,7 @@ class Qwen2AudioConfig(ModelingConfig):
     audio_config: dict | PreTrainedConfig | None = None
     text_config: dict | PreTrainedConfig | None = None
     audio_token_index: int = 151646
+    ignore_index: int = -100
 
 
 __all__ = ["Qwen2AudioConfig", "Qwen2AudioEncoderConfig"]

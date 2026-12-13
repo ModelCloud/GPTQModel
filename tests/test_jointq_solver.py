@@ -130,6 +130,29 @@ def test_integer_search_follows_algorithm_2_on_the_separation_instance():
             assert best_response_error(neighbor) >= error - 1e-12
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_scale_solver_retries_only_unsolved_rows(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    gram = torch.eye(4, device=device, dtype=torch.float64).repeat(64, 1, 1)
+    gram[-1, -1, -1] = 0
+    rhs = torch.full((64, 4), 2.0, device=device, dtype=torch.float64)
+    rhs[-1, -1] = 0
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        value, solved = _solve_scales(gram, rhs, scale_bound=4.0)
+    assert solved.all()
+    expected = rhs.clone()
+    expected[-1] /= 1.01
+    torch.testing.assert_close(value, expected, rtol=0, atol=0)
+    shapes = [
+        event.input_shapes[0]
+        for event in profile.events()
+        if event.name == "aten::linalg_solve_ex"
+    ]
+    if device == "cpu":
+        assert shapes == [[64, 4, 4], [1, 4, 4]]
+
+
 def test_solve_scales_uses_the_exact_solution_and_damps_failures():
     gram = torch.tensor([[[4.0, 1.0], [1.0, 3.0]]], dtype=torch.float64)
     rhs = torch.tensor([[1.0, 2.0]], dtype=torch.float64)
@@ -370,6 +393,38 @@ def _run_quantizer(cls, linear, qcfg, batches):
     for batch in batches:
         task.add_batch(batch, None)
     return task, task.quantize(blocksize=8)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_jointq_fp32_solver_keeps_stored_packet_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(6456)
+    layer = torch.nn.Linear(32, 16, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(16, 32, generator=generator) * 0.2)
+    samples = torch.randn(96, 32, generator=generator)
+    samples[:, :10] += 0.6 * samples[:, 10:20]
+    samples = samples.to(device)
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        jointq=JointQConfig(dtype="float32", regularization=0.125),
+    )
+
+    def run(enabled):
+        task = JointQ(NamedModule(layer, "proj", "model.layers.0.proj", 0), copy.deepcopy(config))
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(samples, None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return task.quantize(blocksize=8)
+
+    ordinary = run(False)
+    ambient = run(True)
+    for actual, expected in zip(ambient[:4], ordinary[:4]):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert ambient[5] == ordinary[5]
+    diff = layer.weight.double() - ambient[0].double()
+    independent_loss = (diff @ samples.double().mT).square().sum() / len(samples)
+    assert ambient[5] == pytest.approx(float(independent_loss), rel=1e-6)
 
 
 def test_jointq_beats_gptq_on_the_calibration_objective_and_packs_consistently():
@@ -669,3 +724,29 @@ def test_adaptive_retry_uses_relative_error_for_small_weights():
 
     assert task.jointq_diagnostics["relative_error"] == pytest.approx(error.item())
     assert task.jointq_diagnostics["retried"]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_jointq_retry_checks_solver_precision_once(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    probes = []
+
+    class ObservedJointQ(JointQ):
+        @staticmethod
+        def _work_dtype(config, solver_device):
+            probes.append(solver_device)
+            return JointQ._work_dtype(config, solver_device)
+
+    torch.manual_seed(775)
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    samples = torch.randn(48, 32, device=device)
+    config = GPTQConfig(
+        bits=4, group_size=16, desc_act=False, offload_to_disk=False,
+        jointq=JointQConfig(regularization=0.0, adaptive_retry=True, retry_ratio=0.0, max_passes=2),
+    )
+    task, result = _run_quantizer(ObservedJointQ, layer, config, [samples])
+    assert task.jointq_diagnostics["retried"]
+    assert torch.isfinite(result[0]).all()
+    assert probes == [layer.weight.device]

@@ -168,8 +168,8 @@ class ExaoneAttention(nn.Module):
         super().__init__()
         self.attention = ExaoneSelfAttention(config, layer_id)
 
-    def forward(self, hidden_states, **kwargs):
-        return self.attention(hidden_states, **kwargs)
+    def forward(self, hidden_states, position_embeddings=None, **kwargs):
+        return self.attention(hidden_states, position_embeddings=position_embeddings, **kwargs)
 
 
 class ExaoneGatedMLP(nn.Module):

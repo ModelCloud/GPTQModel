@@ -1,0 +1,172 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel_torch.linalg import _gpu_svd
+from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+
+@pytest.fixture(scope="module")
+def device():
+    if not torch.cuda.is_available():
+        pytest.skip("Needs an RTX 4090 or Radeon AI PRO R9700")
+    current = torch.device("cuda", torch.cuda.current_device())
+    if not supported_device(torch.empty(0, device=current)):
+        pytest.skip("Needs an RTX 4090 or Radeon AI PRO R9700")
+    return current
+
+
+def _check_factors(matrix, result):
+    u, s, vh = (tensor.cpu().double() for tensor in result)
+    matrix = matrix.cpu().double()
+    _, expected_s, _ = torch.linalg.svd(matrix, full_matrices=False)
+    eye = torch.eye(s.size(-1), dtype=torch.float64).expand_as(vh @ vh.mT)
+    torch.testing.assert_close(u.mT @ u, eye, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(vh @ vh.mT, eye, atol=1e-6, rtol=1e-6)
+    denom = max(torch.linalg.vector_norm(matrix), torch.finfo(torch.float64).tiny)
+    assert torch.linalg.vector_norm((u * s.unsqueeze(-2)) @ vh - matrix) / denom <= 1e-6
+    assert torch.linalg.vector_norm(s - expected_s) / denom <= 1e-6
+    assert (s[..., 1:] <= s[..., :-1]).all()
+    assert (s >= 0).all()
+
+
+@pytest.mark.parametrize("shape", [(4, 3), (4, 8), (7, 8), (8, 8), (2, 6, 16, 48), (16, 32, 64), (32, 64, 32), (8, 64, 64), (16, 96, 96), (32, 128, 128)])
+def test_svd_factors(device, shape):
+    generator = torch.Generator().manual_seed(71)
+    matrix = torch.randn(shape, generator=generator).to(device)
+    _check_factors(matrix, _gpu_svd.svd(matrix, full_matrices=False))
+
+
+def test_svd_nullspace_and_nondefault_stream(device):
+    stream = torch.cuda.Stream(device=device)
+    with torch.cuda.stream(stream):
+        matrix = torch.zeros((2, 3, 8, 8), device=device)
+        matrix[0, 0, :3, :3] = torch.tensor([[1, 2, 3], [4, 8, 9], [1, 2, 3]], device=device)
+        matrix[0, 1, 0, 4] = 1e-35
+        matrix[1, 1, 3, 7] = 1e32
+        result = _gpu_svd.svd(matrix)
+    stream.synchronize()
+    _check_factors(matrix, result)
+
+
+def test_svd_nonfinite_raises(device):
+    matrix = torch.eye(4, device=device)
+    matrix[0, 0] = float("nan")
+    with pytest.raises(torch.linalg.LinAlgError, match="non-finite"):
+        _gpu_svd.svd(matrix)
+
+
+def test_svd_rejects_unsupported_and_keeps_empty_batch_shape(device):
+    for matrix in (
+        torch.eye(4),
+        torch.eye(4, device=device, dtype=torch.float64),
+        torch.eye(4, device=device, requires_grad=True),
+        torch.eye(4, device=device).mT,
+        torch.empty((0, 8), device=device),
+        torch.empty((8, 4), device=device),  # full rectangular factors
+    ):
+        assert not _gpu_svd.svd_supported(matrix)
+        with pytest.raises(ValueError, match="Unsupported"):
+            _gpu_svd.svd(matrix)
+
+    matrix = torch.empty((0, 8, 4), device=device)
+    result = _gpu_svd.svd(matrix, full_matrices=False)
+    torch.testing.assert_close(result, torch.linalg.svd(matrix, full_matrices=False))
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (4, 8), (8, 4), (8, 64, 64), (16, 64, 32)])
+@pytest.mark.parametrize("rank_deficient", [False, True])
+def test_pinv_factors(device, shape, rank_deficient):
+    generator = torch.Generator().manual_seed(81)
+    matrix = torch.randn(shape, generator=generator)
+    if rank_deficient:
+        matrix[..., :, -1] = matrix[..., :, 0] * 2.0
+        if shape[-1] > shape[-2]:
+            matrix[..., :-1, :] = matrix[..., -1:, :]
+    actual = _gpu_svd.pinv(matrix.to(device)).cpu().double()
+    source = matrix.double()
+    cutoff = max(matrix.shape[-2:]) * torch.finfo(matrix.dtype).eps
+    reference = torch.linalg.pinv(source, rtol=cutoff)
+    assert torch.linalg.vector_norm(actual - reference) / torch.linalg.vector_norm(reference) < 1e-6
+    assert torch.linalg.vector_norm(source @ actual @ source - source) / torch.linalg.vector_norm(source) < 1e-6
+
+
+@pytest.mark.parametrize("tolerances", [{}, {"rtol": 0.01}, {"atol": 0.002}, {"atol": 0.002, "rtol": 0.1}])
+def test_pinv_scalar_tolerances(device, tolerances):
+    matrix = torch.diag(torch.tensor([1.0, 0.2, 0.001, 2.0**-22, 0.0], device=device))
+    expected = torch.linalg.pinv(matrix, **tolerances)
+    torch.testing.assert_close(_gpu_svd.pinv(matrix, **tolerances), expected, atol=1e-6, rtol=1e-6)
+
+
+def test_pinv_positive_atol_disables_default_rtol(device):
+    matrix = torch.diag(torch.tensor([1.0, 2.0**-23, 0.0, 0.0, 0.0], device=device))
+    # Use a positive absolute tolerance far enough below the active reciprocal.
+    # Near the rank boundary the dispatcher must obtain torch's own rank result.
+    assert _gpu_svd.pinv_supported(matrix, atol=1e-10)
+    with pytest.raises(torch.linalg.LinAlgError):
+        _gpu_svd.pinv(matrix, atol=1e-10)
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
+    expected = torch.linalg.pinv(matrix, atol=1e-10)
+    assert expected[1, 1] > 0
+    torch.testing.assert_close(linalg_dispatch("pinv", matrix, atol=1e-10), expected)
+
+
+def test_pinv_unsupported_and_empty_batch(device):
+    matrix = torch.eye(4, device=device)
+    for options in ({"hermitian": True}, {"atol": torch.tensor(0.1)}, {"rtol": -1.0}):
+        assert not _gpu_svd.pinv_supported(matrix, **options)
+        with pytest.raises(ValueError, match="Unsupported"):
+            _gpu_svd.pinv(matrix, **options)
+    empty = torch.empty((0, 8, 4), device=device)
+    torch.testing.assert_close(_gpu_svd.pinv(empty), torch.linalg.pinv(empty))
+
+
+@pytest.mark.parametrize("shape", [(48, 16), (3, 24, 56), (4, 32, 96), (7, 128, 32)])
+def test_small_batch_rectangular_dispatch_matches_wide_oracles(device, shape):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    generator = torch.Generator().manual_seed(625)
+    matrix = torch.randn(shape, generator=generator)
+    # Duplicating a row or column makes the smaller dimension rank deficient.
+    if shape[-1] < shape[-2]:
+        matrix[..., :, -1] = 2 * matrix[..., :, 0]
+    else:
+        matrix[..., -1, :] = 2 * matrix[..., 0, :]
+    source = matrix.to(device)
+    factors = try_gpu("svd", source, full_matrices=False)
+    assert factors is not None
+    _check_factors(matrix, factors)
+    inverse = try_gpu("pinv", source)
+    assert inverse is not None
+    expected = torch.linalg.pinv(matrix.double(), rtol=max(shape[-2:]) * torch.finfo(matrix.dtype).eps)
+    torch.testing.assert_close(inverse.cpu().double(), expected, rtol=1e-6, atol=1e-7)
+
+
+def test_small_batch_rectangular_floor_and_full_matrix_fallback(device):
+    matrix = torch.zeros((2, 128, 32), device=device)
+    assert _gpu_svd.svd_supported(matrix, full_matrices=False) is bool(torch.version.hip)
+    assert not _gpu_svd.svd_supported(matrix, full_matrices=True)
+    assert not _gpu_svd.pinv_supported(matrix, hermitian=True)
+
+
+@pytest.mark.parametrize("shape", [(137, 12), (3, 16, 207), (7, 239, 24), (7, 32, 256)])
+def test_long_rectangular_dispatch_with_rank_deficiency(device, shape):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    rng = torch.Generator().manual_seed(149)
+    matrix = torch.randn(shape, generator=rng)
+    oriented = matrix if matrix.shape[-2] > matrix.shape[-1] else matrix.mT
+    oriented[..., :, -1] = 2 * oriented[..., :, 0]
+    source = matrix.to(device)
+    result = try_gpu("svd", source, full_matrices=False)
+    assert result is not None
+    _check_factors(matrix, result)
+    inverse = try_gpu("pinv", source)
+    assert inverse is not None
+    threshold = max(shape[-2:]) * torch.finfo(matrix.dtype).eps
+    expected = torch.linalg.pinv(matrix.double(), rtol=threshold)
+    torch.testing.assert_close(inverse.cpu().double(), expected, atol=1e-7, rtol=1e-6)
+    assert not _gpu_svd.svd_supported(source, full_matrices=True)

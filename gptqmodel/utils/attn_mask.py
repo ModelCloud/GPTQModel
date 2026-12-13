@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import threading
+import weakref
+from collections import OrderedDict
+
 import torch
 
 
@@ -22,6 +26,72 @@ def is_compression_count_mask(mask: object, seq_len: int | None) -> bool:
     )
 
 
+# Calibration replay normalizes the *same* captured mask once per layer and
+# once per batch. A quadratic additive mask such as ``[B, 1, S, S]`` costs a
+# full-size wide reduction every time (1.2 ms and 192 MiB of scratch at
+# ``[4, 1, 4096, 4096]``) even though its token-validity vector never changes.
+# Memoize the small ``[B, S]`` result keyed by tensor identity, mutation
+# version, sequence length and CUDA stream. Entries hold the mask weakly, so releasing the
+# capture releases the cached vector too (#8379).
+_KEEP_MASK_CACHE_MAX = 64
+_KEEP_MASK_CACHE: "OrderedDict[tuple, tuple[weakref.ReferenceType, torch.Tensor]]" = OrderedDict()
+_KEEP_MASK_CACHE_LOCK = threading.Lock()
+
+
+def _keep_mask_cache_key(mask: torch.Tensor, seq_len: int | None) -> tuple:
+    # The private cached clone is produced asynchronously. A distinct stream
+    # cannot read it until that stream has produced its own entry.
+    stream = torch.cuda.current_stream(mask.device).cuda_stream if mask.is_cuda else None
+    return (
+        id(mask),
+        int(mask._version),
+        mask.data_ptr(),
+        tuple(mask.shape),
+        mask.dtype,
+        mask.device,
+        seq_len,
+        stream,
+    )
+
+
+def _cached_normalize_seq_mask(
+    mask: torch.Tensor | dict[str, torch.Tensor | None],
+    leaf: torch.Tensor,
+    seq_len: int | None,
+) -> torch.Tensor:
+    key = _keep_mask_cache_key(leaf, seq_len)
+    with _KEEP_MASK_CACHE_LOCK:
+        entry = _KEEP_MASK_CACHE.get(key)
+        if entry is not None and entry[0]() is leaf:
+            _KEEP_MASK_CACHE.move_to_end(key)
+            return entry[1].clone()
+        if entry is not None:
+            # A stale identity (interpreter reuse) or version; drop it.
+            del _KEEP_MASK_CACHE[key]
+
+    keep = _normalize_seq_mask(mask, seq_len=seq_len)
+    assert keep is not None  # only tensor leaves reach this path
+
+    def _evict(ref: weakref.ReferenceType, key: tuple = key) -> None:
+        with _KEEP_MASK_CACHE_LOCK:
+            current = _KEEP_MASK_CACHE.get(key)
+            if current is not None and current[0] is ref:
+                del _KEEP_MASK_CACHE[key]
+
+    try:
+        ref = weakref.ref(leaf, _evict)
+    except TypeError:  # pragma: no cover - tensors always support weakrefs
+        return keep
+
+    with _KEEP_MASK_CACHE_LOCK:
+        if len(_KEEP_MASK_CACHE) >= _KEEP_MASK_CACHE_MAX:
+            _KEEP_MASK_CACHE.popitem(last=False)
+        # Store a private copy so a caller mutating the returned vector cannot
+        # poison later replays.
+        _KEEP_MASK_CACHE[key] = (ref, keep.clone())
+    return keep
+
+
 def normalize_seq_mask(
     mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
 ) -> torch.Tensor | None:
@@ -33,9 +103,26 @@ def normalize_seq_mask(
       - [B, S] with 1/0
       - [B, 1, 1, S] 'extended' masks with {0 or positive} keep and {negative large} masked
       - [B, 1, S] (rare)
-      - [B, T, T] and [B, 1, T, T] causal masks; the query axis is collapsed
-        with `any` so a token is kept when at least one query may attend to it.
+      - [B, T, T] causal masks and [B, H, Q, S] attention grids; a token is
+        kept when at least one query in any head may attend to it.
     """
+    leaf: torch.Tensor | None = mask if torch.is_tensor(mask) else None
+    if isinstance(mask, dict):
+        # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
+        leaf = mask.get("compression")
+        if leaf is None:
+            leaf = mask.get("sliding_attention")
+    # Inference tensors have no mutation version. A shared cache entry
+    # cannot distinguish a later in-place update to the same tensor.
+    if leaf is not None and not leaf.is_inference():
+        return _cached_normalize_seq_mask(mask, leaf, seq_len)
+
+    return _normalize_seq_mask(mask, seq_len=seq_len)
+
+
+def _normalize_seq_mask(
+    mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
+) -> torch.Tensor | None:
     if isinstance(mask, dict):
         # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
         counts = mask.get("compression")
@@ -73,17 +160,12 @@ def normalize_seq_mask(
             m = m > 0
 
     # Squeeze broadcast dims to reach [B, S]
-    if m.dim() == 4 and m.size(1) == 1:
-        if m.size(2) == 1:
-            # Common HF format: [B, 1, 1, S]
-            m = m[:, 0, 0, :]
-        elif m.size(2) == m.size(3):
-            # Causal mask expanded to [B, 1, S, S]; collapse query axis so any
-            # attended position is marked for retention.
-            m = m[:, 0].any(dim=1)
+    if m.dim() == 4:
+        if m.size(1) == 1:
+            m = m[:, 0]
+            m = m[:, 0, :] if m.size(1) == 1 else m.any(dim=1)
         else:
-            # Fallback: collapse singleton dim, leave seq axis for later handling
-            m = m[:, 0, 0, :]
+            m = m.any(dim=(1, 2))
     elif m.dim() == 3:
         if m.size(1) == 1:
             m = m[:, 0, :]  # [B, S]
@@ -146,11 +228,7 @@ def apply_keep_mask_bt(x: torch.Tensor, keep_mask_bs: torch.Tensor | None) -> to
     if keep_mask_bs.shape != (B, S):
         raise AssertionError(f"Mask shape {keep_mask_bs.shape} does not match leading dims {(B, S)} of x={tuple(x.shape)}")
 
-    # Concatenate variable-length selections per batch along the sequence axis:
-    kept_rows = [x[b, keep_mask_bs[b]] for b in range(B)]
-    if len(kept_rows) == 0:
-        return x.new_zeros((0,) + x.shape[2:], dtype=x.dtype, device=x.device)
-    return torch.cat(kept_rows, dim=0).contiguous()
+    return x[keep_mask_bs]
 
 
 def calibration_row_keep(input_ids, attention_mask=None) -> tuple[torch.Tensor, torch.Tensor] | None:

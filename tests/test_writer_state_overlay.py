@@ -328,3 +328,52 @@ def test_prefixed_state_collection_does_not_resolve_unrelated_meta_tensors(
 
     assert set(state) == {"selected.weight", "selected.bias"}
     assert resolved == [("selected", "weight"), ("selected", "bias")]
+
+
+def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
+    from safetensors.torch import load_file
+    from test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _tiny_source
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization.config import QuantizeConfig
+
+    source = _tiny_source(tmp_path / "source")
+    original = source / "model.safetensors"
+    dense = load_file(original)
+    original.unlink()
+    extra_key = "mtp.proj.weight"
+    expected = torch.arange(1024, dtype=torch.float32).reshape(32, 32)
+    entries = [*dense.items(), (extra_key, expected)]
+    weight_map = {}
+    for index in range(6):
+        values = dict(entries[index::6])
+        shard = f"model-{index + 1:05d}-of-00006.safetensors"
+        save_file(values, source / shard, metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(values, shard))
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": weight_map}), encoding="utf-8"
+    )
+
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+    model.out_of_model_tensors = {"prefixes": ["mtp"]}
+    opened = []
+    safe_open_original = writer.safe_open
+
+    def track(path, **kwargs):
+        opened.append(str(path))
+        return safe_open_original(path, **kwargs)
+
+    monkeypatch.setattr(writer, "safe_open", track)
+    destination = tmp_path / "export"
+    model.save(str(destination), max_shard_size=None)
+    published = load_file(destination / "model.safetensors")
+    torch.testing.assert_close(published[extra_key], expected, rtol=0, atol=0)
+    owner = source / weight_map[extra_key]
+    assert opened == [str(owner)]
+
+    owner.unlink()
+    with pytest.raises(ValueError, match="missing from or unreadable"):
+        model.save(str(tmp_path / "missing"), max_shard_size=None)
+    assert not (tmp_path / "missing").exists()

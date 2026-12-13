@@ -167,24 +167,25 @@ def _dense_task(device, dead_columns=DEAD_COLUMNS, **qcfg_overrides):
 
 
 def _fail_nth_block_update(monkeypatch, fail_at):
-    """Raise OOM from the ``fail_at``-th CUDA ``Err1.matmul`` block update."""
+    """Inject an OOM into the requested CUDA trailing-weight update."""
 
-    real_matmul = torch.Tensor.matmul
+    real_addmm = torch.addmm
     state = {"calls": 0, "failed": False}
 
-    def flaky(self, other):
+    def flaky(input, mat1, mat2, **kwargs):
         if (
-            self.device.type == "cuda"
-            and self.dim() == 2
-            and tuple(self.shape) == (DENSE_ROWS, DENSE_BLOCK)
+            input.device.type == "cuda"
+            and tuple(mat1.shape) == (DENSE_ROWS, DENSE_BLOCK)
+            and kwargs.get("out") is input
+            and kwargs.get("alpha") == -1.0
         ):
             state["calls"] += 1
             if state["calls"] == fail_at:
                 state["failed"] = True
                 raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB")
-        return real_matmul(self, other)
+        return real_addmm(input, mat1, mat2, **kwargs)
 
-    monkeypatch.setattr(torch.Tensor, "matmul", flaky)
+    monkeypatch.setattr(torch, "addmm", flaky)
     return state
 
 
@@ -255,21 +256,21 @@ def _fail_first_cuda_cholesky_oom(monkeypatch):
 
 
 def _fail_first_cuda_hessian_gather(monkeypatch):
-    real_getitem = torch.Tensor.__getitem__
+    real_index_select = torch.index_select
     state = {"failed": False}
 
-    def flaky(self, key):
+    def flaky(tensor, dim, index, **kwargs):
         if (
             not state["failed"]
-            and isinstance(key, torch.Tensor)
-            and self.device.type == "cuda"
-            and tuple(self.shape) == (DENSE_COLUMNS, DENSE_COLUMNS)
+            and dim == 0
+            and tensor.device.type == "cuda"
+            and tuple(tensor.shape) == (DENSE_COLUMNS, DENSE_COLUMNS)
         ):
             state["failed"] = True
             raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
-        return real_getitem(self, key)
+        return real_index_select(tensor, dim, index, **kwargs)
 
-    monkeypatch.setattr(torch.Tensor, "__getitem__", flaky)
+    monkeypatch.setattr(torch, "index_select", flaky)
     return state
 
 
@@ -400,3 +401,35 @@ def test_qqq_releases_input_hessian_before_inverse_and_block_pass():
     # top of it (factor, identity, result); holding the input Hessian through
     # the inverse and the block pass measured ~4.
     assert peak < 3.5 * hessian_bytes, peak / hessian_bytes
+
+
+def test_desc_act_hessian_gather_allocation_is_bounded(monkeypatch):
+    task = _dense_task("cuda", dead_columns=(), desc_act=True)
+    hessian = task.H.detach().clone()
+    order = torch.argsort(hessian.diag(), descending=True, stable=True)
+    expected = hessian.index_select(0, order).index_select(1, order)
+    matrix_bytes = hessian.numel() * hessian.element_size()
+    real_argsort = torch.argsort
+    real_inverse = task.hessian_inverse
+    baselines = []
+    peaks = []
+
+    def start_gather(tensor, *args, **kwargs):
+        permutation = real_argsort(tensor, *args, **kwargs)
+        if kwargs.get("descending") and tensor.numel() == DENSE_COLUMNS:
+            baselines.append(torch.cuda.memory_allocated())
+            torch.cuda.reset_peak_memory_stats()
+        return permutation
+
+    def check_permuted(matrix, *args, **kwargs):
+        peaks.append(torch.cuda.max_memory_allocated() - baselines[0])
+        torch.testing.assert_close(matrix, expected, rtol=0, atol=0)
+        return real_inverse(matrix, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "argsort", start_gather)
+    monkeypatch.setattr(task, "hessian_inverse", check_permuted)
+    monkeypatch.setattr("gptqmodel.quantization.gptq._PERMUTE_CHUNK_VALUES", 8 * DENSE_COLUMNS)
+    task.quantize(blocksize=DENSE_BLOCK)
+
+    assert len(peaks) == 1
+    assert peaks[0] < 1.5 * matrix_bytes

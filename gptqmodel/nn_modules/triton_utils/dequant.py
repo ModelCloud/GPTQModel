@@ -97,6 +97,7 @@ def dequant_kernel(
     out_features: tl.constexpr,
     num_groups: tl.constexpr,
     X_BLOCK: tl.constexpr,
+    implicit_zero: tl.constexpr,
 ):
     # 1. block indexing
     xoffset = tl.program_id(0) * X_BLOCK
@@ -123,7 +124,9 @@ def dequant_kernel(
     )
 
     # 3. decode qzeros (zeros) —— GPTQ INT3 10-1-10-1-10 format
-    if bits == 3:
+    if implicit_zero:
+        zeros = 1 << (bits - 1)
+    elif bits == 3:
         # qzeros shape (row-major):
         #   [num_groups, (out_features // 32) * 3]
         # For every 32 zeros → 3 × 32-bit words:
@@ -306,7 +309,7 @@ def torch_dtype_to_triton(dtype):
     else:
         raise ValueError(f"Unsupported dtype: {dtype}")
 
-def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq):
+def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, implicit_zero=False):
     """
     Launcher for triton dequant kernel. Supports bits = 2, 3, 4, 8
     """
@@ -344,6 +347,7 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq):
             out_features=out_features,
             num_groups=num_groups,
             X_BLOCK=cfg.x_block,
+            implicit_zero=implicit_zero,
             num_warps=cfg.num_warps,
             num_stages=cfg.num_stages,
         )

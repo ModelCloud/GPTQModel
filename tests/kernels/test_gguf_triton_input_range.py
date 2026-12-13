@@ -13,11 +13,11 @@ from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
 
 
-def _packed_pair(bits: str, *, bias: bool, in_features: int = 256):
+def _packed_pair(bits: str, *, bias: bool, in_features: int = 256, weight_value: float = 0.0005):
     k, n = in_features, 64
     linear = torch.nn.Linear(k, n, bias=bias)
     with torch.no_grad():
-        linear.weight.fill_(0.0005)
+        linear.weight.fill_(weight_value)
         if bias:
             linear.bias.fill_(-5000)
     options = {"bits": bits, "group_size": -1, "sym": True, "desc_act": False,
@@ -189,3 +189,77 @@ def test_q1_fp32_dot_matches_packed_oracle_in_all_four_kernel_variants():
         relative_error = (output.double() - oracle).abs().max() / oracle.abs().max()
         assert relative_error.item() <= 2e-3
         assert torch.equal(output, outputs[0])
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("rows", [1, 9])
+def test_bf16_mixed_range_keeps_contribution_beside_a_zero_weight_lane(rows):
+    linear = torch.nn.Linear(256, 64, bias=False)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 64] = 1.0
+    options = {
+        "bits": "q4_k", "group_size": -1, "sym": True, "desc_act": False,
+        "in_features": 256, "out_features": 64, "bias": False,
+    }
+    source = GGUFTorchLinear(**options, register_buffers=False)
+    source.pack_original(linear, scales=None, zeros=None)
+    source.post_init()
+    kernel = GGUFTritonKernel(**options, register_buffers=True)
+    kernel.load_state_dict(source.state_dict())
+    kernel = kernel.cuda().eval()
+
+    weight = torch.from_numpy(_dequantize_gguf_tensor_numpy(
+        source.qweight.numpy(), source.gguf_tensor_qtype,
+    )).to("cuda", torch.float64)
+    assert weight[:, 0].eq(0).all()
+    assert weight[:, 64].gt(0).all()
+
+    x = torch.zeros((rows, 256), device="cuda", dtype=torch.bfloat16)
+    x[:, 64] = 1.0
+    x[0, 0] = 2.0**70
+    expected = (x.double() @ weight.t()).to(x.dtype)
+    with torch.inference_mode():
+        actual = kernel(x)
+        x[0, 0] = 0
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            replayed = kernel(x)
+        x[0, 0] = 2.0**70
+        graph.replay()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(replayed, expected, rtol=0, atol=0)
+
+
+@pytest.mark.cuda
+@torch.inference_mode()
+def test_unbiased_fp32_gguf_preserves_small_differences_in_normal_range():
+    source, target = _packed_pair("q4_k", bias=False, weight_value=0.125)
+    x = torch.full((3, 256), -1.0, device="cuda", dtype=torch.float32)
+    x[:, ::2] = 1.0002
+    dense = torch.from_numpy(_dequantize_gguf_tensor_numpy(
+        source.qweight.cpu().numpy(), source.gguf_tensor_qtype,
+    )).to(device=x.device, dtype=torch.float64)
+    expected = (x.double() @ dense.t()).float()
+    assert torch.any(expected.abs() > 0.002)
+    actual = target(x)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.cuda
+@torch.inference_mode()
+def test_gguf_triton_wide_bias_adds_and_casts_in_one_output_pass():
+    source, target = _packed_pair("q4_k", bias=True)
+    target.bias.fill_(-0.0625)
+    x = torch.full((32, 256), 0.125, device="cuda", dtype=torch.float16)
+    dense = torch.from_numpy(_dequantize_gguf_tensor_numpy(
+        source.qweight.cpu().numpy(), source.gguf_tensor_qtype,
+    )).to(device=x.device, dtype=torch.float64)
+    expected = (x.double() @ dense.t() + target.bias.double()).half()
+    target(x)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        actual = target(x)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    output_adds = [event for event in profile.key_averages(group_by_input_shape=True)
+                   if event.key == "aten::add" and event.input_shapes[0] == list(actual.shape)]
+    assert not output_adds

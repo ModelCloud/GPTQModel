@@ -13,6 +13,7 @@ from gptqmodel.quantization.awq.search import (
     candidate_scales,
     search,
     weight_mean,
+    wide_float64,
 )
 
 
@@ -257,12 +258,57 @@ def test_scale_search_survives_a_dead_layer_in_fp16():
     assert all(bool(torch.isfinite(loss)) for loss in history)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_replay_mse_preserves_finite_dtype_extrema(device, dtype):
+    from gptqmodel_torch.awq_search import replay_mse
+
+    endpoint = float(torch.finfo(dtype).max)
+    reference = torch.tensor([endpoint, -endpoint], dtype=dtype, device=device)
+    candidate = -reference
+
+    loss = replay_mse(
+        [(reference[:1], candidate[:1]), (reference[1:], candidate[1:])],
+        device=device,
+        denominator_floor=1,
+    )
+
+    assert loss.item() == pytest.approx((2.0 * endpoint) ** 2, rel=1e-7, abs=1e-6)
+    assert reference.tolist() == [endpoint, -endpoint]
+    assert candidate.tolist() == [-endpoint, endpoint]
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_search_chooses_lower_bfloat16_loss_before_rounding(device):
+    from gptqmodel_torch.awq_search import replay_mse
+
+    reference = torch.ones(1, device=device, dtype=torch.bfloat16)
+    candidates = [torch.tensor([value], device=device) for value in (-0.01, -0.009)]
+    expected = [(1.0 - value.to(torch.bfloat16).item()) ** 2 for value in candidates]
+    assert expected[1] < expected[0]
+
+    def objective(value):
+        output = value.to(torch.bfloat16)
+        return replay_mse([(reference, output)], device=device, denominator_floor=1)
+
+    selected, loss, history = search(objective, candidates)
+
+    assert selected.item() == candidates[1].item()
+    assert loss == expected[1]
+    assert [score.item() for score in history] == expected
+
+
 def test_shared_search_and_packed_replay_with_frameworks_blocked():
     import subprocess
     import sys
     from pathlib import Path
 
     program = """
+import math
 import sys
 class Guard:
     def find_spec(self, name, *args):
@@ -286,15 +332,100 @@ for device in ['cpu'] + (['cuda'] if torch.cuda.is_available() else []):
         packed = quantize_awq_weight(w * s, group_size=16)
         replay = awq_linear(x / s, **packed, group_size=16, bits=4)
         chunks = list(zip(ref.split(5), replay.split(5)))
-        expected = sum((a-b).float().square().sum().item() for a,b in chunks) / ref.numel()
+        expected = sum((a.double() - b.double()).square().sum().item() for a,b in chunks) / ref.numel()
         independent.append((expected, s.clone()))
         loss = replay_mse(iter(chunks), device=device, denominator_floor=1)
-        assert loss.dtype == torch.float64 and loss.item() == expected
+        assert loss.dtype == torch.float64
+        assert math.isclose(loss.item(), expected, rel_tol=1e-7, abs_tol=1e-8)
         return loss
     actual, loss, history = search(objective, scales)
     best, expected = min(independent, key=lambda item: item[0])
-    assert loss == best and torch.equal(actual, expected.cpu()) and len(history) == 20
+    assert math.isclose(loss, best, rel_tol=1e-7, abs_tol=1e-8)
+    assert torch.equal(actual, expected.cpu()) and len(history) == 20
     assert replay_mse([], device=device, denominator_floor=1).item() == 0
     assert replay_mse([], device=device, denominator_floor=0).isnan()
 """
     subprocess.run([sys.executable, "-c", program], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_wide_float64_is_a_plain_cast_on_host_devices():
+    """The MPS host fallback must not change CPU or CUDA arithmetic."""
+
+    value = torch.randn(16, dtype=torch.float32)
+
+    wide = wide_float64(value)
+
+    assert wide.dtype == torch.float64
+    assert wide.device == value.device
+    assert torch.equal(wide, value.to(torch.float64))
+
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("chunk_rows", [1, 2])
+def test_activation_mean_keeps_extreme_finite_rows_on_the_scale_grid(device, dtype, chunk_rows):
+    hi = torch.finfo(dtype).max
+    rows = torch.tensor([[hi, 1.0], [hi, -1.0]], dtype=dtype, device=device)
+    expected = rows.double().abs().mean(dim=0).to(dtype)
+    actual = activation_mean(rows, chunk_rows)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    weights = torch.ones_like(expected)
+    candidate = list(candidate_scales(actual, weights))[1]
+    ratio = 1 / 20
+    expected_grid = torch.tensor([float(hi) ** (ratio / 2), float(hi) ** (-ratio / 2)],
+                                 dtype=dtype, device=device)
+    torch.testing.assert_close(candidate, expected_grid, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_awq_search_preserves_caller_grid_between_objectives(device):
+    first_candidate = torch.tensor([1.0], device=device)
+    second_candidate = torch.tensor([2.0], device=device)
+    grid = [first_candidate, second_candidate]
+    first, first_loss, _ = search(lambda scale: (scale - 2).square().sum(), grid)
+    second, second_loss, _ = search(lambda scale: (scale - 1).square().sum(), grid)
+
+    assert first_candidate.item() == 1.0
+    assert second_candidate.item() == 2.0
+    assert (first.item(), first_loss) == (2.0, 0.0)
+    assert (second.item(), second_loss) == (1.0, 0.0)
+    if device == "cpu":
+        assert second.data_ptr() != first_candidate.data_ptr()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
+@pytest.mark.parametrize("dtype, group_size", [(torch.bfloat16, 128), (torch.float16, -1)])
+def test_large_cuda_weight_statistics_use_bounded_reductions_and_exact_sums(dtype, group_size):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class RowReductions(TorchDispatchMode):
+        def __init__(self):
+            self.sizes = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.sum.dim_IntList:
+                self.sizes.append(args[0].numel())
+            return func(*args, **(kwargs or {}))
+
+    weight = torch.randn(4096, 4096, generator=torch.Generator().manual_seed(8928)).to(dtype)
+    chunks = weight.float().abs().reshape(4096, -1, 4096 if group_size < 0 else group_size)
+    normalized = chunks / (chunks.amax(dim=2, keepdim=True) + 1e-6)
+    reference = (normalized.reshape_as(weight).double().mean(dim=0)).to(dtype)
+    cuda_weight = weight.cuda()
+
+    with RowReductions() as reduction:
+        stats = weight_mean([cuda_weight], group_size)
+
+    assert reduction.sizes and max(reduction.sizes) <= 2 * 1024 * 1024
+    torch.testing.assert_close(stats.cpu(), reference, rtol=0, atol=0)
+    activation_stats = torch.ones_like(stats)
+    expected = candidate_scales(activation_stats, reference.cuda())
+    actual = candidate_scales(activation_stats, stats)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)

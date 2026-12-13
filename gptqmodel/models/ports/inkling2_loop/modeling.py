@@ -184,8 +184,9 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
             module, (Inkling2LoopBlockAttentionResidual, Inkling2LoopMessageAttentionResidual)
         ):
             nn.init.zeros_(module.query)
-            if isinstance(module, Inkling2LoopMessageAttentionResidual) and hasattr(module, "kv_query"):
-                nn.init.zeros_(module.kv_query)
+            # `kv_query` exists only when the checkpoint stores split message queries.
+            if isinstance(module, Inkling2LoopMessageAttentionResidual) and "kv_query" in module._parameters:
+                nn.init.zeros_(module._parameters["kv_query"])
 
 
 class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):

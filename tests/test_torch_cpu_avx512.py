@@ -858,7 +858,8 @@ def test_layer_fused_bias_matches_independent_fp32_oracle():
 
     assert layer.linear_mode == "inference"
     assert layer._cpu_transformed is True
-    assert layer.bias.dtype == torch.float32
+    torch.testing.assert_close(layer.bias, bias, rtol=0, atol=0)
+    torch.testing.assert_close(layer.state_dict()["bias"], bias, rtol=0, atol=0)
     _assert_matches_rounded_reference(output, reference_fp64, dtype=torch.bfloat16)
 
 

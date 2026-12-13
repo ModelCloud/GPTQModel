@@ -22,6 +22,7 @@ from contextlib import contextmanager, nullcontext
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 
+import numpy as np
 import pcre
 import torch
 import torch.nn as nn
@@ -117,6 +118,7 @@ from ..utils.backend_config import (
     resolve_quantize_backend,
 )
 from ..utils.calibration import (
+    AUTO_BATCH_MAX_ROWS,
     AUTO_BATCH_SIZE,
     _chat_calibration_row_tokens,
     _columnar_mapping_examples,
@@ -126,7 +128,10 @@ from ..utils.calibration import (
     _message_template,
     _messages_char_count,
     auto_batch_size,
+    calibration_masked_input_width,
+    calibration_position_budget,
     prepare_calibration_dataset,
+    tokenize_calibration_text,
 )
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
@@ -144,7 +149,13 @@ from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
-from ..utils.looper_helpers import normalize_device_like, select_forward_devices
+from ..utils.looper_helpers import (
+    LAYER_TYPE_REPLAY_KWARGS_KEY as _LAYER_TYPE_REPLAY_KWARGS_KEY,
+)
+from ..utils.looper_helpers import (
+    normalize_device_like,
+    select_forward_devices,
+)
 from ..utils.model import (
     MODALITY,
     _module_has_meta_tensors,
@@ -263,6 +274,18 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.EXL3,
     ProcessorStep.EORA,
 })
+
+
+def _is_model_object(model) -> bool:
+    """Whether ``model`` is a model object, framework-owned or a package port.
+
+    Ports inherit the package-owned base in ``models.ports.runtime``; the
+    framework class still covers models built outside GPT-QModel (for example
+    a caller-supplied ``transformers`` model).
+    """
+    from .ports.runtime import PreTrainedModel as PortPreTrainedModel
+
+    return isinstance(model, (PreTrainedModel, PortPreTrainedModel))
 
 
 def _needs_deterministic_hessian(run_plan: QuantizationRunPlan) -> bool:
@@ -756,6 +779,9 @@ def _calibration_rows(calibration) -> List[Any]:
     """
 
     dataset = calibration.dataset
+    if isinstance(dataset, list):
+        return dataset
+
     columns = _frame_columns(dataset)
     if columns is not None:
         return _columnar_mapping_examples(columns)
@@ -779,8 +805,8 @@ def _calibration_rows(calibration) -> List[Any]:
 def _sequence_length(value: Any) -> int:
     """Length of the last sequence dimension of a token-id container, else 0."""
 
-    if torch.is_tensor(value):
-        return int(value.shape[-1]) if value.dim() else 0
+    if torch.is_tensor(value) or isinstance(value, np.ndarray):
+        return int(value.shape[-1]) if value.ndim else 0
     if isinstance(value, (list, tuple)):
         if not value:
             return 0
@@ -798,18 +824,31 @@ def _count_calibration_tokens(qmodel, text: Any) -> int:
     if tokenizer is None or not isinstance(text, str):
         return 0
     try:
-        return len(tokenizer(text)["input_ids"])
+        return _sequence_length(tokenizer(text)["input_ids"])
     except Exception:  # pragma: no cover - exotic tokenizers
         return 0
 
 
-def _calibration_row_count(calibration) -> int:
-    """Rows the calibration set will produce, or a conservative estimate."""
-
+def _calibration_row_count(calibration, *, count_token_rows: bool = True) -> int:
+    """Count decoder rows carried by calibration records."""
     try:
-        return max(1, len(_calibration_rows(calibration)))
+        rows = _calibration_rows(calibration)
     except Exception:
         return 1
+
+    if not count_token_rows:
+        return max(1, len(rows))
+
+    count = 0
+    for row in rows:
+        ids = row.get("input_ids") if isinstance(row, Mapping) else row
+        if (torch.is_tensor(ids) or isinstance(ids, np.ndarray)) and ids.ndim == 2:
+            count += len(ids)
+        elif isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], (list, tuple, torch.Tensor, np.ndarray)):
+            count += len(ids)
+        else:
+            count += 1
+    return max(1, count)
 
 
 def _calibration_tokens_per_row(qmodel, calibration) -> int:
@@ -835,6 +874,10 @@ def _calibration_tokens_per_row(qmodel, calibration) -> int:
         ids = row.get("input_ids") if isinstance(row, Mapping) else row
         length = _sequence_length(ids) if ids is not None else 0
         if length:
+            if isinstance(row, Mapping) and row.get("attention_mask") is not None:
+                actual_width = calibration_masked_input_width(ids, row["attention_mask"])
+                if actual_width is not None:
+                    length = actual_width
             longest = max(longest, length)
             continue
         messages = row.get("messages") if isinstance(row, Mapping) else None
@@ -853,14 +896,7 @@ def _calibration_tokens_per_row(qmodel, calibration) -> int:
             max((_chat_calibration_row_tokens(qmodel, row) for row in chat_rows[:4]), default=0),
         )
     if texts:
-        # Tokenizing every row would repeat the whole calibration pass. The
-        # longest few by character count bound the padded row far better than
-        # the first four rows, which is all the old estimate ever looked at.
-        texts.sort(key=len, reverse=True)
-        longest = max(
-            longest,
-            max((_count_calibration_tokens(qmodel, text) for text in texts[:4]), default=0),
-        )
+        longest = max(longest, max(_count_calibration_tokens(qmodel, text) for text in texts))
     return longest or 512
 
 
@@ -872,8 +908,9 @@ def _materialized_calibration_config(calibration):
     and EoRA passes separately. A generator (or ``iter(list)``/``map``) is
     exhausted by the first read, so the later preparation saw no rows and
     failed with "Quantize: calibration dataset is empty" (#5567). Materialise
-    the inputs up front so every read and every processor sees the same rows;
-    sized containers and ``datasets.IterableDataset`` are returned unchanged.
+    the inputs up front so every read and every processor sees the same rows.
+    A re-iterable stream is also materialized when auto sizing would read it
+    before preparation.
     """
 
     from dataclasses import replace
@@ -881,6 +918,10 @@ def _materialized_calibration_config(calibration):
     from ..looper.loop_processor import _reusable_calibration_dataset
 
     dataset = _reusable_calibration_dataset(calibration.dataset)
+    if calibration.batch_size == AUTO_BATCH_SIZE and dataset is not None and not isinstance(dataset, (list, tuple, Mapping)):
+        # Sizing scans sequence lengths and preparation needs the same rows.
+        # Re-iterable streams can otherwise reopen their source for each scan.
+        dataset = _calibration_rows(replace(calibration, dataset=dataset))
     adapter_dataset = _reusable_calibration_dataset(calibration.adapter_dataset)
     if dataset is calibration.dataset and adapter_dataset is calibration.adapter_dataset:
         return calibration
@@ -1538,7 +1579,6 @@ def _module_owns_direct_meta_tensors(module: nn.Module) -> bool:
 # captured from the first decoder layer's forward. `capture_first_layer_input_kwargs`
 # stores it in the cached batch kwargs and `prepare_layer_replay_kwargs` consumes it,
 # selecting the entry for the layer being replayed and dropping the key again.
-_LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
 
 
 def outer_replay_key(name: str) -> str:
@@ -1762,6 +1802,17 @@ def _direct_scale(checkpoint_tensors):
     return scale if isinstance(scale, torch.Tensor) else checkpoint_tensors.get("scale")
 
 
+def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> nn.Module:
+    """Load the teacher on CPU. Its caller owns device placement."""
+    teacher_trust = resolve_trust_remote_code(path, trust_remote_code=trust_remote_code)
+    config = load_model_config(path, trust_remote_code=teacher_trust)
+    loader = local_model_loader_for_config(config.to_dict()) or AutoModelForCausalLM
+    # GPT-QModel-owned construction shares the load lock with model loading.
+    # Weight I/O remains outside the process-wide framework construction window.
+    with model_load_lock():
+        return loader.from_pretrained(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
+
+
 class BaseQModel(nn.Module):
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
@@ -1972,6 +2023,11 @@ class BaseQModel(nn.Module):
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
     HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
 
+    # Published HF checkpoint segment name for canonical MoE ``router`` modules.
+    # Most families publish ``gate``; families whose stock HF schema keeps
+    # native ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) set ``"router"``.
+    published_moe_router_name: str = "gate"
+
     ATTENTION_MASKS_DTYPE = torch.bool # default to bool
 
     ATTENTION_MASKS_REQUIRED_FOR_INPUT: bool = False
@@ -2169,7 +2225,7 @@ class BaseQModel(nn.Module):
             self.model.tokenizer = tokenizer # helpful for CI tests # TODO none?
 
         # auto-fix model config erors
-        if isinstance(self.model, PreTrainedModel):
+        if _is_model_object(self.model):
             autofix_hf_model_config(self.model, path=self.model_local_path)
         # `generation_config.pad_token_id` is part of the checkpoint's own
         # generation policy and is deliberately left alone here: an explicit id
@@ -2978,12 +3034,16 @@ class BaseQModel(nn.Module):
         batch_size: int = 1,
         calibration_data_min_length: Optional[int] = None,
         calibration_concat_separator: Optional[str] = None,
+        *,
+        calibration_shuffle_seed: Optional[int] = None,
     ):
         options = {
             "calibration_dataset_concat_size": calibration_dataset_concat_size,
             "calibration_dataset_sort": calibration_dataset_sort,
             "calibration_concat_separator": calibration_concat_separator,
         }
+        if calibration_shuffle_seed is not None:
+            options["calibration_shuffle_seed"] = calibration_shuffle_seed
         # Unset keeps each path's default: 10 tokens for token rows, and no
         # length filter for processor-prepared conversation batches.
         if calibration_data_min_length is not None:
@@ -3167,6 +3227,33 @@ class BaseQModel(nn.Module):
         for line in _budget_for(getattr(self, "model", None), wrapper=self).describe():
             log.info(line)
 
+    def _tokenize_auto_calibration_text(self, calibration):
+        """Reuse the standard tokenizer's exact IDs for sizing and preparation."""
+        prepare = self.prepare_dataset
+        if (
+            calibration.batch_size != AUTO_BATCH_SIZE
+            or calibration.dataset is None
+            or calibration.concat_size
+            or self.tokenizer is None
+            or self.conversation_calibration
+            or getattr(self, "calibration_inputs", None) == "tensor_kwargs"
+            or getattr(prepare, "__func__", prepare) is not BaseQModel.prepare_dataset
+        ):
+            return calibration
+
+        rows = []
+        tokenized_text = False
+        for row in _calibration_rows(calibration):
+            text = row if isinstance(row, str) else None
+            if isinstance(row, Mapping) and row.get("input_ids") is None and row.get("messages") is None:
+                text = row.get("text")
+            if isinstance(text, str):
+                encoded = tokenize_calibration_text(self.tokenizer, text)
+                row = {"input_ids": encoded["input_ids"], "attention_mask": encoded.get("attention_mask")}
+                tokenized_text = True
+            rows.append(row)
+        return dataclasses.replace(calibration, dataset=rows) if tokenized_text else calibration
+
     def _calibration_batch_size(self, calibration) -> int:
         """Resolve ``CalibrationConfig(batch_size="auto")`` for any entry point.
 
@@ -3215,20 +3302,40 @@ class BaseQModel(nn.Module):
         except Exception:  # pragma: no cover - exotic module trees
             dtype_bytes = 2
 
+        quantize_config = getattr(self, "quantize_config", None)
         free_bytes = None
-        device = getattr(getattr(self, "quantize_config", None), "device", None)
-        device_type = getattr(device, "type", None) or str(device).split(":")[0].lower()
-        if device_type == "cuda":
-            try:
-                index = getattr(device, "index", None)
-                free_bytes, _total = (
-                    torch.cuda.mem_get_info() if index is None else torch.cuda.mem_get_info(index)
-                )
-            except Exception:  # pragma: no cover - driver edge cases
-                free_bytes = None
+        try:
+            device = normalize_device_like(getattr(quantize_config, "device", None))
+            if device is not None and device.type == "cuda":
+                devices = select_forward_devices(device)
+                compute_filter = getattr(quantize_config, "compute_device_filter", None)
+                if compute_filter is not None:
+                    devices = compute_filter(devices)
+                free_bytes = min(torch.cuda.mem_get_info(target.index)[0] for target in devices)
+        except Exception:  # pragma: no cover - driver edge cases
+            free_bytes = None
 
-        rows = _calibration_row_count(calibration)
-        tokens = _calibration_tokens_per_row(self, calibration)
+        # The input may come from a single document that expands into several
+        # windows, or may be generated only after the run plan is built.
+        token_inputs = getattr(self, "calibration_inputs", None) != "tensor_kwargs"
+        ebss = getattr(getattr(quantize_config, "moequant", None), "ebss", None)
+        if calibration.concat_size:
+            rows, tokens = AUTO_BATCH_MAX_ROWS, calibration.concat_size
+        elif ebss is not None and calibration.dataset is None:
+            rows, tokens = ebss.num_sentences, ebss.seq_len
+        else:
+            rows = _calibration_row_count(calibration, count_token_rows=token_inputs)
+            tokens = _calibration_tokens_per_row(self, calibration)
+        prepare_dataset = getattr(self, "prepare_dataset", None)
+        if (
+            not calibration.concat_size
+            and not getattr(self, "conversation_calibration", False)
+            and token_inputs
+            and getattr(prepare_dataset, "__func__", prepare_dataset) in (None, BaseQModel.prepare_dataset)
+        ):
+            max_positions, _ = calibration_position_budget(config)
+            if max_positions is not None:
+                tokens = min(tokens, max_positions)
         batch = auto_batch_size(
             rows=rows,
             tokens_per_row=tokens,
@@ -3239,7 +3346,7 @@ class BaseQModel(nn.Module):
         )
         where = "device unmeasurable" if free_bytes is None else f"free {free_bytes / 1024 ** 3:.1f} GiB"
         log.info(
-            "Calibrate: batch_size=auto -> %d (rows=%d, tokens/row=%d, %s)",
+            "Calibrate: batch_size=auto -> %d (row cap=%d, tokens/row=%d, %s)",
             batch, rows, tokens, where,
         )
         return batch
@@ -3492,11 +3599,6 @@ class BaseQModel(nn.Module):
                 raise ValueError(f"Staged GSQ is unsupported for {self.quantize_config.method}")
 
         calibration = _materialized_calibration_config(calibration)
-        batch_size = self._calibration_batch_size(calibration)
-        if not self.support_batch_quantize:
-            log.warn("Quantize: batch_size overridden by model class definition to `disabled`")
-            batch_size = 1 # but actually disabled
-
         format_code = resolve_quant_format(self.quantize_config.format, self.quantize_config.method)
 
         if format_code == FORMAT.MARLIN:
@@ -3511,10 +3613,6 @@ class BaseQModel(nn.Module):
                 # AWQ GEMV_FAST / LLM_AWQ only supports pack_dtype is torch.int16
                 log.info("Quantize Model: Auto fix `pack_dtype` to `torch.int16`")
                 self.quantize_config.pack_dtype = torch.int16
-
-        if self.support_batch_quantize is False:
-            batch_size = 1
-            log.warn("Batch quantization is not supported for this model. Setting batch_size to 1.")
 
         backend = resolve_pack_backend(
             retained_backend, backend, self.quantize_config, format_code, export_quant_method
@@ -3664,6 +3762,24 @@ class BaseQModel(nn.Module):
                     f"`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`."
                 )
 
+        checkpoint_batch_sizes = None
+        if not self.support_batch_quantize:
+            log.warn("Batch quantization is not supported for this model. Setting batch_size to 1.")
+            batch_size = 1
+        else:
+            batch_size = None
+            if calibration.batch_size == AUTO_BATCH_SIZE:
+                if checkpoint is not None:
+                    from ..looper.gptq_checkpoint import checkpoint_calibration_batch_sizes
+
+                    checkpoint_batch_sizes = checkpoint_calibration_batch_sizes(checkpoint, self)
+                    if checkpoint_batch_sizes is not None:
+                        batch_size = checkpoint_batch_sizes[0]
+                if batch_size is None:
+                    calibration = self._tokenize_auto_calibration_text(calibration)
+            if batch_size is None:
+                batch_size = self._calibration_batch_size(calibration)
+
         # Resolve the run plan before the mutation below: a config the chain
         # cannot run (an unsupported checkpoint state, for example) is user
         # input too and must not leave a rotated model behind.
@@ -3678,6 +3794,19 @@ class BaseQModel(nn.Module):
         if checkpoint is not None and not run_plan.checkpoint_supported:
             raise NotImplementedError("checkpoint has no state adapter for this processor chain")
         self.quantization_run_plan = run_plan
+
+        adapter_batch_size = None
+        if ProcessorStep.EORA in run_plan.processors and calibration.adapter_dataset is not None:
+            adapter_batch_size = batch_size
+            if self.support_batch_quantize and calibration.batch_size == AUTO_BATCH_SIZE:
+                if checkpoint_batch_sizes is not None:
+                    adapter_batch_size = checkpoint_batch_sizes[1] or batch_size
+                else:
+                    adapter_calibration = self._tokenize_auto_calibration_text(
+                        dataclasses.replace(calibration, dataset=calibration.adapter_dataset, adapter_dataset=None)
+                    )
+                    adapter_batch_size = self._calibration_batch_size(adapter_calibration)
+                    calibration = dataclasses.replace(calibration, adapter_dataset=adapter_calibration.dataset)
 
         # MoEQuant EBSS generates calibration data from the full-precision
         # model.  It must run before rotation mutates the weights and before
@@ -3706,18 +3835,12 @@ class BaseQModel(nn.Module):
             if calibration.adapter_dataset is not None:
                 prepared_adapter_dataset = self._prepare_calibration_before_mutation(
                     calibration=calibration,
-                    batch_size=batch_size,
+                    batch_size=adapter_batch_size or batch_size,
                     field="adapter_dataset",
                 )
 
         # rotate model
         if rotation:
-            if self.model.config.tie_word_embeddings:
-                log.info("Rotation requires word embeddings to be untied. Untying.")
-                self.model.config.tie_word_embeddings = False
-                lm_head, _ = get_module_by_name_prefix(self.model, self.lm_head)
-                lm_head.weight = nn.Parameter(lm_head.weight.data.clone())
-
             module_name_args = {
                 "layers_node": self.extract_layers_node(),
                 "lm_head_name": self.lm_head
@@ -3725,6 +3848,7 @@ class BaseQModel(nn.Module):
             self.model = fuse_layer_norms(model=self.model,
                                             pre_lm_head_norm_module_name=self.pre_lm_head_norm_module,
                                             plan=self.module_plan(),
+                                            untie_output_head=True,
                                             **module_name_args)
 
             # MPS does not support float64.
@@ -3735,10 +3859,14 @@ class BaseQModel(nn.Module):
             )
             if rotation_device is not None and rotation_device.type == "mps":
                 rotation_device = CPU
-            self.model, _ = rotate_model(model=self.model, rotate_mode=rotation,
-                                            device=rotation_device, plan=self.module_plan(),
-                                            embedding_name=self.get_input_embeddings_name(),
-                                            **module_name_args)
+            self.model = rotate_model(
+                model=self.model,
+                rotate_mode=rotation,
+                device=rotation_device,
+                plan=self.module_plan(),
+                embedding_name=self.get_input_embeddings_name(),
+                **module_name_args,
+            )[0]
 
         # OSTQuant learns its equivalent transformations and fuses them before
         # the GPTQ loop. The fusion mutates the model in place, so validate
@@ -3845,6 +3973,7 @@ class BaseQModel(nn.Module):
                     checkpoint=checkpoint,
                     prepared_dataset=prepared_calibration_dataset,
                     prepared_adapter_dataset=prepared_adapter_dataset,
+                    adapter_batch_size=adapter_batch_size,
                 )
 
         # Some definitions need the complete layer stack before they can
@@ -4001,32 +4130,64 @@ class BaseQModel(nn.Module):
             )
 
         norm_names = None
+        prepared_teacher = None
         if norm is not None:
-            # The whole norm pre-flight: every rejection has to land before the
-            # embeddings are replaced, or the in-session model keeps a quantized
-            # embedding that no later requantize() accepts (#5118).
             norm_names = self._validate_requantize_norm(
                 calibration=calibration, norm=norm, tokenizer=tokenizer
             )
+            if embed_quant_config is not None and not isinstance(norm.teacher, nn.Module):
+                # A valid config does not guarantee that teacher weights can load.
+                prepared_teacher = _load_norm_teacher(
+                    norm.teacher, dtype=self.model.dtype, trust_remote_code=getattr(self, "trust_remote_code", False)
+                )
 
-        result = {}
-        if embed_quant_config is not None:
-            result = self._requantize_embeddings(
-                calibration=calibration,
-                embed_quant_config=embed_quant_config,
-                tokenizer=tokenizer,
-                backend=backend,
-                adapter=adapter,
-            )
-        if norm is not None:
-            result = dict(result or {})
-            result["norm"] = self._requantize_norm(
-                calibration=calibration,
-                norm=norm,
-                tokenizer=tokenizer,
-                names=norm_names,
-            )
-        return result
+        try:
+            result = {}
+            if embed_quant_config is not None:
+                if norm is not None:
+                    widths = self._norm_teacher_output_width_mismatch(
+                        prepared_teacher if prepared_teacher is not None else norm.teacher
+                    )
+                    if widths is not None:
+                        teacher_width, student_width = widths
+                        raise ValueError(
+                            "Norm tuning: teacher and student logits must have the same shape, "
+                            f"but their output heads have {teacher_width} and {student_width} features."
+                        )
+                result = self._requantize_embeddings(
+                    calibration=calibration,
+                    embed_quant_config=embed_quant_config,
+                    tokenizer=tokenizer,
+                    backend=backend,
+                    adapter=adapter,
+                )
+            if norm is not None:
+                result = dict(result or {})
+                result["norm"] = self._requantize_norm(
+                    calibration=calibration,
+                    norm=norm,
+                    tokenizer=tokenizer,
+                    names=norm_names,
+                    prepared_teacher=prepared_teacher,
+                )
+            return result
+        finally:
+            if prepared_teacher is not None:
+                del prepared_teacher
+                torch_empty_cache()
+
+    def _norm_teacher_output_width_mismatch(self, teacher: nn.Module) -> Optional[Tuple[int, int]]:
+        getter = getattr(teacher, "get_output_embeddings", None)
+        if not callable(getter):
+            return None
+        try:
+            teacher_width = getattr(getter(), "out_features", None)
+            student_width = getattr(self.get_output_embeddings(), "out_features", None)
+        except NotImplementedError:
+            return None
+        if isinstance(teacher_width, int) and isinstance(student_width, int) and teacher_width != student_width:
+            return teacher_width, student_width
+        return None
 
     def _validate_requantize_norm(
         self,
@@ -4035,16 +4196,7 @@ class BaseQModel(nn.Module):
         norm: NormConfig,
         tokenizer: Optional[PreTrainedTokenizerBase],
     ) -> List[str]:
-        """Reject every invalid norm request before the model is mutated (#5118).
-
-        ``requantize(embed_quant_mode=..., norm=...)`` packs the embeddings
-        first. A rejected norm half (calibration flags, no matching norm
-        modules, a bad tokenizer, a mistyped teacher id) used to arrive after
-        that, leaving the input embedding replaced by a quantized module that
-        no later ``requantize()`` accepts. Resolve the teacher here too: a
-        path/id typo must fail before the embedding is touched.
-        """
-
+        """Validate the student and requested norm policy before embedding packing."""
         from ..quantization.norm_tuning import validate_tuning_model
 
         validate_tuning_model(self.model)
@@ -4070,19 +4222,6 @@ class BaseQModel(nn.Module):
                 f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`."
             )
 
-        teacher = norm.teacher
-        if not isinstance(teacher, nn.Module):
-            # Resolve the config only: the weights are loaded by
-            # `_requantize_norm` after the embeddings, but a bad path/id has to
-            # fail here.
-            # Same resolution `_requantize_norm` uses: vendored config for a
-            # supported model_type, AutoConfig only for unsupported ones.
-            load_model_config(
-                teacher,
-                trust_remote_code=resolve_trust_remote_code(
-                    teacher, trust_remote_code=getattr(self, "trust_remote_code", False)
-                ),
-            )
         return names
 
     def _requantize_norm(
@@ -4092,6 +4231,7 @@ class BaseQModel(nn.Module):
         norm: NormConfig,
         tokenizer: Optional[PreTrainedTokenizerBase],
         names: Optional[List[str]] = None,
+        prepared_teacher: Optional[nn.Module] = None,
     ) -> Dict[str, Any]:
         """Tune tagged norm parameters against an unquantized teacher; packed tensors stay untouched."""
         from ..quantization.norm_tuning import tune_norm_params
@@ -4108,6 +4248,7 @@ class BaseQModel(nn.Module):
                 model_config=getattr(self.model, "config", None),
             )
 
+        calibration = self._tokenize_auto_calibration_text(calibration)
         batches = self.prepare_dataset(
             calibration_dataset=calibration.dataset,
             calibration_dataset_concat_size=calibration.concat_size,
@@ -4120,30 +4261,17 @@ class BaseQModel(nn.Module):
         teacher = norm.teacher
         owns_teacher = not isinstance(teacher, nn.Module)
         if owns_teacher:
-            device = get_device(self.get_input_embeddings())
-            # The teacher is a GPT-QModel-owned transformers construction, so it
-            # takes the same load lock as every other build: another thread
-            # must not be inside its own ``post_init`` while this one
-            # constructs, or the class-wide no-tie patch leaves the shell
-            # untied (#5421). The construction window still holds the
-            # global-state writer by itself (#5304), so the teacher's weight
-            # I/O stays concurrent with optimized forwards.
-            teacher_trust = resolve_trust_remote_code(teacher, trust_remote_code=self.trust_remote_code)
-            teacher_config = load_model_config(teacher, trust_remote_code=teacher_trust)
-            teacher_loader = local_model_loader_for_config(teacher_config.to_dict()) or AutoModelForCausalLM
-            with model_load_lock():
-                # Loaded on CPU then moved: a ``device_map`` would make
-                # transformers require Accelerate.
-                teacher = teacher_loader.from_pretrained(
-                    teacher,
-                    config=teacher_config,
-                    dtype=self.model.dtype,
-                    trust_remote_code=teacher_trust,
-                ).to(device)
+            teacher = prepared_teacher
+            if teacher is None:
+                teacher = _load_norm_teacher(
+                    norm.teacher, dtype=self.model.dtype, trust_remote_code=getattr(self, "trust_remote_code", False)
+                )
         try:
+            if owns_teacher:
+                teacher = teacher.to(get_device(self.get_input_embeddings()))
             stats = tune_norm_params(self.model, teacher, batches, names, norm)
         finally:
-            if owns_teacher:
+            if owns_teacher and prepared_teacher is None:
                 del teacher
                 torch_empty_cache()
 
@@ -4487,6 +4615,7 @@ class BaseQModel(nn.Module):
         run_plan: Optional[QuantizationRunPlan] = None,
         prepared_dataset=None,
         prepared_adapter_dataset=None,
+        adapter_batch_size: int | None = None,
     ):
         from ..looper.loop_processor import (
             _reusable_calibration_dataset,
@@ -4529,10 +4658,15 @@ class BaseQModel(nn.Module):
         # batched calibration); the adapter samples are consumed only by EoRA.
         # Rotation runs hand the processors batches that were already prepared
         # before the mutation; anything else keeps the model's preparer.
+        prepare_raw_dataset = self.prepare_dataset
+        if checkpoint is not None and calibration.sort == "shuffle":
+            prepare_raw_dataset = functools.partial(
+                prepare_raw_dataset, calibration_shuffle_seed=checkpoint.calibration_shuffle_seed
+            )
         prepare_dataset = (
             _already_prepared_calibration_dataset
             if prepared_dataset is not None
-            else self.prepare_dataset
+            else prepare_raw_dataset
         )
         calibration_config = calibration.bind(
             prepare_dataset,
@@ -4553,7 +4687,10 @@ class BaseQModel(nn.Module):
             and ProcessorStep.EORA in run_plan.processors
         ):
             prepared_adapter_dataset = prepare_calibration_dataset_once(
-                calibration_config.bind(self.prepare_dataset, dataset=adapter_dataset)
+                calibration_config.bind(
+                    prepare_raw_dataset, dataset=adapter_dataset,
+                    batch_size=adapter_batch_size or run_plan.batch_size,
+                )
             )
         calibration_config = calibration.bind(
             _already_prepared_calibration_dataset,
@@ -4606,6 +4743,7 @@ class BaseQModel(nn.Module):
                             if prepared_adapter_dataset is not None
                             else prepared_dataset
                         ),
+                        batch_size=adapter_batch_size or run_plan.batch_size,
                         exclude_attention_sinks=False,
                     )
                     processors.append(factory(
@@ -4635,7 +4773,13 @@ class BaseQModel(nn.Module):
 
             from ..looper.gptq_checkpoint import checkpoint_session
 
-            checkpoint_context = checkpoint_session(checkpoint, self) if checkpoint is not None else nullcontext()
+            checkpoint_context = (
+                checkpoint_session(
+                    checkpoint, self,
+                    calibration_batch_size=run_plan.batch_size, adapter_calibration_batch_size=adapter_batch_size,
+                )
+                if checkpoint is not None else nullcontext()
+            )
             with gc_context, checkpoint_context as extension:
                 if self.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
                     from ..nn_modules.qlinear.w4a_llama_replay import install_w4a_llama_replay
@@ -4742,6 +4886,17 @@ class BaseQModel(nn.Module):
                 self.model.to(target_device)
             self.model.eval()
             self.model.config.use_cache = False
+            module_plan = self.module_plan()
+            layer_prefixes = tuple(f"{path}." for path in self.extract_layers_node())
+
+            def is_routed(name):
+                for prefix in layer_prefixes:
+                    if name.startswith(prefix):
+                        layer_index, _, module_path = name[len(prefix):].partition(".")
+                        if layer_index.isdigit() and module_plan.is_expert(module_path):
+                            return True
+                return False
+
             stats = compute_sinq_awq_scales(
                 self.model,
                 prepared,
@@ -4750,6 +4905,7 @@ class BaseQModel(nn.Module):
                 max_samples=qcfg.awq_samples,
                 grid=qcfg.awq_grid,
                 logger=log,
+                is_routed=is_routed,
             )
         finally:
             if use_cache is not None:
@@ -4779,6 +4935,7 @@ class BaseQModel(nn.Module):
     ):
         from ..looper.loop_processor import release_failed_run_processors
         from ..looper.weight_only_looper import WeightOnlyLooper
+        from ..looper.weight_only_processor import can_prepack_cptc_on_cpu
         from ..quantization.config import SINQConfig
 
         if run_plan is None:
@@ -4795,35 +4952,36 @@ class BaseQModel(nn.Module):
         if run_plan.processors != (ProcessorStep.WEIGHT_ONLY,):
             raise ValueError("weight-only quantization requires a weight-only run plan")
 
-        if self.quantize_config.method == METHOD.CPTC:
-            # CPTC packs in worker processes; start them now so their package
-            # re-import overlaps Hessian calibration instead of the finalize loop.
-            from ..utils.threadx import prewarm_cpu_process_pool
-
-            prewarm_cpu_process_pool(warm_cptc_encoder=True)
-
-        sketches = None
-        if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
-            from ..quantization.cptc_hessian import collect_model_hessian_sketches
-
-            batches = self._prepare_calibration_before_mutation(
-                calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
-            )
-            sketches = collect_model_hessian_sketches(
-                self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
-            )
-        elif calibration.dataset is not None and not (
-            isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
-        ):
-            log.info("Weight-only quantization selected; ignoring provided calibration dataset.")
-
-        sinq_awq_scales = self._calibrate_sinq_awq(
-            calibration=calibration,
-            batch_size=run_plan.batch_size,
-        )
-
+        prewarming_cpu_pool = False
         processor = None
         try:
+            if can_prepack_cptc_on_cpu(self.quantize_config):
+                # CPTC packs in worker processes; start them now so their package
+                # re-import overlaps Hessian calibration instead of the finalize loop.
+                from ..utils.threadx import prewarm_cpu_process_pool
+
+                prewarming_cpu_pool = prewarm_cpu_process_pool(warm_cptc_encoder=True)
+
+            sketches = None
+            if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
+                from ..quantization.cptc_hessian import collect_model_hessian_sketches
+
+                batches = self._prepare_calibration_before_mutation(
+                    calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
+                )
+                sketches = collect_model_hessian_sketches(
+                    self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
+                )
+            elif calibration.dataset is not None and not (
+                isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
+            ):
+                log.info("Weight-only quantization selected; ignoring provided calibration dataset.")
+
+            sinq_awq_scales = self._calibrate_sinq_awq(
+                calibration=calibration,
+                batch_size=run_plan.batch_size,
+            )
+
             processor = processor_class(ProcessorStep.WEIGHT_ONLY)(
                 tokenizer=self.tokenizer,
                 qcfg=self.quantize_config,
@@ -4851,19 +5009,17 @@ class BaseQModel(nn.Module):
                     module_looper.layer_module_coverage.report(type(self).__name__)
                     if checkpoint:
                         DEVICE_THREAD_POOL.wait()
-                    # Packing workers are only useful while a run is live; stop
-                    # them here so an idle pool does not hold one interpreter
-                    # per worker for the rest of the process. Terminating is
-                    # enough: joining costs ~0.6 s here and the pool reaps its
-                    # own children.
-                    from ..utils.threadx import shutdown_cpu_process_pool
-
-                    shutdown_cpu_process_pool(wait=False)
         except BaseException:
             # The weight-only processor also owns Device-SMI sampler threads;
             # a failure before ``loop()`` never reaches ``finalize()`` (#4862).
             release_failed_run_processors((processor,))
             raise
+        finally:
+            if prewarming_cpu_pool:
+                from ..utils.threadx import shutdown_cpu_process_pool
+
+                shutdown_cpu_process_pool(wait=False)
+
 
     def _eora_generate(
         self,
@@ -4928,6 +5084,8 @@ class BaseQModel(nn.Module):
                 "The saved adapter is unaffected."
             )
             self.quantize_config.auto_dtype_cast = AutoDtypeCast.OFF
+
+        calibration = self._tokenize_auto_calibration_text(calibration)
 
         # init processor with EoRA processor
         calibration_config = calibration.bind(
@@ -5049,6 +5207,18 @@ class BaseQModel(nn.Module):
                         dtype=vision_dtype,
                     )
         return example
+
+    def input_capture_source_ids(self, original_ids, staged_ids) -> torch.Tensor:
+        # The base preparation changes only device and batch rank. Definitions
+        # that customize preparation keep using the IDs their forward receives.
+        if (
+            getattr(self.move_input_capture_example, "__func__", None) is BaseQModel.move_input_capture_example
+            and getattr(self.finalize_input_capture_example, "__func__", None) is BaseQModel.finalize_input_capture_example
+            and torch.is_tensor(original_ids)
+            and original_ids.device.type == "cpu"
+        ):
+            return original_ids.unsqueeze(0) if original_ids.ndim == 1 else original_ids
+        return move_to(staged_ids, device=CPU)
 
     def finalize_input_capture_example(
         self,

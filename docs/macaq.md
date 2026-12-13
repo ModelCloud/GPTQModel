@@ -49,6 +49,11 @@ block-Hadamard. The W4A4 Triton GEMM reads packed tiles directly. The Torch
 fallback and W4A16 path reconstruct a temporary dense weight for the current
 forward and release it afterward; no dense weight cache is retained.
 
+The W4A16 Triton decoder writes that temporary weight directly in the
+consuming dtype. Ordinary FP16 calls store FP16; the range-protected reduction
+stores FP32. Both paths retain the wide reduction and canonical bias and
+release the decoded weight after use.
+
 The W4A4 Triton path also ports Huawei's fused activation transform, native
 `tl.dot_scaled` GEMM, decode-aware launch tiles, and fused bias/output cast.
 It uses separately measured launch tiles on the Radeon AI PRO R9700 (RDNA4
@@ -218,6 +223,24 @@ are present, so the MLX difference does not cost activation accuracy.
   to the base `-:pattern` rule before shared normalization, so it no longer
   crashes `MacaqConfig`.
 
+### Ridge mean has a wide recovery
+
+`macaq_quantize_weight` first computes the original FP32 ridge damping from
+the Hessian diagonal. If the FP32 result is nonfinite, it uses a wide mean on
+CPU and CUDA or a normalized mean on other accelerators. The selection stays
+on the operand device. The previous FP32 reduction could overflow on a finite
+diagonal even when the mean, damping and final diagonal all fit in FP32.
+
+```mermaid
+flowchart LR
+    A["macaq_quantize_weight diagonal"] --> B["FP32 ridge damping"]
+    A --> C["Wide or normalized ridge damping"]
+    B --> D{"FP32 damping finite?"}
+    C --> D
+    D -->|yes| E["Add FP32 damping"]
+    D -->|no| F["Add recovered damping"]
+```
+
 ### Exponent screen is scored per block in a normalized domain
 
 `screen_block_exponents` compares candidate E8M0 exponents per `(row, block)`
@@ -238,22 +261,23 @@ at `2**0`. Scaled by `2**-80` it selected `-81` instead of the FP64 optimum
 `-82`; scaled by `2**80` it selected `79` instead of `78`, with a normalized
 SSE of `0.447` instead of `0.000739` both times.
 
-The screen now scores in a normalized domain: it divides every candidate's
-residual by one per-block power of two derived from the block peak before
-squaring, so the score no longer follows the block's absolute magnitude. The
-Hessian diagonal is used as stored — its scale is already one common positive
-factor, so renormalizing it cannot move the argmin. Taking that factor from
-the block maximum would be actively wrong: it flushes a small entry next to a
-large one, and when the large entry's residual is exactly zero the block would
-be decided by the flushed entry's rounded-away error.
+The screen divides each candidate's residual by a common block power of two
+derived from the weight peak. The Hessian diagonal keeps its stored values.
+The previous FP32 weighted reduction could still overflow for a large finite
+diagonal. `screen_block_exponents` now checks the curvature bound once and
+uses FP64 scoring when a weighted sum could exceed FP32. This keeps a small
+curvature term alongside a dominant entry with zero residual.
 
 ```mermaid
 flowchart TD
     W["weight block<br/>[out, groups, 32]"] --> E1["frexp(amax) - 3<br/>residual exponent"]
     E1 --> R["residual = ldexp(w - deq, -e1)<br/>exact power-of-two scaling"]
-    H["hessian diagonal block<br/>used as stored"] --> S["sum(residual * residual * H_jj)"]
+    H["Hessian diagonal"] --> K{"Bounded weighted sum fits FP32?"}
+    K -- yes --> S["FP32: sum(residual * residual * H_jj)"]
+    K -- no --> Wide["FP64 weighted sum"]
     R --> S
     S --> C["strict less-than<br/>first offset wins ties"]
+    Wide --> C
     C --> O["frozen exponent, packed codes and scale bytes"]
     style E1 fill:#d1e7dd,stroke:#0f5132,color:#0f5132
 ```
@@ -292,6 +316,28 @@ outside the configured `exp_offsets`, and it does not change `flip_refine_levels
 which still runs on the frozen exponent. Kernel inference from the
 re-quantized packed payload was checked separately on accelerator hardware;
 the weight bytes are produced by the same packer.
+
+### D1 variance recovery
+
+`balance_pre_scale_from_diag` uses the original FP32 weight standard deviation
+when it is finite. If that reduction overflows, it recomputes the affected
+columns in FP64 on CPU or CUDA and uses a normalized reduction on other
+accelerators. The gain is clamped before casting back to FP32. Previously, a
+finite BF16 projection could abort quantization before applying its valid
+bounded gain.
+
+```mermaid
+flowchart LR
+    A["balance_pre_scale_from_diag"] --> B["FP32 column standard deviations"]
+    B --> C{"All finite?"}
+    C -->|yes| D["Compute and clamp D1 gain"]
+    C -->|no| E["Recompute affected columns"]
+    E --> F{"Recovered deviations finite?"}
+    F -->|yes| D
+    F -->|no| G["Reject nonfinite statistics"]
+    classDef error fill:#fdd,stroke:#c00,color:#000;
+    class G error;
+```
 
 ### Transformers interop
 
@@ -342,6 +388,12 @@ any projection is quantized. It then uses
 `MacaqProcessor.lifecycle.forward.replay_after_process` and
 `stage_layer._replay_layer_outputs` for block propagation. Its temporary
 packed module makes W4A4 activation quantization part of that replay.
+
+Weight and Hessian transforms use FP32 arithmetic with the stored BF16
+Hadamard coefficients. Previously, surrounding autocast could narrow those
+matrix products and alter the selected codes. `macaq_quantize_weight` now
+sets the transform precision locally. `restore_weight_frame` uses the same
+FP32 policy to undo the transform for dense replay and reconstruction loss.
 
 The paper's quantization-time advantage comes from the local D1 and
 block-Hadamard transforms, screening three exponent candidates, and a
@@ -529,9 +581,9 @@ and `pre_mode` from the quant config: it registers `BH` only for
 `rotation="hadamard"` and `pre_scale` only for `pre_mode="balance"`, so with
 both off a layer stores just `W_packed` (E2M1 nibbles), `W_scales` (E8M0
 bytes) and an optional `bias`. The W4A16 forward is then a plain MXFP4
-dequantize-matmul with no extra activation pass. Triton W4A4 rotates by an
-in-memory identity so it keeps its fused rotate+quantize kernel, which is
-cheaper than the unfused path.
+dequantize-matmul with no extra activation pass. When neither rotation nor
+D1 prescaling is requested, Triton W4A4 packs the BF16 activation grid directly.
+A prescale without a rotation still uses the fused kernel with an identity.
 
 The checkpoint format follows the stored tensors:
 
@@ -681,4 +733,21 @@ headers for the per-file attribution.
   primaryClass  = {cs.LG},
   url           = {https://arxiv.org/abs/2611.10649}
 }
+```
+
+### W4A16 Triton decode range
+
+The packed scale check runs before selecting the reduction dtype. The
+Triton decoder reconstructs MXFP4 into BF16 in either case. A decoded
+weight outside the activation range goes to the shared wide reduction,
+which adds bias before rounding the output. The decoded weight lives
+only through the forward.
+
+```mermaid
+flowchart LR
+    A["MacaqLinear._forward_triton"] --> C{"Checkpoint range fits activation dtype?"}
+    C -- Yes --> D["Decode packed weight and reduce in the usual precision"]
+    C -- No --> E["Decode packed weight and preserve its range in FP32"]
+    D --> F["Apply bias before final rounding"]
+    E --> F
 ```

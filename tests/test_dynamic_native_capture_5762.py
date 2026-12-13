@@ -20,6 +20,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -29,6 +30,7 @@ from gptqmodel.quantization.config import (
     GPTAQConfig,
     GPTQConfig,
     QuantizeConfig,
+    native_correction_requested,
 )
 
 
@@ -37,6 +39,26 @@ CALIBRATION = [
     {"input_ids": torch.randint(4, 128, (32,)).tolist()}
     for _ in range(4)
 ]
+
+
+@pytest.mark.parametrize(("option", "config_type"), [("gptaq", GPTAQConfig), ("foem", FOEMConfig)])
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("global_enabled", [False, True])
+def test_dynamic_correction_boolean_makes_a_valid_task(option, config_type, enabled, global_enabled):
+    module_name = "model.layers.0.self_attn.q"
+    global_config = config_type(alpha=0.125) if global_enabled else None
+    config = GPTQConfig(
+        bits=4,
+        offload_to_disk=False,
+        dynamic={r".*\.q$": {option: enabled}},
+        **{option: global_config},
+    )
+
+    clone = clone_gptq_config_for_module(config, module_name)
+
+    assert getattr(clone, option) == (config_type() if enabled else None)
+    assert getattr(config, option) == global_config
+    assert native_correction_requested(config) == (global_enabled or (option == "gptaq" and enabled))
 
 
 def _tiny_checkpoint(directory):
@@ -66,6 +88,8 @@ def _tiny_checkpoint(directory):
     [
         ("gptaq", 0.25, 1),
         ("gptaq", 0.25, 2),
+        ("gptaq", True, 2),
+        ("gptaq", False, 2),
         ("foem", 0.25, 2),
         ("foem", 0.0, 2),
     ],
@@ -75,7 +99,8 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
     source.mkdir()
     _tiny_checkpoint(source)
 
-    rule = {r"+:model\.layers\.0\.self_attn\.q_proj$": {method: {"alpha": alpha, "device": "cpu"}}}
+    override = alpha if isinstance(alpha, bool) else {"alpha": alpha, "device": "cpu"}
+    rule = {r"+:model\.layers\.0\.self_attn\.q$": {method: override}}
     config = GPTQConfig(
         bits=4,
         group_size=32,
@@ -90,26 +115,26 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
         backend=BACKEND.TORCH,
     )
 
-    q_proj = model.model.model.layers[0].self_attn.q_proj
-    assert isinstance(q_proj, BaseQuantLinear)
-    assert torch.isfinite(q_proj.qweight.float()).all()
+    projection = model.model.model.layers[0].self_attn.q
+    assert isinstance(projection, BaseQuantLinear)
+    assert torch.isfinite(projection.qweight.float()).all()
 
 
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
         (QuantizeConfig(bits=4, gptaq=GPTAQConfig()), True),
+        (QuantizeConfig(bits=4, gptaq=GPTAQConfig(alpha=0.0)), False),
         (QuantizeConfig(bits=4, foem=FOEMConfig(alpha=0.25)), True),
         (QuantizeConfig(bits=4, foem=FOEMConfig(alpha=0.0)), False),
-        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"gptaq": {"alpha": 0.0}}}), True),
-        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"foem": {"alpha": 0.25}}}), True),
-        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"foem": {"beta": 0.2}}}), False),
-        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"bits": 8}}), False),
+        (QuantizeConfig(bits=4, dynamic={r".*q$": {"gptaq": {"alpha": 0.0}}}), False),
+        (QuantizeConfig(bits=4, dynamic={r".*q$": {"gptaq": {"alpha": 0.25}}}), True),
+        (QuantizeConfig(bits=4, dynamic={r".*q$": {"foem": {"alpha": 0.25}}}), True),
+        (QuantizeConfig(bits=4, dynamic={r".*q$": {"foem": {"beta": 0.2}}}), False),
+        (QuantizeConfig(bits=4, dynamic={r".*q$": {"bits": 8}}), False),
     ],
 )
 def test_native_correction_requested_sees_dynamic_rules(config, expected):
-    from gptqmodel.quantization.config import native_correction_requested
-
     assert native_correction_requested(config) is expected
 
 
@@ -127,10 +152,11 @@ def _plan(config):
 @pytest.mark.parametrize(
     ("dynamic", "expected"),
     [
-        ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"gptaq": {"alpha": 0.25}}}, True),
-        ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"foem": {"alpha": 0.25}}}, True),
-        ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"foem": {"alpha": 0.0}}}, False),
-        ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"bits": 8}}, False),
+        ({r"+:model\\.layers\\.0\\.self_attn\\.q$": {"gptaq": {"alpha": 0.25}}}, True),
+        ({r"+:model\\.layers\\.0\\.self_attn\\.q$": {"gptaq": {"alpha": 0.0}}}, False),
+        ({r"+:model\\.layers\\.0\\.self_attn\\.q$": {"foem": {"alpha": 0.25}}}, True),
+        ({r"+:model\\.layers\\.0\\.self_attn\\.q$": {"foem": {"alpha": 0.0}}}, False),
+        ({r"+:model\\.layers\\.0\\.self_attn\\.q$": {"bits": 8}}, False),
     ],
 )
 def test_run_plan_adds_native_step_for_dynamic_correction(dynamic, expected):
@@ -141,9 +167,9 @@ def test_run_plan_adds_native_step_for_dynamic_correction(dynamic, expected):
 @pytest.mark.parametrize(
     ("dynamic", "expected"),
     [
-        ({r".*q_proj$": {"gptaq": {"alpha": 0.25}}}, True),
-        ({r".*q_proj$": {"foem": {"alpha": 0.25}}}, True),
-        ({r".*q_proj$": {"foem": {"beta": 0.2}}}, False),
+        ({r".*q$": {"gptaq": {"alpha": 0.25}}}, True),
+        ({r".*q$": {"foem": {"alpha": 0.25}}}, True),
+        ({r".*q$": {"foem": {"beta": 0.2}}}, False),
     ],
 )
 def test_native_capture_layout_follows_dynamic_rules(dynamic, expected):
@@ -177,7 +203,7 @@ def test_dynamic_rule_quantizes_with_mixed_padding(tmp_path, method, alpha):
     source.mkdir()
     _tiny_checkpoint(source)
 
-    rule = {r"+:model\.layers\.0\.self_attn\.q_proj$": {method: {"alpha": alpha, "device": "cpu"}}}
+    rule = {r"+:model\.layers\.0\.self_attn\.q$": {method: {"alpha": alpha, "device": "cpu"}}}
     config = GPTQConfig(
         bits=4,
         group_size=32,
@@ -192,6 +218,6 @@ def test_dynamic_rule_quantizes_with_mixed_padding(tmp_path, method, alpha):
         backend=BACKEND.TORCH,
     )
 
-    q_proj = model.model.model.layers[0].self_attn.q_proj
-    assert isinstance(q_proj, BaseQuantLinear)
-    assert torch.isfinite(q_proj.qweight.float()).all()
+    projection = model.model.model.layers[0].self_attn.q
+    assert isinstance(projection, BaseQuantLinear)
+    assert torch.isfinite(projection.qweight.float()).all()

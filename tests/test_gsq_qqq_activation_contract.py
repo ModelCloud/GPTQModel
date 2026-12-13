@@ -327,6 +327,48 @@ def test_cross_moment_uses_the_teacher_independently(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_qqq_gsq_does_not_copy_single_device_moments(device):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel.quantization.config import GSQConfig, QQQConfig
+    from gptqmodel.quantization.qqq import QQQ
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    class CountZeroAdds(TorchDispatchMode):
+        def __init__(self, pointers):
+            self.pointers = pointers
+            self.count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if (
+                func is torch.ops.aten.add.Tensor and isinstance(args[1], int)
+                and args[1] == 0 and args[0].data_ptr() in self.pointers
+            ):
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    torch.manual_seed(4319)
+    linear = torch.nn.Linear(128, 16, bias=False, dtype=torch.float16, device=device)
+    config = QQQConfig(
+        bits=4, group_size=-1, desc_act=False, offload_to_disk=False,
+        gsq=GSQConfig(enabled=True, steps=1, candidates=3),
+    )
+    task = QQQ(linear, config)
+    task.quantizer.configure(bits=4, perchannel=True)
+    task.add_batch(torch.randn(192, 128, device=device, dtype=torch.float16), None)
+    ((gram, cross, _),) = task._gsq_moments.values()
+    gram_reference, cross_reference = gram.clone(), cross.clone()
+    with CountZeroAdds({gram.data_ptr(), cross.data_ptr()}) as trace:
+        result = task.quantize(blocksize=64)
+    assert torch.isfinite(result[0]).all()
+    assert trace.count == 0
+    torch.testing.assert_close(gram, gram_reference, rtol=0, atol=0)
+    torch.testing.assert_close(cross, cross_reference, rtol=0, atol=0)
+
+
 @CPU
 def test_qqq_quantizer_add_batch_accumulates_deployed_moments():
     """The real calibration consumer must collect the deployed grid.
@@ -447,3 +489,41 @@ def test_triton_quantizer_keeps_fp32_subnormal_rows(value, expected_code):
     assert codes[0, 0].item() == expected_code
     expected_scale = 1.0 if value == 0.0 else _FP32_MIN_SUBNORMAL
     assert scale.item() == expected_scale
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_qqq_gsq_accumulates_mixed_autocast_batches_in_fp32(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    from gptqmodel.quantization.config import GSQConfig, QQQConfig
+    from gptqmodel.quantization.qqq import QQQ
+
+    generator = torch.Generator().manual_seed(244)
+    rows = [
+        torch.randn((21, 32), generator=generator),
+        torch.randn((27, 32), generator=generator) * 0.23,
+    ]
+    batches = [x.to(device=device, dtype=torch.bfloat16) for x in rows]
+    linear = torch.nn.Linear(32, 8, bias=False, dtype=torch.bfloat16, device=device)
+    config = QQQConfig(
+        bits=4, group_size=-1, sym=True, device=device,
+        gsq=GSQConfig(enabled=True, steps=2), offload_to_disk=False,
+    )
+    expected = [_oracle_moments(*qqq_activation_quantize(x), x) for x in batches]
+    gram = sum(h for h, _ in expected)
+    cross = sum(d for _, d in expected)
+    observed = []
+    for modes in ((False, False), (True, False), (False, True)):
+        task = QQQ(linear, qcfg=config)
+        for x, autocast in zip(batches, modes, strict=True):
+            with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=autocast):
+                task.add_batch(x, None)
+        actual_h, actual_cross, count = next(iter(task._gsq_moments.values()))
+        assert count == 48
+        assert actual_h.dtype == actual_cross.dtype == torch.float32
+        torch.testing.assert_close(actual_h.double(), gram, atol=1e-5, rtol=1e-6)
+        torch.testing.assert_close(actual_cross.double(), cross, atol=1e-5, rtol=1e-6)
+        observed.append((actual_h, actual_cross))
+    for actual_h, actual_cross in observed[1:]:
+        torch.testing.assert_close(actual_h, observed[0][0], atol=0, rtol=0)
+        torch.testing.assert_close(actual_cross, observed[0][1], atol=0, rtol=0)

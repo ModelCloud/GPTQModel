@@ -50,6 +50,7 @@ from .gptq import (
     _move_static_groups,
     _propagate_block_error,
     _uniform_column_group,
+    gather_symmetric_permutation,
     get_number_of_rows_and_cols,
     recover_damped_hessian_factor,
 )
@@ -945,8 +946,13 @@ class QQQ:
         if not self._gsq_moments:
             raise ValueError("QQQ GSQ requires collected calibration moments")
         teacher = self.layer.weight.detach().float().clone()
-        hessian = sum(safe_move_to(part[0], teacher.device) for part in self._gsq_moments.values())
-        cross = sum(safe_move_to(part[1], teacher.device) for part in self._gsq_moments.values())
+        parts = iter(self._gsq_moments.values())
+        hessian, cross, _ = next(parts)
+        hessian = safe_move_to(hessian, teacher.device)
+        cross = safe_move_to(cross, teacher.device)
+        for part_hessian, part_cross, _ in parts:
+            hessian = hessian + safe_move_to(part_hessian, teacher.device)
+            cross = cross + safe_move_to(part_cross, teacher.device)
         result = list(self._quantize_impl(blocksize=blocksize))
         weight, scales = result[:2]
         width = weight.shape[1]
@@ -1133,7 +1139,7 @@ class QQQ:
         if actorder:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
-            H = H[perm][:, perm]
+            H = gather_symmetric_permutation(H, perm)
             invperm = torch.argsort(perm, stable=True)
 
         threshold_raw, is_percent = resolve_threshold(self.fallback, self.expected_nsamples)
@@ -1387,45 +1393,49 @@ class QQQ:
                         self.quantizer._maxq_value,
                     )
                 else:
-                    for i in range(count):
-                        w = W1[:, i]
-                        d = Hinv1[i, i]
+                    # The next column consumes the corrected FP32 weights.
+                    # Scope one whole block to keep the original matmul and
+                    # subtraction rounding under ambient autocast.
+                    with torch.autocast(device_type=W1.device.type, enabled=False):
+                        for i in range(count):
+                            w = W1[:, i]
+                            d = Hinv1[i, i]
 
-                        if groupsize != -1:
-                            if not static_groups:
-                                if (i1 + i) % groupsize == 0:
-                                    self.quantizer.fit_weight(
-                                        W[:, (i1 + i): (i1 + i + groupsize)], limits
-                                    )
+                            if groupsize != -1:
+                                if not static_groups:
+                                    if (i1 + i) % groupsize == 0:
+                                        self.quantizer.fit_weight(
+                                            W[:, (i1 + i): (i1 + i + groupsize)], limits
+                                        )
 
-                                if ((i1 + i) // groupsize) - now_idx == -1:
-                                    scale.append(self.quantizer.scale)
-                                    zero.append(self.quantizer.zero)
-                                    now_idx += 1
-                            else:
-                                idx = i1 + i
-                                if actorder:
-                                    idx = perm[idx]
-                                self.quantizer = groups[idx // groupsize]
+                                    if ((i1 + i) // groupsize) - now_idx == -1:
+                                        scale.append(self.quantizer.scale)
+                                        zero.append(self.quantizer.zero)
+                                        now_idx += 1
+                                else:
+                                    idx = i1 + i
+                                    if actorder:
+                                        idx = perm[idx]
+                                    self.quantizer = groups[idx // groupsize]
 
-                        q = quantize(
-                            w.unsqueeze(1),
-                            self.quantizer.scale,
-                            self.quantizer.zero,
-                            self.quantizer._maxq_value,
-                            self.quantizer.sym,
-                            self.quantizer.groupsize,
-                            code_lo=self.quantizer.code_lo,
-                            code_hi=self.quantizer.code_hi,
-                        ).flatten()
-                        Q1[:, i] = q
-                        Losses1[:, i] = (w - q) ** 2 / d ** 2
+                            q = quantize(
+                                w.unsqueeze(1),
+                                self.quantizer.scale,
+                                self.quantizer.zero,
+                                self.quantizer._maxq_value,
+                                self.quantizer.sym,
+                                self.quantizer.groupsize,
+                                code_lo=self.quantizer.code_lo,
+                                code_hi=self.quantizer.code_hi,
+                            ).flatten()
+                            Q1[:, i] = q
+                            Losses1[:, i] = (w - q) ** 2 / d ** 2
 
-                        err1 = (w - q) / d
-                        W1[:, i:] -= err1.unsqueeze(1).matmul(
-                            Hinv1[i, i:].unsqueeze(0)
-                        )
-                        Err1[:, i] = err1
+                            err1 = (w - q) / d
+                            W1[:, i:] -= err1.unsqueeze(1).matmul(
+                                Hinv1[i, i:].unsqueeze(0)
+                            )
+                            Err1[:, i] = err1
 
                 Losses1.div_(2)
 

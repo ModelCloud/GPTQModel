@@ -122,3 +122,28 @@ width for the bias intentionally and are outside this change.
 `tests/test_marlin_jit.py` pins the storage and launch dtypes, and
 `tests/module_tree/test_fusion_kernel_backends.py` keeps the fused path equal to
 the unfused one.
+
+## Checkpoint scale precision
+
+Native Marlin requires the activation and its scale operands to have the same
+dtype. Previously it narrowed FP16 scales on the first BF16 forward. With a
+checkpoint scale of 1 + 2⁻¹⁰ and an FP32 bias of −2048, the reduction from
+codes of 9, zero points of 8, and 128 activations of 16 rounded to 0 instead of 2.
+
+Both Marlin wrappers now check the scale conversion before transforming the
+checkpoint layout. Exact conversions retain the native packed path. If the
+conversion changes a scale, the module keeps its original packed layout.
+Its Triton or portable decoder reconstructs the weights in FP32 for one
+forward. The shared Torch epilogue accumulates the bias before output
+rounding. Dense weights are released after that operation. A module using
+this route is ineligible for a fused Marlin projection.
+
+```mermaid
+flowchart TD
+    A["Packed GPTQ or AWQ checkpoint"] --> B{"Scale conversion to the configured activation dtype is exact?"}
+    B -- Yes --> C["Pad and repack for native Marlin"]
+    C --> D["Native packed matmul and wide bias epilogue"]
+    B -- No --> E["Keep original packed checkpoint layout"]
+    E --> F["Decode an FP32 weight for this forward"]
+    F --> G["FP32 matmul, bias, and cast to activation dtype"]
+```

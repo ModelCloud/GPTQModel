@@ -89,7 +89,7 @@ def test_no_bf16_rule_set_is_installed():
     pytest.importorskip("triton")
     from gptqmodel.quantization.awq.modules.triton import gemm as awq_gemm_mod
 
-    with pytest.raises(ValueError, match="requires float16 input and scales"):
+    with pytest.raises(ValueError, match="requires float16 input and float16 or float32 scales"):
         awq_gemm_mod.awq_gemm_triton(
             torch.zeros(4, 128, device="cpu", dtype=torch.bfloat16),
             torch.zeros(128, 16, dtype=torch.int32),

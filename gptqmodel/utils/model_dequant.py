@@ -39,7 +39,7 @@ from ..quantization.dtype import (
     dequantize_fp8,
     quark_floatx_formats,
 )
-from ..quantization.nvfp4 import decode_e4m3_codes
+from ..quantization.nvfp4 import E4M3_MAX, decode_e4m3_codes
 from ..utils.logger import setup_logger
 from ..utils.planar_packing import (
     PLANAR_BITS,
@@ -118,6 +118,9 @@ def write_json(path: Path, payload: dict) -> None:
 
 
 _RESUME_MANIFEST_VERSION = 1
+# Bump whenever dense export key mappings change so resume=True rebuilds
+# shards produced under an earlier vocabulary (#8125, #8135, #8137, #8148).
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v2"
 
 
 def _resume_identity(
@@ -144,6 +147,7 @@ def _resume_identity(
         "source": {"path": str(model_path.expanduser().resolve()), "shards": shards},
         "layout": list(files),
         "target_dtype": str(target_dtype).split(".")[-1],
+        "export_key_vocabulary": _DENSE_EXPORT_KEY_VOCABULARY,
     }
 
 
@@ -1586,11 +1590,14 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
-            if raw_e4m3_scales and scale.dtype == torch.uint8:
+            code_bytes = raw_e4m3_scales and scale.dtype == torch.uint8
+            bounded_e4m3 = code_bytes or scale.dtype == getattr(torch, "float8_e4m3fn", None)
+            if code_bytes:
                 scale = decode_e4m3_codes(scale)
 
             scale_2_key = key + "_scale_2"
             # ModelOpt stores an optional global scale in weight_scale_2.
+            scale_2 = None
             if tensor_lookup is not None and tensor_lookup.has_tensor(
                 scale_2_key,
                 local_reader=reader,
@@ -1601,15 +1608,39 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
-                scale = scale.to(torch.float32) * scale_2.to(torch.float32)
             elif scale_2_key in reader_keys:
-                scale = scale.to(torch.float32) * reader.get_tensor(scale_2_key).to(torch.float32)
+                scale_2 = reader.get_tensor(scale_2_key)
+
+            decode_dtype = target_dtype
+            if scale_2 is not None:
+                if target_dtype != torch.float64:
+                    block_scale = scale.float()
+                    global_scale = scale_2.float()
+                    combined = block_scale * global_scale
+                    fp32 = torch.finfo(torch.float32)
+                    if bounded_e4m3:
+                        # The smallest nonzero E4M3 value is 2**-9. Check
+                        # only the global multiplier for native E4M3 storage.
+                        magnitude = global_scale.abs()
+                        unsafe = (magnitude > fp32.max / E4M3_MAX) | (
+                            (magnitude < fp32.tiny * 2**9) & (scale_2 != 0)
+                        )
+                    else:
+                        unsafe = combined.isinf() | (
+                            (combined.abs() < fp32.tiny) & (scale != 0) & (scale_2 != 0)
+                        )
+                    if bool(unsafe.any()):
+                        decode_dtype = torch.float64
+                # Keep the scale product and E2M1 multiplication wide when a
+                # premature FP32 cast could erase a finite final weight.
+                scale = scale.double() * scale_2.double() if decode_dtype == torch.float64 else combined
+
             LOG.debug("Using scale tensor '%s' for NVFP4 weight '%s'", scale_key, key)
             deq = dequantize_f4_e2m1(
                 tensor,
                 scale=scale,
                 axis=None,
-                target_dtype=target_dtype,
+                target_dtype=decode_dtype,
             )
             tensors[key] = finalize_for_save(deq, target_dtype)
         elif key.endswith((".weight_scale", ".weight_scale_2")):
@@ -2667,6 +2698,9 @@ def convert_gptq_file(
         return normalize_sinq_codebook(value or "uniform")
 
     codebook = _sinq_codebook_name() if sinq else "uniform"
+    # SINQ folds two floating scales. A requested FP64 export needs both
+    # decodes and the product to run in the target range.
+    decode_dtype = torch.float64 if sinq and target_dtype == torch.float64 else torch.float32
     required = ("qweight", "qzeros", "scales", "g_idx")
     if sinq:
         required += ("sinq_scale",)
@@ -2728,17 +2762,17 @@ def convert_gptq_file(
             weight_int = weight_int[:g_idx.numel()]
             zeros = zeros[:, :scales.shape[1]]
 
-        scales_full = scales.to(torch.float32)[g_idx]
+        scales_full = scales.to(decode_dtype)[g_idx]
         if codebook != "uniform":
             from ..quantization.sinq import codebook_tensor
 
-            levels = codebook_tensor(codebook, device=weight_int.device, dtype=torch.float32)
+            levels = codebook_tensor(codebook, device=weight_int.device).to(decode_dtype)
             codes = weight_int.to(torch.int64).clamp_(0, levels.numel() - 1)
-            zero_full = buf["sinq_zero"].to(torch.float32)[g_idx]
+            zero_full = buf["sinq_zero"].to(decode_dtype)[g_idx]
             weight = (levels[codes] - zero_full) * scales_full
         else:
-            zeros_full = zeros.to(torch.float32)[g_idx]
-            weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
+            zeros_full = zeros.to(decode_dtype)[g_idx]
+            weight = (weight_int.to(decode_dtype) - zeros_full) * scales_full
         if sinq:
             from ..nn_modules.qlinear.sinq import validate_sinq_scale
 
@@ -2748,7 +2782,7 @@ def convert_gptq_file(
                 validate_sinq_scale(
                     column_scale, g_idx.numel(), f"{prefix}.sinq_scale"
                 )
-                weight.mul_(column_scale.float().unsqueeze(1))
+                weight.mul_(column_scale.to(decode_dtype).unsqueeze(1))
             else:
                 default_group_size = int((config or {}).get("group_size", -1))
                 tile_rows = _gptq_module_int(
@@ -2769,7 +2803,7 @@ def convert_gptq_file(
                     if start >= stop:
                         break
                     weight[:, start:stop].mul_(
-                        column_scale[row_tile].float().unsqueeze(1)
+                        column_scale[row_tile].to(decode_dtype).unsqueeze(1)
                     )
         tensors[prefix + ".weight"] = finalize_for_save(
             weight.to(target_dtype).t().contiguous(),
@@ -2967,26 +3001,31 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
     from gptqmodel_torch.llama import decoder_class
 
     hook: Optional[Callable[[str], str]] = None
+    qmodel_cls = None
     if isinstance(config, dict) and config.get("model_type"):
         try:
-            cls = decoder_class(config)
-        except (ValueError, ImportError, KeyError, TypeError):
-            cls = None
-        if cls is not None:
-            raw_hook = inspect.getattr_static(cls, "checkpoint_export_key", None)
-            if isinstance(raw_hook, staticmethod):
-                hook = raw_hook.__func__
+            from ..models.auto import MODEL_MAP_CASEFOLD
+
+            qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+        except Exception:
+            qmodel_cls = None
+        if qmodel_cls is not None:
+            raw_export_hook = inspect.getattr_static(qmodel_cls, "dense_export_key", None)
+            if isinstance(raw_export_hook, (classmethod, staticmethod)):
+                hook = getattr(qmodel_cls, "dense_export_key")
         if hook is None:
             try:
-                from ..models.auto import MODEL_MAP_CASEFOLD
-
-                qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
-            except Exception:
-                qmodel_cls = None
-            if qmodel_cls is not None:
-                raw_save_hook = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
-                if isinstance(raw_save_hook, (classmethod, staticmethod)):
-                    hook = getattr(qmodel_cls, "checkpoint_key_for_save")
+                cls = decoder_class(config)
+            except (ValueError, ImportError, KeyError, TypeError):
+                cls = None
+            if cls is not None:
+                raw_hook = inspect.getattr_static(cls, "checkpoint_export_key", None)
+                if isinstance(raw_hook, staticmethod):
+                    hook = raw_hook.__func__
+        if hook is None and qmodel_cls is not None:
+            raw_save_hook = inspect.getattr_static(qmodel_cls, "checkpoint_key_for_save", None)
+            if isinstance(raw_save_hook, (classmethod, staticmethod)):
+                hook = getattr(qmodel_cls, "checkpoint_key_for_save")
 
     def _default_key(name: str) -> str:
         return default_checkpoint_leaf(default_checkpoint_attention_key(name))
@@ -3016,14 +3055,23 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
 
         base = _family_key
 
+    published_router = (
+        getattr(qmodel_cls, "published_moe_router_name", "gate")
+        if qmodel_cls is not None
+        else "gate"
+    )
+
     def _export_key(name: str) -> str:
         exported = base(name)
-        # A MoE router is published under the released ``gate`` spelling
-        # (``mlp.router.weight`` -> ``mlp.gate.weight``). ``default_checkpoint_leaf``
-        # deliberately leaves ``router`` alone, so map it once here. Families whose
-        # hook already rewrote the name have no ``router`` segment left.
-        candidates = moe_router_checkpoint_candidates(exported)
-        return candidates[0] if candidates else exported
+        # Most MoE families publish routers under ``gate`` (``mlp.router.weight``
+        # -> ``mlp.gate.weight``). Families whose published HF schema keeps native
+        # ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) declare
+        # ``published_moe_router_name = "router"`` and keep ``router`` verbatim.
+        if published_router != "router":
+            candidates = moe_router_checkpoint_candidates(exported)
+            if candidates:
+                return candidates[0]
+        return exported
 
     return _export_key
 
@@ -3168,7 +3216,8 @@ def dequantize_model(
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
     resume_identity = _resume_identity(model_path, files, target_dtype)
-    resume_identity["export_key_vocabulary"] = "published"
+    if fmt == "nvfp4":
+        resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"

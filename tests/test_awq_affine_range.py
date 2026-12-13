@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from gptqmodel.looper.awq_processor import AWQProcessor
+from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import FORMAT, AWQConfig
@@ -124,12 +125,13 @@ def _staged_boundary_weights(format: FORMAT, width: int, outputs: int):
     # mixed GEMM needs 8736, while GEMV-fast must fit its FP16 scaled offset.
     mixed_scale = 8180.0 if format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ) else 8736.0
     negative_scale = 4352.0 if format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ) else 4364.0
-    cases = [("negative", negative_scale, 15.0), ("positive", 4364.0, 0.0),
-             ("mixed", mixed_scale, 8.0), ("ordinary", 1.0, 7.0)]
+    cases = [("negative", negative_scale), ("positive", 4364.0),
+             ("mixed", mixed_scale), ("ordinary", 1.0)]
     cases = (cases * ((outputs + len(cases) - 1) // len(cases)))[:outputs]
-    weight = torch.stack([_boundary_row(kind, scale, width) for kind, scale, _ in cases])
-    expected_scales = torch.tensor([[scale] for _, scale, _ in cases], dtype=torch.float16)
-    expected_zeros = torch.tensor([[zero] for _, _, zero in cases], dtype=torch.float16)
+    weight = torch.stack([_boundary_row(kind, scale, width) for kind, scale in cases])
+    expected_scales = torch.tensor([[scale] for _, scale in cases], dtype=torch.float16)
+    expected_zeros = (-weight.amin(dim=-1, keepdim=True).double() / expected_scales.double()).round()
+    expected_zeros = expected_zeros.clamp(0, 15).half()
     return weight, expected_scales, expected_zeros
 
 
@@ -171,6 +173,50 @@ def test_fp16_affine_boundary_staging_and_gemm_packed_decode_match_oracle():
         torch.empty(1, 16, dtype=torch.float16), dtype=torch.float16,
     )
     torch.testing.assert_close(runtime_weight.T, decoded_ref, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device, native", [
+    ("cpu", False),
+    pytest.param("cuda", False, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+    pytest.param("cuda", True, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_awq_gemv_fast_stages_the_stored_rounded_offset(device, native):
+    from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, AwqGEMVFastTorchLinear
+    from gptqmodel.utils.awq import awq_runtime_available, awq_runtime_error
+
+    if native and not awq_runtime_available():
+        pytest.skip(str(awq_runtime_error()))
+    processor = _stub(4)
+    processor.qcfg = AWQConfig(bits=4, group_size=128, sym=False, format=FORMAT.GEMV_FAST)
+    weight = torch.zeros((128, 128), dtype=torch.float16, device=device)
+    weight[:, 0], weight[:, 1] = -0.9, 0.65
+    staged, scales, zeros = processor.pseudo_quantize_tensor(weight, group_size=128, sym=False)
+    simulated = torch.empty_like(staged)
+    processor._pseudo_quantize_tensor_into(weight, simulated, group_size=128, sym=False)
+    source = torch.nn.Linear(128, 128, bias=False, dtype=weight.dtype, device=device)
+    if processor.pack_weight is None:
+        with torch.no_grad():
+            source.weight.copy_(staged)
+    else:
+        source.weight = torch.nn.Parameter(processor.pack_weight)
+    kernel_cls = AwqGEMVFastLinear if native else AwqGEMVFastTorchLinear
+    kernel = kernel_cls(bits=4, group_size=128, sym=False, desc_act=False,
+                        in_features=128, out_features=128, dtype=weight.dtype).to(device)
+    kernel.pack(source, scales, zeros)
+    codes = (weight.double() / scales.double()).round().add(zeros).clamp(0, 15)
+    expected_words = _pack_gemv_fast_oracle(codes.cpu().to(torch.int32))
+    torch.testing.assert_close(kernel.qweight.cpu(), expected_words, rtol=0, atol=0)
+    offset = kernel.qzeros[:1].T.double()
+    expected = (codes * kernel.scales[:1].T.double() + offset).to(weight.dtype)
+    x = torch.zeros((2, 128), dtype=weight.dtype, device=device)
+    x[0, 2] = 64
+    x[1, 1] = 1
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, (x.double() @ expected.double().T).half(), rtol=0, atol=0)
+    assert expected[0, 2].item() == -0.00018310546875
+    torch.testing.assert_close(staged, expected, rtol=0, atol=0)
+    torch.testing.assert_close(simulated, expected, rtol=0, atol=0)
 
 
 def _gemv_fast_positions(input_width: int) -> list[int]:
@@ -255,6 +301,56 @@ def test_fp16_affine_boundary_gemv_fast_packed_decode_matches_oracle(format, ker
     assert (decoded_packed.float() - weight.float()).abs().amax() <= 1.1 * scales_ref.amax()
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_awq_affine_zero_point_uses_wide_endpoint_quotient(device):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    weight = torch.tensor([
+        [-0.1259765625, -0.1, 0.0, 0.0537109375],
+        [-7.46875, 0.0, 1.0, 7.53125],
+        [-7.5, 0.0, 1.0, 7.5],
+        [-7.53125, 0.0, 1.0, 7.46875],
+    ], device=device, dtype=torch.bfloat16).repeat(2, 1)
+    packed = quantize_awq_weight(weight, group_size=-1)
+    codes = _unpack_awq_oracle(packed["qweight"].cpu(), 8).T
+    zeros = _unpack_awq_oracle(packed["qzeros"].cpu(), 8).T
+    scale = packed["scales"].T.double()
+    zero_ref = (-weight.amin(dim=1, keepdim=True).double() / scale).round().clamp(0, 15)
+    code_ref = ((weight.double() / scale).round() + zero_ref).clamp(0, 15)
+    assert zero_ref[:4, 0].tolist() == [11, 7, 8, 8]
+    torch.testing.assert_close(zeros, zero_ref.cpu().to(zeros.dtype), rtol=0, atol=0)
+    torch.testing.assert_close(codes, code_ref.cpu().to(codes.dtype), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_awq_symmetric_code_rounds_on_the_stored_scale(device):
+    dtype = torch.bfloat16
+    weight = torch.tensor([
+        [0.0, 0.03125, -0.03125, 0.048583984375, -0.048583984375, 0.0, 0.0, 0.0],
+        [0.0, 4.46875, 4.5, 4.53125, -4.46875, -4.5, -4.53125, 7.0],
+    ], device=device, dtype=dtype).repeat(4, 1)
+    processor = _stub(4)
+    staged, scales, zeros = processor.pseudo_quantize_tensor(weight, sym=True, group_size=8)
+    candidate = torch.empty_like(weight)
+    processor._pseudo_quantize_tensor_into(weight, candidate, sym=True, group_size=8)
+    reference = (weight.double() / scales.double()).round().clamp(-7, 7)
+    decoded = (reference * scales.double()).to(dtype)
+    torch.testing.assert_close(staged, decoded, rtol=0, atol=0)
+    torch.testing.assert_close(candidate, decoded, rtol=0, atol=0)
+    source = torch.nn.Linear(8, 8, bias=False, device=device, dtype=dtype)
+    with torch.no_grad():
+        source.weight.copy_(staged)
+    packed = AwqTorchLinear(bits=4, group_size=8, sym=True, desc_act=False,
+                            in_features=8, out_features=8, dtype=dtype).to(device)
+    packed.pack(source, scales, zeros)
+    codes = _unpack_awq_oracle(packed.qweight.cpu(), 8).T
+    torch.testing.assert_close(codes, (reference.cpu() + 8).to(codes.dtype), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("bits", [3, 4, 8])
 def test_standalone_rtn_checkpoint_matches_processor_grid(dtype, bits):
@@ -270,3 +366,154 @@ def test_standalone_rtn_checkpoint_matches_processor_grid(dtype, bits):
     torch.testing.assert_close(packed["scales"], scales.T, rtol=0, atol=0)
     decoded = dequantize_gemm(**packed, bits=bits, group_size=-1).T
     torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_awq_affine_codes_use_the_stored_grid_before_rounding(device):
+    from gptqmodel_torch.awq import reverse_awq_order, unpack_awq
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    weight = torch.tensor(
+        [[0.0, 0.125, 0.1259765625, 0.126953125, 0.1796875]], device=device,
+        dtype=torch.bfloat16,
+    ).expand(8, -1).contiguous()
+    center = weight.new_tensor(7.5)
+    below = torch.nextafter(center, weight.new_tensor(0))
+    above = torch.nextafter(center, weight.new_tensor(15))
+    weight[4:] = torch.stack((weight.new_tensor(0), below, center, above, weight.new_tensor(15)))
+    packed = quantize_awq_weight(weight, group_size=-1)
+    codes, zeros = unpack_awq(packed["qweight"], packed["qzeros"], 4, weight.shape[0])
+    codes, zeros = reverse_awq_order(codes, zeros, 4)
+    scales = packed["scales"].T
+    expected = (weight.double() / scales.double()).round().clamp(0, 15)
+    assert not any(zeros.flatten().tolist())
+    assert expected[0].tolist() == [0, 10, 11, 11, 15]
+    assert expected[4].tolist() == [0, 7, 8, 8, 15]
+    torch.testing.assert_close(codes.T, expected.to(codes.dtype), rtol=0, atol=0)
+
+    processor = _stub(4)
+    staged, stage_scale, _ = processor.pseudo_quantize_tensor(weight, sym=False, group_size=-1)
+    simulated = torch.empty_like(weight)
+    processor._pseudo_quantize_tensor_into(weight, simulated, sym=False, group_size=-1)
+    expected_decode = (expected * scales.double()).to(weight.dtype)
+    torch.testing.assert_close(stage_scale, scales, rtol=0, atol=0)
+    torch.testing.assert_close(staged, expected_decode, rtol=0, atol=0)
+    torch.testing.assert_close(simulated, expected_decode, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "dtype, values",
+    [
+        (torch.float16, [-132.0, 127.125, -25.90625]),
+        (torch.bfloat16, [-113.5, 142.0, -25.625]),
+    ],
+)
+def test_affine_range_is_wide_until_scale_goes_to_storage(device, dtype, values):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    weight = torch.tensor(values + [0.0] * 29, device=device, dtype=dtype).repeat(8, 1)
+    packed = quantize_awq_weight(weight, bits=4, group_size=32)
+    wide = weight.double()
+    scale = ((wide.amax(dim=1) - wide.amin(dim=1)) / 15).to(dtype)
+    zero = (-wide.amin(dim=1) / scale.double()).round().clamp(0, 15).int()
+    codes = ((wide / scale.double()[:, None]).round() + zero[:, None]).clamp(0, 15).int()
+    torch.testing.assert_close(packed["scales"].squeeze(0), scale, rtol=0, atol=0)
+    assert torch.equal(packed["qweight"].cpu(), _pack_awq_oracle(codes.T.cpu()))
+    assert torch.equal(packed["qzeros"].cpu(), _pack_awq_oracle(zero[None].cpu()))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_awq_module_pack_uses_zero_centered_even_ties(device):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    source = torch.nn.Linear(16, 8, bias=False, device=device, dtype=torch.float16)
+    row = [-7.0, 8.0, -0.5, 0.5, -0.50048828125, 0.50048828125] + [0.0] * 10
+    with torch.no_grad():
+        source.weight.copy_(torch.tensor(row, device=device))
+    standalone = quantize_awq_weight(source.weight, bits=4, group_size=16)
+    zeros = torch.full((8, 1), 7, dtype=torch.float16, device=device)
+    kernel = AwqTorchLinear(
+        bits=4, group_size=16, sym=False, desc_act=False, in_features=16, out_features=8, bias=False,
+    )
+    kernel.pack(source, standalone["scales"].T, zeros)
+    codes = torch.tensor([0, 15, 7, 7, 6, 8] + [7] * 10).reshape(-1, 1).expand(-1, 8)
+    expected = _pack_awq_oracle(codes)
+    assert torch.equal(standalone["qweight"].cpu(), expected)
+    assert torch.equal(kernel.qweight.cpu(), expected)
+    assert torch.equal(kernel.qzeros, standalone["qzeros"])
+
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("kernel_type", [AwqGEMVLinear, AwqGEMVFastLinear, LLMAwqLinear])
+def test_native_awq_packers_use_centered_even_ties(kernel_type):
+    source = torch.nn.Linear(128, 128, bias=False, device="cuda", dtype=torch.float16)
+    row = [-7.0, 8.0, -0.5, 0.5, -0.50048828125, 0.50048828125] + [0.0] * 122
+    with torch.no_grad():
+        source.weight.copy_(torch.tensor(row, device="cuda"))
+    scales = torch.ones((128, 1), dtype=torch.float16, device="cuda")
+    zeros = torch.full_like(scales, 7)
+    kernel = kernel_type(
+        bits=4, group_size=128, sym=False, desc_act=False, in_features=128, out_features=128, bias=False,
+    )
+    kernel.pack(source, scales, zeros)
+
+    expected_codes = [0, 15, 7, 7, 6, 8] + [7] * 122
+    if kernel_type is AwqGEMVLinear:
+        words = [
+            sum(code << (slot * 4) for slot, code in enumerate(expected_codes[start:start + 8]))
+            for start in range(0, 128, 8)
+        ]
+        expected_packed = torch.tensor(words, dtype=torch.int64).int().expand(128, -1)
+    else:
+        expected_packed = _pack_gemv_fast_oracle(torch.tensor(expected_codes).expand(128, -1))
+    assert torch.equal(kernel.qweight.cpu(), expected_packed)
+
+    x = torch.eye(128, device="cuda", dtype=torch.float16)[2:6].contiguous()
+    expected = torch.tensor([0.0, 0.0, -1.0, 1.0], device="cuda", dtype=torch.float16).view(-1, 1)
+    torch.testing.assert_close(kernel(x), expected.expand(-1, 128), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_fp32_awq_rounds_non_ties_on_the_exact_stored_grid(device, sign):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    midpoint_neighbor = torch.tensor(5.38023567199707, dtype=torch.float32)
+    below = torch.nextafter(midpoint_neighbor, torch.tensor(-torch.inf))
+    above = torch.nextafter(midpoint_neighbor, torch.tensor(torch.inf))
+    row = torch.tensor([0.0, 17.934118270874023, below, midpoint_neighbor, above] + [0.0] * 27)
+    weight = (row * sign).to(device).repeat(8, 1)
+    packed = quantize_awq_weight(weight, bits=4, group_size=32)
+    scale = packed["scales"][0, 0].item()
+    assert scale == 1.1956079006195068
+    zero = 0 if sign > 0 else 15
+    expected = (weight.double().div(scale).round() + zero).clamp(0, 15).int()
+    assert torch.equal(packed["qweight"].cpu(), _pack_awq_oracle(expected.T.cpu()))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_fp32_quotient_tiles_preserve_midpoint_codes(device):
+    from gptqmodel_torch.awq_quantize import _awq_round_quotient
+
+    numerator = torch.full((1025, 1024), 5.38023567199707, device=device, dtype=torch.float32)
+    divisor = torch.full((1025, 1), 1.1956079006195068, device=device, dtype=torch.float32)
+
+    quotient = _awq_round_quotient(numerator, divisor)
+
+    torch.testing.assert_close(quotient, torch.full_like(numerator, 5), rtol=0, atol=0)

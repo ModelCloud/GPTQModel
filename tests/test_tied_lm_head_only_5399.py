@@ -178,9 +178,40 @@ def test_lazy_calibration_materializes_either_stored_member(tmp_path, keep):
     )
     model.quantize(CalibrationConfig(dataset=_CALIBRATION_TEXT, batch_size=1))
 
-    embedding = model.model.model.embed_tokens.weight
+    embedding = model.model.model.token_embedding.weight
     head = model.model.lm_head.weight
     assert embedding.device.type != "meta"
     assert head.device.type != "meta"
     # The tie is restored, so both names expose the same loaded values.
     torch.testing.assert_close(head, embedding)
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_checkpoint_enabled_quantize_uses_selected_source_basename(tmp_path, indexed):
+    import json
+
+    from gptqmodel import BACKEND
+    from gptqmodel.looper.checkpoint_store import CheckpointConfig
+
+    source = _write_tied_llama(tmp_path / "source", keep="embed")
+    original = source / "model.safetensors"
+    shard_name = "pytorch_model-00001-of-00001.safetensors" if indexed else "pytorch_model.safetensors"
+    tensors = load_file(str(original))
+    original.rename(source / shard_name)
+    if indexed:
+        weight_map = dict.fromkeys(tensors, shard_name)
+        (source / "pytorch_model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": weight_map}), encoding="utf-8"
+        )
+
+    checkpoint = CheckpointConfig(tmp_path / "checkpoint")
+    calibration = CalibrationConfig(dataset=_CALIBRATION_TEXT, batch_size=1)
+    for _ in range(2):
+        model = GPTQModel.load(
+            str(source),
+            QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, device="cpu"),
+            backend=BACKEND.GPTQ_TORCH,
+        )
+        assert set(model.checkpoint_source.weight_map.values()) == {shard_name}
+        model.quantize(calibration, backend=BACKEND.GPTQ_TORCH, checkpoint=checkpoint)
+        assert model.quantized

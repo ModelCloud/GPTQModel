@@ -35,6 +35,39 @@ def _quantized(rows: int = 32, columns: int = 64, seed: int = 0, selector: str =
     return weight, result
 
 
+def test_gptq_quantize_promotes_a_bf16_weight_once_and_matches_fp32():
+    """The live BF16 source hands over the same packed payload as FP32 (#8384)."""
+
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(64, NVFP4_BLOCK * 2, generator=generator).to(torch.bfloat16)
+    hessian = torch.eye(weight.shape[1]) * 1.3
+
+    def run(source):
+        return gptq_nvfp4_quantize(
+            source.clone(), hessian, selector="schur_replay", iterations=1
+        )
+
+    live = run(weight)
+    promoted = run(weight.float())
+    for field in ("packed", "scale_codes", "global_scale", "weight"):
+        assert torch.equal(getattr(live, field), getattr(promoted, field)), field
+    assert live.stats == promoted.stats
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_nvfp4_task_hands_over_the_live_layer_dtype(dtype):
+    """``_layer_weight`` must not materialize a second FP32 projection (#8384)."""
+
+    from gptqmodel.quantization.config import NVFP4Config
+    from gptqmodel.quantization.nvfp4 import NVFP4Task
+
+    layer = torch.nn.Linear(NVFP4_BLOCK * 2, 16, bias=False, dtype=dtype)
+    task = NVFP4Task(layer, NVFP4Config(scale_selector="max", offload_to_disk=False))
+    source = task._layer_weight()
+    assert source.dtype == dtype
+    assert source.data_ptr() == layer.weight.data.data_ptr()
+
+
 def _oracle(result, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     """Independent dense oracle: decode, multiply in FP32, add bias, cast once."""
 
@@ -59,6 +92,65 @@ def _fused_device():
 
 
 _FUSED_DEVICE = _fused_device()
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="requires native NVFP4 CUDA execution")
+def test_fused_nvfp4_preserves_bf16_range_after_global_scale_and_bias():
+    device = _FUSED_DEVICE
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=3, bias=True, dtype=torch.bfloat16
+    ).to(device)
+    packed = torch.zeros((3, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = torch.tensor([7, 7 << 4, 7], dtype=torch.uint8, device=device)
+    scale = torch.tensor(2.0**-12, device=device)
+    bias = torch.tensor([0, 0, -(6 * 448 * 2.0**-12) * 2.0**126], device=device)
+    linear.load_state_dict({
+        "weight": packed,
+        "weight_scale": torch.full((3, 1), 126, dtype=torch.uint8, device=device),
+        "weight_scale_2": scale,
+        "bias": bias,
+    })
+    linear.post_init()
+    x = torch.zeros((2, 16), dtype=torch.bfloat16, device=device)
+    x[:, :2] = torch.tensor([[2.0**126, 2.0**-20], [1.0, 2.0]], device=device)
+    coefficient = 6 * 448 * 2.0**-12
+    expected = (x.double()[:, [0, 1, 0]] * coefficient + bias.double()).bfloat16()
+
+    with torch.inference_mode():
+        assert linear._fused_forward_available(x)
+        torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", [
+    torch.device("cpu"),
+    pytest.param(_FUSED_DEVICE, marks=pytest.mark.skipif(
+        _FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable"
+    )),
+])
+def test_accepted_zero_scale_byte_decodes_as_smallest_positive_scale(device, dtype):
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, dtype=dtype
+    ).to(device)
+    state = {
+        "weight": torch.zeros((2, 8), dtype=torch.uint8),
+        "weight_scale": torch.tensor([[0], [1]], dtype=torch.uint8),
+        "weight_scale_2": torch.tensor(1.0),
+    }
+    state["weight"][:, 0] = 2  # E2M1 +1 in the first column only.
+    linear.load_state_dict(state, strict=True)
+    linear.post_init()
+
+    x = torch.zeros((1, 16), device=device, dtype=dtype)
+    x[0, 0] = 1024
+    assert linear._fused_forward_available(x) == (device.type == "cuda")
+    # The accepted byte 0 uses the same E4M3 subnormal (2**-9) as byte 1.
+    expected = torch.tensor([[2.0, 2.0]], device=device, dtype=dtype)
+    with torch.inference_mode():
+        for _ in range(2):
+            torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+    for name, value in linear.state_dict().items():
+        torch.testing.assert_close(value.cpu(), state[name], rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -547,3 +639,66 @@ def test_fused_availability_aliases_reject_cpu():
     for device in (torch.device("cpu"), "meta"):
         assert nvfp4_w4a16_available(device) is False
         assert mxfp8_w8a16_available(device) is False
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_portable_nvfp4_adds_bias_before_overflow_rounding(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, bias=True, dtype=torch.float32
+    ).to(device)
+    packed = torch.zeros((2, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = torch.tensor([4, 4 << 4], dtype=torch.uint8, device=device)
+    bias = torch.tensor([-2.0**127, 0], device=device)
+    linear.load_state_dict({
+        "weight": packed,
+        "weight_scale": torch.full((2, 1), 56, dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1., device=device),
+        "bias": bias,
+    })
+    linear.post_init()
+    x = torch.zeros((2, 16), dtype=torch.float32, device=device)
+    x[:, :2] = torch.tensor([[2.0**127, 2.0**-20], [1.0, 2.0]], device=device)
+    expected = (x[:, :2].double() * 2 + bias.double()).float()
+
+    launches = []
+    native = nvfp4_module.nvfp4_repair_portable_range
+
+    def record(*args):
+        launches.append(args[0].device.type)
+        native(*args)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_repair_portable_range", record)
+    with torch.inference_mode():
+        assert not linear._fused_forward_available(x)
+        torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+    assert launches == (["cuda"] if device == "cuda" and nvfp4_w4a16_available(x.device) else [])
+
+
+@pytest.mark.cuda
+def test_portable_nvfp4_strided_bias_recovers_range_without_host_read():
+    device = torch.device("cuda")
+    if not nvfp4_w4a16_available(device):
+        pytest.skip("requires CUDA and the native NVFP4 repair kernel")
+
+    layer = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, bias=True, dtype=torch.float32,
+    ).to(device).eval()
+    layer.weight.zero_()
+    layer.weight[:, 0] = torch.tensor([4, 4 << 4], dtype=torch.uint8, device=device)
+    layer.weight_scale.fill_(56)
+    layer.weight_scale_2.fill_(1)
+    layer.bias = torch.tensor([-2.0**127, 111, 3, 222], dtype=torch.float32, device=device)[::2]
+    layer.post_init()
+    assert layer.bias.stride() == (2,)
+    x = torch.zeros((2, 16), dtype=torch.float32, device=device)
+    x[:, :2] = torch.tensor([[2.0**127, 1], [1, 2]], dtype=torch.float32, device=device)
+    expected = (x[:, :2].double() * 2 + layer.bias.double()).float()
+
+    with torch.inference_mode():
+        layer(x)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            actual = layer(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert all(event.key != "aten::_local_scalar_dense" for event in profile.key_averages())

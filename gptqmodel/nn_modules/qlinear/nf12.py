@@ -37,7 +37,8 @@ from ...utils.torch import dynamo_is_compiling
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nf12_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, linear_fp32_reduce
+from ._numerics import autocast_active, linear_fp32_reduce, recover_nonfinite_cpu_linear
+from ._runtime_cache import tensor_cache_key
 
 
 log = setup_logger()
@@ -211,6 +212,7 @@ class NF12Linear(WeightOnlyQuantLinear):
             **kwargs,
         )
         self._compiled_forward = None
+        self._native_exact_bias_key = None
         self.requested_exp_base = exp_base
         self._exp_base_value: int | None = None
         self._exp_base_tensor: torch.Tensor | None = None
@@ -269,6 +271,36 @@ class NF12Linear(WeightOnlyQuantLinear):
                 buffers.append(tensor)
         return buffers
 
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+    ):
+        name = prefix + "nf12_escapes"
+        escapes = state_dict.get(name)
+        current = self._buffers.get("nf12_escapes")
+        if isinstance(escapes, torch.Tensor) and current is not None and escapes.shape != current.shape:
+            rules = nf12_tensor_rules({"in_features": self.in_features, "out_features": self.out_features})
+            if not rules["nf12_escapes"].accepts(tuple(escapes.shape), escapes.dtype):
+                error_msgs.append(f"{name} has invalid NF12 shape or dtype")
+                return
+            packed = state_dict.get(prefix + "nf12_packed")
+            if (
+                isinstance(packed, torch.Tensor)
+                and packed.device == escapes.device
+                and packed.device.type != "meta"
+                and rules["nf12_packed"].accepts(tuple(packed.shape), packed.dtype)
+            ):
+                from gptqmodel_nfx.nf12.api import validate_escape_indices
+
+                try:
+                    validate_escape_indices(packed, escapes)
+                except ValueError as exc:
+                    error_msgs.append(f"{name}: {exc}")
+                    return
+            self.nf12_escapes = current.new_empty(escapes.shape)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+        )
+
     def runtime_device(self):
         packed = getattr(self, "nf12_packed", None)
         return packed.device if isinstance(packed, torch.Tensor) else None
@@ -281,6 +313,7 @@ class NF12Linear(WeightOnlyQuantLinear):
         self._exp_base_value = None
         self._exp_base_tensor = None
         self._exp_base_version = None
+        self._native_exact_bias_key = None
         self._invalidate_compiled()
 
     def _normalize_inference_buffers(self) -> None:
@@ -496,12 +529,14 @@ class NF12Linear(WeightOnlyQuantLinear):
         # differentiable decode + matmul path whenever the activation needs a
         # gradient; inference (`no_grad`/`inference_mode`) keeps the fused
         # kernel (#5305).
-        if torch.is_grad_enabled() and x.requires_grad:
+        if torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)):
             return None
-        # Native kernels consume BF16 bias. A wider or different bias must stay
-        # wide through the fallback epilogue to preserve cancellation and range.
+        # Keep the checkpoint tensor in FP32. A BF16-equivalent bias can
+        # supply the native kernel's operand while its verified value is live.
         if bias is not None and bias.dtype != x.dtype:
-            return None
+            if self._native_exact_bias_key is None or tensor_cache_key(bias) != self._native_exact_bias_key:
+                return None
+            bias = bias.to(x.dtype)
         if self.nf12_packed.device != x.device:
             return None
         # RDNA4 has no mma.sync/wgmma, so the HIP port decodes to exact BF16 and
@@ -609,12 +644,13 @@ class NF12Linear(WeightOnlyQuantLinear):
                     else nullcontext()
                 )
                 with autocast:
-                    out = torch.mm(
-                        x.reshape(-1, x.shape[-1]).to(compute_dtype),
-                        weight.t(),
-                    )
-                    if bias is not None:
-                        out = out + bias.to(compute_dtype)
+                    operand = x.reshape(-1, x.shape[-1]).to(compute_dtype)
+                    out = torch.mm(operand, weight.t())
+                    compute_bias = None if bias is None else bias.to(compute_dtype)
+                    if compute_bias is not None:
+                        out = out + compute_bias
+                    if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
+                        out = recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
                 out = out.to(x.dtype).reshape(out_shape)
             else:
                 out = linear_fp32_reduce(x, weight, bias)
@@ -650,6 +686,15 @@ class NF12Linear(WeightOnlyQuantLinear):
             # Python int and `int(tensor.item())` cannot run inside a traced
             # graph.
             self._exp_base()
+
+        bias = self.bias
+        self._native_exact_bias_key = None
+        if (
+            bias is not None and bias.dtype == torch.float32 and bias.is_cuda
+            and not _hip_path(bias.device)
+            and torch.equal(bias, bias.to(torch.bfloat16).to(torch.float32))
+        ):
+            self._native_exact_bias_key = tensor_cache_key(bias)
 
     def extra_repr(self) -> str:
         exponent = getattr(self, "nf12_exp_base", None)

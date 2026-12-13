@@ -79,6 +79,15 @@ flowchart TD
     M --> O
 ```
 
+The grouped inversion allocates its final factor tensor on the active
+device. Each successful inverse writes one group slice and releases its
+temporary before the next inverse. A CPU retry allocates its own tensor.
+
+| Group-factor assembly | Before | After |
+| --- | --- | --- |
+| Successful inversion | Keep every factor, then allocate the stacked copy | Keep the destination and one factor at a time |
+| Failed group or device | Abandon the assembly | Abandon the partial destination and use the same retry or fallback |
+
 ## Two calibration streams
 
 The block objective compares the quantized block against the full-precision
@@ -174,7 +183,57 @@ the layer index; modules with different resolved seeds use separate replays.
 The seed is part of the serialized configuration, so repeated and resumed runs
 use the same draws without depending on the ambient process RNG state.
 
+## Finite Fisher symmetrization
+
+`G2PTQ._solve_grouped_quantization` adds the captured Hessian to its
+transpose and halves the sum before factorization. If the sum overflows
+at an entry, it averages the two halved source values there. Affected groups
+are factored in a power-of-two-scaled domain so the FP32 inverse stays
+representable, and the inverse-Cholesky factor is rescaled before solving.
+Ordinary entries keep the original FP32 rounding, including subnormal
+statistics.
+Previously a finite positive definite Fisher matrix could reach damping
+and factorization with infinities and fall back to RTN.
+
+```mermaid
+flowchart LR
+    A["G2PTQ captured FP32 Fisher"] --> B["Add transpose and halve"]
+    B --> C{"Overflowed entries?"}
+    C -->|yes| D["Average halved inputs at those entries"]
+    D --> F["Factor scaled affected groups and restore inverse factors"]
+    C -->|no| E["Factor the symmetric Fisher"]
+```
+
+### Live Fisher diagonal recovery
+
+A calibration-live column can have zero Fisher weight. The solver repairs
+that column with the mean of the positive diagonal before factorization.
+If the FP32 live sum overflows, it computes the same mean from values
+normalized by the diagonal peak, then factors the affected group in
+power-of-two-scaled units. The published inverse-Cholesky factor is restored
+to the original units. Previously the placeholder received infinity and
+could force the entire layer to RTN even with finite calibration input.
+
 ## Failure contracts
+
+The normal trust-region path uses the solver's FP32 statistics. If its
+quadratic bounds become nonfinite, `trust_region_beta` retries just that
+calculation on the host in FP64. It returns the ratio in the solver's
+original dtype and retains the factor representation.
+
+| Trust-region bounds | Before | After |
+| --- | --- | --- |
+| Finite in FP32 | Compute the FP32 ratio | Compute the same FP32 ratio |
+| Outside FP32 range | Intermediate infinities could corrupt a representable beta | Recompute the ratio in FP64 and return beta to the solve device |
+
+```mermaid
+flowchart TD
+    A["trust_region_beta: compute curvature and budget"] --> B{"FP32 quantities finite?"}
+    B -- Yes --> C["Use FP32 ratio"]
+    B -- No --> D["Retry factor-only trust calculation on CPU in FP64"]
+    C --> E["Return beta in the input dtype"]
+    D --> E
+```
 
 - **No statistics.** A module the refresh never reached (for example a routed
   expert outside the captured subset) keeps GPTQ's captured Hessian and runs
@@ -286,6 +345,27 @@ and peak device memory from 0.57 GiB to 2.3-2.8 GiB; the final-block KL path
 adds one vocabulary projection per subset, measured at about 7-12 s and
 0.3 GiB. A larger budget is not monotonically better: the SmolLM2 row at
 `alpha=2.0` is where the trust region starts trading accuracy for step size.
+
+## First-order feedback at zero alpha
+
+The grouped solve uses alpha to decide whether first-order compensation is
+active. At zero alpha it runs the grouped second-order recurrence without
+forming gradient products. Inside an active solve, rows with zero beta have
+zero first-order state.
+
+| Trust budget | Before | After |
+| --- | --- | --- |
+| Zero alpha | Form the gradient product and multiply it by zero beta | Run only the second-order feedback |
+| Positive alpha | Form the first-order state and propagate it through the grouped feedback | Preserve the recurrence and clear inactive rows before the second product |
+
+```mermaid
+flowchart TD
+    A["_g2ptq_quantize resolves alpha"] --> B{"Positive alpha?"}
+    B -- Yes --> C["trust_region_beta, then first-order and second-order feedback"]
+    B -- No --> D["g2ptq_compensate uses the grouped factor only"]
+    C --> E["Packed result"]
+    D --> E
+```
 
 ## Configuration
 

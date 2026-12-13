@@ -188,7 +188,9 @@ def linear_out_axis(
     tiles_n = triton.cdiv(n, bn)
     if tiles_n > 65535:  # CUDA's second grid dimension limit in _gemm
         return None
-    activation = x.reshape(-1, k)
+    activation = x.reshape(-1, k).resolve_neg()
+    if bias is not None:
+        bias = bias.resolve_neg()
     m = activation.size(0)
     out = torch.empty((m, n), dtype=x.dtype, device=x.device)
     stride_bias = bias.stride(0) if bias is not None else 0

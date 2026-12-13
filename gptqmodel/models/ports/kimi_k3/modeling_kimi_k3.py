@@ -830,10 +830,9 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         self.language_model = KimiLinearForCausalLM(config.text_config)
         self.post_init()
 
-        if hasattr(self.language_model, "dtype"):
-            target_dtype = self.language_model.dtype
-            self.vision_tower = self.vision_tower.to(dtype=target_dtype)
-            self.mm_projector = self.mm_projector.to(dtype=target_dtype)
+        target_dtype = self.language_model.dtype
+        self.vision_tower = self.vision_tower.to(dtype=target_dtype)
+        self.mm_projector = self.mm_projector.to(dtype=target_dtype)
 
     def get_input_embeddings(self):
         return self.language_model.get_input_embeddings()
@@ -947,12 +946,14 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         if labels is not None:
             final_labels[batch_indices, text_to_overwrite] = labels[batch_indices, non_image_indices]
 
-        # 5. Fill the embeddings corresponding to the images. Anything that is not `text_positions` needs filling (#29835)
-        image_to_overwrite = torch.full(
-            (batch_size, max_embed_dim), True, dtype=torch.bool, device=inputs_embeds.device
-        )
+        # Image slots are the remaining positions within each expanded row.
+        # The batch width can add empty positions on either side of that row.
+        expanded_positions = torch.arange(max_embed_dim, device=target_device)
+        if left_padding:
+            image_to_overwrite = expanded_positions >= nb_image_pad[:, None].to(target_device)
+        else:
+            image_to_overwrite = expanded_positions <= new_token_positions[:, -1:].to(target_device)
         image_to_overwrite[batch_indices, text_to_overwrite] = False
-        image_to_overwrite &= image_to_overwrite.cumsum(-1) - 1 >= nb_image_pad[:, None].to(target_device)
 
         if image_to_overwrite.sum() != image_features.shape[:-1].numel():
             raise ValueError(

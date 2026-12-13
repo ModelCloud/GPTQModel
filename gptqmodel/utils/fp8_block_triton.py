@@ -169,6 +169,27 @@ if TRITON_AVAILABLE:
         )
 
     @triton_jit
+    def _wide_block_product(
+        x_ptr, w_ptr, s_ptr, m, n, m_mask, n_mask, in_features,
+        sxr, sxc, swr, swc, ssr, ssc,
+        BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr, INVERSE: tl.constexpr,
+        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        wide = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
+        for k in range(in_features):
+            s = tl.load(s_ptr + (n // BLOCK_H) * ssr + (k // BLOCK_W) * ssc, n_mask, other=1.0)
+            w = tl.load(w_ptr + n * swr + k * swc, n_mask, other=0.0).to(tl.float32)
+            if INVERSE:
+                w = w / s
+            else:
+                w = w * s
+            w = w.to(x_ptr.dtype.element_ty).to(tl.float64)
+            x = tl.load(x_ptr + m * sxr + k * sxc, m_mask, other=0.0).to(tl.float64)
+            wide += x[:, None] * w[None, :]
+        return wide
+
+
+    @triton_jit
     def _fp8_block_gemv_kernel(
         x_ptr,
         w_ptr,
@@ -193,6 +214,7 @@ if TRITON_AVAILABLE:
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
+        RECOMPUTE: tl.constexpr,
     ):
         """Block-scaled W8A16 product without a decoded-weight temporary."""
 
@@ -202,35 +224,59 @@ if TRITON_AVAILABLE:
         n_mask = n < out_features
         m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
         m_mask = m < rows
-        k = tl.arange(0, BLOCK_K)
-        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
-        for k_block in range(0, in_features // BLOCK_K):
-            # BLOCK_K equals the column block, so one scale covers this step.
-            scale = tl.load(
-                s_ptr + (n // BLOCK_H) * ssr + k_block * ssc, mask=n_mask, other=1.0
-            )
-            codes = tl.load(
-                w_ptr + n[:, None] * swr + (k_block * BLOCK_K + k)[None, :] * swc,
-                mask=n_mask[:, None],
-                other=0.0,
-            ).to(tl.float32)
-            if INVERSE:
-                weight = codes / scale[:, None]
-            else:
-                weight = codes * scale[:, None]
-            x = tl.load(
-                x_ptr + m[:, None] * sxr + (k_block * BLOCK_K + k)[None, :] * sxc,
-                mask=m_mask[:, None],
-                other=0.0,
-            )
-            acc += tl.dot(x, tl.trans(weight).to(x.dtype))
-        if HAS_BIAS:
-            acc += tl.load(bias_ptr + n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
-        tl.store(
-            out_ptr + m[:, None] * sor + n[None, :] * soc,
-            acc.to(out_ptr.dtype.element_ty),
-            mask=m_mask[:, None] & n_mask[None, :],
-        )
+        mask = m_mask[:, None] & n_mask[None, :]
+        destination = out_ptr + m[:, None] * sor + n[None, :] * soc
+        if RECOMPUTE:
+            acc = tl.load(destination, mask, other=0.0).to(tl.float32)
+        else:
+            k = tl.arange(0, BLOCK_K)
+            acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
+            for k_block in range(0, in_features // BLOCK_K):
+                # BLOCK_K equals the column block, so one scale covers this step.
+                scale = tl.load(
+                    s_ptr + (n // BLOCK_H) * ssr + k_block * ssc, mask=n_mask, other=1.0
+                )
+                codes = tl.load(
+                    w_ptr + n[:, None] * swr + (k_block * BLOCK_K + k)[None, :] * swc,
+                    mask=n_mask[:, None],
+                    other=0.0,
+                ).to(tl.float32)
+                if INVERSE:
+                    weight = codes / scale[:, None]
+                else:
+                    weight = codes * scale[:, None]
+                x = tl.load(
+                    x_ptr + m[:, None] * sxr + (k_block * BLOCK_K + k)[None, :] * sxc,
+                    mask=m_mask[:, None],
+                    other=0.0,
+                )
+                acc += tl.dot(x, tl.trans(weight).to(x.dtype))
+            if HAS_BIAS:
+                acc += tl.load(bias_ptr + n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
+        if x_ptr.dtype.element_ty == tl.bfloat16:
+            # An ordered comparison is false for both infinities and NaNs.
+            nonfinite = mask & ~(tl.abs(acc) < float("inf"))
+            if tl.max(tl.max(nonfinite.to(tl.int32), axis=1), axis=0) != 0:
+                wide = _wide_block_product(
+                    x_ptr, w_ptr, s_ptr, m, n, m_mask, n_mask, in_features,
+                    sxr, sxc, swr, swc, ssr, ssc, BLOCK_H, BLOCK_W, INVERSE,
+                    BLOCK_M, BLOCK_N,
+                )
+                if HAS_BIAS:
+                    wide += tl.load(bias_ptr + n, n_mask, other=0.0).to(tl.float64)[None, :]
+                # tl.where works on the rounded alternatives. Going through
+                # FP32 would add a second rounding to the corrected result.
+                corrected = wide.to(out_ptr.dtype.element_ty)
+                if RECOMPUTE:
+                    tl.store(destination, corrected, nonfinite)
+                else:
+                    result = tl.where(nonfinite, corrected, acc.to(out_ptr.dtype.element_ty))
+                    tl.store(destination, result, mask)
+            elif not RECOMPUTE:
+                tl.store(destination, acc.to(out_ptr.dtype.element_ty), mask)
+        else:
+            tl.store(destination, acc.to(out_ptr.dtype.element_ty), mask)
+
 
 
 def triton_fp8_available(device: Optional[torch.device] = None) -> bool:
@@ -454,11 +500,14 @@ def fp8_block_gemv(
     bias: Optional[torch.Tensor] = None,
     block_m: Optional[int] = None,
     block_n: Optional[int] = None,
+    recompute_nonfinite_out: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Block-scaled W8A16 product that never materialises a decoded weight.
 
     A supplied bias is added in FP32 inside the epilogue, so the output is
     rounded once, exactly like the wide-bias path of ``matmul_fp32_reduce``.
+    Supply ``recompute_nonfinite_out`` with a BF16 GEMM result to revisit
+    only the nonfinite elements in FP64 in the caller's output allocation.
     """
 
     if not TRITON_AVAILABLE:
@@ -472,12 +521,24 @@ def fp8_block_gemv(
     has_bias = bias is not None
     grid_0 = (out_features + block_n - 1) // block_n
     grid_1 = (rows + block_m - 1) // block_m
-    out = torch.empty((rows, out_features), dtype=x.dtype, device=x.device)
+    recompute = recompute_nonfinite_out is not None
+    if recompute and (
+        x.dtype != torch.bfloat16
+        or recompute_nonfinite_out.dtype != x.dtype
+        or recompute_nonfinite_out.device != x.device
+        or recompute_nonfinite_out.shape != (rows, out_features)
+    ):
+        raise ValueError("The FP8 correction result must match the BF16 output shape and device.")
+    out = recompute_nonfinite_out if recompute else torch.empty(
+        (rows, out_features), dtype=x.dtype, device=x.device,
+    )
+    if rows == 0:
+        return out
     x_strides = x.stride()
     codes_strides = codes.stride()
     scale_strides = scale.stride()
     out_strides = out.stride()
-    bias_arg = bias if has_bias else scale
+    bias_arg = bias.contiguous() if has_bias else scale
     args = (
         x,
         codes,
@@ -502,6 +563,7 @@ def fp8_block_gemv(
         block_m,
         block_n,
         block_k,
+        recompute,
     )
     # ``JITFunction.run`` re-binds and re-specializes every runtime argument and
     # rebuilds the cache key on each call; for a batch-1 decode that bookkeeping
@@ -520,13 +582,16 @@ def fp8_block_gemv(
         x.data_ptr() & 15,
         codes.data_ptr() & 15,
         scale.data_ptr() & 15,
-        bias.data_ptr() & 15 if has_bias else -1,
+        bias_arg.data_ptr() & 15 if has_bias else -1,
         rows,
         in_features,
         out_features,
         x_strides,
         codes_strides,
         scale_strides,
+        out_strides,
+        out.data_ptr() & 15,
+        recompute,
         inverse,
         has_bias,
         block_h,
@@ -564,6 +629,7 @@ def fp8_block_gemv(
             BLOCK_M=block_m,
             BLOCK_N=block_n,
             BLOCK_K=block_k,
+            RECOMPUTE=recompute,
             num_warps=num_warps,
             num_stages=num_stages,
         )

@@ -43,7 +43,6 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ..model_entry import TypedPreTrainedModel
-from ..native.decoder_rotary import BatchedRotaryForward
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -71,8 +70,6 @@ class LLaDA2MoeRotaryEmbedding(RotaryEmbedding):
             torch.arange(0, dim, 2, dtype=torch.int64).to(device=device, dtype=torch.float) / dim
         )
         return (inv_freq, attention_factor)
-
-    forward = BatchedRotaryForward.forward
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):

@@ -174,43 +174,34 @@ class TritonV2Linear(TorchLinear):
         )
 
     def forward(self, x):
-        from ..triton_utils.dequant import QuantLinearFunction
-
         if self.training:
             return super().forward(x)
 
-        # The fused GEMV / small-M GEMM already dispatch from
-        # ``TorchLinear._forward_eager`` on Ada, Blackwell and ROCm.  This
-        # backend used to bypass them and always dequantize the whole weight,
-        # which made decode slower than ``BACKEND.TORCH`` on the same hardware.
-        x2 = x.reshape(-1, x.shape[-1])
-        if self._can_use_rocm_gemv(x2) or self._can_use_rocm_gemm(x2):
-            x2 = self._apply_rotation_to_input(x2)
-            return TorchLinear._forward_eager(
-                self, x2, x.shape[:-1] + (self.out_features,)
-            )
+        if x.numel() == 0 and x.shape[-1] == self.in_features:
+            out = super().forward(x)
+            if torch.is_grad_enabled() and self.bias is not None and self.bias.requires_grad:
+                # The Triton autograd function also returns a zero bias gradient.
+                out = out + self.bias.to(dtype=out.dtype)
+            return out
 
-        # ``QuantLinearFunction`` decodes the packed weight into the activation
-        # dtype before the matmul, so a decoded weight outside that dtype's
-        # finite range becomes ``inf`` and ``0 * inf`` becomes ``NaN`` (#5738).
-        # The fused gates above already reject that case; this covers the
-        # whole-weight decode. Keep the #5606 range-safe decode: the parent
-        # widens the decode and reduction when the reconstructed weight does
-        # not fit the activation dtype. Checking here keeps the hot fused path
-        # on its single existing range check.
-        if not self._decoded_weight_fits(x.dtype):
-            return super().forward(x)
-
-        x = self._apply_rotation_to_input(x)
-
-        # if in_features is padded, we need to pad the input as well
-        # if x.size(-1) != self.padded_infeatures:
-        #     x = F.pad(x, (0, self.padded_infeatures - self.in_features))
+        from ..triton_utils.dequant import QuantLinearFunction
 
         out_shape = x.shape[:-1] + (self.out_features,)
+        x2 = self._apply_rotation_to_input(x.reshape(-1, x.shape[-1]))
+        input_scale = self._input_channel_scale()
+        out = self._try_forward_fused(x2, out_shape, input_scale)
+        if out is not None:
+            return out
+
+        # The Triton decoder writes to the activation dtype. If a decoded
+        # weight would overflow there, use the range-safe Torch reduction.
+        if not self._decoded_weight_fits(x.dtype):
+            if self._should_use_streaming(x2):
+                return self._forward_streaming(x2, out_shape)
+            return self._forward_dequantized(x2, out_shape, input_scale)
 
         out = QuantLinearFunction.apply(
-            x.reshape(-1, x.shape[-1]),
+            x2,
             self.qweight,
             self.scales,
             self.qzeros,
@@ -222,7 +213,7 @@ class TritonV2Linear(TorchLinear):
         ).reshape(out_shape)
 
         if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
+            out = self.adapter.apply(x=x2.reshape(x.shape), out=out)
 
         return out.to(dtype=x.dtype)
 

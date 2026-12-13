@@ -420,27 +420,21 @@ class MacaqLinear(WeightOnlyQuantLinear):
         scales = getattr(self, "W_scales", None)
         if scales is None or scales.device.type == "meta":
             return True
-        if dynamo_is_compiling() or (
-            scales.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
-        ):
-            precomputed = self._packed_range_fits_by_dtype
-            if precomputed is None:
-                # A caller that skipped `post_init`: the wide decode is always
-                # correct, so do not guess from a host read here.
-                return False
-            return precomputed[dtype]
-        key = (tensor_cache_key(scales), dtype)
-        if key == self._packed_range_key:
-            return self._packed_range_fits
-        fits = self._compute_packed_range_fits(dtype)
-        self._packed_range_key = key
-        self._packed_range_fits = fits
-        # Keep the compiled-region answer in step with an eager recompute (a
-        # caller that mutates the scales in place and runs an eager forward
-        # before compiling).
-        if self._packed_range_fits_by_dtype is not None:
-            self._packed_range_fits_by_dtype[dtype] = fits
-        return fits
+        if not dynamo_is_compiling():
+            key = (tensor_cache_key(scales), dtype)
+            if key == self._packed_range_key:
+                return self._packed_range_fits
+            if scales.device.type != "cuda" or not torch.cuda.is_current_stream_capturing():
+                fits = self._compute_packed_range_fits(dtype)
+                self._packed_range_key = key
+                self._packed_range_fits = fits
+                # Refresh the compiled-region answer after eager scale edits.
+                if self._packed_range_fits_by_dtype is not None:
+                    self._packed_range_fits_by_dtype[dtype] = fits
+                return fits
+        precomputed = self._packed_range_fits_by_dtype
+        # A caller who skipped preparation still gets a range-safe decode.
+        return precomputed is not None and precomputed[dtype]
 
     # ------------------------------------------------------------------
     # forward
@@ -506,10 +500,10 @@ class MacaqLinear(WeightOnlyQuantLinear):
         # `compute_dtype`: `.to(dtype)` moves the buffers but not the attribute.
         dtype = self._forward_dtype(x_flat)
         if self.activation_precision == "w4a4":
-            # The fused rotate+quantize kernel needs a BH: its unfused
-            # `bh=None` fallback costs more than rotating by an identity.
+            # Fuse D1 scaling with an identity only when there is a scale to
+            # apply. An untransformed input can go to the direct packer.
             bh = self.BH
-            if bh is None:
+            if bh is None and self.pre_scale is not None:
                 bh = self._kernel_identity_bh
                 if bh is None or bh.device != x_flat.device or bh.dtype != dtype:
                     bh = torch.eye(self.had_block, dtype=dtype, device=x_flat.device)
@@ -530,6 +524,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
             bh=self.BH,
             bias=self.bias,
             compute_dtype=dtype,
+            wide_weight=not self._packed_range_fits_dtype(dtype),
         )
 
     def _can_use_triton(self, x: torch.Tensor) -> bool:

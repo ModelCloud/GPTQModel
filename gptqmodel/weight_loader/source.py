@@ -45,6 +45,7 @@ from .plan import (
     _LazyCheckpointAssembly,
     checkpoint_shard_or_raise,
     execute,
+    join_tensor_name,
     materialization_issue_message,
     slice_fused_mx_checkpoint_tensor,
     transform_checkpoint_tensor,
@@ -628,8 +629,8 @@ class CheckpointSource:
         del require_class_match, verify_shapes
 
         materialized = 0
-        param_cache: Dict[tuple[str, torch.dtype, bool], nn.Parameter] = {}
-        buffer_cache: Dict[tuple[str, torch.dtype], torch.Tensor] = {}
+        param_cache: Dict[tuple, nn.Parameter] = {}
+        buffer_cache: Dict[tuple, torch.Tensor] = {}
         modules = list(shell_model.named_modules())
         progress = log.pb(range(len(modules))).manual().set(show_left_steps=False)
         progress.title(f"Syncing lazy checkpoint writes ({len(modules)} modules)")
@@ -820,6 +821,7 @@ class CheckpointSource:
                 ):
                     continue
                 raw_tensors: Dict[str, torch.Tensor] = {}
+                local_expert_index = None if expert_index is None else 0
                 names_by_shard: Dict[str, list[str]] = {}
                 for name in (blocks_name, scales_name):
                     names_by_shard.setdefault(self.session.weight_map[name], []).append(
@@ -832,18 +834,27 @@ class CheckpointSource:
                         device="cpu",
                     ) as handler:
                         for name in names:
-                            raw_tensors[name] = handler.get_tensor(name)
+                            if expert_index is None:
+                                raw_tensors[name] = handler.get_tensor(name)
+                                continue
+                            source = handler.get_slice(name)
+                            shape = source.get_shape()
+                            if not shape or expert_index >= shape[0]:
+                                raise RuntimeError(
+                                    f"Fused MXFP4 quantization source shape mismatch: {name} -> {module_path}"
+                                )
+                            raw_tensors[name] = source[expert_index:expert_index + 1]
                 raw_blocks = raw_tensors[blocks_name]
                 raw_scales = raw_tensors[scales_name]
                 blocks = slice_fused_mx_checkpoint_tensor(
                     raw_blocks,
-                    expert_index=expert_index,
+                    expert_index=local_expert_index,
                     split_index=split_index,
                     split_dim=split_dim,
                 )
                 scales = slice_fused_mx_checkpoint_tensor(
                     raw_scales,
-                    expert_index=expert_index,
+                    expert_index=local_expert_index,
                     split_index=split_index,
                     split_dim=split_dim,
                 )
@@ -869,26 +880,13 @@ class CheckpointSource:
 
         resolved_module_path = self.translator._resolve_checkpoint_module_path(module_path)
         prefix = f"{resolved_module_path}."
-        grouped_names: Dict[str, list[tuple[str, str]]] = {}
-        for full_name, shard in self.session.weight_map.items():
-            if not full_name.startswith(prefix):
-                continue
-
-            rel_name = full_name[len(prefix):]
-            if not rel_name:
-                continue
-            if not recurse and "." in rel_name:
-                continue
-
-            grouped_names.setdefault(shard, []).append((rel_name, full_name))
-
-        tensors: Dict[str, torch.Tensor] = {}
-        for shard, names in grouped_names.items():
-            shard_path = self.session.shard_path(shard)
-            with safe_open(shard_path, framework="pt", device="cpu") as handler:
-                for rel_name, full_name in names:
-                    tensors[rel_name] = handler.get_tensor(full_name)
-        return tensors
+        names = [
+            name for name in self.session.names_with_prefix(prefix)
+            if len(name) > len(prefix) and (recurse or "." not in name[len(prefix):])
+        ]
+        return {
+            name[len(prefix):]: tensor for name, tensor in self.session.read(names).items()
+        }
 
     def _decode_mimo_checkpoint_tensor(
         self,
@@ -1309,14 +1307,8 @@ class CheckpointSource:
         *,
         shell_sub: nn.Module,
         module_path: str,
-        param_cache: Dict[
-            tuple[str, Optional[int], Optional[int], Optional[int | _LazyCheckpointAssembly], torch.dtype, bool],
-            nn.Parameter,
-        ],
-        buffer_cache: Dict[
-            tuple[str, Optional[int], Optional[int], Optional[int | _LazyCheckpointAssembly], torch.dtype],
-            torch.Tensor,
-        ],
+        param_cache: Dict[tuple, nn.Parameter],
+        buffer_cache: Dict[tuple, torch.Tensor],
         device: Optional[torch.device] = None,
     ) -> int:
         synced = 0
@@ -1335,54 +1327,60 @@ class CheckpointSource:
                     concat_source = self.translator._resolve_concat_checkpoint_tensor_sources(module_path, name)
                     if concat_source is not None:
                         full_names, concat_dim = concat_source
-                        source = self._read_concat_checkpoint_source(
-                            full_names,
-                            concat_dim,
-                            phase="direct-meta sync",
-                            kind=kind,
-                            module_path=module_path,
-                            rel_name=name,
-                            target_shape=target_shape,
-                            target_dtype=shell_tensor.dtype,
+                        zero_pad_rows = join_tensor_name(module_path, name).endswith(
+                            self.translator._zero_pad_row_suffixes
                         )
-                        cache_key = (",".join(full_names), None, None, concat_dim, shell_tensor.dtype)
+                        source_layout = (tuple(full_names), concat_dim, zero_pad_rows)
                     else:
                         full_name, expert_index, split_index, split_dim = self.translator._resolve_checkpoint_tensor_source(
                             module_path, name
                         )
                         if full_name is None:
                             continue
-                        # Raises the shared missing-shard error before any read.
-                        self._checkpoint_shard_or_raise(
-                            full_name,
-                            phase="direct-meta sync",
-                            kind=kind,
-                            module_path=module_path,
-                            rel_name=name,
-                            target_shape=target_shape,
-                            expert_index=expert_index,
-                            split_index=split_index,
-                            split_dim=split_dim,
-                        )
-                        source = self._read_transformed_checkpoint_tensor(
-                            full_name,
-                            phase="direct-meta sync",
-                            kind=kind,
-                            module_path=module_path,
-                            rel_name=name,
-                            target_shape=target_shape,
-                            target_dtype=shell_tensor.dtype,
-                            expert_index=expert_index,
-                            split_index=split_index,
-                            split_dim=split_dim,
-                            prefer_transposed=getattr(shell_sub, "is_transposed", None),
-                        )
-                        cache_key = (full_name, expert_index, split_index, split_dim, shell_tensor.dtype)
+                        prefer_transposed = getattr(shell_sub, "is_transposed", None)
+                        source_layout = (full_name, expert_index, split_index, split_dim, prefer_transposed)
 
+                    cache_key = (source_layout, target_shape, shell_tensor.dtype)
                     if kind == "param":
                         cache_key += (shell_tensor.requires_grad,)
                     new_tensor = cache.get(cache_key)
                     if new_tensor is None:
+                        if concat_source is not None:
+                            source = self._read_concat_checkpoint_source(
+                                full_names,
+                                concat_dim,
+                                phase="direct-meta sync",
+                                kind=kind,
+                                module_path=module_path,
+                                rel_name=name,
+                                target_shape=target_shape,
+                                target_dtype=shell_tensor.dtype,
+                            )
+                        else:
+                            self._checkpoint_shard_or_raise(
+                                full_name,
+                                phase="direct-meta sync",
+                                kind=kind,
+                                module_path=module_path,
+                                rel_name=name,
+                                target_shape=target_shape,
+                                expert_index=expert_index,
+                                split_index=split_index,
+                                split_dim=split_dim,
+                            )
+                            source = self._read_transformed_checkpoint_tensor(
+                                full_name,
+                                phase="direct-meta sync",
+                                kind=kind,
+                                module_path=module_path,
+                                rel_name=name,
+                                target_shape=target_shape,
+                                target_dtype=shell_tensor.dtype,
+                                expert_index=expert_index,
+                                split_index=split_index,
+                                split_dim=split_dim,
+                                prefer_transposed=prefer_transposed,
+                            )
                         new_tensor = source.to(device=device, dtype=shell_tensor.dtype).clone()
                         if kind == "param":
                             new_tensor = nn.Parameter(new_tensor, requires_grad=shell_tensor.requires_grad)

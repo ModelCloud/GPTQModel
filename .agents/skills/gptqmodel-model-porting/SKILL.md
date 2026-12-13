@@ -102,9 +102,10 @@ vocabulary before publishing.
 Import framework primitives from `gptqmodel/models/ports/runtime`, not from
 `transformers.modeling_*`. That package owns the attention backends, gradient
 checkpointing layer, flash-attention kwargs, output dataclasses, and generic
-task heads. `runtime/base.py` is the only bridge to the framework model base;
-do not add a second import of `transformers.modeling_utils` anywhere in the
-package.
+task heads. Ports inherit the package-owned base in `runtime/model_base.py`.
+The framework loader and saver are confined to `runtime/_framework_io.py`, the
+single checkpoint-boundary bridge; do not add a second import of
+`transformers.modeling_utils` anywhere in the package.
 
 The vocabulary keeps a *Known runtime deviations* table of modules that still
 register a released spelling. Do not add to it. A new `gate_name` /

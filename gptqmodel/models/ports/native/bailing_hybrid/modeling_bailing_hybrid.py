@@ -196,7 +196,7 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
 class BailingHybridPreTrainedModel(mla.DeepseekV3PreTrainedModel):
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
-        "gate.weight",
+        "router.weight",
         "conv1d",
         "dt_bias",
         "A_log",
@@ -221,6 +221,7 @@ class BailingHybridModel(BailingHybridPreTrainedModel, mla.DeepseekV3Model):
     # Full-attention and linear-attention layers both track cached tokens;
     # the shared Granite hybrid forward reads this flag from ``self``.
     has_cache_layers = True
+    embedding_multiplier = 1.0
     forward = GraniteMoeHybridModel.forward
 
 

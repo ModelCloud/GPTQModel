@@ -261,3 +261,39 @@ def test_marlin_bias_derivation_is_call_local():
         and value.shape == layer.bias.shape
         for value in retained
     )
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("cls", [MarlinLinear, AwqMarlinLinear], ids=["gptq", "awq"])
+@pytest.mark.parametrize("scale", [1.0 + 2.0**-10, 1.0], ids=["lossy", "exact"])
+def test_marlin_preserves_checkpoint_scale_on_first_bf16_forward(cls, scale):
+    _require_runtime(torch.bfloat16)
+    k = n = 128
+    layer = _layer(cls, k=k, n=n, group=128, dtype=torch.bfloat16)
+    _write_unit_weight(layer, k, n, 128)
+    if cls is MarlinLinear:
+        # Symmetric GPTQ stores its logical zero in the Marlin scalar type.
+        layer.qzeros.zero_()
+    layer.scales.data = torch.full_like(layer.scales, scale, dtype=torch.float16)
+    layer.bias = torch.full((n,), -2048, dtype=torch.float32, device=DEVICE)
+    packed_weight = layer.qweight.clone()
+    layer.post_init()
+    x = torch.full((1, k), 16, dtype=torch.bfloat16, device=DEVICE)
+
+    # Packed codes are 9 and both logical zero points are 8.
+    expected = torch.full_like(x, (9 - 8) * k * 16 * scale - 2048)
+    with torch.inference_mode():
+        actual = layer(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert getattr(layer, "_marlin_repacked", False) is (scale == 1.0)
+    if scale != 1.0:
+        assert layer.scales.dtype == torch.float16
+        assert torch.equal(layer.qweight, packed_weight)
+        with torch.inference_mode():
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                replayed = layer(x)
+            x[0, 0] = 0
+            graph.replay()
+        expected_replay = torch.full_like(x, (9 - 8) * (k - 1) * 16 * scale - 2048)
+        torch.testing.assert_close(replayed, expected_replay, rtol=0, atol=0)
