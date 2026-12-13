@@ -36,6 +36,8 @@ log = setup_logger()
 # Probe with small, known gains so this bound only absorbs serving-dtype
 # rounding. It must not grow with the checkpoint's gain or bias magnitude.
 _PROBE_TOLERANCE = 0.05
+# A repeated optimizer step may overlap the retained target with Adam scratch.
+_TEACHER_TARGET_MAX_BYTES = 16 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -351,17 +353,31 @@ def tune_norm_params(
             history = []
             skipped = 0
             start = time.time()
+            from ..models.ports.native.auto import NativePreTrainedModel
+
+            reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
+            previous_batch = None
+            cached_target = None
             for step in range(1, config.steps + 1):
-                batch = safe_batches[rng.randrange(len(safe_batches))]
+                batch_index = rng.randrange(len(safe_batches))
+                batch = safe_batches[batch_index]
                 input_ids = batch["input_ids"]
                 attention_mask = batch.get("attention_mask")
                 if attention_mask is None:
                     attention_mask = torch.ones_like(input_ids)
 
-                with torch.no_grad():
-                    target = F.log_softmax(
-                        _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)).float(), dim=-1
-                    ).to(student_device)
+                if batch_index != previous_batch:
+                    cached_target = None
+                target = cached_target
+                if target is None:
+                    with torch.no_grad():
+                        target = F.log_softmax(
+                            _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)).float(),
+                            dim=-1,
+                        ).to(student_device)
+                    if reuse_target and target.nbytes <= _TEACHER_TARGET_MAX_BYTES:
+                        cached_target = target
+                        previous_batch = batch_index
                 mask = attention_mask.to(student_device).float()
                 student = F.log_softmax(
                     _logits(model, input_ids.to(student_device), attention_mask.to(student_device)).float(), dim=-1
