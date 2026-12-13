@@ -238,6 +238,40 @@ def _twla_ternary_gemm_kernel(
     )
 
 
+@triton_jit
+def _narrow_rotated_activations_kernel(
+    x_ptr,
+    narrow_ptr,
+    wide_rows_ptr,
+    K,
+    stride_xm,
+    stride_xk,
+    BLOCK_K: tl.constexpr,
+):
+    row = tl.program_id(0)
+    columns = tl.arange(0, BLOCK_K)
+    values = tl.load(x_ptr + row * stride_xm + columns * stride_xk, mask=columns < K, other=0.0)
+    narrowed = values.to(tl.float16)
+    tl.store(narrow_ptr + row * K + columns, narrowed, mask=columns < K)
+    wide = tl.sum((tl.abs(narrowed) == float("inf")).to(tl.int32), 0) > 0
+    tl.store(wide_rows_ptr + row, wide)
+
+
+def _narrow_rotated_activations(x):
+    rows, columns = x.shape
+    if columns > 65536:
+        narrowed = x.to(torch.float16)
+        return narrowed, torch.isinf(narrowed).any(dim=1)
+    narrowed = torch.empty_like(x, dtype=torch.float16, memory_format=torch.contiguous_format)
+    wide_rows = torch.empty(rows, dtype=torch.bool, device=x.device)
+    with torch.cuda.device(x.device):
+        _narrow_rotated_activations_kernel[(rows,)](
+            x, narrowed, wide_rows, columns, *x.stride(),
+            BLOCK_K=triton.next_power_of_2(columns),
+        )
+    return narrowed, wide_rows
+
+
 def _validate(
     x: torch.Tensor,
     qweight: torch.Tensor,
@@ -323,8 +357,7 @@ def twla_gemm(
         # Keep the FP16 tensor-core path for ordinary rows. The second launch
         # skips their work on device and overwrites only rows whose rotated
         # values cannot be sent through a half input.
-        narrowed = x.to(torch.float16)
-        wide_rows = torch.isinf(narrowed).any(dim=1)
+        narrowed, wide_rows = _narrow_rotated_activations(x)
         _launch_twla_gemm(narrowed, qweight, scales, shifts, group_size, bias, out)
         _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out, wide_rows=wide_rows)
     else:
