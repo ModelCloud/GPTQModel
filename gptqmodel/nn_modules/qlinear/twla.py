@@ -437,7 +437,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             return False
         return self.bias is None or self.bias.device == x.device
 
-    def _fused_forward(self, x_flat: torch.Tensor) -> torch.Tensor:
+    def _fused_forward(self, x_flat: torch.Tensor, *, fp16_rotation: bool = False) -> torch.Tensor:
         gemm = _twla_gpu_gemm()
         return gemm(
             x_flat,
@@ -446,6 +446,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             self.shifts,
             self.group_size,
             self.bias,
+            fp16_rotation=fp16_rotation,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -457,10 +458,13 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
 
         with fp32_epilogue_context(x.device.type):
             if self._kotms_enabled:
+                # A finite FP16 input can rotate to an out-of-range FP16
+                # coefficient even when the final linear result fits.
+                rotation_dtype = torch.float32 if x.dtype == torch.float16 else x.dtype
                 x_flat = apply_kronecker(
-                    x_flat,
-                    self.twla_l.to(dtype=x.dtype),
-                    self.twla_r.to(dtype=x.dtype),
+                    x_flat.to(dtype=rotation_dtype),
+                    self.twla_l.to(dtype=rotation_dtype),
+                    self.twla_r.to(dtype=rotation_dtype),
                 )
             if self._act_bits_int < 16:
                 x_flat = quantize_activation(
@@ -471,10 +475,11 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 )
 
             if self._can_use_fused(x_flat):
-                return self._fused_forward(x_flat).reshape(out_shape)
+                fp16_rotation = x.dtype == torch.float16 and self._kotms_enabled
+                return self._fused_forward(x_flat, fp16_rotation=fp16_rotation).reshape(out_shape)
 
-            if x_flat.dtype == torch.float16:
-                return self._forward_torch(x_flat, torch.float32).reshape(out_shape)
+            if x.dtype == torch.float16:
+                return self._forward_torch(x_flat, torch.float32).to(x.dtype).reshape(out_shape)
 
             # A decoded TWLA coefficient is the sum of two finite FP16
             # values, so this bound leaves room for every product and the sum

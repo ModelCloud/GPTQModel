@@ -869,6 +869,41 @@ def test_kernel_identity_rotation_when_kotms_disabled():
     assert int(kernel.twla_enabled.item()) == 0
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_kernel_fp16_rotation_preserves_finite_weighted_sum(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    in_features = 32
+    group_size = 16
+    kernel = _make_kernel(
+        in_features=in_features, out_features=8, group_size=group_size, dtype=torch.float16, bias=False,
+    )
+    dim_l, dim_r = kernel.dim_l, kernel.dim_r
+    left = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(dim_l)] for i in range(dim_l)],
+        dtype=torch.float32,
+    ) / math.sqrt(dim_l)
+    right = torch.eye(dim_r)
+    scale = 2.0**-10
+    kernel.pack(
+        nn.Linear(in_features, 8, bias=False),
+        qweight=pack_trits(torch.ones(8, in_features)),
+        scales=torch.full((2, 8), scale),
+        shifts=torch.zeros(2, 8),
+        g_idx=torch.arange(in_features, dtype=torch.int32) // group_size,
+        left=left,
+        right=right,
+        kotms_enabled=True,
+        act_bits=16,
+    )
+    kernel.to(device)
+    x = torch.tensor([100.0, 30000.0], device=device, dtype=torch.float16)[:, None].expand(-1, in_features)
+    rotation = _row_major_kronecker(left.double(), right.double()).to(device)
+    expected = ((x.double() @ rotation.T).sum(-1)[:, None] * scale).expand(-1, 8).half()
+
+    torch.testing.assert_close(kernel(x), expected, rtol=0, atol=0)
+
+
 def test_kernel_checkpoint_roundtrip(tmp_path):
     from safetensors.torch import load_file, save_file
 
