@@ -206,7 +206,7 @@ class SiglipVisionModel(SiglipPreTrainedModel):
         super().__init__(config)
         self.embeddings = self.embeddings_type(config)
         self.encoder = self.encoder_type(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.use_head = config.vision_use_head
         if self.use_head:
             self.head = self.head_type(config)
@@ -214,7 +214,7 @@ class SiglipVisionModel(SiglipPreTrainedModel):
 
     def _encode_patches(self, embedded, padding, **kwargs):
         mask = create_bidirectional_mask(self.config, embedded, padding)
-        hidden = self.post_attention_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
+        hidden = self.final_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
         pooled = self.head(hidden, padding) if self.use_head else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
 

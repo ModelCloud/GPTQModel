@@ -85,7 +85,7 @@ class Idefics2VisionTransformer(Idefics2PreTrainedModel):
         super().__init__(config)
         self.embeddings = self.embeddings_type(config)
         self.encoder = self.encoder_type(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -104,7 +104,7 @@ class Idefics2VisionTransformer(Idefics2PreTrainedModel):
         embeds = self.embeddings(pixel_values, patch_attention_mask)
         mask = create_bidirectional_mask(self.config, embeds, patch_attention_mask.flatten(1))
         features = self.encoder(embeds, mask, **kwargs)
-        return BaseModelOutputWithPooling(last_hidden_state=self.post_attention_layernorm(features.last_hidden_state))
+        return BaseModelOutputWithPooling(last_hidden_state=self.final_layernorm(features.last_hidden_state))
 
 
 class Idefics2MLP(nn.Module):

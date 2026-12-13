@@ -38,13 +38,13 @@ _OVIS26_MOE_RELEASE_SHARD_MAP_SHA256 = "3720b58265b47feca93559639771645f29f36dee
 _OVIS26_FINAL_VISION_NORM = frozenset(
     "visual_tokenizer.vit.vision_model.post_layernorm." + name for name in ("weight", "bias")
 )
-# #7759 renamed the runtime module to the canonical ``post_attention_layernorm``
-# while the released archive keeps ``post_layernorm``. Both spellings name the
-# same preserved-but-unused norm, so non-finite archival bytes are allowed for
+# The runtime module is the canonical ``final_layernorm`` while the released
+# archive keeps ``post_layernorm``. Both spellings name the same
+# preserved-but-unused norm, so non-finite archival bytes are allowed for
 # either; the index-integrity check above still compares against the released
 # spelling only.
 _OVIS26_PRESERVED_VISION_NORM = _OVIS26_FINAL_VISION_NORM | frozenset(
-    "visual_tokenizer.vit.vision_model.post_attention_layernorm." + name for name in ("weight", "bias")
+    "visual_tokenizer.vit.vision_model.final_layernorm." + name for name in ("weight", "bias")
 )
 _BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
 _BLT_RELEASE_HASH_SHAPE = (3000012, 1024)

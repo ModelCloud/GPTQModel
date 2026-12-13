@@ -126,7 +126,7 @@ class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionPreTrainedModel):
         super().__init__(config)
         self.embeddings = MiniCPMV4_6VisionEmbeddings(config)
         self.encoder = MiniCPMV4_6VisionEncoder(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.vit_merger = MiniCPMV4_6ViTWindowAttentionMerger(config)
         self.post_init()
 
@@ -152,7 +152,7 @@ class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionPreTrainedModel):
                 x = self.vit_merger(x, sizes, **kwargs)
                 options, sizes, _ = self.get_downsampled_inputs(sizes, None, x.device)
         return BaseModelOutputWithPooling(
-            last_hidden_state=self.post_attention_layernorm(x),
+            last_hidden_state=self.final_layernorm(x),
             hidden_states=None if history is None else tuple(history),
             attentions=() if kwargs.get("output_attentions", self.config.output_attentions) else None,
         )

@@ -266,7 +266,7 @@ class CLIPVisionModel(CLIPPreTrainedModel):
         self.embeddings = CLIPVisionEmbeddings(config)
         self.pre_layrnorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.encoder = CLIPEncoder(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
     @capture_outputs
@@ -275,7 +275,7 @@ class CLIPVisionModel(CLIPPreTrainedModel):
             raise ValueError("CLIP vision encoding requires pixel_values.")
         embedded = self.embeddings(pixel_values, interpolate_pos_encoding)
         hidden = self.encoder(self.pre_layrnorm(embedded), is_causal=False, **kwargs).last_hidden_state
-        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=self.post_attention_layernorm(hidden[:, 0]))
+        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=self.final_layernorm(hidden[:, 0]))
 
 
 class CLIPTextModelWithProjection(CLIPPreTrainedModel):

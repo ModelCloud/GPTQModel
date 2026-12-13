@@ -322,7 +322,7 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
     x = x + embedding.position_embedding.weight.double()[[0, 2, 8, 10]].unsqueeze(0)
     x = x + attention(norm(x, layer.layer_norm1), layer.self_attn, 2)
     x = x + linear(F.gelu(linear(norm(x, layer.layer_norm2), layer.mlp.up), approximate="tanh"), layer.mlp.down)
-    expected = norm(x, model.vpm.post_layernorm)
+    expected = norm(x, model.vpm.final_layernorm)
     with torch.no_grad():
         actual = model.vpm(pixels, tgt_sizes=torch.tensor([[2, 2]])).last_hidden_state
     tolerance = {torch.float32: 2e-5, torch.float16: 0.007, torch.bfloat16: 0.07}[dtype]

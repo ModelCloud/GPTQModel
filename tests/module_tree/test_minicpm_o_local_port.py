@@ -133,7 +133,7 @@ def test_every_real_pinned_checkpoint_key_and_header_shape(version):
                 name = name.replace(".input_layernorm.", ".layer_norm1.")
                 name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
             else:
-                name = name.replace(".post_attention_layernorm.", ".post_layernorm.")
+                name = name.replace(".final_layernorm.", ".post_layernorm.")
         return name
 
     actual = {released_key(key): list(value.shape) for key, value in model.state_dict().items()}

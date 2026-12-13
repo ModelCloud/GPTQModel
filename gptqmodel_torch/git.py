@@ -125,7 +125,7 @@ class StandaloneGit(_StandaloneDecoder):
             raise ValueError("The number of frames exceeds the GIT checkpoint's temporal embeddings")
         tower = self.git.image_encoder.vision_model
         frames = pixels.flatten(0, 1) if video else pixels
-        hidden = tower.post_attention_layernorm(tower(frames, [-1], interpolate))
+        hidden = tower.final_layernorm(tower(frames, [-1], interpolate))
         if video:
             hidden = hidden.unflatten(0, pixels.shape[:2])
             frame_positions = torch.stack(list(temporal)[:pixels.size(1)], dim=1)

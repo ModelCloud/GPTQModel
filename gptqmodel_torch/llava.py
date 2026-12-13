@@ -115,7 +115,7 @@ class _ClipVision(nn.Module):
         self.pre_layrnorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
-        self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
+        self.final_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, pixels, indices, interpolate):
         # State zero is the normalized embedding input to the first encoder block.

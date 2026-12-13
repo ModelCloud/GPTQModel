@@ -85,12 +85,12 @@ class GitModel(RobertaPreTrainedModel):
     def _visual_tokens(self, pixels, interpolate):
         if pixels.ndim == 4:
             vision = self.image_encoder.vision_model(pixels, interpolate_pos_encoding=interpolate).last_hidden_state
-            vision = self.image_encoder.vision_model.post_attention_layernorm(vision)
+            vision = self.image_encoder.vision_model.final_layernorm(vision)
         elif pixels.ndim == 5:
             frames = []
             for index, frame in enumerate(pixels.unbind(1)):
                 features = self.image_encoder.vision_model(frame, interpolate_pos_encoding=interpolate).last_hidden_state
-                frames.append(self.image_encoder.vision_model.post_attention_layernorm(features) + self.img_temporal_embedding[index])
+                frames.append(self.image_encoder.vision_model.final_layernorm(features) + self.img_temporal_embedding[index])
             vision = torch.cat(frames, 1)
         else:
             raise ValueError("GIT expects a BCHW image or a BTCHW video")

@@ -54,7 +54,7 @@ def _released_checkpoint_key(name):
             name = name.replace(".input_layernorm.", ".layer_norm1.")
             name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
         else:
-            name = name.replace(".post_attention_layernorm.", ".post_layernorm.")
+            name = name.replace(".final_layernorm.", ".post_layernorm.")
     return name
 
 

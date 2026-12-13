@@ -70,7 +70,7 @@ class _VisionTower(_SiglipEncoder):
                 if use_window_merger and i == self.insert_layer:
                     features = self.vit_merger(features, grid)
                     grid = _downsample_grid(grid, self.window)
-            outputs.append((self.post_attention_layernorm(features), grid))
+            outputs.append((self.final_layernorm(features), grid))
         return outputs
 
 

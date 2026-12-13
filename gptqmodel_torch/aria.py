@@ -143,7 +143,7 @@ class StandaloneAria(_ImageTokenDecoder):
         self.model = nn.Module()
         self.model.vision_tower = _MaskedSiglipEncoder(vision)
         if kind == "aria_vision_model":
-            self.model.vision_tower.post_attention_layernorm = nn.Identity()
+            self.model.vision_tower.final_layernorm = nn.Identity()
         queries = config.get("projector_patch_to_query_dict") or {1225: 128, 4900: 256}
         self.model.multi_modal_projector = _AriaProjector(
             vision["hidden_size"], vision["attention_heads"], text["hidden_size"], queries,

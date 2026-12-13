@@ -376,7 +376,7 @@ def test_independent_vision_equations_and_patch_positions(implementation, versio
         x = x + _linear(attn, layer.self_attn.out)
         x = x + _linear(F.gelu(_linear(_norm(x, layer.post_attention_layernorm), layer.mlp.up), approximate="tanh"),
                         layer.mlp.down)
-    expected = _norm(x, tower.post_attention_layernorm)
+    expected = _norm(x, tower.final_layernorm)
     with torch.inference_mode():
         actual = tower(pixels, mask, sizes).last_hidden_state
     torch.testing.assert_close(actual.double(), expected, atol=2e-6, rtol=3e-5)

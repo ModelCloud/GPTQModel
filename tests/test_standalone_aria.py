@@ -193,7 +193,7 @@ def test_aria_text_matches_multimodal_decoder_and_rotary_cache(aria_checkpoints,
 
 
 @pytest.mark.parametrize(("vision_kind", "text_kind", "digest"), [
-    ("idefics3_vision", "aria_text", "aaa782c5c47289ed48e6bda003cded5df8b5d6dea4820136c1d752a7efa48a28"),
+    ("idefics3_vision", "aria_text", "b3938d529004d1c2220515b759358bf9f2eb92fc8f2bc4eebd4a3d4313091b2e"),
     ("aria_vision_model", "aria_moe_lm", "4fb6705e0a7a5d117651dd697dff815643e0775d86ef2c2138124c46aea4b8eb"),
 ])
 def test_released_aria_canonical_shapes(vision_kind, text_kind, digest):

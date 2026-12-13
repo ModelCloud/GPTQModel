@@ -111,7 +111,7 @@ class GraniteDoclingVisionModel(SiglipPreTrainedModel):
         super().__init__(config)
         self.embeddings = SiglipVisionEmbeddings(config)
         self.encoder = SiglipEncoder(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.connector = Connector(config)
         self.post_init()
 
@@ -122,7 +122,7 @@ class GraniteDoclingVisionModel(SiglipPreTrainedModel):
             x = layer(x, attention_mask=None)
             if index in self.config.deepstack_visual_indexes:
                 deep.append(x)
-        return self.post_attention_layernorm(x), deep
+        return self.final_layernorm(x), deep
 
     def forward(self, pixel_values, fine=False, **kwargs):
         final, intermediate = self.encode(pixel_values)

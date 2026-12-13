@@ -123,7 +123,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
         navit = config.navit_config()
         self.embeddings = Siglip2VisionEmbeddings(navit)
         self.layers = nn.ModuleList(Siglip2EncoderLayer(navit) for _ in range(navit.layers_hidden))
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary_emb = VisionRotaryEmbedding(config.hidden_size // config.attention_heads // 2,
                                               theta=config.rope_parameters["rope_theta"])
         self.fullatt_block_indexes = navit.fullatt_block_indexes
@@ -150,7 +150,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, grid_thw, output_attentions=False, return_raw_features=False, **kwargs):
         raw = self.encode_patches(self.embeddings(pixel_values, grid_thw), grid_thw, output_attentions=output_attentions)
-        return BaseModelOutputWithPooling(last_hidden_state=self.post_attention_layernorm(raw),
+        return BaseModelOutputWithPooling(last_hidden_state=self.final_layernorm(raw),
                                           pooler_output=raw if return_raw_features else None)
 
 
