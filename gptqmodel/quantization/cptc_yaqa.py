@@ -16,6 +16,7 @@ from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
 from ..utils.triangular import solve_triangular as _solve_triangular
+from ..utils.triangular import try_cptc_feedback as _try_cptc_feedback
 from .cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
@@ -187,6 +188,9 @@ def block_feedback(sketch, signs, tile, damping):
     hessian.div_(2 * mean)
     hessian.diagonal().add_(damping)
     chol = _cholesky(hessian)
+    feedback = _try_cptc_feedback(chol, tile)
+    if feedback is not None:
+        return feedback
     width = chol.shape[0]
     groups = width // tile
     diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)

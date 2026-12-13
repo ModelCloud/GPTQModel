@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import torch
 
-from ._gpu_bridge import load_kernel, supported_device
+from ._gpu_bridge import KernelBuildError, load_kernel, supported_device
 
 
 def solve_triangular_supported(
@@ -50,3 +50,32 @@ def solve_triangular(
     if not solve_triangular_supported(A, B, upper=upper, unitriangular=unitriangular, left=left):
         raise ValueError("operands are outside the CUDA/HIP triangular solve envelope")
     return load_kernel("solve_triangular").solve_triangular(A, B, upper, unitriangular)
+
+
+def try_cptc_feedback(factor: torch.Tensor, rows: int) -> torch.Tensor | None:
+    """Return packed FP32 feedback for a lower Cholesky factor on the measured GPUs."""
+    if (
+        torch.compiler.is_compiling()
+        or not supported_device(factor)
+        or factor.layout != torch.strided
+        or factor.dtype != torch.float64
+        or factor.ndim != 2
+        or factor.is_neg()
+        or factor.requires_grad
+        or torch.autograd.forward_ad._current_level >= 0
+        or torch._C._are_functorch_transforms_active()
+    ):
+        return None
+    width = factor.shape[0]
+    if (
+        rows not in (8, 16)
+        or not 512 <= width <= 4096
+        or width % rows
+        or factor.shape[1] != width
+        or not (factor.is_contiguous() or factor.stride() == (1, width))
+    ):
+        return None
+    try:
+        return load_kernel("solve_triangular").cptc_feedback(factor, rows)
+    except KernelBuildError:
+        return None

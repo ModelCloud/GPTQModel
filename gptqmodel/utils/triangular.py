@@ -41,6 +41,16 @@ def _solve_triangular_fp64(system, rhs, *, upper, unit_diagonal):
     return None
 
 
+def try_cptc_feedback(factor: torch.Tensor, rows: int) -> torch.Tensor | None:
+    """Return fused CPTC YAQA feedback when the standalone kernel is available."""
+
+    try:
+        from gptqmodel_torch.linalg._gpu_solve_triangular import try_cptc_feedback as feedback
+    except ImportError:  # pragma: no cover - older standalone installation
+        return None
+    return feedback(factor, rows)
+
+
 def solve_triangular(
     system: torch.Tensor,
     rhs: torch.Tensor,

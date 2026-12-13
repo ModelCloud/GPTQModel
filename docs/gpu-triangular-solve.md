@@ -65,3 +65,49 @@ PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --interleaved
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --yaqa-output
 ```
+
+## Fused CPTC YAQA feedback
+
+`block_feedback` uses the same FP64 substitution to produce the final
+contiguous FP32 feedback matrix directly from a lower Cholesky factor.
+The kernel skips solving structural zero RHS columns and clears each
+diagonal tile while writing the result. The solve reads both row-major and
+column-major factors by stride. An invalid factor block still propagates
+nonfinite values in the same positions as a separate solve.
+
+| Stage | Separate path | Fused path |
+| --- | --- | --- |
+| Input | `block_feedback` constructs diagonal and RHS views of Cholesky | `try_cptc_feedback` accepts the lower Cholesky factor directly |
+| Solve | `solve_tile` solves every RHS and writes an FP64 result | `solve_tile` computes FP64 substitution for contributing RHS columns |
+| Output | The caller permutes, makes the result contiguous, clears diagonal tiles, and casts to FP32 | The kernel writes contiguous FP32 feedback with those tiles already cleared |
+
+```mermaid
+flowchart TD
+    A["block_feedback gets the lower Cholesky factor"] --> B{"try_cptc_feedback accepts device, layout and size?"}
+    B -- yes --> C["cptc_feedback launches solve_tile"]
+    C --> D["Write contiguous FP32 feedback"]
+    B -- no --> E["Construct diagonal and RHS views"]
+    C -. build unavailable .-> E
+    E --> F["solve_triangular, permute, clear diagonal tiles, cast"]
+```
+
+The fused path covers tile sizes 8 and 16 and square factors from 512 to
+4096 rows divisible by the tile size. The benchmark sweeps both tile sizes,
+both factor layouts, and 15 widths, including non-power-of-two and partial
+column tiles. The fused kernel produced bit-for-bit identical FP32
+feedback across all 60 cases per GPU. Each result uses the median of seven
+alternating warmed wall-time samples against the previous native solve plus
+output processing.
+
+| GPU | Minimum speedup | Median speedup | Maximum speedup |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 1.39× | 2.42× | 5.29× |
+| Radeon AI PRO R9700 | 1.86× | 2.72× | 5.22× |
+
+Use `--yaqa-output` to include the permutation, diagonal clearing, and FP32
+conversion in the separate-path measurement.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --yaqa-output
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --yaqa-output --interleaved
+```

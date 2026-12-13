@@ -100,3 +100,49 @@ def test_triangular_captures_current_stream(device):
         captured = native.solve_triangular(system, rhs, upper=True)
     graph.replay()
     torch.testing.assert_close(captured, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("interleaved", [False, True])
+@pytest.mark.parametrize("width,rows", [(520, 8), (528, 16), (768, 8), (1024, 16), (2048, 8), (4096, 16)])
+def test_fused_feedback_matches_strided_fp64_solve(device, interleaved, width, rows):
+    system, rhs = _operands(width, rows, device, interleaved)
+    factor = rhs.permute(2, 0, 1).reshape(width, width)
+    groups = width // rows
+    diagonal = torch.arange(groups, device=device)
+    expected = native.solve_triangular(system, rhs, upper=True).permute(2, 0, 1).reshape(width, width)
+    expected.view(groups, rows, groups, rows)[diagonal, :, diagonal, :] = 0
+    actual = native.try_cptc_feedback(factor, rows)
+    assert actual is not None and actual.is_contiguous() and actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected.float(), rtol=0, atol=0)
+
+
+def test_fused_feedback_preserves_nonfinite_propagation(device):
+    width, rows = 512, 8
+    system, rhs = _operands(width, rows, device, True)
+    factor = rhs.permute(2, 0, 1).view(width, width)
+    factor[rows + 1, rows] = torch.nan
+    groups = width // rows
+    diagonal = torch.arange(groups, device=device)
+    expected = native.solve_triangular(system, rhs, upper=True).permute(2, 0, 1).view(width, width)
+    expected.view(groups, rows, groups, rows)[diagonal, :, diagonal, :] = 0
+    actual = native.try_cptc_feedback(factor, rows)
+    torch.testing.assert_close(actual, expected.float(), rtol=0, atol=0, equal_nan=True)
+
+
+def test_fused_feedback_replays_on_the_current_stream(device):
+    width, rows = 512, 16
+    _, rhs = _operands(width, rows, device, True)
+    factor = rhs.permute(2, 0, 1).reshape(width, width)
+    assert native.try_cptc_feedback(factor, rows) is not None
+    assert native.try_cptc_feedback(factor, 7) is None
+    assert native.try_cptc_feedback(factor[:-1, :-1], rows) is None
+    assert native.try_cptc_feedback(factor[:0, :0], rows) is None
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        actual = native.try_cptc_feedback(factor, rows)
+    factor[rows, 0].add_(0.1)
+    graph.replay()
+    expected = native.try_cptc_feedback(factor, rows)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
