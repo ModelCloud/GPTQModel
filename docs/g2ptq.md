@@ -79,6 +79,15 @@ flowchart TD
     M --> O
 ```
 
+The grouped inversion allocates its final factor tensor on the active
+device. Each successful inverse writes one group slice and releases its
+temporary before the next inverse. A CPU retry allocates its own tensor.
+
+| Group-factor assembly | Before | After |
+| --- | --- | --- |
+| Successful inversion | Keep every factor, then allocate the stacked copy | Keep the destination and one factor at a time |
+| Failed group or device | Abandon the assembly | Abandon the partial destination and use the same retry or fallback |
+
 ## Two calibration streams
 
 The block objective compares the quantized block against the full-precision

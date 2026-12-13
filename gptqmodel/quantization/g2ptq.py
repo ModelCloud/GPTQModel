@@ -531,14 +531,16 @@ class G2PTQ(GPTQ):
         del W
 
         def _invert_groups():
-            factors, damps = [], []
+            factors = hessians.new_empty(hessians.shape)
+            damps = []
             for group_index in range(num_groups):
                 group_factor, group_damp = self.hessian_inverse(hessians[group_index])
                 if group_factor is None:
                     return None, 1.0
-                factors.append(group_factor)
+                factors[group_index].copy_(group_factor)
+                del group_factor
                 damps.append(group_damp)
-            return torch.stack(factors), max(damps)
+            return factors, max(damps)
 
         def _prepare_cpu(cpu_device):
             nonlocal hessians, gradient, weight_groups, scale, zero
