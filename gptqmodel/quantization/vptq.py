@@ -190,10 +190,14 @@ def _vectors_to_matrix(vectors: torch.Tensor, cols: int, padded_rows: int, rows:
     return data[:rows]
 
 
+_ScreenOperands = Tuple[torch.Tensor, torch.Tensor, torch.Tensor, float, torch.Tensor]
+_ScreenCache = Dict[Tuple[torch.Tensor, torch.dtype], _ScreenOperands]
+
+
 def _screen_setup(
     centroids: torch.Tensor,
     data: torch.Tensor,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> _ScreenOperands:
     """Prepare the mean-shifted screen and its rounding bound for a codebook.
 
     The screen is the expanded form `||c||^2 - 2 x.c`, which is what keeps a
@@ -350,6 +354,7 @@ def _chunked_assign(
     centroids: torch.Tensor,
     *,
     chunk_bytes: int = _DISTANCE_CHUNK_BYTES,
+    screen_cache: Optional[_ScreenCache] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Assign each row of `data` to its nearest centroid.
 
@@ -405,9 +410,13 @@ def _chunked_assign(
         1, chunk_bytes // max(1, num_centroids * torch.finfo(screen_dtype).bits // 8)
     )
 
-    shifted_centroids_t, centroid_norms, reference, error_slope, centroid_norm_max = (
-        _screen_setup(centroids, data)
-    )
+    cache_key = (centroids, data.dtype)
+    screen = screen_cache.get(cache_key) if screen_cache is not None else None
+    if screen is None:
+        screen = _screen_setup(centroids, data)
+        if screen_cache is not None:
+            screen_cache[cache_key] = screen
+    shifted_centroids_t, centroid_norms, reference, error_slope, centroid_norm_max = screen
 
     assignment = torch.empty(num_rows, dtype=torch.int64, device=data.device)
     residual = torch.empty(num_rows, dtype=data.dtype, device=data.device)
@@ -1184,6 +1193,10 @@ class VPTQ:
         quantized = torch.zeros_like(weight)
         qerror = torch.zeros_like(weight)
 
+        # A pass visits groups in order. Keep only the fixed operands of the
+        # current main and residual codebooks, then release them at the boundary.
+        screen_cache: _ScreenCache = {}
+        screen_group = None
         for block_start in range(0, columns, block_size):
             block_end = min(block_start + block_size, columns)
             block_weight = weight[:, block_start:block_end].clone()
@@ -1194,6 +1207,12 @@ class VPTQ:
             for k in range(block_end - block_start):
                 column_index = block_start + k
                 column = block_weight[:, k : k + 1]
+                cidx = vptq_group_for_column(
+                    column_index, outlier_size=self._outlier_size, group_size=self._group_size
+                )
+                if cidx != screen_group:
+                    screen_cache.clear()
+                    screen_group = cidx
                 q_column, index, res_index = self._quantize_column(
                     column,
                     column_index,
@@ -1201,12 +1220,10 @@ class VPTQ:
                     vector_lens=vector_lens,
                     centroids=centroids,
                     res_centroids=res_centroids if enable_residual else None,
+                    screen_cache=screen_cache,
                 )
                 block_qweight[:, k : k + 1] = q_column
 
-                cidx = vptq_group_for_column(
-                    column_index, outlier_size=self._outlier_size, group_size=self._group_size
-                )
                 if index is not None and index_tensors.get(cidx) is not None:
                     group_start = group_bounds[cidx][0]
                     index_tensors[cidx][:, column_index - group_start] = index
@@ -1235,6 +1252,7 @@ class VPTQ:
         vector_lens,
         centroids: Dict[int, Optional[torch.Tensor]],
         res_centroids: Optional[Dict[int, Optional[torch.Tensor]]],
+        screen_cache: Optional[_ScreenCache] = None,
     ):
         del group_bounds
         cidx = vptq_group_for_column(
@@ -1248,7 +1266,7 @@ class VPTQ:
         vector_len = vector_lens[0] if cidx == 0 else vector_lens[1]
         rows = column.shape[0]
         vectors, padded_rows = _matrix_to_vectors(column, vector_len)
-        assignment, _ = _chunked_assign(vectors, codebook)
+        assignment, _ = _chunked_assign(vectors, codebook, screen_cache=screen_cache)
         selected = codebook[assignment]
 
         res_assignment = None
@@ -1256,7 +1274,7 @@ class VPTQ:
         if res_codebook is not None:
             res_codebook = res_codebook.to(dtype=column.dtype)
             residual = vectors - selected
-            res_assignment, _ = _chunked_assign(residual, res_codebook)
+            res_assignment, _ = _chunked_assign(residual, res_codebook, screen_cache=screen_cache)
             selected = selected + res_codebook[res_assignment]
 
         quantized_column = _vectors_to_matrix(selected, 1, padded_rows, rows)
