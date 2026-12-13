@@ -39,7 +39,7 @@ from ..quantization.dtype import (
     dequantize_fp8,
     quark_floatx_formats,
 )
-from ..quantization.nvfp4 import decode_e4m3_codes
+from ..quantization.nvfp4 import E4M3_MAX, decode_e4m3_codes
 from ..utils.logger import setup_logger
 from ..utils.planar_packing import (
     PLANAR_BITS,
@@ -1585,11 +1585,14 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
-            if raw_e4m3_scales and scale.dtype == torch.uint8:
+            code_bytes = raw_e4m3_scales and scale.dtype == torch.uint8
+            bounded_e4m3 = code_bytes or scale.dtype == getattr(torch, "float8_e4m3fn", None)
+            if code_bytes:
                 scale = decode_e4m3_codes(scale)
 
             scale_2_key = key + "_scale_2"
             # ModelOpt stores an optional global scale in weight_scale_2.
+            scale_2 = None
             if tensor_lookup is not None and tensor_lookup.has_tensor(
                 scale_2_key,
                 local_reader=reader,
@@ -1600,15 +1603,39 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
-                scale = scale.to(torch.float32) * scale_2.to(torch.float32)
             elif scale_2_key in reader_keys:
-                scale = scale.to(torch.float32) * reader.get_tensor(scale_2_key).to(torch.float32)
+                scale_2 = reader.get_tensor(scale_2_key)
+
+            decode_dtype = target_dtype
+            if scale_2 is not None:
+                if target_dtype != torch.float64:
+                    block_scale = scale.float()
+                    global_scale = scale_2.float()
+                    combined = block_scale * global_scale
+                    fp32 = torch.finfo(torch.float32)
+                    if bounded_e4m3:
+                        # The smallest nonzero E4M3 value is 2**-9. Check
+                        # only the global multiplier for native E4M3 storage.
+                        magnitude = global_scale.abs()
+                        unsafe = (magnitude > fp32.max / E4M3_MAX) | (
+                            (magnitude < fp32.tiny * 2**9) & (scale_2 != 0)
+                        )
+                    else:
+                        unsafe = combined.isinf() | (
+                            (combined.abs() < fp32.tiny) & (scale != 0) & (scale_2 != 0)
+                        )
+                    if bool(unsafe.any()):
+                        decode_dtype = torch.float64
+                # Keep the scale product and E2M1 multiplication wide when a
+                # premature FP32 cast could erase a finite final weight.
+                scale = scale.double() * scale_2.double() if decode_dtype == torch.float64 else combined
+
             LOG.debug("Using scale tensor '%s' for NVFP4 weight '%s'", scale_key, key)
             deq = dequantize_f4_e2m1(
                 tensor,
                 scale=scale,
                 axis=None,
-                target_dtype=target_dtype,
+                target_dtype=decode_dtype,
             )
             tensors[key] = finalize_for_save(deq, target_dtype)
         elif key.endswith((".weight_scale", ".weight_scale_2")):
@@ -3066,6 +3093,8 @@ def dequantize_model(
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
     resume_identity = _resume_identity(model_path, files, target_dtype)
+    if fmt == "nvfp4":
+        resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"

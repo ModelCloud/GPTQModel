@@ -433,6 +433,8 @@ def _dequantize_f4_reference(
         result[..., 0::2] = lookup[(packed & 0x0F).to(torch.long)]
         result[..., 1::2] = lookup[(packed >> 4).to(torch.long)]
 
+    if target_dtype == torch.float64:
+        result = result.double()
     if scale is not None:
         scale_tensor = _expand_scale(scale.to(result.dtype), result, axis_hint=axis)
         result = result * scale_tensor
