@@ -25,8 +25,8 @@ def _supported(matrix: torch.Tensor, *, check_errors: bool) -> bool:
         return False
     if not (matrix.is_contiguous() or (matrix.ndim == 2 and matrix.stride() == (1, n))):
         return False
-    # A block factors each small matrix independently. Checked and
-    # unchecked calls share the same measured shape envelope.
+    # A block factors each small matrix independently. On CUDA the checked
+    # FP32 path has a tighter measured order limit because it reads status.
     small_limit = 22 if check_errors and matrix.dtype == torch.float32 and not torch.version.hip else 32
     if n <= small_limit:
         return matrix.ndim == 2 or 0 < math.prod(matrix.shape[:-2]) <= 128
@@ -35,8 +35,8 @@ def _supported(matrix: torch.Tensor, *, check_errors: bool) -> bool:
     if matrix.ndim != 2 or matrix.dtype != torch.float64:
         return False
     if torch.version.hip:
-        return n in (384, 448, 512, 640, 768, 896, 1024)
-    return 256 <= n <= 2048 and n % 128 == 0
+        return 320 <= n <= 1472 and n % 64 == 0
+    return 256 <= n <= 2048 and n % 64 == 0 and (n >= 576 or n % 128 == 0)
 
 
 def cholesky_ex_supported(

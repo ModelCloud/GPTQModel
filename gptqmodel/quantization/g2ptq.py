@@ -132,7 +132,23 @@ def trust_region_beta(
     c = torch.where(diag.abs() > tiny, c, torch.zeros_like(c))
     # Eq. 13 saturates at one when c <= 2 * alpha * |dL_gptq|.
     budget = 2.0 * alpha * loss_gptq
-    fraction = budget / c.clamp_min(budget).clamp_min(tiny)
+    denominator = c.clamp_min(budget).clamp_min(tiny)
+    if weight.dtype == torch.float32 and not math.isfinite(
+        float(torch.maximum(denominator, torch.maximum(c.abs(), diag)).amax())
+    ):
+        # The row-wise ratio can fit in FP32 even if its curvature does not.
+        # Use host scratch only on this range failure to avoid doubling the
+        # device's factor allocation. Keep the factor form on the retry.
+        wide = {"device": "cpu", "dtype": torch.float64}
+        return trust_region_beta(
+            weight.to(**wide),
+            inverse_hessian=matrix.to(**wide) if factor is None else None,
+            gradient=gradient.to(**wide),
+            fake_quantized=fake_quantized.to(**wide),
+            alpha=alpha,
+            factor=matrix.to(**wide) if factor is not None else None,
+        ).to(device=weight.device, dtype=weight.dtype)
+    fraction = budget / denominator
     # Rationalize 1 - sqrt(1 - x) to retain small positive budgets in FP32.
     beta = fraction / (1.0 + torch.sqrt(1.0 - fraction))
     return beta.mean(dim=-1, keepdim=True)
@@ -467,7 +483,28 @@ class G2PTQ(GPTQ):
 
         # Symmetrize before writes, since the grouped input may be a shared
         # expansion or a tensor held by the processor.
-        hessians = 0.5 * (hessians + hessians.transpose(1, 2))
+        transpose = hessians.transpose(1, 2)
+        symmetric = (hessians + transpose).mul_(0.5)
+        minimum, maximum = torch.aminmax(symmetric)
+        inverse_scale = None
+        if not bool(torch.isfinite(minimum) & torch.isfinite(maximum)):
+            overflow = torch.isinf(symmetric)
+            # Average before adding only at overflowed entries. Summing
+            # first keeps the original FP32 rounding for subnormal entries.
+            symmetric[overflow] = 0.5 * hessians[overflow] + 0.5 * transpose[overflow]
+            # The finite average can still make a FP32 inverse subnormal.
+            # Factor those groups in a power-of-two-scaled domain, then
+            # restore each inverse-Cholesky factor before the solver uses it.
+            affected = overflow.any(dim=-1).any(dim=-1)
+            peak = symmetric.abs().amax(dim=(-2, -1))
+            _, exponent = torch.frexp(peak)
+            exponent = torch.where(affected, (exponent - 1) & ~1, 0)
+            factor_scale = torch.ldexp(torch.ones_like(peak), exponent)
+            symmetric.div_(factor_scale.reshape(-1, 1, 1))
+            inverse_scale = factor_scale.rsqrt()
+        del transpose
+        hessians = symmetric
+        del symmetric
         self.group_hessians = None
         dead = input_energy == 0
         W.masked_fill_(dead, 0)
@@ -551,14 +588,18 @@ class G2PTQ(GPTQ):
                 group_factor, group_damp = self.hessian_inverse(hessians[group_index])
                 if group_factor is None:
                     return None, 1.0
+                if inverse_scale is not None:
+                    group_factor.mul_(inverse_scale[group_index])
                 factors[group_index].copy_(group_factor)
                 del group_factor
                 damps.append(group_damp)
             return factors, max(damps)
 
         def _prepare_cpu(cpu_device):
-            nonlocal hessians, gradient, weight_groups, scale, zero
+            nonlocal hessians, gradient, weight_groups, scale, zero, inverse_scale
             hessians = hessians.to(device=cpu_device)
+            if inverse_scale is not None:
+                inverse_scale = inverse_scale.to(cpu_device)
             gradient = gradient.to(device=cpu_device)
             # Keep the pre-inversion activation ordering and dead-column mask.
             weight_groups = weight_groups.to(device=cpu_device)

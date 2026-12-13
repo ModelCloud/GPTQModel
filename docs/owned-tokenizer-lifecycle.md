@@ -56,6 +56,28 @@ flowchart TD
 
 The installation includes tokenizer support for original decoder vocabularies and the Emu3 visual token set. The in-tree readers handle binary SentencePiece model files and tiktoken-format rank files. Install `gptqmodel[moses]` for the Moses processing used by original XLM and BioGPT vocabularies, or `gptqmodel[roformer]` for RoFormer segmentation.
 
+## Marian and PLBART decode
+
+The original Marian and PLBART providers remap ordinary token IDs to TokeNicer
+SentencePiece IDs when native decoding produces the same literal metaspace
+rendering. The provider applies current special-token filtering and cleanup.
+The existing formatter handles retained special and added tokens, nonordinary
+pieces, and custom SentencePiece denormalizers.
+
+```mermaid
+flowchart TD
+    A["Marian or PLBART decode"] --> B{"Ordinary IDs after special-token filtering?"}
+    B -->|Yes| C["TokeNicer SentencePieceProcessor.DecodeIds"]
+    B -->|No| D["PythonBackend decode with provider formatter"]
+    C --> E["Existing text cleanup"]
+    D --> E
+```
+
+| Input | Earlier provider | Current provider |
+| --- | --- | --- |
+| Ordinary IDs | Convert each ID to a spelling and join | Decode the remapped SentencePiece IDs in TokeNicer |
+| Retained special, added, or nonordinary pieces | Existing provider formatter | Existing provider formatter |
+
 ## Salesforce CTRL
 
 The original Salesforce CTRL checkpoint still uses GPT-QModel's `CTRLTokenizer`
@@ -83,6 +105,35 @@ flowchart TD
 | Standard string encode and ID decode | Reference CTRL BPE and vocabulary | TokeNicer native engine through `CTRLTokenizer` |
 | Special-token overrides and mutable vocabulary | Existing CTRL provider rules | Existing CTRL provider rules |
 | Raw token strings and checkpoint saving | Existing CTRL provider rules | Existing CTRL provider rules |
+
+## BioGPT and original XLM
+
+The BioGPT and original XLM providers keep their Moses word-tokenization and
+language-specific normalization. When TokeNicer exposes the native pair engine,
+uncached words with spellings the engine can represent use native BPE and enter
+the existing word cache. Unseen Unicode scalars use the reference word
+segmenter so the raw spelling is preserved. GPT-QModel still converts the
+result against the provider’s current vocabulary and performs the model’s
+original decoding and detokenization.
+
+```mermaid
+flowchart TD
+    A["BioGPT or XLM text"] --> B["Moses or configured word tokenizer"]
+    B --> C{"Word cached?"}
+    C -->|Yes| F["Return saved word pieces"]
+    C -->|No| D{"Native pair engine supports the word?"}
+    D -->|Yes| E["TokeNicer pair BPE"]
+    D -->|No| G["Reference pair BPE"]
+    E --> H["Cache original word pieces"]
+    G --> H
+    H --> F
+```
+
+| Operation | Earlier provider | With TokeNicer pair BPE |
+| --- | --- | --- |
+| Uncached word segmentation | Reference BPE | TokeNicer C for representable words |
+| Cached words | Existing word cache | Existing word cache |
+| Moses and language processing | Existing provider | Existing provider |
 
 ## Upstream provenance
 
@@ -191,3 +242,53 @@ Transformers 5.23.0, Tokenicer candidate 0.0.19 and SentencePiece 0.2.1.
 It does not qualify GPU execution, trained-checkpoint quality or concurrent
 model execution. Real-release source contracts are in each port's provenance
 and tokenizer reference.
+
+## Kimi encode options
+
+The Kimi provider encodes literal text itself when the caller disables matching
+special tokens. For calls with Transformers options, it passes those IDs to
+the parent encode path so padding, truncation and sequence preparation still
+use the caller's settings. Before this change the provider forwarded the
+original string whenever options were present, and the parent could recognize
+literal marker strings despite the explicit override.
+
+```mermaid
+flowchart TD
+    A["Kimi encode with Transformers options"] --> B{"Match special tokens?"}
+    B -- "Yes" --> C["Pass text to parent encode"]
+    B -- "No" --> D["Encode the primary text and pair literally"]
+    D --> E["Pass IDs to parent encode"]
+    C --> F["Apply sequence options"]
+    E --> F
+```
+
+
+## Native BioGPT and XLM decoding
+
+For standard BioGPT and XLM providers, sufficiently long ID lists can use
+TokeNicer to reconstruct the checkpoint’s token spellings. GPT-QModel
+applies the complete-string end-of-word rule and the existing BioGPT Moses
+detokenizer afterward. The reference path handles lists with fewer than eight
+IDs, unknown IDs, custom added-token mappings, and callers who access the
+mutable decoder map. Before invoking native reconstruction, the provider
+checks that each added-token override agrees with the decoder vocabulary.
+That fixed check costs more than a direct lookup for single-token requests
+on both released checkpoints. Eight IDs is a shared cutoff that also covers
+XLM's larger default special-token table.
+
+```mermaid
+flowchart TD
+    A["Decode token IDs"] --> B{"Native and eligible decoder state?"}
+    B -->|Yes| C["Filter special IDs when requested"]
+    B -->|No| D["Reference token lookup"]
+    C --> E["TokeNicer reconstructs token spellings"]
+    E -->|Unknown ID| D
+    E -->|Success| F["Apply provider end-of-word and detokenization rules"]
+    D --> F
+```
+
+| Operation | Earlier provider | With native decoding |
+| --- | --- | --- |
+| Eligible ID-to-spelling reconstruction | Python token lookup | TokeNicer native decoder |
+| Mutable vocabulary and custom added-token mappings | Existing provider | Existing provider |
+| Word boundaries and Moses detokenization | Existing provider | Existing provider |

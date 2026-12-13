@@ -318,6 +318,18 @@ and Schur Replay additionally replays the candidate scales for each 16-column
 group. The portable Torch path therefore spends most of its time in small
 tensor operations, not arithmetic.
 
+After all groups commit their E2M1 units, finalization records the packed
+codes and rescales the private replay buffer in place.
+
+```mermaid
+flowchart LR
+    A["Before: replay units"] --> B["Record E2M1 codes"]
+    A --> C["Multiply block scales into a separate FP32 output"]
+    D["Now: replay units"] --> E["Record E2M1 codes"]
+    E --> F["Multiply block scales in the replay buffer"]
+    F --> G["Return the replay buffer as the FP32 output"]
+```
+
 `NVFP4Config.half_window` (default 4) sets the candidate window: the incoming
 max-scaled value plus `2 * half_window + 1` proposal-centered E4M3 grid
 points, so `candidates = 2 * half_window + 2` (10 at the default). The solver
@@ -328,6 +340,17 @@ be vectorized away. Both the configured path and the public solver functions
 bound `half_window` to `0..32`, which caps a group at 66 candidates (about
 6.6x the default replay tensor) and keeps the transient memory proportional to
 `rows x candidates x 16` rather than open-ended.
+
+The fixed-code proposal normalizes each weight row before reducing its
+numerator and restores the physical scale after division. This keeps a
+finite scale proposal from overflowing its FP32 intermediate.
+
+```mermaid
+flowchart LR
+    A["Before: reduce the physical numerator"] --> B["Divide by the curvature-weighted code energy"]
+    C["Now: normalize each weight row"] --> D["Reduce and divide in normalized units"]
+    D --> E["Restore the weight units before choosing the scale window"]
+```
 
 Three changes remove the largest per-step overheads without changing the
 discrete payload:
@@ -364,6 +387,17 @@ The remaining cost is the one-step-per-column commit and replay loop. A fused
 GPTQ block kernel can replace those launches later; the checkpoint and the
 selected scales are unchanged by this optimization.
 
+The calibration loss uses the captured Hessian and evaluates the replay
+error and source energy in FP64. Each output row contributes independently,
+so the diagnostic keeps one 256-row panel of projection scratch at a time.
+
+```mermaid
+flowchart LR
+    A["Before: replay, source, and captured Hessian"] --> B["Widen both full projections and reduce"]
+    C["Now: replay, source, and captured Hessian"] --> D["Widen one 256-row panel at a time"]
+    D --> E["Accumulate both FP64 quadratic forms"]
+```
+
 ## Failure contracts
 
 * `desc_act=True` is rejected: the block scale covers 16 consecutive input
@@ -381,6 +415,19 @@ selected scales are unchanged by this optimization.
   identity metric.
 
 ## Storage contract
+
+The quantizer derives one effective E4M3 grid from the validated global scale.
+Initial block scales, Schur replay candidates, and final scale codes use that
+same grid. The public scale conversion helpers validate their own inputs.
+
+```mermaid
+flowchart LR
+    A["Before: global scale"] --> B["Build grid for initialization"]
+    A --> C["Build grid for replay"]
+    A --> D["Build grid for encoding"]
+    E["Now: validated global scale"] --> F["Build one scale grid"]
+    F --> G["Initialize, replay, and encode"]
+```
 
 The module keeps only packed storage: `weight` is `uint8 [out, in/2]`,
 `weight_scale` is `uint8 [out, in/16]`, and `weight_scale_2` is a scalar.

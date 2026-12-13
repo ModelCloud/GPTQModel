@@ -1703,3 +1703,39 @@ def test_refresh_preserves_shared_weights_and_index_parameters(integer_parameter
     assert task.weight_gradient is not None
     torch.testing.assert_close(task.weight_gradient, torch.full((2, 2), 4.5))
     assert block.left.weight is block.right.weight and block.left.weight.is_inference()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    module = nn.Linear(4, 4, bias=False, device=device)
+    module.weight.data.copy_(torch.tensor([
+        [1.0, 0.14, -0.37, 0.62], [-0.22, 0.38, 0.13, 0.88],
+        [0.5625, 0.75, 1.0, 0.21], [-0.12, -0.55, 0.25, 0.3625],
+    ], device=device))
+    fisher = torch.tensor([
+        [1.0, 0.2, 0.1, 0.1], [0.2, 0.125, 0.025, 0.025],
+        [0.1, 0.025, 0.0625, 0.015625], [0.1, 0.025, 0.015625, 0.0625],
+    ], dtype=torch.float64, device=device)
+    assert torch.linalg.eigvalsh(fisher).amin() > 0
+    config = GPTQConfig(
+        bits=4, group_size=4, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
+    )
+
+    def run(power):
+        solver = G2PTQ(module, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(torch.eye(4, device=device), None)
+        captured = (fisher * 2.0**power).float()
+        assert torch.isfinite(captured).all()
+        solver.set_block_statistics(group_hessians=captured.unsqueeze(0), weight_gradient=torch.zeros_like(module.weight))
+        return solver.quantize(blocksize=4)
+
+    reference = run(125)
+    actual = run(127)
+    assert actual[6] == reference[6] == config.damp_percent
+    for tensor, expected in zip(actual[:4], reference[:4]):
+        torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+    assert actual[5] == pytest.approx(4.0 * reference[5], rel=5e-7)

@@ -205,6 +205,12 @@ memory had changed, an otherwise equivalent run could prepare different
 batches and fail identity verification. A legacy generation without the
 batch size still resolves it from the current device.
 
+A run with a distinct EoRA dataset publishes its adapter batch size with
+the primary size. Resume uses both published sizes before rebuilding the
+prepared streams. A generation with only a primary size follows the earlier
+convention and uses that size for both streams.
+
+
 ## Responsibilities
 
 | Component | Responsibility |
@@ -684,4 +690,26 @@ flowchart TD
     F --> G{"CheckpointExtension compares calibration identity"}
     G -- "same order and data" --> H["Start or restore at the saved boundary"]
     G -- "different ordered input" --> I["Reject the continuation"]
+```
+
+### Cleanup after a failed calibration replay
+
+`ForwardExecutor.run_single` and `run_parallel` each own the scratch writer
+returned by `_output_collection`. On success `_finish_outputs` finalizes the
+sequence. If staging, forwarding, or finalization raises, the owning pass
+aborts its writer before propagating the error. Previously the traceback
+could keep the writer and its scratch directory alive. Aborting these
+temporary writers removes only the failed pass's files.
+
+```mermaid
+flowchart TD
+    R["ForwardExecutor.run_single or run_parallel"] --> W["_output_collection opens scratch writer"]
+    W --> F["Forward batches into the writer"]
+    F --> S["_finish_outputs transfers scratch ownership"]
+    W -- "setup fails after writer creation" --> A["DiskBackedLayerOutputWriter.abort"]
+    F -- "forward or storage fails" --> A
+    S -- "finalization fails" --> A
+    A --> E["Remove scratch and re-raise"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class A,E failure;
 ```

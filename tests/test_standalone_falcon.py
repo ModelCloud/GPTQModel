@@ -154,3 +154,34 @@ def test_invalid_legacy_falcon_layout(config):
 
     with pytest.raises(ValueError, match="Conflicting|requires"):
         StandaloneFalcon(config)
+
+
+@pytest.mark.parametrize("left_padded", [False, True])
+def test_native_falcon_alibi_static_cache_matches_dynamic_generation(left_padded):
+    from transformers import StaticCache
+
+    from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
+    from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
+
+    torch.manual_seed(32)
+    config = FalconConfig(
+        vocab_size=99, hidden_size=32, num_attention_heads=4, num_kv_heads=2, new_decoder_architecture=True,
+        num_hidden_layers=2, alibi=True, pad_token_id=0, bos_token_id=1, eos_token_id=None, attn_implementation="eager",
+    )
+    model = FalconForCausalLM(config).eval()
+    ids = torch.tensor([[12, 14, 22], [11, 10, 19]])
+    mask = None
+    if left_padded:
+        ids[0, 0] = 0
+        mask = ids.ne(0).long()
+    with torch.inference_mode():
+        dynamic = model(ids, attention_mask=mask, use_cache=True).logits
+        cache = StaticCache(config=config, max_cache_len=6)
+        fixed = model(ids, attention_mask=mask, cache=cache, use_cache=True).logits
+        torch.testing.assert_close(fixed[:, -1], dynamic[:, -1], atol=2e-7, rtol=1e-5)
+        options = {"max_new_tokens": 2, "do_sample": False, "return_dict_in_generate": True, "output_scores": True}
+        greedy = model.generate(ids, attention_mask=mask, cache_implementation="dynamic", **options)
+        static = model.generate(ids, attention_mask=mask, cache_implementation="static", **options)
+        assert torch.equal(static.sequences, greedy.sequences)
+        for expected, actual in zip(greedy.scores, static.scores, strict=True):
+            torch.testing.assert_close(actual, expected, atol=2e-7, rtol=1e-5)

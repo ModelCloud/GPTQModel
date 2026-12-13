@@ -253,7 +253,8 @@ def _narrow_rotated_activations_kernel(
     values = tl.load(x_ptr + row * stride_xm + columns * stride_xk, mask=columns < K, other=0.0)
     narrowed = values.to(tl.float16)
     tl.store(narrow_ptr + row * K + columns, narrowed, mask=columns < K)
-    wide = tl.sum((tl.abs(narrowed) == float("inf")).to(tl.int32), 0) > 0
+    outside_range = (tl.abs(narrowed) == float("inf")) | ((values != 0.0) & (narrowed == 0.0))
+    wide = tl.sum(outside_range.to(tl.int32), 0) > 0
     tl.store(wide_rows_ptr + row, wide)
 
 
@@ -261,7 +262,8 @@ def _narrow_rotated_activations(x):
     rows, columns = x.shape
     if columns > 65536:
         narrowed = x.to(torch.float16)
-        return narrowed, torch.isinf(narrowed).any(dim=1)
+        outside_range = torch.isinf(narrowed) | (x.ne(0) & narrowed.eq(0))
+        return narrowed, outside_range.any(dim=1)
     narrowed = torch.empty_like(x, dtype=torch.float16, memory_format=torch.contiguous_format)
     wide_rows = torch.empty(rows, dtype=torch.bool, device=x.device)
     with torch.cuda.device(x.device):
@@ -355,8 +357,8 @@ def twla_gemm(
 
     if fp16_rotation:
         # Keep the FP16 tensor-core path for ordinary rows. The second launch
-        # skips their work on device and overwrites only rows whose rotated
-        # values cannot be sent through a half input.
+        # skips their work on device and overwrites rows whose rotated values
+        # overflow or round to zero in half precision.
         narrowed, wide_rows = _narrow_rotated_activations(x)
         _launch_twla_gemm(narrowed, qweight, scales, shifts, group_size, bias, out)
         _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out, wide_rows=wide_rows)

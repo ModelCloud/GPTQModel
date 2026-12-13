@@ -269,3 +269,19 @@ class BoundedMathAttention:
 
 def eager_masked_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
+
+
+
+def alibi_key_padding(attention_mask, causal_mask, batch_size, live_length):
+    """Return a 2D key-validity mask aligned with the allocated attention keys."""
+    capacity = causal_mask.size(-1)
+    if attention_mask is None:
+        live = torch.arange(capacity, device=causal_mask.device) < live_length
+        return live.expand(batch_size, -1)
+    if attention_mask.ndim == 2:
+        padding = attention_mask[:, :capacity].to(device=causal_mask.device)
+        return torch.nn.functional.pad(padding, (0, capacity - padding.size(1)))
+    allowed = causal_mask
+    if allowed.dtype != torch.bool:
+        allowed = allowed > torch.finfo(allowed.dtype).min
+    return allowed.any(dim=(1, 2))

@@ -45,15 +45,6 @@ class GPTNeoSelfAttention(nn.Module):
         self.v = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
         self.q = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
         self.out = nn.Linear(self.embed_dim, self.embed_dim)
-        self.register_buffer("bias", self._causal_bias(), persistent=False)
-
-    def _causal_bias(self):
-        positions = torch.arange(self.config.max_position_embeddings)
-        distance = positions[:, None] - positions
-        allowed = distance >= 0
-        if self.attention_type == "local":
-            allowed = allowed & (distance < self.config.window_size)
-        return allowed[None, None]
 
     def _split_heads(self, tensor, num_heads, attn_head_size):
         return tensor.unflatten(-1, (num_heads, attn_head_size)).transpose(1, 2)
@@ -61,13 +52,21 @@ class GPTNeoSelfAttention(nn.Module):
     def _merge_heads(self, tensor, num_heads, attn_head_size):
         return tensor.transpose(1, 2).reshape(*tensor.shape[:1], tensor.size(2), num_heads * attn_head_size)
 
-    def _attn(self, query, key, value, attention_mask=None):
+    def _attn(self, query, key, value, attention_mask, query_offset, key_offset):
         scores = query.float() @ key.float().transpose(-1, -2)
-        q, k = scores.shape[-2:]
-        visible = self.bias[:, :, k-q:k, :k]
-        scores = scores.masked_fill(~visible, torch.finfo(scores.dtype).min)
+        query_positions = torch.arange(query.size(-2), device=query.device) + query_offset
+        key_positions = torch.arange(key.size(-2), device=key.device) + key_offset
+        distance = query_positions[:, None] - key_positions
+        visible = distance >= 0
+        if self.attention_type == "local":
+            visible = visible & (distance < self.config.window_size)
         if attention_mask is not None:
-            scores = scores + attention_mask
+            if attention_mask.dtype == torch.bool:
+                visible = visible & attention_mask
+            else:
+                visible = visible & (attention_mask > torch.finfo(attention_mask.dtype).min)
+                scores = scores + attention_mask
+        scores = scores.masked_fill(~visible, torch.finfo(scores.dtype).min)
         weights = self.attn_dropout(scores.softmax(dim=-1).to(value.dtype))
         return weights @ value, weights
 
@@ -75,15 +74,19 @@ class GPTNeoSelfAttention(nn.Module):
         def project(layer):
             return self._split_heads(layer(hidden_states), self.num_heads, self.head_dim)
         query, key, value = project(self.q), project(self.k), project(self.v)
+        query_offset = key_offset = 0
         if layer_past is not None:
+            # The static cache updates its offset tensor in place.
+            query_offset = layer_past.get_query_offset(self.layer_id) + 0
+            _, key_offset = layer_past.get_mask_sizes(query.size(-2), self.layer_id)
             key, value = layer_past.update(key, value, self.layer_id)
-        context, weights = self._attn(query, key, value, attention_mask)
+        context, weights = self._attn(query, key, value, attention_mask, query_offset, key_offset)
         merged = self._merge_heads(context, self.num_heads, self.head_dim)
         return self.resid_dropout(self.out(merged)), weights
 
 
 class GPTNeoFlashAttention2(GPTNeoSelfAttention):
-    def _attn(self, query, key, value, attention_mask=None):
+    def _attn(self, query, key, value, attention_mask, query_offset, key_offset):
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, None)
         window = self.config.window_size if self.attention_type == "local" else None
         context, weights = backend(self, query, key, value, attention_mask, scaling=1.0,
@@ -144,11 +147,6 @@ class GPTNeoPreTrainedModel(NativePreTrainedModel):
     _no_split_modules = ["GPTNeoBlock"]
     _supports_flash_attn = True
     _can_compile_fullgraph = True
-
-    def _init_weights(self, module):
-        super()._init_weights(module)
-        if isinstance(module, GPTNeoSelfAttention):
-            module.bias.copy_(module._causal_bias())
 
 
 class GPTNeoModel(GPTNeoPreTrainedModel):

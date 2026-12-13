@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 
+from gptqmodel_torch.awq import awq_affine_codes
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
@@ -279,10 +281,6 @@ class AwqGEMVLinear(AWQuantLinear):
         # Reject an unrepresentable FP16 scale before replacing module state.
         qscales[:, : scales.shape[1]] = scale_to_storage_dtype(scales, qscales.dtype)
         stored_scales = qscales[:, : scales.shape[1]]
-        # The checkpoint decodes with the stored FP16 scale, so build the
-        # affine offset from that same grid. Mixing the FP32 source scale into
-        # the offset shifts the zero point whenever the cast rounds (#5605).
-        scale_zeros = zeros.float() * stored_scales.float()
         stored_bias = None if linear.bias is None else linear.bias.detach().clone()
         self.register_buffer("scales", qscales)
         if stored_bias is not None:
@@ -293,15 +291,10 @@ class AwqGEMVLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        # Gather each input column's group scale/zero in a single pass instead
-        # of launching one tiny kernel per input column.  The GEMV layout keeps
-        # scales as [out_features, groups], so the group index selects columns.
         weight = source_weight_out_in(linear)
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.float() + scale_zeros.index_select(1, group_index))
-            / stored_scales.index_select(1, group_index).float()
-        ).clamp_(0, (1 << self.bits) - 1).to(torch.int32)
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
+        ).to(torch.int32)
         self.register_buffer("qweight", pack_awq_columns(intweight, self.bits))
 
         zeros = zeros.to(dtype=torch.int32)

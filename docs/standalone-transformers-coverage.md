@@ -38,6 +38,26 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Standalone AWQ projection loading
+
+Standalone AWQ projections determine a range-safe decode dtype from their scales
+when the file loader installs them or when PyTorch materializes a scale buffer
+through `load_state_dict`. A copy load uses the destination buffer's dtype.
+An assignment load uses the assigned tensor's dtype. The projection carries one
+runtime dtype value and keeps the packed checkpoint tensors as its saved state.
+
+```mermaid
+flowchart TD
+    A["load_state_dict"] --> B["_AWQLinear._load_from_state_dict"]
+    B --> C{"Scale buffer materialized without errors?"}
+    C -- Yes --> D["awq_decode_dtype checks the loaded scale range once"]
+    D --> E["_AWQLinear.forward passes the prepared dtype to awq_linear"]
+    C -- "Load error" --> F["PyTorch reports the load error"]
+    C -- "Meta buffer" --> G["Defer until scale materialization"]
+    classDef failure fill:#fdd,stroke:#c00,color:#000
+    class F failure
+```
+
 ## Recurrent radix cache memory
 
 Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. Standalone causal, recurrent, Mamba, DeepSeek V4, and DeepSeek V4.1 decoders can change this limit with `model.continuous_dispatch(max_prefix_state_bytes=...)`. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
@@ -162,6 +182,8 @@ The `dream` route recognizes the published `Dream` checkpoint type and `DreamMod
 
 Pass a rank-two token-ID tensor to `model.diffusion_generate(input_ids, max_new_tokens=32, steps=16, alg="entropy")`. The result includes the original prompt followed by the completed canvas. The converter copies the checkpoint's generation settings and tokenizer assets. Prepare token IDs with a tokenizer that understands the publisher's `vocab.json` and `merges.txt` assets.
 
+The standard `GPTQModel.load` tokenizer uses TokeNicer's native BPE for the original Dream-v0 assets when the installed TokeNicer build can represent their vocabulary and merges. The Dream tokenizer owns pre-tokenization, added tokens, padding, and attention masks. Older builds and tokenizers whose legacy tables have been exposed for mutation use the Python BPE path.
+
 ```mermaid
 flowchart LR
     A[Prompt token IDs] --> B[Append mask tokens]
@@ -268,7 +290,7 @@ input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 | BPE rank file | `tiktoken` | Supply the checkpoint's `pattern` and `special_tokens`. Pass `expected_hash` to verify the vocabulary. |
 | Qwen BPE `vocab.json` | `qwen_bpe` | Pass local `merges_file` and `tokenizer_config_file` paths. |
 
-The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. The installed TokeNicer version must expose its native BPE eligibility check and initialize both native BPE encoding and ByteLevel decoding for the graph. Other explicit graphs continue through Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
+The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. The installed TokeNicer version must initialize both native BPE encoding and ByteLevel decoding. Eligible BART/RoBERTa and SmolLM2 graphs additionally require native ByteLevel pre-tokenization. Other explicit graphs use Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
 
 
 Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `source.spm`, `target.spm` and `target_vocab.json` into the packed directory alongside the previously supported tokenizer assets. Pass the local file and its format explicitly. For raw engines, apply the checkpoint's vocabulary mapping and prompt formatting when the model requires them.

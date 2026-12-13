@@ -1701,3 +1701,44 @@ def test_screen_block_exponents_peak_memory_stays_bounded():
 
     assert index.dtype is torch.int32
     assert extra_peak_mib < 200, extra_peak_mib
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_macaq_autocast_keeps_packed_codes_and_original_frame_loss(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    generator = torch.Generator().manual_seed(888)
+    weight = torch.randn((32, 64), generator=generator) * 0.2
+    samples = torch.randn((64, 64), generator=generator)
+    module = torch.nn.Linear(64, 32, dtype=torch.bfloat16, device=device, bias=False)
+    with torch.no_grad():
+        module.weight.copy_(weight)
+    calibration = samples.to(device=device, dtype=torch.bfloat16)
+
+    def quantize(autocast):
+        task = macaq.Macaq(module, MacaqConfig(
+            pre_mode="balance", rotation="hadamard", ridge=0.01,
+            do_flip=False, exp_screen=True, offload_to_disk=False,
+        ))
+        task.add_batch(calibration, None)
+        with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=autocast):
+            result, _, loss = task.quantize()
+            from gptqmodel.looper.macaq_processor import MacaqProcessor
+            replay = MacaqProcessor._effective_weight(result)
+        return result, loss, replay
+
+    expected, expected_loss, expected_replay = quantize(False)
+    found, loss, replay = quantize(True)
+    torch.testing.assert_close(found.W_packed, expected.W_packed, rtol=0, atol=0)
+    torch.testing.assert_close(found.W_scales.view(torch.uint8), expected.W_scales.view(torch.uint8), rtol=0, atol=0)
+    torch.testing.assert_close(replay, expected_replay, rtol=0, atol=0)
+    assert loss == expected_loss
+
+    source = module.weight.detach().cpu().double()
+    rotation = found.BH.cpu().double().T
+    decoded = found.dequantized_weight.cpu().double().reshape(source.shape[0], -1, rotation.shape[0])
+    original_frame = (decoded @ rotation).reshape_as(source) * found.pre_scale.cpu().double()
+    gram = calibration.cpu().double().T @ calibration.cpu().double()
+    error = _hessian_weighted_error(source, original_frame, gram)
+    energy = float((source @ gram * source).sum())
+    assert loss == pytest.approx(error / energy, rel=1e-6)

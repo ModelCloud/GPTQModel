@@ -32,6 +32,7 @@ from .cptc import (
     fit_projection_codebook,
     gaussian_table,
     pack_states,
+    prepare_encode_table,
     projection_scale_anchor,
     validate_codebook_format,
 )
@@ -258,12 +259,13 @@ def quantize_calibrated_weight(
             )
             units = absolute_search_units(table)
             decoded = absolute_search_table(table, indices, spec, native, units)
+            search_table = prepare_encode_table(decoded, spec, native)
             values = _lookup(indices, table.float())
             scales = None
 
             def encode(target, rows, cols):
                 valid.logical_and_(torch.isfinite(target).all())
-                paths = encode_absolute_blocks(target.flatten(1), decoded, spec, native, units)
+                paths = encode_absolute_blocks(target.flatten(1), search_table, spec, native, units)
                 packed[rows, cols] = pack_states(paths, spec)
                 return values[paths.long()].reshape_as(target)
 
@@ -275,12 +277,13 @@ def quantize_calibrated_weight(
             table_loading = decoded.square().mean().sqrt() * loading
             if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
                 decoded = decoded.half()
+            search_table = prepare_encode_table(decoded, spec, native)
             if codebook_format == CPTC_CODEBOOK_INSTREAM:
                 scales = projection_scale_anchor(rotated, table_loading, device)
 
                 def encode(target, rows, cols):
                     paths, reconstructed, finite = encode_scaled_parity(
-                        target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales,
+                        target.flatten(1), SCALE_GROUP, table_loading, limits, decoded, spec, native, scales, search_table,
                     )
                     valid.logical_and_(finite)
                     packed[rows, cols] = pack_states(paths, spec)
@@ -290,8 +293,8 @@ def quantize_calibrated_weight(
 
                 def encode(target, rows, cols):
                     blocks = target.flatten(1)
-                    scale, paths, finite, block_overflow, block_peak = _encode_block_batch(
-                        blocks, spec.block_size, table_loading, limits, decoded, spec, native
+                    scale, paths, finite, block_overflow, block_peak, reconstructed = _encode_block_batch(
+                        blocks, spec.block_size, table_loading, limits, decoded, spec, native, search_table,
                     )
                     valid.logical_and_(finite)
                     overflow.logical_or_(block_overflow)
@@ -303,7 +306,7 @@ def quantize_calibrated_weight(
                     )
                     packed[rows, cols] = pack_states(paths, spec)
                     scales[rows, cols] = scale
-                    return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
+                    return reconstructed.reshape_as(target)
 
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)

@@ -119,14 +119,14 @@ def test_descact_cap_decision_tracks_the_current_batch(monkeypatch):
 
     task = _task(weight, desc_act=True)
     seen = []
-    original = GPTQ.resolve_sink_row_cap_threshold
+    original = GPTQ._sink_row_cap_state
 
-    def recording(self, matrix, chunk_size):
-        threshold = original(self, matrix, chunk_size)
+    def recording(self, matrix, chunk_size, *, feature_dim):
+        norms, threshold = original(self, matrix, chunk_size, feature_dim=feature_dim)
         seen.append(threshold)
-        return threshold
+        return norms, threshold
 
-    monkeypatch.setattr(GPTQ, "resolve_sink_row_cap_threshold", recording)
+    monkeypatch.setattr(GPTQ, "_sink_row_cap_state", recording)
 
     for batch in batches:
         task.add_batch(batch, None)

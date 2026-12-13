@@ -323,7 +323,8 @@ def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
     does for a dict or a ``DataFrame`` (#5368). Splitting into rows first loses
     that context and an all-padding row is read as an all-zero additive mask
     that attends everything (#5134, #5506). Pinning the column to ``int64``
-    keeps the per-row normalizer on the 0/1 branch.
+    keeps the per-row normalizer on the 0/1 branch. Positive floating-point
+    entries stay attended even when they are smaller than one.
 
     Rows without an explicit attention mask do not affect the convention.
     Collections without a binary 0/1 sentinel are returned unchanged.
@@ -337,7 +338,7 @@ def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
     pinned = []
     for row, mask in zip(rows, masks):
         pinned.append(
-            row if mask is None else {**row, "attention_mask": torch.as_tensor(mask).to(torch.int64)}
+            row if mask is None else {**row, "attention_mask": torch.as_tensor(mask).gt(0).to(torch.int64)}
         )
     return pinned
 
@@ -835,6 +836,10 @@ def _is_integer_sequence(value: Any) -> bool:
     return _is_integer_scalar(value)
 
 
+def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
+    return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
+
+
 def _message_template(tokenizer):
     """Resolve the tokenizer's chat formatter, or ``(None, None)``.
 
@@ -1240,11 +1245,7 @@ def prepare_calibration_dataset(
         text_value: Any, idx: int, *, add_special_tokens: bool = True
     ) -> Dict[str, torch.Tensor]:
         _require_tokenizer("calibration data contains raw text")
-        tokenized = tokenizer(  # type: ignore[call-arg]
-            text_value,
-            add_special_tokens=add_special_tokens,
-            return_tensors="pt",
-        )
+        tokenized = tokenize_calibration_text(tokenizer, text_value, add_special_tokens=add_special_tokens)
         input_ids = tokenized["input_ids"]
         attention_mask = tokenized.get("attention_mask")
         return _pack_ids(input_ids, attention_mask, idx)

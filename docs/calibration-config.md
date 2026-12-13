@@ -127,6 +127,23 @@ flowchart LR
     C --> D
 ```
 
+### Text sizing and the adapter pass
+
+Automatic sizing uses encoded token lengths. The standard token-input path
+encodes raw text once and passes those IDs and masks on to preparation.
+Previously the estimator measured a sample selected by character length,
+which could miss a denser, shorter string. It also used the main dataset's
+batch size for a separate EoRA dataset. Each dataset now has its own memory
+estimate and the prepared adapter stream uses its own batch size.
+
+```mermaid
+flowchart LR
+    A["Raw main text"] --> B["Encode and count actual tokens"]
+    B --> C["Prepare main calibration at its automatic size"]
+    D["Separate EoRA samples"] --> E["Measure their own encoded lengths"]
+    E --> F["Prepare EoRA at its independent automatic size"]
+```
+
 ## Spilling layer inputs to disk
 
 `CalibrationConfig(spill_path=dir)` keeps the calibration activations that
@@ -142,7 +159,8 @@ flowchart TD
     S -- "yes" --> W["spill_writer(...).put(batch)<br/>one safetensors file per batch"]
     F["ForwardExecutor._output_collection<br/>replay or native-capture forward"] --> E{"spill_path set and<br/>no early-stop capture hooks"}
     E -- "no" --> L["list in memory"]
-    E -- "yes" --> W
+    E -- "yes" --> R["ForwardExecutor._store_output<br/>keep output on compute device"]
+    R --> W
     W --> Q["DiskBackedLayerOutputSequence<br/>batch i read on its recorded device"]
     Q --> N["next layer: subset forwards, replay,<br/>AWQ / Paro / G2PTQ consumers"]
     Q -- "no reference left" --> D["weakref.finalize removes its directory"]
@@ -154,10 +172,11 @@ flowchart TD
   quantized replay of Paro/G2PTQ, or two processors) never share files. A
   directory is removed when its sequence is garbage-collected, or with its
   writer when a failed pass never finishes it.
-* A batch reads back onto the device it was written from (CPU for the
-  capture, the layer device for a replay by default), so every consumer sees
-  the same tensors on the same device as without spilling. Reads re-hash the
-  batch file (xxh3-128) before handing it out.
+* A batch reads back onto its logical calibration-cache device. The replay
+  forwards its output directly to the scratch writer for the CPU copy, with
+  the restore device recorded separately. Previously a cache on another GPU
+  forced an extra peer transfer before the same CPU copy. Reads re-hash the
+  batch file (xxh3-128) before returning it to the next layer.
 * Not spilled, and kept in memory as before: per-batch kwargs, masks and
   position ids; subset forwards whose capture hooks stop each batch early
   (they produce no output); captures of concurrent module-tree branches, of
@@ -167,6 +186,22 @@ flowchart TD
   boundary serializes the spilled inputs like an in-memory list, so a spilled
   and an in-memory run resume from each other's checkpoints. The resumed
   layer's inputs are restored in memory; the layers after it spill again.
+
+### Scratch cleanup after failed capture
+
+The first-layer capture owns its scratch writer until it finalizes the
+sequence. On failure it releases the private spill directory immediately,
+including when the caller retains the exception. Previously the exception
+traceback held the writer and delayed cleanup until the traceback was
+released. Durable checkpoint writers still preserve completed shards for
+resume.
+
+```mermaid
+flowchart LR
+    A["Write scratch inputs during capture"] --> B{"Capture completed?"}
+    B -- "yes" --> C["Transfer scratch ownership to the replay sequence"]
+    B -- "no" --> D["Release the unfinished writer's private files"]
+```
 
 ## Before and after
 
@@ -237,4 +272,24 @@ flowchart TD
     C --> F["Select a power-of-two batch cap from available memory"]
     E --> F
     F --> G["Collate only the prepared decoder rows"]
+```
+
+## Automatic sizing for row batches, EBSS and selected CUDA devices
+
+Automatic sizing counts all logical rows inside a token-ID batch. Named
+tensor inputs retain their supplied batch semantics. An EBSS run can size
+from its configured number of sentences and sequence length before it
+generates its corpus. For CUDA, the memory budget comes from the eligible
+devices after applying the compute filter, using the smallest free-memory
+result.
+
+```mermaid
+flowchart TD
+    A["Calibration source"] --> B{"EBSS corpus pending?"}
+    B -- "yes" --> C["Use sampling geometry"]
+    B -- "no" --> D["Count decoder rows and estimate retained width"]
+    E["Enumerate and filter eligible CUDA devices"] --> F["Read the smallest free-memory budget"]
+    C --> G["Choose the memory-limited batch size"]
+    D --> G
+    F --> G
 ```

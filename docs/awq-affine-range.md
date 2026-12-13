@@ -21,7 +21,7 @@ flowchart TD
     B --> C["_awq_affine_qparams includes zero in range"]
     C --> D{"Scale or endpoint outside dtype range?"}
     D -- No --> E["Keep ordinary rounding path"]
-    D -- Yes --> F["Repair scale in FP32 and round into dtype"]
+    D -- Yes --> F["Refit overflowing BF16 spans in FP64 and lower overflowing one-sided endpoints"]
     F --> G{"GEMV_FAST or LLM_AWQ?"}
     G -- Yes --> H["Constrain scale and exact FP16 scaled zero offset"]
     G -- No --> I["Compute integer zero point"]
@@ -43,3 +43,37 @@ decode uses a half FMA. Boundary repair therefore chooses an exactly
 representable offset, so a packed zero weight remains zero. Unit tests check
 complete packed words and both decode formulas against a separate scalar
 reference at extrema and half-step neighbors.
+
+## Group metadata during pack
+
+`awq_affine_codes` broadcasts scale and zero values for regular groups with
+a known size. Previously every pack request gathered both metadata tensors
+at weight-matrix shape. Explicit column-to-group maps and partial groups
+still use indexed selection.
+
+```mermaid
+flowchart LR
+    A["awq_affine_codes"] --> B{"Complete consecutive groups?"}
+    B -- "Yes" --> C["View code rows as groups and broadcast metadata"]
+    B -- "No" --> D["Select metadata using the input column map"]
+    C --> E["Round and clamp packed codes"]
+    D --> E
+```
+
+## Standalone finite-grid validation
+
+The standalone packer reuses the source extrema for both fitting and validation.
+After code repair, each group's smallest and largest used code bound its
+reconstructed values on the stored affine grid.
+
+```mermaid
+flowchart TD
+    A["quantize_awq_weight reduces source extrema"] --> B["_quantize_affine_groups fits scales and repairs codes"]
+    B --> C["quantize_awq_weight reduces used codes and decodes their endpoints"]
+    A --> D{"Source and decoded extrema finite?"}
+    C --> D
+    D -- Yes --> E["pack_awq writes the checkpoint tensors"]
+    D -- No --> F["Raise ValueError"]
+    classDef failure fill:#fdd,stroke:#c00,color:#000
+    class F failure
+```

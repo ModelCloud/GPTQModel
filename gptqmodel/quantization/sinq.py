@@ -244,30 +244,28 @@ def _sinkhorn_scales(
     log_mu_row = torch.zeros((tiles, rows, 1), dtype=dtype, device=device)
 
     for _ in range(max(int(iters), 0)):
+        # Propose a new pair of multipliers from the current tile.
+        running = 1.0 - gate
+        std_row = row_std.clamp(clip_min, clip_max)
+        std_col = col_std.clamp(clip_min, clip_max)
+        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
+        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
+        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
+        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
+
+        # Score this update, including the last one in the iteration budget.
         mu_col = log_mu_col.exp()
         mu_row = log_mu_row.exp()
         current = m / mu_col.unsqueeze(1) / mu_row
-
-        cur_row_std = _std_or_zero(current, dim=2)
-        cur_col_std = _std_or_zero(current, dim=1)
-        imbalance = _imbalance(cur_row_std, cur_col_std)
+        row_std = _std_or_zero(current, dim=2)
+        col_std = _std_or_zero(current, dim=1)
+        imbalance = _imbalance(row_std, col_std)
         better = imbalance <= best
 
         best = torch.minimum(best, imbalance)
         best_mu_col = torch.where(better.unsqueeze(1), mu_col, best_mu_col)
         best_mu_row = torch.where(better.unsqueeze(1).unsqueeze(2), mu_row, best_mu_row)
-
-        # A tile stops updating once its imbalance exceeds the best seen.
         gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
-        running = 1.0 - gate
-
-        std_row = cur_row_std.clamp(clip_min, clip_max)
-        std_col = cur_col_std.clamp(clip_min, clip_max)
-        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
-        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
-
-        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
-        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
 
     normalized = m / best_mu_col.unsqueeze(1) / best_mu_row
     return normalized, best_mu_row, best_mu_col.unsqueeze(1)
@@ -325,8 +323,11 @@ class SINQ(RTN):
         module,
         qcfg: SINQConfig,
         awq_scale: torch.Tensor | None = None,
+        *,
+        replay_stored_codebook_scale: bool = False,
     ):
         super().__init__(module=module, qcfg=qcfg)
+        self._replay_stored_codebook_scale = replay_stored_codebook_scale
         self.sinkhorn_stats: dict[str, object] | None = None
         self.sinq_scale: torch.Tensor | None = None
         if awq_scale is not None:
@@ -373,6 +374,7 @@ class SINQ(RTN):
         weight_dtype: torch.dtype,
         awq_scale: torch.Tensor | None = None,
         codes_out: torch.Tensor | None = None,
+        selected_tiles: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit one batch of equal-width tiles.
 
@@ -402,11 +404,13 @@ class SINQ(RTN):
                     "SINQ tile gate must have one entry per tile, got "
                     f"{mask.numel()} entries for {blocks.shape[0]} tiles."
                 )
-            if bool(mask.all()):
+            if selected_tiles is None:
+                selected_tiles = int(mask.sum())
+            if selected_tiles == mask.numel():
                 return self._fit_tiles(
                     blocks, apply=True, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
                 )
-            if not bool(mask.any()):
+            if selected_tiles == 0:
                 return self._fit_tiles(
                     blocks, apply=False, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
                 )
@@ -424,8 +428,6 @@ class SINQ(RTN):
                 (tiles, 1, width), dtype=torch.float32, device=blocks.device
             )
             for flag, selected in ((True, mask), (False, ~mask)):
-                if not bool(selected.any()):
-                    continue
                 part_blocks = blocks[selected]
                 part_codes = torch.empty_like(part_blocks, dtype=torch.uint8) if codes_out is not None else None
                 part_dequant, part_scale, part_zero, part_col = self._fit_tiles(
@@ -456,6 +458,7 @@ class SINQ(RTN):
                 row_scale,
                 self.qcfg.codebook,
                 codes_out=codes_out,
+                replay_stored_scale=self._replay_stored_codebook_scale,
             )
             if scale_view is not None:
                 col_scale = col_scale / scale_view
@@ -482,6 +485,7 @@ class SINQ(RTN):
         codebook: str,
         *,
         codes_out: torch.Tensor | None = None,
+        replay_stored_scale: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit the NF4/NF3 grid on a Sinkhorn-normalized tile.
 
@@ -546,8 +550,16 @@ class SINQ(RTN):
         codes = codes.view_as(centered)
         if codes_out is not None:
             codes_out.copy_(codes)
-        dequant = (levels[codes] - zero) * step * unit * row_scale
         stored_scale = step * unit * row_scale
+        values = levels[codes] - zero
+        if replay_stored_scale:
+            # A-SINQ scores the same step that its fitted codes will use
+            # after packing. The scorer rejects unrepresentable scales.
+            decoded_scale = stored_scale.to(torch.float16).float()
+            usable = torch.isfinite(decoded_scale) & (decoded_scale > 0.0)
+            dequant = values * torch.where(usable, decoded_scale, 1.0)
+        else:
+            dequant = values * step * unit * row_scale
         if not bool(
             torch.isfinite(dequant).all() and torch.isfinite(stored_scale).all()
         ):
@@ -570,12 +582,6 @@ class SINQ(RTN):
             return self._tile_gate(blocks, threshold)
         return apply_sinkhorn
 
-    @staticmethod
-    def _applied_tiles(gate: bool | torch.Tensor, tiles: int) -> int:
-        if isinstance(gate, torch.Tensor):
-            return int(gate.sum())
-        return int(tiles) if gate else 0
-
     def _fit_tile_batch(
         self,
         blocks: torch.Tensor,
@@ -586,8 +592,8 @@ class SINQ(RTN):
         weight_dtype: torch.dtype,
         awq_scale: torch.Tensor | None = None,
         codes_out: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, bool | torch.Tensor]:
-        """Fit one batch of 2D tiles and return its per-tile Sinkhorn mask."""
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int]:
+        """Fit a tile batch and return its number of selected Sinkhorn tiles."""
 
         if awq_scale is not None:
             # A-SINQ's calibrated scale replaces the Sinkhorn column
@@ -600,6 +606,7 @@ class SINQ(RTN):
                 threshold=threshold,
                 gate_scope=gate_scope,
             )
+        selected_tiles = int(gate.sum()) if isinstance(gate, torch.Tensor) else int(gate) * blocks.shape[0]
         dequant, stored_scale, zero, col_scale = self._fit_tiles(
             blocks,
             apply=gate,
@@ -607,8 +614,9 @@ class SINQ(RTN):
             weight_dtype=weight_dtype,
             awq_scale=awq_scale,
             codes_out=codes_out,
+            selected_tiles=selected_tiles,
         )
-        return dequant, stored_scale, zero, col_scale, gate
+        return dequant, stored_scale, zero, col_scale, selected_tiles
 
     def _quantize_1d(
         self,
@@ -651,27 +659,16 @@ class SINQ(RTN):
                 .contiguous()
             )
             block_codes = torch.empty_like(blocks, dtype=torch.uint8) if codes_out is not None else None
-            # The module gate is the first decision. Only a layer that fails
-            # it is refined per tile, so low-kurtosis layers keep the original
-            # all-tile Sinkhorn behavior.
-            if awq_scale is not None:
-                # A-SINQ's calibrated scale replaces the Sinkhorn estimate.
-                gate: bool | torch.Tensor = False
-                block_awq_scale = awq_scale[col_start:col_stop].reshape(
-                    tiles, 1, group_size
-                )
-            else:
-                gate = self._tile_gate_for(
-                    blocks,
-                    apply_sinkhorn=apply_sinkhorn,
-                    threshold=threshold,
-                    gate_scope=gate_scope,
-                )
-                block_awq_scale = None
-            dequant, stored_scale, zero, col_scale = self._fit_tiles(
+            block_awq_scale = (
+                awq_scale[col_start:col_stop].reshape(tiles, 1, group_size)
+                if awq_scale is not None
+                else None
+            )
+            dequant, stored_scale, zero, col_scale, selected_tiles = self._fit_tile_batch(
                 blocks,
-                apply=gate,
-                iters=self.qcfg.sinkhorn_iters,
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
                 weight_dtype=self.module.weight.dtype,
                 awq_scale=block_awq_scale,
                 codes_out=block_codes,
@@ -681,7 +678,7 @@ class SINQ(RTN):
                     block_codes.transpose(0, 1)
                 )
             total_tiles += blocks.shape[0]
-            applied_tiles += self._applied_tiles(gate, blocks.shape[0])
+            applied_tiles += selected_tiles
             quantized[:, col_start:col_stop] = (
                 dequant.permute(1, 0, 2).reshape(out_features, tiles * group_size)
             )
@@ -692,29 +689,22 @@ class SINQ(RTN):
         if remainder:
             col_start = full_groups * group_size
             block = weights[:, col_start:col_start + remainder]
-            if awq_scale is not None:
-                gate = False
-                block_awq_scale = awq_scale[col_start:col_start + remainder].reshape(
-                    1, 1, remainder
-                )
-            else:
-                gate = self._tile_gate_for(
-                    block.unsqueeze(0),
-                    apply_sinkhorn=apply_sinkhorn,
-                    threshold=threshold,
-                    gate_scope=gate_scope,
-                )
-                block_awq_scale = None
-            dequant, stored_scale, zero, col_scale = self._fit_tiles(
+            block_awq_scale = (
+                awq_scale[col_start:col_start + remainder].reshape(1, 1, remainder)
+                if awq_scale is not None
+                else None
+            )
+            dequant, stored_scale, zero, col_scale, selected_tiles = self._fit_tile_batch(
                 block.unsqueeze(0),
-                apply=gate,
-                iters=self.qcfg.sinkhorn_iters,
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
                 weight_dtype=self.module.weight.dtype,
                 awq_scale=block_awq_scale,
                 codes_out=codes_out[:, col_start:].unsqueeze(0) if codes_out is not None else None,
             )
             total_tiles += 1
-            applied_tiles += self._applied_tiles(gate, 1)
+            applied_tiles += selected_tiles
             quantized[:, col_start:col_start + remainder] = dequant.squeeze(0)
             scale_chunks.append(stored_scale.squeeze(0))
             zero_chunks.append(zero.squeeze(0))
@@ -768,7 +758,7 @@ class SINQ(RTN):
             block_codes: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
             nonlocal applied_tiles, total_tiles
-            dequant, stored_scale, zeros, col_scale, gate = self._fit_tile_batch(
+            dequant, stored_scale, zeros, col_scale, selected_tiles = self._fit_tile_batch(
                 blocks,
                 apply_sinkhorn=apply_sinkhorn,
                 threshold=threshold,
@@ -778,7 +768,7 @@ class SINQ(RTN):
                 codes_out=block_codes,
             )
             total_tiles += blocks.shape[0]
-            applied_tiles += self._applied_tiles(gate, blocks.shape[0])
+            applied_tiles += selected_tiles
             return dequant, stored_scale, zeros, col_scale
 
         full_rows = (out_features // tile) * tile
@@ -1094,8 +1084,24 @@ class SINQ(RTN):
         replay = quantized.to(weight_dtype)
         # Both operands are in [out, in] order here. The column transform is
         # part of the reconstructed weight but stays separate during packing.
-        effective = apply_sinq_scale(replay, sinq_scale, group_size)
-        mean_abs_err = weights.sub_(effective).abs_().mean().item()
+        panel_rows = 256
+        if sinq_scale.ndim == 2 and group_size <= panel_rows:
+            panel_rows = panel_rows // group_size * group_size
+        start = 0
+        while start < out_features:
+            stop = min(start + panel_rows, out_features)
+            panel_scale = sinq_scale
+            if sinq_scale.ndim == 2:
+                first_tile = start // group_size
+                if group_size > panel_rows:
+                    stop = min(stop, (first_tile + 1) * group_size)
+                last_tile = (stop - 1) // group_size
+                panel_scale = sinq_scale[first_tile : last_tile + 1]
+            effective = apply_sinq_scale(replay[start:stop], panel_scale, group_size)
+            weights[start:stop].sub_(effective)
+            del effective
+            start = stop
+        mean_abs_err = weights.abs_().mean().item()
 
         if isinstance(self.module, transformers.Conv1D):
             quantized = quantized.t()

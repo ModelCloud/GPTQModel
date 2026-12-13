@@ -293,11 +293,11 @@ class StageInputsCapture:
         except (TypeError, AttributeError):
             calibration_batches = None
 
-        spill = (
-            spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
-            if spill_path is not None and calibration_batches and not multi_branch
-            else None
-        )
+        spill = None
+
+        def abort_spill() -> None:
+            if spill is not None:
+                spill.abort()
 
         if calibration_batches is None:
             self.logger.info("ModuleLooper: capturing layer inputs (batch count unknown)")
@@ -312,7 +312,13 @@ class StageInputsCapture:
         # Use calibration_data_device to specify device for calibration data (or "balanced" for round-robin across GPUs)
         def _materialize_capture_layer(index: int, path: Optional[str]) -> torch.nn.Module:
             layer = layers[index]
-            layer_device = _dispatch_execution_device(layer) or CPU
+            layer_device = _dispatch_execution_device(layer)
+            if layer_device is None and multi_branch:
+                # Full capture executes the resident layers to reach later
+                # branches. Keep their placement aligned with the forward.
+                layer_device = get_device(layer)
+            if layer_device is None or layer_device == META:
+                layer_device = CPU
             if index == 0 and self._first_layer_has_deferred_floatx_source(layer, module_path=path):
                 self.logger.info(
                     "Floatx input capture: keeping first decoder layer lazy; its pre-hook runs before packed weights are used."
@@ -350,9 +356,7 @@ class StageInputsCapture:
 
         # Prepare devices for balanced mode
         balanced_devices: List[torch.device] = []
-        balanced_mode = False
         if calib_device_cfg == "balanced":
-            balanced_mode = True
             # Get all available devices of same type as the quantization device
             all_devices = select_forward_devices(self.gptq_model.quantize_config.device)
             # Apply compute_device_filter if set
@@ -369,8 +373,7 @@ class StageInputsCapture:
         else:
             data_device = cur_layer_device
 
-        # Round-robin counter for balanced mode
-        balanced_rr_counter = [0]  # Use list to allow modification in nested function
+        batch_device = data_device
 
         cache_forward_pb = None
         processed_rows = 0
@@ -445,19 +448,11 @@ class StageInputsCapture:
                 )
             return layer_input, attention_mask, pos_ids, one_kwargs
 
-        def _batch_device() -> torch.device:
-            # Select device for this batch (round-robin for balanced mode)
-            if balanced_mode and balanced_devices:
-                device = balanced_devices[balanced_rr_counter[0] % len(balanced_devices)]
-                balanced_rr_counter[0] += 1
-                return device
-            return data_device
-
         def store_input_hook(module, args, kwargs):
             """Captures the incoming batch for the first layer and aborts the forward."""
 
             layer_input, attention_mask, pos_ids, one_kwargs = _capture_layer_inputs(
-                module, args, kwargs, _batch_device(),
+                module, args, kwargs, batch_device,
             )
             layer_inputs.append(layer_input)
             attention_masks.capture(attention_mask, normalize_replay_keep_mask(attention_mask, layer_input))
@@ -486,19 +481,26 @@ class StageInputsCapture:
 
         input_embeddings = self.gptq_model.get_input_embeddings()
         input_embeddings_name = self.gptq_model.get_input_embeddings_name()
+        quantize_input_embeddings = embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
+        embedding_forward_device = None
+        if input_embeddings is not None:
+            embedding_forward_device = _dispatch_execution_device(input_embeddings)
+            if embedding_forward_device is None and quantize_input_embeddings:
+                embedding_device = get_device(input_embeddings)
+                if embedding_device != META:
+                    embedding_forward_device = embedding_device
+        base_capture_device = embedding_forward_device or cur_layer_device
+
         for module_name in self.gptq_model.get_base_modules(self.gptq_model.model):
             module, _ = get_module_by_name_prefix(self.gptq_model.model, [module_name])
 
             if module is None:
                 continue
-            if (
-                embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                and module_name == input_embeddings_name
-            ):
+            if quantize_input_embeddings and module_name == input_embeddings_name:
                 continue
 
             resolved_name = _resolve_module_name(module)
-            module_device = _dispatch_execution_device(module) or cur_layer_device
+            module_device = _dispatch_execution_device(module) or base_capture_device
             self.gptq_model.shell_module_materialize(
                 target_submodule=module,
                 device=module_device,
@@ -528,7 +530,7 @@ class StageInputsCapture:
                     batch_captured.add(branch_index)
                     capture = branch_captures[branch_index]
                     layer_input, attention_mask, pos_ids, one_kwargs = _capture_layer_inputs(
-                        module, args, kwargs, _batch_device(),
+                        module, args, kwargs, batch_device,
                     )
                     capture["layer_inputs"].append(layer_input)
                     capture["attention_masks"].capture(
@@ -578,8 +580,12 @@ class StageInputsCapture:
                 self.gptq_model.quantize_config.device,
                 _forward_dtype(self.gptq_model.model),
             )
+            if spill_path is not None and calibration_batches and not multi_branch:
+                spill = spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
             for batch_index, example in enumerate(calibration_data, start=1):
                 batch_captured.clear()
+                if balanced_devices:
+                    batch_device = balanced_devices[(batch_index - 1) % len(balanced_devices)]
                 if self.gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT:
                     forward_device = self.gptq_model.quantize_config.device
                 else:
@@ -590,21 +596,12 @@ class StageInputsCapture:
                     )
                 forward_device = self._resolve_forward_device(example, forward_device)
                 forward_device = normalize_device_like(forward_device) or CPU
-                if (
-                    embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                    and "input_ids" in example
-                    and input_embeddings is not None
-                ):
-                    embedding_device = get_device(input_embeddings)
-                    if embedding_device != META:
-                        forward_device = embedding_device
+                if embedding_forward_device is not None and "input_ids" in example:
+                    forward_device = embedding_forward_device
                 example = self.gptq_model.move_input_capture_example(
                     copy_capture_example(example), forward_device,
                 )
-                if (
-                    embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                    and "input_ids" in example
-                ):
+                if quantize_input_embeddings and "input_ids" in example:
                     src_inputs.append([move_to(example["input_ids"], device=CPU)])
                 begin_example = getattr(
                     self.gptq_model, "begin_input_capture_example", None
@@ -673,6 +670,7 @@ class StageInputsCapture:
                     if batch_index == 1 and len(layer_inputs[0]) != 1:
                         # Extra positional inputs (Gemma 3n/4 per-layer inputs)
                         # have no spill format; this capture stays in memory.
+                        abort_spill()
                         spill = None
                     else:
                         spill.put(batch_index - 1, layer_inputs[-1])
@@ -681,6 +679,7 @@ class StageInputsCapture:
             # Record the failure before unwinding so the cleanup below can
             # distinguish "the capture raised" from "only the release raised".
             capture_failed = True
+            abort_spill()
             raise
         finally:
             # Closing the progress bar is cosmetic; releasing the model state is
@@ -696,6 +695,7 @@ class StageInputsCapture:
                 # Deliberately not `BaseException`: an interrupt must stay
                 # interruptible even while a capture error is unwinding.
                 if not capture_failed:
+                    abort_spill()
                     raise
                 self.logger.warn(
                     "cache_inputs() progress-bar close failed during capture cleanup; "
@@ -721,6 +721,7 @@ class StageInputsCapture:
                     # Deliberately not `BaseException`: an interrupt must stay
                     # interruptible even while a capture error is unwinding.
                     if not capture_failed:
+                        abort_spill()
                         raise
                     self.logger.warn(
                         "pre_quantize_generate_hook_end() failed during capture cleanup; "
@@ -759,7 +760,11 @@ class StageInputsCapture:
             attention_masks = first_branch.attention_masks
         else:
             if spill is not None:
-                layer_inputs = spill.finalize()
+                try:
+                    layer_inputs = spill.finalize()
+                except BaseException:
+                    abort_spill()
+                    raise
             _assert_parallel_batch_capture(
                 context="cache_inputs",
                 layer_inputs=layer_inputs,

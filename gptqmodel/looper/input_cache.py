@@ -471,6 +471,7 @@ class DiskBackedLayerOutputWriter:
         self._complete: DiskBackedLayerOutputSequence | None = None
         self._on_finalize = on_finalize
         self._on_finalize_called = False
+        self._scratch_cleanup: weakref.finalize | None = None
 
         if self.destination.exists():
             complete = DiskBackedLayerOutputSequence.open(
@@ -649,7 +650,9 @@ class DiskBackedLayerOutputWriter:
             if isinstance(value, _StagedLayerOutputBatch):
                 value.path.unlink(missing_ok=True)
 
-    def put(self, index: int, value: List[torch.Tensor]) -> None:
+    def put(
+        self, index: int, value: List[torch.Tensor], *, restore_device: torch.device | None = None
+    ) -> None:
         with self._lock:
             if self._closed:
                 raise RuntimeError("disk-backed output writer is closed")
@@ -666,7 +669,7 @@ class DiskBackedLayerOutputWriter:
                 or not isinstance(value[0], torch.Tensor)
             ):
                 raise TypeError("disk-backed output writer requires one tensor batch")
-            self._devices[index] = value[0].device
+            self._devices[index] = restore_device if restore_device is not None else value[0].device
             tensor = value[0].detach().to(device="cpu").contiguous()
             if tensor.ndim == 0 or int(tensor.shape[0]) <= 0:
                 raise ValueError("disk-backed output batch has no rows")
@@ -778,11 +781,14 @@ class DiskBackedLayerOutputWriter:
         return self._complete
 
     def abort(self) -> None:
-        # Complete shards and their progress manifest deliberately survive.
         with self._lock:
             self._pending.clear()
             self._closed = True
-            self._discard_uncommitted_stages()
+            if self._scratch_cleanup is not None:
+                self._scratch_cleanup()
+            else:
+                # Durable shards and their progress manifest survive an abort.
+                self._discard_uncommitted_stages()
 
 
 def spill_writer(
@@ -822,4 +828,5 @@ def spill_writer(
         shutil.rmtree(root, True)
         raise
     unfinished = weakref.finalize(writer, shutil.rmtree, root, True)
+    writer._scratch_cleanup = unfinished
     return writer

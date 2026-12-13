@@ -97,6 +97,25 @@ fused low-precision epilogue.
 When autograd is active the FP32 operand path is used as well, because the
 FP32-output CUDA ops have no autograd derivative.
 
+## Native weight-only FP4 inference
+
+For compatible CUDA FP16 and BF16 inputs with canonical 16-wide E4M3 blocks,
+`TorchFP4Linear` passes the packed byte view and stored bias to
+`nvfp4_w4a16_linear`. The kernel decodes one tile at a time, accumulates and
+adds bias wide, and stores the activation dtype. The old CUDA path through
+the torchao wrapper materialized a full dense weight. Empty activations
+return ahead of either route. CPU, other metadata formats, and forwards
+requiring gradients keep the existing torchao or portable epilogue.
+
+```mermaid
+flowchart TD
+    A["TorchFP4Linear.forward"] --> B{"Empty valid activation?"}
+    B -->|Yes| C["Return correctly shaped empty output"]
+    B -->|No| D{"Compatible CUDA packed layout and inference?"}
+    D -->|Yes| E["nvfp4_w4a16_linear, then wide bias and output store"]
+    D -->|No| F["Existing CPU, wide, or torchao route"]
+```
+
 ## Before and after
 
 The line references below point at the mechanism's location in the shipped code

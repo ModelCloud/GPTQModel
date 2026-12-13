@@ -12,6 +12,7 @@ Columns that do not fill a whole block are kept exact.
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -102,7 +103,7 @@ class TetraRotation:
         return self
 
     @staticmethod
-    def _wht(x: torch.Tensor) -> torch.Tensor:
+    def _normalized_butterfly(x: torch.Tensor) -> torch.Tensor:
         n = x.shape[-1]
         width = 1
         while width < n:
@@ -113,6 +114,27 @@ class TetraRotation:
             x = x.reshape(*x.shape[:-3], n)
             width *= 2
         return x / math.sqrt(n)
+
+    @staticmethod
+    def _wht(x: torch.Tensor) -> torch.Tensor:
+        n = x.shape[-1]
+        if n == 1 or not x.numel() or x.dtype != torch.float32:
+            return TetraRotation._normalized_butterfly(x)
+        if x.device.type in ("cpu", "cuda"):
+            low, high = torch.aminmax(x, dim=-1)
+            peak = torch.maximum(-low, high)
+        else:
+            peak = x.abs().amax(dim=-1)
+        # The unnormalized butterfly can grow by n before the final divide.
+        wide = peak >= torch.finfo(x.dtype).max / n
+        needs_wide = bool(wide.any())
+        result = TetraRotation._normalized_butterfly(x)
+        if needs_wide:
+            wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
+            selected = wide.nonzero(as_tuple=True)
+            precise = TetraRotation._normalized_butterfly(x[selected].to(device=wide_device, dtype=torch.float64))
+            result[selected] = precise.to(device=x.device, dtype=x.dtype)
+        return result
 
     def apply_rows(self, weight: torch.Tensor) -> torch.Tensor:
         """Apply ``Q`` to every row of ``weight``."""
@@ -220,15 +242,20 @@ def fit_gain_centroids(
     for _ in range(iters):
         assignment = (gains.unsqueeze(1) - centroids.unsqueeze(0)).abs().argmin(dim=1)
         for index in range(2):
-            mask = assignment == index
-            if bool(mask.any()):
-                centroids[index] = gains[mask].mean()
+            assigned = gains[assignment == index]
+            if assigned.numel():
+                centroids[index] = assigned.mean()
+            del assigned
         centroids, _ = torch.sort(centroids, stable=True)
     return centroids.to(torch.float32)
 
 
 def _pack_codes(words: torch.Tensor) -> torch.Tensor:
     """Pack ``[out, nblocks]`` 48-bit words into ``[out, nblocks, 6]`` bytes."""
+
+    if sys.byteorder == "little" and words.dtype == torch.int64 and words.device.type in ("cpu", "cuda"):
+        octets = words.contiguous().view(-1).view(torch.uint8).view(*words.shape, 8)
+        return octets[..., :6].clone(memory_format=torch.contiguous_format)
 
     codes = torch.empty((*words.shape, 6), dtype=torch.uint8, device=words.device)
     for index in range(6):
@@ -470,6 +497,7 @@ class Tetra:
         fallback_requested = should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
         )
+        work_weight = weight.to(dtype=torch.float32, copy=True)
         if fallback_requested:
             self.fallback_used = True
             log.warn(
@@ -479,7 +507,6 @@ class Tetra:
             )
             factor = None
             used_damp = 0.0
-            weight = weight.clone().float()
         else:
             hessian = hessian.to(device=device, dtype=torch.float32)
             if not owns_hessian:
@@ -492,10 +519,9 @@ class Tetra:
                 hessian = torch.eye(columns, dtype=torch.float32, device=device)
                 self.fallback_used = True
 
-            weight = weight.clone().float()
-            _neutralize_dead_columns(hessian, weight)
+            _neutralize_dead_columns(hessian, work_weight)
 
-        weight_rot, rotation = self._prepare_rotation(weight)
+        weight_rot, rotation = self._prepare_rotation(work_weight)
         if not fallback_requested:
             hessian_rot = rotation.rotate_hessian(hessian)
 
@@ -504,7 +530,7 @@ class Tetra:
             row_scales = torch.ones(rows, dtype=torch.float32, device=device)
             centroids = torch.ones(2, dtype=torch.float32, device=device)
             tail_weight = weight_rot
-            quantized = weight.clone()
+            quantized = work_weight
             return (
                 TetraQuantResult(
                     codes=codes.cpu(),
@@ -525,7 +551,7 @@ class Tetra:
         magnitude = packed_columns.abs().amax(dim=1)
         zero_rows = magnitude == 0
         unit_weights = packed_columns / torch.where(zero_rows, 1.0, magnitude).unsqueeze(1)
-        row_scales = torch.sqrt(unit_weights.square().sum(dim=1) / nblocks) * magnitude
+        row_scales = torch.sqrt(unit_weights.square_().sum(dim=1) / nblocks) * magnitude
         # Keep the existing zero-row placeholder, and floor nonzero rows only
         # at the smallest positive scale the checkpoint dtype can represent.
         limits = torch.finfo(row_scales.dtype)
@@ -588,11 +614,14 @@ class Tetra:
         )
         quantized = rotation.unrotate_rows(weight_rot_recon)
 
-        weight_fp64 = weight.to(torch.float64)
-        delta = quantized.to(torch.float64) - weight_fp64
-        energy = weight_fp64.square_().sum().clamp_min(torch.finfo(torch.float64).tiny)
-        loss = float(delta.square_().sum() / energy)
-        del weight_fp64, delta
+        energy = torch.zeros((), dtype=torch.float64, device=weight.device)
+        error = torch.zeros_like(energy)
+        for source_rows, replay_rows in zip(weight.split(256), quantized.split(256), strict=True):
+            source = source_rows.to(torch.float64, copy=True)
+            delta = replay_rows.to(torch.float64, copy=True).sub_(source)
+            energy += source.square_().sum()
+            error += delta.square_().sum()
+        loss = float(error / energy.clamp_min_(torch.finfo(torch.float64).tiny))
 
         codes = _pack_codes(words)
         return (

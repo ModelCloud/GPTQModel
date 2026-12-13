@@ -231,6 +231,56 @@ def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
     assert model.head.weight is model.embed.weight
 
 
+def test_inplace_checkpoint_plans_skipped_and_unowned_tensors_before_reads(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import reader
+
+    checkpoint = tmp_path / "model.safetensors"
+    state = {
+        "left.weight": torch.full((2, 2), 3.0),
+        "right.weight": torch.full((2048, 2048), 7.0),
+        "other.weight": torch.full((1024, 1024), 9.0),
+    }
+    save_file(state, checkpoint)
+    model = nn.ModuleDict({
+        "left": nn.Linear(2, 2, bias=False),
+        "right": nn.Linear(2048, 2048, bias=False),
+        "missing": nn.Linear(2, 2, bias=False),
+    })
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+    actual_ranges = {}
+    original = reader.CheckpointIndex.load
+
+    def track(index, *args, **kwargs):
+        for ref, value in original(index, *args, **kwargs):
+            actual_ranges[ref.name] = ref.wire.nbytes
+            yield ref, value
+
+    monkeypatch.setattr(reader.CheckpointIndex, "load", track)
+    report = load_into_existing(model, checkpoint, skip=("right.weight",))
+    assert actual_ranges == {"left.weight": 16}
+    assert report.loaded == ["left.weight"]
+    assert report.missing == ["missing.weight"]
+    assert report.unexpected == ["other.weight"]
+    torch.testing.assert_close(model["left"].weight, state["left.weight"], rtol=0, atol=0)
+    assert torch.count_nonzero(model["right"].weight).item() == 0
+
+
+def test_strict_inplace_skip_is_not_missing(tmp_path):
+    checkpoint = tmp_path / "model.safetensors"
+    save_file({"left.weight": torch.full((2, 2), 3.0), "right.weight": torch.full((2, 2), 7.0)}, checkpoint)
+    model = nn.ModuleDict({
+        "left": nn.Linear(2, 2, bias=False),
+        "right": nn.Linear(2, 2, bias=False),
+    })
+    initial = model["right"].weight.detach().clone()
+    report = load_into_existing(model, checkpoint, strict=True, skip=("right.weight",))
+    assert report.loaded == ["left.weight"]
+    assert report.missing == report.unexpected == []
+    torch.testing.assert_close(model["right"].weight, initial, rtol=0, atol=0)
+
+
 def test_bind_co_locates_explicitly_split_ties():
     model = Tiny()  # head tied to embed
     split = Placement({"": "cpu", "head": "cpu>cpu", "layers": "cpu"})
@@ -802,6 +852,29 @@ def test_misaligned_tensor_offsets_are_read_correctly(tmp_path):
         assert torch.equal(got[name], value)
 
 
+@pytest.mark.parametrize("modules", [[], ()])
+def test_empty_module_selection_loads_no_checkpoint_tensors(tmp_path, modules):
+    checkpoint = tmp_path / "model.safetensors"
+    save_file({"left.weight": torch.full((2, 2), 3.0), "right.weight": torch.full((2, 2), 7.0)}, checkpoint)
+    target = nn.ModuleDict({
+        "left": nn.Linear(2, 2, bias=False),
+        "right": nn.Linear(2, 2, bias=False),
+    })
+    with torch.no_grad():
+        for parameter in target.parameters():
+            parameter.zero_()
+    loader = WeightLoader(Placement.single("cpu"), strict=True)
+    report = loader.load(target, checkpoint, modules=modules)
+
+    assert report.loaded == report.missing == report.unexpected == report.offloaded == []
+    assert all(torch.count_nonzero(parameter).item() == 0 for parameter in target.parameters())
+
+    report = loader.load(target, checkpoint, modules=["left"])
+    assert report.loaded == ["left.weight"]
+    assert torch.equal(target["left"].weight, torch.full((2, 2), 3.0))
+    assert torch.count_nonzero(target["right"].weight).item() == 0
+
+
 @linux_only
 def test_module_scoped_load_maps_only_that_layer(tmp_path):
     torch.manual_seed(0)
@@ -1052,3 +1125,34 @@ def test_weight_norm_parametrization_list_keeps_its_placement_rule(tmp_path):
     x = torch.randn(3, 8)
     with torch.no_grad():
         torch.testing.assert_close(model(x), reference(x), atol=0, rtol=0)
+
+
+def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
+    from gptqmodel.weight_loader import read_checkpoint
+
+    declared = torch.full((2, 2), 3.0)
+    extra = torch.full((2, 2), 7.0)
+    shared = tmp_path / "shared.safetensors"
+    save_file({"left.weight": declared, "right.weight": extra}, shared)
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"left.weight": shared.name}}), encoding="utf-8")
+
+    indexed = read_checkpoint(index)
+    assert set(indexed) == {"left.weight"}
+    assert torch.equal(indexed["left.weight"], declared)
+    with pytest.raises(KeyError, match="right.weight"):
+        read_checkpoint(index, ["right.weight"])
+    assert set(read_checkpoint(shared)) == {"left.weight", "right.weight"}
+
+    for load in (WeightLoader(Placement.single("cpu")).load, load_into_existing):
+        target = nn.ModuleDict({
+            "left": nn.Linear(2, 2, bias=False),
+            "right": nn.Linear(2, 2, bias=False),
+        })
+        with torch.no_grad():
+            target["right"].weight.zero_()
+        report = load(target, index)
+        assert report.loaded == ["left.weight"]
+        assert report.missing == ["right.weight"]
+        assert torch.equal(target["left"].weight, declared)
+        assert torch.count_nonzero(target["right"].weight).item() == 0

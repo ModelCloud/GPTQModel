@@ -575,3 +575,41 @@ def test_runtime_state_dict_roundtrip_and_cache_invalidation(dtype):
         "bias": torch.Size([512]),
         "qzeros_format": torch.Size([]),
     }
+
+
+@pytest.mark.skipif(IS_ROCM, reason="tests NVIDIA AllSpark MMA and cuBLAS dispatch")
+@pytest.mark.parametrize(("dtype", "scale"), [(torch.float16, 32768.0), (torch.float16, 1.0), (torch.bfloat16, 32768.0)])
+def test_cuda_allspark_decoded_coefficient_range(dtype, scale):
+    from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
+    from gptqmodel.utils.allspark import ALLSPARK_M_CUBLAS_THRESHOLD
+
+    if not _kernel_supported():
+        pytest.skip("AllSpark requires a supported NVIDIA GPU")
+    k, n = 128, 80
+    layer = AllSparkLinear(
+        bits=8, group_size=-1, desc_act=False, sym=True,
+        in_features=k, out_features=n, bias=False, dtype=dtype,
+    ).cuda().eval()
+    # Alternate wide positive, wide negative and zero columns; vary K lanes
+    # independently across the N32K16 swizzle.
+    codes = 128 + (torch.arange(k, device="cuda")[:, None] % 3 - 1) * (
+        torch.arange(n, device="cuda")[None, :] % 4
+    )
+    shifts = (torch.arange(4, device="cuda") * 8).view(1, 4, 1)
+    packed = (codes.view(k // 4, 4, n) << shifts).sum(dim=1).to(torch.int32)
+    with torch.no_grad():
+        layer.qweight.copy_(packed)
+        layer.scales.fill_(scale)
+        layer.post_init()
+    rows = ALLSPARK_M_CUBLAS_THRESHOLD + 1
+    x = torch.zeros((rows, k), dtype=dtype, device="cuda")
+    x[::2, 10] = 0.25
+    x[1::2, 15] = -0.25
+
+    weight = (codes.double() - 128) * scale
+    with torch.inference_mode():
+        for batch in (1, 129, rows):
+            actual = layer(x[:batch])
+            expected = (x[:batch].double() @ weight).to(dtype)
+            assert actual.dtype == dtype
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)

@@ -308,7 +308,7 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
     grid = e4m3_positive_values(device=scale.device) * global_scale
-    return (_nearest_grid_index(scale, grid) + 1).to(torch.uint8)
+    return _scale_codes_on_grid(scale, grid)
 
 
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
@@ -387,6 +387,10 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
     return torch.where(upper_distance < lower_distance, upper, lower)
 
 
+def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+    return (_nearest_grid_index(scales, grid) + 1).to(torch.uint8)
+
+
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid.
 
@@ -439,6 +443,14 @@ def max_scale_per_block(
         amax = block_amax.to(torch.float32)
     scale = amax / E2M1_MAX
     return project_e4m3_scale(scale, global_scale)
+
+
+def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    # Validating the largest block maximum also validates all block maxima.
+    global_scale = nvfp4_global_scale(block_amax.amax())
+    grid = e4m3_positive_values(device=block_amax.device) * global_scale
+    scales = grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)]
+    return global_scale, grid, scales
 
 
 def _candidate_indices(
@@ -553,14 +565,20 @@ def schur_replay_group(
 
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
+    # Scale each row before its numerator reduction, then restore its units
+    # after division. A finite proposed scale can have an FP32-overflowing
+    # numerator even when the curvature is already normalized.
+    # Keep the divisor an exact power of two even when the next power exceeds FP32.
+    proposal_divisor = _pow2_divisor(w0.abs().amax(dim=1)).clamp_max_(2.0**127)
+    proposal_target = w0 / proposal_divisor[:, None]
     # Autocast can narrow the FP32 matmul that sets the candidate window.
     with torch.autocast(device.type, enabled=False):
         for _ in range(max(1, int(iterations))):
             codes = round_fn(w0 / scale[:, None])
             weighted = codes @ normalized_curvature
-            numerator = (weighted * w0).sum(-1)
+            numerator = (weighted * proposal_target).sum(-1)
             denominator = (weighted * codes).sum(-1)
-            updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
+            updated = (numerator / denominator.clamp_min(_SCORE_FLOOR)) * proposal_divisor
             usable = (
                 (denominator > 1e-12)
                 & torch.isfinite(updated)
@@ -710,8 +728,7 @@ def gptq_nvfp4_quantize(
     # One block reduction serves both the global multiplier and the per-block
     # scales; ``abs()`` on the whole matrix would allocate a second copy.
     block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
-    global_scale = nvfp4_global_scale(block_amax.amax())
-    initial_scales = max_scale_per_block(work, global_scale, block_amax=block_amax)
+    global_scale, grid, initial_scales = _initialize_scale_grid(block_amax)
     hessian = hessian.to(work.device)
     if _factor_cache is None:
         u, hessian_scale = _solve_factor(hessian, damp_percent)
@@ -722,8 +739,6 @@ def gptq_nvfp4_quantize(
             (work.device, damp_percent),
             lambda: _solve_factor(hessian, damp_percent),
         )
-
-    grid = e4m3_positive_values(device=work.device) * global_scale
 
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     units = torch.empty((rows, columns), dtype=torch.float32, device=work.device)
@@ -766,11 +781,9 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    # Broadcast each block scale over its 16 columns in place of a dense
-    # ``repeat_interleave``: the expansion allocated one FP32 element per
-    # weight and doubled the finalization's peak allocation (#8554). The
-    # elementwise products and their bit patterns are unchanged.
-    quantized = (units.reshape(rows, groups, NVFP4_BLOCK) * scales.unsqueeze(-1)).reshape(rows, columns)
+    # The codes already own their storage. Broadcast scales over the
+    # 16-column groups in the now-unused replay buffer.
+    units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
 
     stats = None
     if selector == "schur_replay":
@@ -781,9 +794,9 @@ def gptq_nvfp4_quantize(
             new_score=float(new_score_total.item()) * hessian_scale,
         )
     return NVFP4QuantResult(
-        weight=quantized,
+        weight=units,
         packed=pack_e2m1_codes(codes),
-        scale_codes=encode_e4m3_codes(scales, global_scale),
+        scale_codes=_scale_codes_on_grid(scales, grid),
         global_scale=global_scale.detach(),
         stats=stats,
     )
@@ -794,14 +807,12 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """Max-scaled independent rounding for a projection without calibration."""
     blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
     block_amax = _block_absolute_max(blocks)
-    global_scale = nvfp4_global_scale(block_amax.amax())
-    scales = max_scale_per_block(weight, global_scale, block_amax=block_amax)
-    blocks = weight.reshape(*scales.shape, NVFP4_BLOCK)
+    global_scale, grid, scales = _initialize_scale_grid(block_amax)
     units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
     return NVFP4QuantResult(
         weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
         packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
-        scale_codes=encode_e4m3_codes(scales, global_scale),
+        scale_codes=_scale_codes_on_grid(scales, grid),
         global_scale=global_scale.detach(),
         stats=None,
     )
@@ -1018,11 +1029,18 @@ class NVFP4Task:
                 damp_percent=float(self.qcfg.damp_percent),
                 _factor_cache=self._shared_hessian_cache,
             )
-            delta = (result.weight - weight).double()
             metric = hessian.double()
-            source = weight.double()
-            error = float((delta @ metric * delta).sum().item())
-            energy = float((source @ metric * source).sum().item())
+            # The quadratic form is independent across output rows. Keep its
+            # FP64 reduction while bounding projection-sized scratch space.
+            error_sum = metric.new_zeros(())
+            energy_sum = metric.new_zeros(())
+            for source_rows, replay_rows in zip(weight.split(256), result.weight.split(256), strict=True):
+                delta = (replay_rows - source_rows).double()
+                source = source_rows.double()
+                error_sum += (delta @ metric * delta).sum()
+                energy_sum += (source @ metric * source).sum()
+            error = float(error_sum.item())
+            energy = float(energy_sum.item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss

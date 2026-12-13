@@ -355,18 +355,59 @@ for each assignment because Lloyd updates can change the centers.
 | Large codebook lookup | Prepare centered operands on every column | Prepare once per fixed codebook and data dtype in the current group |
 | Small assignment and ambiguous rows | Evaluate direct distances | Evaluate direct distances with the same precision and tie handling |
 
+### Row-normalized hard assignment
+
+With `enable_norm=True` and `norm_dim=1`, each component of a vector
+represents a different output row. `VPTQ.quantize_weight` puts the target in
+the coordinates of the stored row scales and offsets. `_quantize_column`
+uses the row scales to measure main and residual assignments in the original
+weight space. `_exact_assign` multiplies each component error by its row
+scale before squaring and reducing. Padded output rows contribute zero to the
+distance. Previously the assignment treated unequal rows as equally scaled
+and could select a different packed index.
+
+```mermaid
+flowchart LR
+    A["VPTQ.quantize_weight resolves stored row affine"] --> B["_vptq_pass groups row scales by vector width"]
+    B --> C["_quantize_column prepares main or residual vector"]
+    C --> D["_exact_assign scores scaled component errors"]
+    D --> E["Emit nearest stored code index"]
+```
+
 ## Inference and checkpoint compatibility
 
 Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. `BACKEND.AUTO`, the
 default for `GPTQModel.load`, HF/optimum loading, and the evaluation harnesses,
 selects `BACKEND.VPTQ_CUDA` on an NVIDIA host where the extension builds;
 `BACKEND.VPTQ_TORCH` is the reference implementation and the fallback.
-For matching activation and codebook dtypes, the fused CUDA kernel is used
-through four activation rows across vector lengths and outlier configurations.
-Larger batches reconstruct the dense weight once with the CUDA dequantization
-op, then use Torch/cuBLAS GEMM. Dtype mismatches use the same dequantization plus
-GEMM path. FP16, BF16, and FP32 are supported when stored in the checkpoint.
-Torch inference also runs on CPU and other Torch devices.
+For matching activation and codebook dtypes, CUDA chooses between packed GEMV
+and dequantization followed by GEMM. The previous cutoff was four rows for
+all packed shapes. On Ada (SM 8.9) and consumer Blackwell (SM 12.0), these
+measured FP16 shapes without outliers have separate cutoffs:
+
+| Input width | Output width | Code vector length | Maximum packed rows |
+| --- | --- | --- | --- |
+| 4096 | 1024 to 4096 | 4 | 8 |
+| 4096 | 4096 | 8 | 3 |
+
+The vec4 CUDA kernel decodes one code for four output components, while the
+generic CUDA kernel repeats that reconstruction for each component. Other
+geometries use the four-row cutoff. Beyond the selected cutoff, the native
+dequantizer materializes the weight for one GEMM and releases it after use.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B["_vptq_cuda_fused_max_rows"]
+    B --> C{"Measured FP16 GPU and geometry?"}
+    C -->|Vec4 band| D["Limit 8"]
+    C -->|Wide vec8| E["Limit 3"]
+    C -->|Other| F["Limit 4"]
+    D --> G{"Rows fit and dtype and bias gates pass?"}
+    E --> G
+    F --> G
+    G -->|Yes| H["vptq_cuda_linear"]
+    G -->|No| I["_dequantize_cuda then GEMM"]
+```
 
 Selection is by declared `SUPPORTS_FORMATS` rank, then the kernel's
 `validate_once` probe. `VPTQCudaLinear` declares `FORMAT.VPTQ: 110` against the
@@ -380,7 +421,29 @@ selectable.
 | --- | --- | --- |
 | AUTO rank for `FORMAT.VPTQ` | [`vptq_cuda.py:33`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_cuda.py#L33) and [`vptq_torch.py:49`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_torch.py#L49) both declared `100`, so the selector's stable sort kept registry order and `VPTQ_TORCH` won. | `VPTQCudaLinear` declares `110`; the tie is gone and the native kernel is tried first. |
 | Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
-| Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script narrows an exactly representable bias the way `VPTQCudaLinear.forward` does. |
+| Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script and `VPTQCudaLinear.forward` pass canonical FP32 bias directly to the native kernel. |
+
+CUDA linear inference preserves finite FP16 codebook sums even when they
+cannot be represented by one FP16 coefficient. The ordinary kernel still
+rounds each in-range value to the checkpoint precision. Previously both the
+packed GEMV and the native prefill reconstruction rounded every coefficient
+back to the codebook dtype before applying the activation.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Fused CUDA decode selected"}
+    B -->|yes| C["Round ordinary coefficients; keep exceptional finite FP16 sums wide"]
+    B -->|no| D{"Codebook range fits the FP16 operand"}
+    D -->|yes| E["Native dequantization and existing GEMM"]
+    D -->|no| F["Native dequantization preserves the FP32 weight and wide bias epilogue"]
+    C --> G["Round only the completed output to the activation dtype"]
+    E --> G
+    F --> G
+```
+
+The prefill range verdict follows the live checkpoint payload. Its FP32
+reconstruction exists only for the duration of the operation.
+
 
 ```mermaid
 flowchart TD
@@ -456,6 +519,27 @@ token error drops from `4.1e-4` to `1.2e-6` for every batch inside the window
 outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
 0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
 
+### Dense CUDA prefill validation and bias
+
+The dense prefill path previously used a synchronous value check on every
+native dequantization and then checked whether it could narrow the bias.
+The prepared layer now applies the same stream-local value validation policy
+as packed decode. Direct and unprepared inputs still use the existing
+validation. The prefill reduction receives the stored bias at its original
+precision without a representability probe.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward dense prefill"] --> B["_dequantize_cuda"]
+    B --> C{"Prepared inputs match the native key?"}
+    C -->|Yes| D["Run native value validation on stream"]
+    C -->|No| E["Use existing direct-input validation"]
+    D --> F["Reconstruct weight for this operation"]
+    E --> F
+    F --> G["Wide reduction and canonical bias"]
+    G --> H["Round to activation dtype"]
+```
+
 ### Bias epilogue precision
 
 Both backends store one bias per output feature. The buffer is FP32 so an FP32
@@ -463,13 +547,25 @@ checkpoint bias keeps its range; through `VPTQLinear.forward`,
 `VPTQCudaLinear.forward`, and the shared `linear_fp32_reduce` helper, a bias
 wider than the activation is added after a wide reduction and the result is
 rounded once to the activation dtype. A narrower bias is widened losslessly
-inside the epilogue. The native fused kernel only accepts a bias whose dtype
-matches its low-precision output, so it is skipped when the stored bias has a
-value that FP16/BF16 cannot represent. An FP32 buffer whose values are all
-representable is narrowed losslessly for the kernel: it adds the bias after its
-own FP32 (FP64 for BF16) accumulation, so only the storage dtype changes. See
+inside the epilogue. The fused CUDA kernel reads the stored FP32 bias or an
+activation-typed bias and adds it after the packed reduction, before rounding
+the output. Previously, the host checked whether all FP32 bias values would
+survive narrowing, and capture and nonrepresentable values took the dense
+path. The packed path now reads the same FP32 storage in eager execution and
+graph replay. See
 [low-precision bias epilogues](low-precision-bias-epilogue.md) for the full
 flow, including FP4 and FP8.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Packed geometry and bias dtype eligible?"}
+    B -->|Yes| C["vptq_cuda_linear"]
+    C --> D["Packed reduction then add stored bias"]
+    B -->|No| E["_dequantize_cuda"]
+    E --> F["Dense wide reduction then add stored bias"]
+    D --> G["Round to activation dtype"]
+    F --> G
+```
 
 VPTQ checkpoints are not understood by Transformers, vLLM, or SGLang, and the
 checkpoint/resume feature is not available for VPTQ quantizations.
@@ -536,3 +632,26 @@ flowchart LR
     C --> E[Mask main and residual fields]
     D --> E
 ```
+
+### CUDA decode validation
+
+VPTQ CUDA validates packed codebook bounds, optional outlier indices and
+inverse permutations. Previously even prepared modules read the packed
+validation flag and permutation bounds synchronously from the GPU on each
+eager decode call.
+
+```mermaid
+flowchart TD
+    A["vptq_cuda_linear"] --> B["Validate shape, layout, dtype and device"]
+    B --> C{"Graph capture or prepared module operands"}
+    C -->|yes| D["Check packed and optional vector bounds on the GPU stream"]
+    C -->|no| E["Check values and report any bounds error before returning to the caller"]
+    D --> F["Launch the packed reduction after validation"]
+    E --> F
+```
+
+A prepared module records operand identity and version after post-load
+validation. Replacements and version changes keep the synchronous path
+until the module is prepared again. The ordinary raw operator keeps
+synchronous validation by default. The stream-ordered checks report invalid
+values before packed reduction and need no temporary status tensor.

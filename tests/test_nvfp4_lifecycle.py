@@ -149,6 +149,36 @@ def test_nvfp4_rejects_desc_act():
         QuantizeConfig(method="nvfp4", bits=4, group_size=16, desc_act=True)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_nvfp4_calibration_loss_keeps_wide_row_workspace_bounded(device):
+    from gptqmodel.quantization.nvfp4 import NVFP4Task
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rows, columns = 329, 32
+    rng = torch.Generator().manual_seed(8797)
+    source = torch.randn((rows, columns), generator=rng)
+    activations = torch.randn((91, columns), generator=rng) / 8
+    layer = torch.nn.Linear(columns, rows, bias=False, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(source)
+    task = NVFP4Task(layer)
+    task.add_batch(activations.to(device))
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result, _, loss = task.quantize()
+
+    projected = activations.double() @ source.double().T
+    error = activations.double() @ (result.weight.cpu() - source).double().T
+    assert loss == pytest.approx((error.square().sum() / projected.square().sum()).item(), rel=1e-6)
+    assert result.packed.shape == (rows, columns // 2)
+    products = [
+        event.input_shapes[0] for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::mm" and event.input_shapes[1] == [columns, columns]
+    ]
+    assert products
+    assert all(shape[0] < rows for shape in products)
+
+
 @pytest.mark.parametrize("device", ("cpu", "cuda", "two_cuda"))
 def test_nvfp4_shared_hessian_outlives_leader_without_duplicate_storage(device):
     from gptqmodel.quantization.nvfp4 import NVFP4Task

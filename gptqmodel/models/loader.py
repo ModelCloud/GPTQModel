@@ -357,38 +357,105 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     return convert
 
 
-def _canonicalize_cptc_checkpoint_dynamic(owner, model, qcfg, checkpoint):
-    """Resolve legacy CPTC rules against the modules that own the stored tensors."""
-    from ..weight_loader import CheckpointIndex, checkpoint_files
+def _canonicalize_external_checkpoint_filters(owner, model, qcfg, checkpoint) -> None:
+    """Bind producer module filters to the live owners of their checkpoint weights."""
 
-    runtime_modules = find_modules(model)
-    index = CheckpointIndex(checkpoint_files(checkpoint))
+    inclusions = qcfg.external_module_inclusions()
+    exclusions = getattr(qcfg, "_external_exclusion_patterns", ())
+    if not inclusions and not exclusions:
+        return
+
+    from ..quantization.config import _external_exclusion_dynamic_pattern
+    from ..utils.model import _checkpoint_tensor_keys
+
+    source_keys = _checkpoint_tensor_keys(checkpoint)
+    if not source_keys:
+        return
+    exclude_patterns = tuple(
+        pcre.compile(pattern) for value in exclusions
+        if (pattern := _external_exclusion_dynamic_pattern(value)) is not None
+    )
     source_modules = {
-        key.rsplit(".", 1)[0]
-        for key in index.keys()
-        if key.endswith((".cptc_packed", ".weight"))
+        name.rsplit(".", 1)[0] for name in source_keys
+        if name.endswith((".weight", ".qweight"))
     }
+    runtime_modules = find_modules(model)
     convert = _checkpoint_key_converter(owner, model, to_runtime=True)
-    changes = {}
+    additional_inclusions = []
+    additional_exclusions = {}
     for source in sorted(source_modules.difference(runtime_modules)):
-        # At this point the shell still owns dense weights. Translate the
-        # source module through its weight slot just as the packed loader will
-        # translate its buffers after installing the quantized shell.
+        included = inclusions and any(source.endswith(pattern) for pattern in inclusions)
+        excluded = any(pattern.match(source) for pattern in exclude_patterns)
+        if not included and not excluded:
+            continue
+        # Quantized slots do not exist yet, so resolve the owner through the
+        # runtime shell's dense weight. The actual payload is read later.
         runtime = convert(f"{source}.weight").removesuffix(".weight")
         if runtime not in runtime_modules or runtime in source_modules:
             continue
-        rule = qcfg.dynamic_get(source)
-        if rule != qcfg.dynamic_get(runtime):
-            changes[runtime] = rule
+        if included:
+            additional_inclusions.append(runtime)
+        if excluded:
+            additional_exclusions[f"-:^{pcre.escape(runtime)}$"] = {}
+
+    if additional_inclusions:
+        qcfg._external_module_inclusions = tuple(dict.fromkeys((*inclusions, *additional_inclusions)))
+    if additional_exclusions:
+        qcfg.dynamic = {**additional_exclusions, **(qcfg.dynamic or {})}
+
+
+def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
+    """Resolve dynamic module rules against checkpoint-owned runtime weights."""
+
+    if not qcfg.dynamic or qcfg.format not in (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+        return
+
+    from ..quantization.config import dynamic_matching_pattern
+    from ..utils.model import _checkpoint_tensor_keys
+
+    runtime_modules = find_modules(model)
+    source_modules = {
+        key.rsplit(".", 1)[0]
+        for key in _checkpoint_tensor_keys(checkpoint) or ()
+        if key.endswith((".cptc_packed", ".qweight", ".weight"))
+    }
+    convert = _checkpoint_key_converter(owner, model, to_runtime=True)
+    ranks = {pattern: index for index, pattern in enumerate(qcfg.dynamic)}
+    changes = {}
+    for source in sorted(source_modules.difference(runtime_modules)):
+        # Quantized placeholders are built after this phase, so resolve each
+        # source through the dense weight of its current module owner.
+        runtime = convert(f"{source}.weight").removesuffix(".weight")
+        if runtime not in runtime_modules or runtime in source_modules:
+            continue
+        source_rule = dynamic_matching_pattern(qcfg.dynamic, source)
+        runtime_rule = dynamic_matching_pattern(qcfg.dynamic, runtime)
+        if qcfg.format != FORMAT.CPTC:
+            # Preserve GPTQ's first match across the released and runtime
+            # names. CPTC retains its existing checkpoint-name precedence.
+            if source_rule is None or ranks[source_rule] >= ranks.get(runtime_rule, len(ranks)):
+                continue
+            previous_rule = changes.get(runtime)
+            if previous_rule is not None and ranks[previous_rule] <= ranks[source_rule]:
+                continue
+        if source_rule != runtime_rule:
+            changes[runtime] = source_rule
+
     if not changes:
         return
 
-    # Snapshot each module's effective rule. The old regexes can overlap in
-    # the new vocabulary, so ordered appending is insufficient. Emit exact
-    # rules for the canonical names the writer will store on re-save.
+    # Materialize the effective rule for each concrete owner so the same
+    # decisions survive a re-save under canonical checkpoint names.
     converted = {}
     for runtime in runtime_modules:
-        rule = changes[runtime] if runtime in changes else qcfg.dynamic_get(runtime)
+        if runtime in changes:
+            source_rule = changes[runtime]
+            rule = (
+                False if source_rule is not None and source_rule.startswith("-:")
+                else qcfg.dynamic.get(source_rule)
+            )
+        else:
+            rule = qcfg.dynamic_get(runtime)
         if rule is None:
             continue
         pattern = f"^{pcre.escape(runtime)}$"
@@ -2000,9 +2067,6 @@ def _run_defuser_conversion(cls, model, cleanup_original: bool) -> bool:
 # Fused expert projections that Defuser splits from one 3-D tensor into a
 # per-expert ``nn.Linear``. These names match
 # ``gptqmodel_torch.defusing.modeling.moe_experts_interface.KNOWN_PROJECTION_PATTERNS``.
-_FUSED_EXPERT_PROJECTION_NAMES = ("gate_up_proj", "gate_proj", "up_proj", "down_proj")
-
-
 def _meta_fused_expert_params(model) -> int:
     """Park fused 3-D expert projections on meta before Defuser splits them.
 
@@ -2022,9 +2086,11 @@ def _meta_fused_expert_params(model) -> int:
     Returns the number of parameters/buffers moved.
     """
 
+    from gptqmodel_torch.defusing.modeling.moe_experts_interface import KNOWN_PROJECTION_PATTERNS
+
     moved = 0
     for module in model.modules():
-        for projection in _FUSED_EXPERT_PROJECTION_NAMES:
+        for projection in KNOWN_PROJECTION_PATTERNS:
             weight = module._parameters.get(projection)
             if weight is None:
                 weight = module._buffers.get(projection)
@@ -2333,7 +2399,9 @@ def _set_paged_attention_safe_cuda_graphs(model) -> None:
         cb_config.use_cuda_graph = (False, False)
 
 
-def _setup_rotation_online_had(model, rotation: Optional[str], module_plan=None, layer_prefixes=None) -> None:
+def _setup_rotation_online_had(
+    model, rotation: Optional[str], module_plan=None, layer_prefixes=None, *, placement=None, dtype=None,
+) -> None:
     """Attach online Hadamard transform state to QuantLinear modules for rotation inference.
 
     Rotation (QuaRot/SpinQuant/Hadamard) fuses an orthogonal ``Q`` and an exact
@@ -2352,6 +2420,7 @@ def _setup_rotation_online_had(model, rotation: Optional[str], module_plan=None,
     if rotation not in {"hadamard", "random"}:
         raise ValueError(f"Unsupported rotation mode: `{rotation}`")
 
+    activation_dtype = dtype if dtype is not None else getattr(model, "dtype", None)
     online_count = 0
     for name, module in model.named_modules():
         if not isinstance(module, BaseQuantLinear):
@@ -2377,7 +2446,10 @@ def _setup_rotation_online_had(model, rotation: Optional[str], module_plan=None,
             module.online_full_had = True
             module.K = K
             if had_K is not None:
-                module.set_had_K(had_K)
+                device = module.runtime_device()
+                if device is not None and device.type == "meta":
+                    device = placement.resolve(name).execution if placement is not None else None
+                module.set_had_K(had_K.to(device=device, dtype=activation_dtype))
             online_count += 1
 
     if online_count == 0:
@@ -4034,6 +4106,11 @@ def ModelLoader(cls):
         from .tt_blockfloat_loader import is_tt_blockfloat_checkpoint
 
         if is_tt_blockfloat_checkpoint(checkpoint_dir):
+            if backend not in (BACKEND.AUTO, BACKEND.TT_BLOCKFLOAT):
+                raise ValueError(
+                    f"tt-blockfloat checkpoint load supports the AUTO and TT_BLOCKFLOAT "
+                    f"backends, got backend={backend.value!r}."
+                )
             if requested_placement is not None or (
                 requested_device is not None
                 and str(requested_device).split(":")[0].lower() != "cpu"
@@ -4388,8 +4465,8 @@ def ModelLoader(cls):
             if native_gguf_qspec is not None:
                 gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
 
-            if format_code == FORMAT.CPTC and qcfg.dynamic:
-                _canonicalize_cptc_checkpoint_dynamic(cls, model, qcfg, model_save_name)
+            _canonicalize_external_checkpoint_filters(cls, model, qcfg, model_save_name)
+            _canonicalize_checkpoint_dynamic(cls, model, qcfg, model_save_name)
             dynamic_cache_stats_before = dynamic_override_cache_stats(qcfg.dynamic) if qcfg.dynamic else None
             _apply_requested_module_tree(
                 cls, model, module_tree, qcfg, allow_auto=False
@@ -4784,6 +4861,8 @@ def ModelLoader(cls):
             resolve_model_rotation(qcfg),
             module_plan=instance.module_plan(),
             layer_prefixes=instance.extract_layers_node(),
+            placement=dispatch_placement,
+            dtype=dtype,
         )
         _set_paged_attention_safe_cuda_graphs(instance.model)
         if qcfg.dynamic:

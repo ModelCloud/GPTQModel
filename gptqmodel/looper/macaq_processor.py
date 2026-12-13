@@ -137,11 +137,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
         dequant = result.dequantized_weight
         if dequant is None:
             raise ValueError("MacaqProcessor requires the quantizer's dequantized reference weight.")
-        bh = result.BH.float()
-        weight = macaq_core.rotate_blocks(dequant.float(), bh.T)
-        if result.pre_scale is not None:
-            weight = weight * result.pre_scale.float().unsqueeze(0)
-        return weight
+        return macaq_core.restore_weight_frame(dequant, result.BH, result.pre_scale)
 
     @staticmethod
     def _result_to_cpu(result):

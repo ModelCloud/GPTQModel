@@ -26,6 +26,30 @@ flowchart TD
 | API absent in the previous stack layer (path/symbol checked) | `gptqmodel/models/writer.py::_build_exllamav3_checkpoint_passthrough_state_dict`: `_build_exllamav3_checkpoint_passthrough_state_dict` |
 | Previous stack layer: `gptqmodel/models/writer.py:799` | `gptqmodel/models/writer.py::ModelWriter`: `ModelWriter` |
 
+## Indexed auxiliary tensor selection
+
+The quantized writer preserves definition-selected auxiliary tensors such as
+MTP weights. When a model index describes the source, the writers select keys
+from its weight map before opening their owning shards. A declared selected
+weight that cannot be read still aborts the export. When no index is
+available, the readers scan the provided or discovered safetensors files.
+
+| Source | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Indexed source | Scan every shard header and reread the index to check missing selections | Read the index once and open only matching shards |
+| Explicit files or no index | Scan available headers | Scan available headers |
+
+```mermaid
+flowchart TD
+    S["_load_tensors_by_selectors"] --> I{"Source has an applicable weight map?"}
+    I -->|Yes| M["Group selected keys by owning shard"]
+    I -->|No| F["Scan explicit or discovered file headers"]
+    M --> R["Read selected auxiliary payloads"]
+    F --> R
+    R -->|Complete| E["Merge selected tensors into exported state"]
+    R -->|Missing indexed keys| X["Raise before checkpoint publication"]
+```
+
 ## Passthrough ownership scope
 
 The source index describes the whole on-disk checkpoint, not the loaded model. A
@@ -52,6 +76,27 @@ The previous stack layer supplies dependencies. Standalone store/policy APIs are
 
 Validation for this extraction is limited to Python parsing, dependency inspection and whitespace checks. Existing regression/oracle tests are carried with the feature; no new model quantization, accelerator work, hardware benchmark or broad runtime revalidation was performed. The author reports successful prior use in the fork. This draft seeks initial feedback on value and scope before further refactoring or validation.
 
+### Exact passthrough save preflight
+
+A quantized save resolves its complete tensor inventory before opening output
+files. Exact EXL3 passthrough preserves definition-declared auxiliary state in
+addition to checkpoint-owned native buffers and newly packed tensors. Existing
+packed and native owners keep precedence over auxiliary selectors.
+
+| Save boundary | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Destination overlaps a live tensor source | Write metadata and then reject | Reject before writing metadata |
+| Declared auxiliary tensor outside the runtime model | Omit it during exact passthrough | Add it beside the owned tensors |
+| Unrelated tensors in uninstantiated source layers | Exclude them | Exclude them |
+
+```mermaid
+flowchart TD
+    D["Resolve export format and tensor owners"] --> A["Add declared auxiliary tensors"]
+    A --> V{"Live references outside the destination?"}
+    V -->|No| E["Reject before opening output files"]
+    V -->|Yes| P["Publish metadata and packed checkpoint"]
+```
+
 ### Replacing a layer-split export with a flat export
 
 During a flat save, `save_quantized` snapshots the old model index's payload
@@ -73,4 +118,47 @@ flowchart TD
     W -->|Write fails| F["Report write failure"]
     P --> C["Retire superseded checkpoint paths within destination"]
     C --> R["reshard finds current model payloads"]
+```
+
+### Live and exported model configuration
+
+`save_quantized` passes its detached publication config to
+`_save_model_configs_without_weights`. The live model and its decoder continue
+to share their original config. The exported artifact carries the save-time
+quantization metadata and generation settings from that save.
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Save a newly quantized model | Replace the live outer config with the export copy | Serialize the copy directly |
+| Update public cache policy after save | The decoder can follow a different config | The decoder follows the shared live config |
+
+```mermaid
+flowchart TD
+    Q["save_quantized"] --> C["Build detached export config"]
+    C --> S["_save_model_configs_without_weights writes export metadata"]
+    Q --> L["Live model and decoder retain shared config"]
+    L --> F["Next forward observes updated public settings"]
+```
+
+### TT block-float layout changes
+
+TT block-float exports use the standard flat or per-layer safetensors writer.
+The packed codes, exponents, shape tensors and dense tensors use the same
+payload bytes in both layouts. The writer publishes the index atomically and
+then removes old checkpoint-owned shard files, including a root single file
+that could otherwise shadow newly sharded weights.
+
+| Save operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Per-layer TT save | Write flat shards | Write indexed layer directories |
+| Invalid split option | Accept the option silently | Reject it before export |
+| Single-file to sharded TT replacement | Leave the old single file visible | Publish current owners and retire the old single file |
+
+```mermaid
+flowchart TD
+    S["save_quantized validates split_by"] --> T["save_blockfloat_model collects packed tensors"]
+    T --> P["_write_shards selects flat or layer streaming writer"]
+    P --> I["Publish model index atomically"]
+    I --> R["Retire superseded checkpoint shards"]
+    P -->|Write fails| E["Report write error"]
 ```

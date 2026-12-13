@@ -25,7 +25,7 @@ class ExternalTeacher(nn.Module):
         return self.model(**kwargs)
 
 
-@pytest.mark.parametrize("batch_count,limit,expected_calls", [(1, None, 1), (2, None, 3), (1, 1, 5)])
+@pytest.mark.parametrize("batch_count,limit,expected_calls", [(1, None, 1), (2, None, 2), (1, 1, 5)])
 def test_norm_tuning_reuses_native_teacher_target_without_changing_training(monkeypatch, batch_count, limit, expected_calls):
     if limit is not None:
         monkeypatch.setattr(norm_tuning, "_TEACHER_TARGET_MAX_BYTES", limit)
@@ -58,6 +58,34 @@ def test_norm_tuning_reuses_native_teacher_target_without_changing_training(monk
     assert reused["history"] == baseline["history"]
     torch.testing.assert_close(student.model.norm.weight, control.model.norm.weight, rtol=0, atol=0)
     assert student.model.norm.weight[0] != 1.2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_norm_tuning_transfers_each_student_calibration_input_once():
+    torch.manual_seed(8261)
+    teacher = LlamaForCausalLM(LlamaConfig(
+        vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=1,
+    )).cuda().eval()
+    student = copy.deepcopy(teacher)
+    with torch.no_grad():
+        student.model.norm.weight[::2].mul_(1.2)
+    control = copy.deepcopy(student)
+    input_ids = torch.arange(29).reshape(1, 29)
+    mask = (input_ids != 28).long()
+    batches = [{"input_ids": input_ids, "attention_mask": mask}]
+    device_batches = [{"input_ids": input_ids.cuda(), "attention_mask": mask.cuda()}]
+    steps = 4
+    config = NormConfig(teacher=teacher, steps=steps, reg=0)
+    baseline = tune_norm_params(control, teacher, device_batches, ["model.norm"], config)
+    with torch.profiler.profile(activities=[
+        torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA,
+    ]) as profile:
+        result = tune_norm_params(student, teacher, batches, ["model.norm"], config)
+    copies = [event for event in profile.events() if "Memcpy HtoD" in event.name]
+    assert len(copies) == 2 * steps
+    assert result["history"] == baseline["history"]
+    torch.testing.assert_close(student.model.norm.weight, control.model.norm.weight, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("device", [
@@ -95,3 +123,32 @@ def test_norm_tuning_preserves_callers_torch_rng_and_training_trajectory(device)
 
     if device == "cuda":
         assert torch.equal(actual_cuda_state, expected_cuda_state)
+
+
+@pytest.mark.parametrize("limit,expected_calls", [(1536, 3), (1024, 4), (512, 5), (511, 9)])
+def test_norm_tuning_reuses_nonconsecutive_targets_with_an_aggregate_budget(monkeypatch, limit, expected_calls):
+    monkeypatch.setattr(norm_tuning, "_TEACHER_TARGET_MAX_BYTES", limit)
+    torch.manual_seed(171)
+    teacher = LlamaForCausalLM(LlamaConfig(
+        vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=1,
+    )).eval()
+    student = copy.deepcopy(teacher)
+    with torch.no_grad():
+        student.model.norm.weight[::2].mul_(1.2)
+    control = copy.deepcopy(student)
+    batches = [{"input_ids": torch.arange(i * 4, (i + 1) * 4).reshape(1, 4)} for i in range(3)]
+    calls = []
+    handle = teacher.register_forward_hook(lambda *_: calls.append(1))
+    try:
+        # Seed 2 chooses indices [0, 0, 0, 1, 0, 2, 2, 1, 1].
+        reused = tune_norm_params(student, teacher, batches, ["model.norm"],
+                                  NormConfig(teacher=teacher, steps=9, seed=2))
+        assert len(calls) == expected_calls
+        external = ExternalTeacher(teacher)
+        expected = tune_norm_params(control, external, batches, ["model.norm"],
+                                    NormConfig(teacher=external, steps=9, seed=2))
+    finally:
+        handle.remove()
+    assert reused["history"] == expected["history"]
+    torch.testing.assert_close(student.model.norm.weight, control.model.norm.weight, rtol=0, atol=0)

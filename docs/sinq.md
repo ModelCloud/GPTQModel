@@ -106,6 +106,14 @@ matmuls. Its shared AWQ weight statistic normalizes each group, including a
 short final group, by its own magnitude. Plain SINQ remains the baseline
 candidate on the resolved grid.
 
+For NF4/NF3, the scorer uses the fitted codebook indices and the FP16 row
+scales that the checkpoint stores. Previously the score used the unrounded
+working reconstruction, which could reverse the ordering of nearby
+candidates. SINQ produces the candidate replay from the stored step
+during the fit. `compute_sinq_awq_scale` folds the stored column multiplier
+into that replay and measures the output error. A candidate whose row scale cannot be stored receives infinite
+loss.
+
 ## Precision expectations
 
 4-bit is the recommended default. 3-bit remains behind calibrated GPTQ, and
@@ -189,6 +197,11 @@ FP32 and walks multiplicative row/column scales toward a common target:
   `[-0.3, 10.0]`;
 - the best imbalance seen during the walk is retained, and a tile whose
   imbalance rises is frozen so later updates cannot make it worse.
+
+`_sinkhorn_scales` scores the unscaled tile and every proposed update within
+`sinkhorn_iters`. The previous order scored before updating, leaving the last
+proposal unused. A one-iteration fit now accepts its first proposal when its
+imbalance improves and retains the unscaled tile when it regresses.
 
 The stored output-row scale is folded into `scales`; the input-column scale is
 stored separately as `sinq_scale`. The 1D uniform affine forward passes
@@ -292,6 +305,28 @@ Sinkhorn walk.
   the FP32 Sinkhorn copy.
 - `"module"`: one decision per linear layer, using the kurtosis of the whole
   weight. A gated layer is bit-identical to RTN.
+
+```mermaid
+flowchart LR
+    A["Before: per-tile mask"] --> B["Read all and any decisions separately"]
+    B --> C["For mixed tiles, read each partition's nonempty flag"]
+    D["Now: per-tile mask"] --> E["Read the enabled tile count once"]
+    E --> F["Route all, none, or two nonempty partitions"]
+```
+
+The 1D and 2D layouts share `_fit_tile_batch`. The helper reads the
+selected tile count once when a chunk uses a tensor gate. `_fit_tiles` uses
+that count for the all-on, all-off or mixed path, and the outer layout uses
+the same value for telemetry. Previously the telemetry summed the CUDA
+mask again after fitting each chunk.
+
+```mermaid
+flowchart LR
+    A["1D or 2D tile batch"] --> B["_fit_tile_batch determines gate and count"]
+    B --> C["_fit_tiles reuses count to choose fit"]
+    B --> D["Layout aggregates selected tile totals"]
+    C --> E["Replay and stored parameters"]
+```
 
 ### 5. Inference dispatch
 
@@ -450,6 +485,12 @@ runs one calibration pre-pass before the weight-only looper mutates any layer:
    including the calibration-free plain-SINQ result as a baseline.
 5. Fold that scale into the weight and store its inverse in `sinq_scale`.
 
+`_candidate_step_error` reduces the squared activation-to-scale ratio within
+each input group, then multiplies the group total by each output row's squared
+step. Previously the proxy expanded each step back to every input column.
+The grouped reduction keeps the original per-element normalization and uses
+the actual width of a partial final group.
+
 The scale is folded before the affine fit:
 
 ```text
@@ -471,6 +512,24 @@ calibration-free result. The pre-pass moves the dense model to the calibration
 device for the capture, so A-SINQ requires the model to fit on that device; the
 weight-only quantization itself still streams layer by layer.
 
+#### Calibration score range
+
+Previously, the search squared projection residuals in their original FP32
+units. Large finite calibration rows could make every candidate score
+infinite before the winner was chosen.
+
+```mermaid
+flowchart LR
+    A[Calibration rows and source weights] --> B[Choose a power-of-two unit for each operand]
+    B --> C[Score dense and fitted projections in common units]
+    C --> D[Select the lowest calibration error]
+    D --> E[Restore the winning score to the original squared units]
+```
+
+Ordinary scores stay in their original units. When the range check needs
+normalization, candidate construction still uses the original input-channel
+statistics, and the two-stage proxy uses the same units as the dense reference.
+
 #### Search strategy
 
 The two-stage mode changes only which candidates reach the real affine fit; it
@@ -480,6 +539,14 @@ back into the weight domain, and weights it by the captured activation
 magnitude. The default keeps the top four candidates. 2D tiling and the
 NF4/NF3 codebooks use the full grid because their fit is not the 1D uniform
 affine step the proxy models.
+
+```mermaid
+flowchart LR
+    A["Before: fold the candidate scale into the weights"] --> B["Expand the measured steps into new buffers"]
+    C["Now: fold the candidate scale into the weights"] --> D["Write each group's unfolded step into the folded buffer"]
+    B --> E["Weight the squared steps by activation magnitude"]
+    D --> E
+```
 
 Old flow:
 
@@ -584,6 +651,16 @@ path emits that warning and names `GPTQModel.load` as the supported reader.
 The official HF `W_q` / `meta` layout is not exported in this version.
 
 ## Flow
+
+RTN and SINQ share the private FP32 source workspace. Flattening,
+transposition, and padding run after a single owned conversion.
+
+```mermaid
+flowchart LR
+    A["Before: narrow source"] --> B["Copy in the source dtype"]
+    B --> C["Widen the copy"]
+    D["Now: narrow source"] --> E["Convert directly into owned FP32 storage"]
+```
 
 ### Before
 
@@ -1009,6 +1086,18 @@ calibration and evaluation windows; the applied ratios are collected from
 - [Transformers SINQ documentation](https://huggingface.co/docs/transformers/main/quantization/sinq).
 
 ### Folding replay scales with partial output tiles
+
+The quantization error folds column scales into the replay in panels and
+subtracts the resulting values from the owned source copy. A panel stays
+within 256 output rows, and the final mean reads the whole error tensor.
+
+```mermaid
+flowchart LR
+    A["Before: replay weights"] --> B["Fold a full effective projection"]
+    C["Now: replay weights"] --> D["Fold and subtract one row panel at a time"]
+    B --> E["Reduce mean absolute error"]
+    D --> E
+```
 
 Before this change, a partial final output tile caused replay to repeat every
 tile's FP32 column scale for each row, then multiply the whole projection and

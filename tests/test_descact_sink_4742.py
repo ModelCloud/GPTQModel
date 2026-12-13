@@ -233,3 +233,36 @@ def test_descact_sink_row_cap_survives_serialization():
 
     reloaded = QuantizeConfig(**payload)
     assert reloaded.hessian.sink_row_cap_median_multiple == 2.5
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("chunk_size", [None, 19])
+def test_descact_cap_keeps_finite_sink_after_squared_norm_overflows(device, dtype, chunk_size):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    activations = torch.ones((ROWS, COLS), device=device, dtype=dtype)
+    activations[0].zero_()
+    activations[0, 17] = 2.0**70
+    task = GPTQ(
+        nn.Linear(COLS, OUT_FEATURES, bias=False, dtype=dtype, device=device),
+        QuantizeConfig(
+            bits=4, group_size=128, desc_act=True, act_group_aware=False,
+            hessian=HessianConfig(chunk_size=chunk_size), offload_to_disk=False,
+        ),
+    )
+    norms = torch.linalg.vector_norm(activations.cpu().double(), dim=1)
+    threshold = 4.0 * norms.median()
+    scale = (threshold / norms).clamp(max=1)
+    clipped = activations.cpu().double() * scale.unsqueeze(1)
+    expected = (2.0 / ROWS) * (clipped.T @ clipped)
+    assert expected[17, 17].item() == 129.96875
+
+    task.add_batch(activations, None)
+    actual = task.finalize_hessian()
+    torch.testing.assert_close(actual.cpu().double(), expected, rtol=0, atol=0)
+    transposed_scale = task.resolve_sink_row_cap_scale(activations.T.contiguous(), chunk_size, feature_dim=0)
+    torch.testing.assert_close(transposed_scale.cpu().double(), scale, rtol=0, atol=0)
+    # Keep the established policy for genuinely non-finite calibration rows.
+    activations[0, 17] = float("inf")
+    assert task.resolve_sink_row_cap_threshold(activations, chunk_size).isinf()

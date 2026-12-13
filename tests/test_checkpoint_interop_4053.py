@@ -282,12 +282,20 @@ def test_awq_modules_to_not_convert_keeps_dense_module(tmp_path):
     oracle = _build_awq_checkpoint(str(source))
 
     model = _load(str(source), backend=BACKEND.AWQ_TORCH)
-    down_proj = model.model.model.layers[0].mlp.down_proj
+    down_proj = model.model.model.layers[0].mlp.down
 
     assert type(down_proj) is torch.nn.Linear
+    torch.testing.assert_close(down_proj.weight, oracle.model.layers[0].mlp.down_proj.weight, rtol=0, atol=0)
     logits = _logits(model.model)
     assert torch.isfinite(logits).all()
     assert _relative_error(_logits(oracle), logits) < 2e-3
+
+
+    target = tmp_path / "awq-resaved"
+    model.save(str(target))
+    reloaded = _load(str(target), backend=BACKEND.AWQ_TORCH)
+    assert type(reloaded.model.model.layers[0].mlp.down) is torch.nn.Linear
+    torch.testing.assert_close(_logits(reloaded.model), logits, rtol=0, atol=0)
 
 
 def test_autoawq_gemv_fast_version_loads_without_pack_dtype(tmp_path):
@@ -300,9 +308,9 @@ def test_autoawq_gemv_fast_version_loads_without_pack_dtype(tmp_path):
 
     assert model.quantize_config.format == FORMAT.GEMV_FAST
     assert model.quantize_config.pack_dtype == torch.int16
-    q_proj = model.model.model.layers[0].self_attn.q_proj
-    assert type(q_proj).__name__ == "AwqGEMVFastTorchLinear"
-    assert q_proj.qweight.dtype == torch.int16
+    query = model.model.model.layers[0].self_attn.q
+    assert type(query).__name__ == "AwqGEMVFastTorchLinear"
+    assert query.qweight.dtype == torch.int16
 
     logits = _logits(model.model)
     assert torch.isfinite(logits).all()
@@ -322,6 +330,38 @@ def test_optimum_inclusion_list_restricts_quantization():
     )
 
     assert config.external_module_inclusions() == ("self_attn.q_proj", "mlp.down_proj")
+
+
+def test_optimum_released_inclusion_selects_actual_canonical_module(tmp_path):
+    source = tmp_path / "gptq"
+    config, base = _tiny_llama()
+    dense = {name: value.clone() for name, value in base.state_dict().items()}
+    packed = _build_gptq_v1_checkpoint(str(source), tiny_model=(config, base))
+    query = "model.layers.0.self_attn.q_proj"
+    dense.pop(query + ".weight")
+    state = {**dense, **{name: value for name, value in packed.items() if name.startswith(query + ".")}}
+    save_file(state, source / "model.safetensors", metadata={"format": "pt"})
+    config_file = source / "quantize_config.json"
+    payload = json.loads(config_file.read_text(encoding="utf-8"))
+    payload["modules_in_block_to_quantize"] = [["self_attn.q_proj"]]
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    model = _load(str(source))
+    live_query = model.model.model.layers[0].self_attn.q
+    live_up = model.model.model.layers[0].mlp.up
+    assert isinstance(live_query, TorchLinear)
+    torch.testing.assert_close(live_query.qweight, state[query + ".qweight"], rtol=0, atol=0)
+    assert type(live_up) is torch.nn.Linear
+    torch.testing.assert_close(live_up.weight, dense["model.layers.0.mlp.up_proj.weight"], rtol=0, atol=0)
+    logits = _logits(model.model)
+    assert logits.isfinite().all()
+
+    target = tmp_path / "gptq-resaved"
+    model.save(str(target))
+    reloaded = _load(str(target))
+    assert isinstance(reloaded.model.model.layers[0].self_attn.q, TorchLinear)
+    assert type(reloaded.model.model.layers[0].mlp.up) is torch.nn.Linear
+    torch.testing.assert_close(_logits(reloaded.model), logits, rtol=0, atol=0)
 
 
 def test_awq_missing_qweight_is_rejected(tmp_path):
@@ -586,20 +626,52 @@ def test_legacy_floor_width_qzeros_loads_and_pads(tmp_path):
     assert torch.equal(_logits(legacy.model), _logits(current.model))
 
 
-def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path):
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path, device):
     """Issue #6178: Transformers' bridge must accept the legacy width too."""
 
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
     current_dir, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
-    legacy = _hf_bridge_load(legacy_dir, "cpu")
-    current = _hf_bridge_load(current_dir, "cpu")
+    released = {
+        "token_embedding": "embed_tokens",
+        "q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj",
+        "gate": "gate_proj", "up": "up_proj", "down": "down_proj",
+    }
+    legacy_path = legacy_dir / "model.safetensors"
+    legacy_state = load_file(legacy_path)
+    save_file(
+        {".".join(released.get(part, part) for part in name.split(".")): tensor
+         for name, tensor in legacy_state.items()},
+        legacy_path,
+        metadata={"format": "pt"},
+    )
+    legacy = _hf_bridge_load(legacy_dir, device)
+    current = _hf_bridge_load(current_dir, device)
+
+    native = _load(str(current_dir), device=device)
+    expected = load_file(current_dir / "model.safetensors")["model.layers.0.self_attn.q.qweight"]
+    assert torch.equal(current.model.layers[0].self_attn.q_proj.qweight.cpu(), expected)
+    native_logits = _logits(native.model)
+    assert torch.isfinite(_logits(current)).all()
+    torch.testing.assert_close(_logits(current), native_logits, rtol=0, atol=0)
 
     gate = legacy.model.layers[0].mlp.gate_proj
     assert tuple(gate.qzeros.shape) == (1, 6)
     assert torch.equal(
-        gate.qzeros,
+        gate.qzeros.cpu(),
         torch.full((1, 6), -2004318072, dtype=torch.int32),
     )
     assert torch.equal(_logits(legacy), _logits(current))
+
+
+    config_path = current_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["quantization_config"]["meta"]["gptqmodel_export_id"] = "different-export"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="different GPT-QModel export"):
+        _hf_bridge_load(current_dir, device)
 
 
 def test_legacy_floor_width_asymmetric_qzeros_rejected(tmp_path):

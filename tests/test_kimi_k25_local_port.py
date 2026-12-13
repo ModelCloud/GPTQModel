@@ -674,3 +674,32 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
         with torch.inference_mode():
             torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("widths", [(8, 8, 8), (8, 4, 8)])
+def test_native_kimi_vision_attention_batches_equal_length_segments(widths):
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA for attention dispatch profiling")
+    from gptqmodel.models.ports.native.kimi_k25.configuration_kimi_k25 import Kimi_K25VisionConfig
+    from gptqmodel.models.ports.native.kimi_k25.modeling_kimi_k25 import Kimi_K25VisionModel
+
+    torch.manual_seed(35)
+    config = Kimi_K25VisionConfig(
+        hidden_size=32, num_attention_heads=4, num_hidden_layers=2, intermediate_size=64,
+        patch_size=2, pos_emb_height=8, pos_emb_width=8, merge_kernel_size=(2, 2), attn_implementation="sdpa",
+    )
+    model = Kimi_K25VisionModel(config).cuda().half().eval()
+    grids = torch.tensor([[1, 8, width] for width in widths], device="cuda")
+    patches = torch.randn(sum(widths) * 8, 3, 2, 2, device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        reference = torch.cat([
+            model(segment, grid[None]).last_hidden_state
+            for segment, grid in zip(patches.split([8 * width for width in widths]), grids, strict=True)
+        ])
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            actual = model(patches, grids).last_hidden_state
+
+    torch.testing.assert_close(actual, reference, atol=2e-3, rtol=2e-3)
+    if len(set(widths)) == 1:
+        calls = sum(event.count for event in profile.key_averages() if event.key == "aten::scaled_dot_product_attention")
+        assert calls == config.num_hidden_layers

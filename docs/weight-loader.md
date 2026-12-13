@@ -204,6 +204,11 @@ suspended, so its import-time Accelerate bindings match an ordinary import.
 
 ## WeightLoader
 
+An omitted `modules` selection loads the full checkpoint for the model.
+An explicit empty sequence selects no tensors. A nonempty sequence limits
+reports and assignments to those modules and their descendants.
+
+
 ```python
 import torch
 from gptqmodel.weight_loader import Placement, WeightLoader
@@ -237,6 +242,30 @@ loader.dispatch(model)
   storage tiers (`"cpu"`, `"disk"` or the device), the form transformers reads.
 - `load_into_existing(model, checkpoint)` copies each tensor onto the device
   and dtype its model slot already has (no placement to apply).
+
+
+### In-place checkpoint reads
+
+`load_into_existing` resolves the checkpoint inventory into a write plan
+before reading any tensor payload. Skipped owners are absent from both the
+plan and the missing report. Unowned keys still appear in the unexpected
+report, and their payloads are left unread.
+
+| Source owner | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Skipped model tensor | Read the payload and report it missing | Skip both the payload and the missing report |
+| Unowned checkpoint tensor | Read the payload and report it unexpected | Report it unexpected from the inventory |
+| Selected tensor | Assign its payload | Assign its payload through the targeted reader |
+
+```mermaid
+flowchart TD
+    S["load_into_existing inspects indexed tensor refs"] --> O{"Requested runtime owner?"}
+    O -->|Skipped| E["Omit from plan and missing report"]
+    O -->|Unowned| U["Report unexpected key"]
+    O -->|Selected| L["Read targeted payload range"]
+    L --> W["Assign tensor and report it loaded"]
+```
+
 
 ### Hooks and offload store
 
@@ -281,6 +310,30 @@ layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
 holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as
 `int8` words. An entry may instead reference a tensor inside a safetensors file
 (`safetensors_file`, `weight_name`). No NumPy is used.
+
+
+### Indexed tensor ownership
+
+When the caller selects a safetensors index, the read plan takes its tensor
+names and file ownership from that index. A shared shard can physically store
+other payloads. Direct safetensors requests still read the selected file's
+physical inventory. The loader validates each declared tensor against its
+owning shard before changing target weights.
+
+| Input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Index naming a subset of a shard | Treat every physical tensor as selected | Read the declared tensor owners |
+| Direct safetensors file | Read its physical inventory | Read its physical inventory |
+
+```mermaid
+flowchart TD
+    S["read_checkpoint, WeightLoader.load, or load_into_existing"] --> I["_checkpoint_selection"]
+    I -->|Index| V["_selected_checkpoint_index verifies declared shard owners"]
+    I -->|File| F["CheckpointIndex reads the physical tensor inventory"]
+    V -->|Missing declared tensor| E["Report the index and shard error"]
+    V -->|Valid owners| L["Read selected tensor ranges"]
+    F --> L
+```
 
 ## Checkpoint safety
 
@@ -405,4 +458,24 @@ flowchart TD
     R --> C["WeightConverter assembles expert matrices"]
     C --> O["Canonical packed expert banks"]
     O --> Q["Native forward or per-expert AWQ planning"]
+```
+
+### Fused expert projection parking
+
+A packed MoE checkpoint reload or export shell parks the registered dense
+expert banks on meta before splitting them into expert linears. The loader
+uses the same known projection names as defusion, including native `down`
+and released `down_proj` spellings.
+
+| OLMoE expert state | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Fused gate and up weights | Stay on meta until packed load | Stay on meta until packed load |
+| Canonical fused down weights | Split into temporary CPU weights | Split on meta before packed load |
+
+```mermaid
+flowchart TD
+    C["Build packed reload or export shell"] --> F["Find registered fused projections"]
+    F --> M["Park gate, up, down and their biases on meta"]
+    M --> D["Split expert shells"]
+    D --> Q["Replace placeholders with packed projection owners"]
 ```

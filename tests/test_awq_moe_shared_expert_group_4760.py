@@ -10,7 +10,7 @@ gate/up group only when the group's search input is not one of its members:
     shared_search_input = cfg.get("_input_feature_name") not in layer_names
 
 On Ling 2.0 (``bailing_moe``) the 514-member gate/up group searched
-``mlp.shared_experts.gate_proj``, a member, instead of the MoE root ``mlp`` that
+``mlp.shared_experts.gate``, a member, instead of the MoE root ``mlp`` that
 Qwen1.5-MoE uses. Both features hold the same post-norm activations, but the
 name check vetoed the split, so one starved routed expert still sent all 514
 projections to RTN in every MoE layer.
@@ -67,9 +67,9 @@ INTERMEDIATE = 16
 class _Projection(nn.Module):
     def __init__(self):
         super().__init__()
-        self.gate_proj = nn.Linear(WIDTH, INTERMEDIATE, bias=False)
-        self.up_proj = nn.Linear(WIDTH, INTERMEDIATE, bias=False)
-        self.down_proj = nn.Linear(INTERMEDIATE, WIDTH, bias=False)
+        self.gate = nn.Linear(WIDTH, INTERMEDIATE, bias=False)
+        self.up = nn.Linear(WIDTH, INTERMEDIATE, bias=False)
+        self.down = nn.Linear(INTERMEDIATE, WIDTH, bias=False)
 
 
 class _Router(nn.Module):
@@ -88,22 +88,22 @@ class _Layer(nn.Module):
         self.mlp.experts = nn.ModuleList([_Projection() for _ in range(num_experts)])
         if kind == "bailing":
             # Ling 2.0: a router, a shared expert, and the routed experts.
-            self.mlp.gate = _Router(num_experts)
+            self.mlp.router = _Router(num_experts)
             self.mlp.shared_experts = _Projection()
         elif kind == "qwen2":
-            self.mlp.gate = _Router(num_experts)
+            self.mlp.router = _Router(num_experts)
             self.mlp.shared_expert_gate = _Router(1)
             self.mlp.shared_expert = _Projection()
         elif kind == "deepseek":
             # DeepSeek V2 MoE layers own no dense `mlp` projections; the tree
             # declares them only for the alternative layouts.
             self.mlp.shared_experts = _Projection()
-            # The definition drops the MLA latent-norm and `o_proj` folds, so
+            # The definition drops the MLA latent-norm and the attention output folds, so
             # it reads those owners from every real decoder layer.
             self.self_attn = nn.Module()
             self.self_attn.q_a_layernorm = nn.LayerNorm(WIDTH)
             self.self_attn.kv_a_layernorm = nn.LayerNorm(WIDTH)
-            self.self_attn.o_proj = nn.Linear(WIDTH, WIDTH, bias=False)
+            self.self_attn.out = nn.Linear(WIDTH, WIDTH, bias=False)
         else:  # pragma: no cover - programming error
             raise AssertionError(kind)
 
@@ -147,16 +147,16 @@ def _build_layer(kind: str, num_experts: int = 3):
 def _features(layer, kind: str, num_experts: int, starved: int, shared_prefix: str):
     features = {"mlp": torch.randn(4, WIDTH)}
     for index in range(num_experts):
-        for suffix in ("gate_proj", "up_proj", "down_proj"):
+        for suffix in ("gate", "up", "down"):
             name = f"mlp.experts.{index}.{suffix}"
             if index == starved:
                 # Native routing never selected this expert.
                 features[name] = torch.empty(0)
                 continue
-            width = INTERMEDIATE if suffix == "down_proj" else WIDTH
+            width = INTERMEDIATE if suffix == "down" else WIDTH
             features[name] = torch.randn(4, width)
-    for suffix in ("gate_proj", "up_proj", "down_proj"):
-        width = INTERMEDIATE if suffix == "down_proj" else WIDTH
+    for suffix in ("gate", "up", "down"):
+        width = INTERMEDIATE if suffix == "down" else WIDTH
         features[f"{shared_prefix}.{suffix}"] = torch.randn(4, width)
     return features
 
@@ -164,7 +164,7 @@ def _features(layer, kind: str, num_experts: int, starved: int, shared_prefix: s
 def _layer_state(layer, num_experts: int, shared_prefix: str) -> _AWQLayerState:
     modules = {}
     for index in range(num_experts):
-        for suffix in ("gate_proj", "up_proj", "down_proj"):
+        for suffix in ("gate", "up", "down"):
             name = f"mlp.experts.{index}.{suffix}"
             modules[name] = NamedModule(
                 getattr(layer.mlp.experts[index], suffix),
@@ -172,7 +172,7 @@ def _layer_state(layer, num_experts: int, shared_prefix: str) -> _AWQLayerState:
                 full_name=f"layer.{name}",
                 layer_index=0,
             )
-    for suffix in ("gate_proj", "up_proj", "down_proj"):
+    for suffix in ("gate", "up", "down"):
         name = f"{shared_prefix}.{suffix}"
         module = layer
         for part in name.split("."):
@@ -215,8 +215,8 @@ def test_shared_expert_gate_up_group_searches_the_moe_root(kind):
     group = groups[0]
     member_names = {_module_name(layer, module) for module in group["layers"]}
     assert len(member_names) == 2 * num_experts + 2
-    assert f"{shared_prefix}.gate_proj" in member_names
-    assert f"{shared_prefix}.up_proj" in member_names
+    assert f"{shared_prefix}.gate" in member_names
+    assert f"{shared_prefix}.up" in member_names
     # The search input is the MoE root capture, not one of the group's members,
     # so `_quantize_layer` can keep AWQ for the covered members (#4760).
     assert group["_input_feature_name"] == "mlp"
@@ -234,14 +234,14 @@ def test_shared_expert_gate_up_group_keeps_awq_for_covered_members(kind, monkeyp
     monkeypatch.setattr(processor, "_layer_input_features", lambda _state: features)
 
     starved_names = {
-        f"mlp.experts.{starved}.gate_proj",
-        f"mlp.experts.{starved}.up_proj",
+        f"mlp.experts.{starved}.gate",
+        f"mlp.experts.{starved}.up",
     }
     expected_members = {
         f"mlp.experts.{index}.{suffix}"
         for index in range(num_experts)
-        for suffix in ("gate_proj", "up_proj")
-    } | {f"{shared_prefix}.gate_proj", f"{shared_prefix}.up_proj"}
+        for suffix in ("gate", "up")
+    } | {f"{shared_prefix}.gate", f"{shared_prefix}.up"}
     assert expected_members - starved_names
 
     searched = []
@@ -293,9 +293,9 @@ def test_shared_expert_gate_up_group_keeps_awq_for_covered_members(kind, monkeyp
     assert expected_members - starved_names <= awq_names
     assert awq_names.isdisjoint(starved_names)
     assert awq_scales
-    # The starved expert alone is folded then plain-quantized. Its `down_proj`
+    # The starved expert alone is folded then plain-quantized. Its `down`
     # group is a single-member group, so it falls back with the gate/up pair.
-    assert fallback_names == starved_names | {f"mlp.experts.{starved}.down_proj"}
+    assert fallback_names == starved_names | {f"mlp.experts.{starved}.down"}
     assert fallback_scales == []
     assert state.quantized
 
@@ -375,7 +375,8 @@ def _build_tiny_bailing(model_dir: Path, *, num_experts: int = 4, starved: int =
 
 
 @pytest.mark.slow
-def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplog):
+@pytest.mark.parametrize("offload_to_disk", [False, True], ids=["eager", "offloaded"])
+def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplog, offload_to_disk):
     model_dir = tmp_path / "native"
     config, tokenizer = _build_tiny_bailing(model_dir)
     calibration = [
@@ -393,19 +394,26 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
         device="cpu",
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
+        offload_to_disk=offload_to_disk,
     )
-    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(
+        str(model_dir), quantize_config=quantize_config, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+    )
     starved = 3
 
     with caplog.at_level(logging.WARNING):
         model.quantize(
             CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
-            backend=BACKEND.TORCH,
+            backend=BACKEND.AWQ_TORCH,
         )
+
+    router = model.model.model.layers[0].mlp.router
+    assert router.weight.dtype == torch.float32
+    assert router.e_score_correction_bias.dtype == torch.float32
 
     rows = {str(row["module"]): row for row in model.quant_log}
     for expert_index in range(config.num_local_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             name = f"mlp.experts.{expert_index}.{suffix}"
             assert name in rows, name
             if expert_index == starved:
@@ -414,7 +422,7 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
             else:
                 assert rows[name]["loss"] != "not applicable", name
     # The shared expert always executes; it must keep AWQ too.
-    for suffix in ("gate_proj", "up_proj"):
+    for suffix in ("gate", "up"):
         name = f"mlp.shared_experts.{suffix}"
         assert name in rows, name
         assert rows[name]["loss"] != "not applicable", name

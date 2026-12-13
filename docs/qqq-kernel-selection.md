@@ -1,5 +1,11 @@
 # QQQ in-memory kernel selection
 
+The eager QQQ quantization loop keeps each within-block error product and
+subtraction in FP32. Before this precision scope, ambient autocast could
+round the correction before later columns consumed the updated block.
+`QQQ._quantize_impl` now disables autocast once per eager block. The grouped
+CUDA update keeps its existing native path.
+
 QQQ has two inference kernels:
 
 - `QQQLinear` — the Marlin-derived W4A8 CUDA kernel, declared

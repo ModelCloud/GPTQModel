@@ -711,3 +711,40 @@ def test_qqq_fused_block_update_uses_the_same_finite_codes_as_eager(
     assert torch.isfinite(fused[0]).all()
     for eager_value, fused_value in zip(eager[:3], fused[:3]):
         assert torch.equal(eager_value, fused_value)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_channelwise_qqq_autocast_preserves_packed_solver_codes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(121)
+    weight = torch.randn(64, 256) * 0.12
+    inputs = torch.randn(4, 64, 256)
+    layer = nn.Linear(256, 64, bias=False, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(weight)
+    calibration = inputs.to(device=device, dtype=torch.bfloat16)
+
+    def quantized_packet(autocast):
+        task = QQQ(layer, qcfg=QQQConfig(
+            bits=4, group_size=-1, sym=True, device=device, offload_to_disk=False,
+        ))
+        task.quantizer.configure(bits=4, perchannel=True, groupsize=-1, sym=True)
+        task.add_batch(calibration, None)
+        with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=autocast):
+            replay, scale, _, _, _, loss, *_ = task.quantize()
+        pack_source = nn.Linear(256, 64, bias=False, dtype=torch.bfloat16)
+        with torch.no_grad():
+            pack_source.weight.copy_(replay.cpu())
+        packed = QQQTorchLinear(
+            bits=4, group_size=-1, desc_act=False, sym=True,
+            in_features=256, out_features=64, bias=False,
+        )
+        packed.pack(pack_source, scale.cpu())
+        return packed, loss
+
+    reference, reference_loss = quantized_packet(False)
+    actual, actual_loss = quantized_packet(True)
+    torch.testing.assert_close(actual.B, reference.B, rtol=0, atol=0)
+    torch.testing.assert_close(actual.s_channel, reference.s_channel, rtol=0, atol=0)
+    assert actual_loss == reference_loss

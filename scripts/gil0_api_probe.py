@@ -1064,11 +1064,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             lower = 2 * eye + 0.25 * eye.roll(1, dims=0).tril(-1)
             matrix = lower @ lower.mT
             tiny = matrix[:16, :16].contiguous()
+            small = matrix[:22, :22].float().contiguous()
             assert cholesky_ex_supported(tiny, check_errors=True) and cholesky_ex_supported(matrix)
             actual, info = cholesky_ex(matrix)
             torch.testing.assert_close(actual, lower, atol=1e-14, rtol=1e-14)
             assert info.item() == 0
             torch.testing.assert_close(cholesky_ex(tiny, check_errors=True).L, lower[:16, :16], atol=1e-14, rtol=1e-14)
+            torch.testing.assert_close(cholesky_ex(small, check_errors=True).L, lower[:22, :22].float(), atol=0, rtol=0)
         stream.synchronize()
 
     awq_tiled_thread = threading.local()
@@ -1467,8 +1469,8 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         device = gpu_eigh_thread.device
         torch.cuda.set_device(device)
         generator = torch.Generator().manual_seed(gpu_eigh_thread.seed)
-        samples = torch.randn(16, 16, generator=generator, dtype=torch.float64)
-        matrix = samples @ samples.T
+        samples = torch.randn(5, 16, 16, generator=generator, dtype=torch.float64)
+        matrix = samples @ samples.mT
         expected = torch.linalg.eigvalsh(matrix)
 
         with torch.cuda.stream(gpu_eigh_thread.stream):
@@ -1477,7 +1479,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError("expected the native GPU eigensolver to accept the device")
             values, vectors = eigh(operand)
             actual_values = values.cpu()
-            reconstruction = ((vectors * values) @ vectors.T).cpu()
+            reconstruction = ((vectors * values.unsqueeze(-2)) @ vectors.mT).cpu()
 
         torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
         torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
@@ -1518,6 +1520,15 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             output = solve_triangular(factor, rhs, upper=True)
             if not bool(torch.all(output == scale)):
                 raise AssertionError("CUDA/HIP FP64 triangular solve changed the exact dyadic result")
+
+            dtype = torch.float32 if triangular_thread.index % 4 < 2 else torch.float64
+            order = 24
+            sliced = torch.eye(order + 4, device=device, dtype=dtype)[2:-2, 2:-2].mT
+            matrix_rhs = torch.full((257, order), scale, device=device, dtype=dtype)
+            matrix_rhs = matrix_rhs.mT if device.index == 0 else matrix_rhs.mT.contiguous()
+            matrix_output = solve_triangular(sliced, matrix_rhs)
+            if not torch.equal(matrix_output, matrix_rhs):
+                raise AssertionError("CUDA/HIP triangular solve changed the strided matrix result")
 
             cholesky = torch.eye(width, dtype=torch.float64, device=device).mul_(2)
             cholesky[rows:, :rows].fill_(2 * scale)

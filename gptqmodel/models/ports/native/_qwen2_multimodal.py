@@ -13,7 +13,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.nn import select_multimodal_rotary
-from gptqmodel_torch.qwen3_vl_ops import merge_deepstack
+from gptqmodel_torch.qwen3_vl_ops import add_deepstack_residual, merge_deepstack
 
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -99,6 +99,8 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    _deepstack_process = staticmethod(add_deepstack_residual)
+
     @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
@@ -144,8 +146,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
                 **kwargs,
             )
             if deepstack is not None and index < len(deepstack):
-                x = x.clone()
-                x[visual_positions] = x[visual_positions] + deepstack[index].to(x)
+                x = self._deepstack_process(x, visual_positions, deepstack[index])
         return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 

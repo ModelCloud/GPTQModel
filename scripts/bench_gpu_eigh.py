@@ -39,6 +39,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calls", type=int, default=40)
     parser.add_argument("--samples", type=int, default=7)
+    parser.add_argument("--sweep-batches", action="store_true", help="Include batched inputs through 64 systems")
     args = parser.parse_args()
     if min(args.calls, args.samples) <= 0:
         parser.error("--calls and --samples must be positive")
@@ -46,23 +47,28 @@ def main():
     stream = torch.cuda.current_stream(device)
     eigh = partial(linalg_dispatch, "eigh")
     print(f"{torch.cuda.get_device_name(device)} | torch {torch.__version__}")
-    print("dtype  n  input       torch(us)  native(us)  wall ratio  stream ratio")
+    print("dtype  n  batch  input       torch(us)  native(us)  wall ratio  stream ratio")
+    batches = (0, 1, 2, 5, 17, 33, 64) if args.sweep_batches else (0,)
     for dtype in (torch.float32, torch.float64):
-        for rows in range(1, 33):
+        for rows in range(1, 45):
             generator = torch.Generator().manual_seed(rows)
-            samples = torch.randn(rows, rows, dtype=torch.float64, generator=generator)
-            for kind, source in (("covariance", samples @ samples.T), ("symmetric", samples + samples.T)):
-                matrix = source.to(device=device, dtype=dtype)
-                if not eigh_supported(matrix):
-                    continue
-                native_wall, native_stream = _measure(lambda: eigh(matrix), args.calls, args.samples, stream)
-                torch_wall, torch_stream = _measure(lambda: torch.linalg.eigh(matrix), args.calls, args.samples, stream)
-                print(
-                    f"{str(dtype).split('.')[-1]:7} {rows:2} {kind:10}"
-                    f" {torch_wall:8.2f} {native_wall:10.2f}"
-                    f" {torch_wall / native_wall:9.2f}x {torch_stream / native_stream:10.2f}x",
-                    flush=True,
-                )
+            for batch in batches:
+                shape = (batch, rows, rows) if batch else (rows, rows)
+                samples = torch.randn(shape, dtype=torch.float64, generator=generator)
+                for kind, source in (("covariance", samples @ samples.mT), ("symmetric", samples + samples.mT)):
+                    matrix = source.to(device=device, dtype=dtype)
+                    if not eigh_supported(matrix):
+                        continue
+                    native_wall, native_stream = _measure(lambda: eigh(matrix), args.calls, args.samples, stream)
+                    torch_wall, torch_stream = _measure(
+                        lambda: torch.linalg.eigh(matrix), args.calls, args.samples, stream
+                    )
+                    print(
+                        f"{str(dtype).split('.')[-1]:7} {rows:2} {batch:5}  {kind:10}"
+                        f" {torch_wall:8.2f} {native_wall:10.2f}"
+                        f" {torch_wall / native_wall:9.2f}x {torch_stream / native_stream:10.2f}x",
+                        flush=True,
+                    )
 
 
 if __name__ == "__main__":

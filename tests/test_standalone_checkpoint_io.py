@@ -298,3 +298,38 @@ def test_standalone_checkpoint_streams_shards_beyond_the_reader_tensor_budget(tm
         assert torch.equal(value, values[name])
     with pytest.raises(ValueError, match="Too many tensor references in one shard"):
         list(index.load(["layer.0.weight"] * 3, limits=limits))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_standalone_load_keeps_awq_scale_dtype_for_wide_coefficients(tmp_path, device):
+    from safetensors.torch import load_file
+
+    from gptqmodel_torch import load_llama_checkpoint
+    from gptqmodel_torch.awq import pack_awq
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    source, weights = _dense(tmp_path)
+    save_file(weights, source / "model.safetensors")
+    packed = checkpoint.quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+    wire = packed / "model.safetensors"
+    state = load_file(wire)
+    name = "model.layers.0.self_attn.q"
+    scales = torch.full_like(state[name + ".scales"], 2.0**18, dtype=torch.float32)
+    zeros = torch.zeros_like(scales, dtype=torch.int32)
+    codes = torch.zeros((32, scales.shape[-1]), dtype=torch.int32)
+    codes[0] = 15
+    state[name + ".qweight"], state[name + ".qzeros"] = pack_awq(codes, zeros, 4)
+    state[name + ".scales"] = scales
+    save_file(state, wire)
+
+    model = load_llama_checkpoint(packed, device=device, dtype=torch.float16)
+    q = model.get_submodule(name)
+    x = torch.zeros((1, codes.shape[0]), device=device, dtype=torch.float16)
+    x[0, 0] = 2.0**-15
+    expected = torch.full((1, scales.size(1)), 120., dtype=x.dtype, device=device)
+    torch.testing.assert_close(q(x), expected, rtol=0, atol=0)
+    compiled = torch.compile(q, backend="eager", fullgraph=True)
+    torch.testing.assert_close(compiled(x), expected, rtol=0, atol=0)
+    torch.testing.assert_close(q.scales.cpu(), scales, rtol=0, atol=0)

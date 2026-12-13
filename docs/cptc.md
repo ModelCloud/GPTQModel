@@ -48,6 +48,18 @@ with centroid updates on sampled weight blocks. A separate subset of weight
 blocks selects the final table. The packer encodes the projection using
 those exact BF16 levels and saves no scale tensor.
 
+The fitted BF16 Lloyd update counts and sums assignments by cell. When the
+training samples fit exactly in the FP64 accumulator in any addition order,
+the fit uses fixed-size indexed accumulators.
+
+```mermaid
+flowchart LR
+    A["Before: each sample's cell"] --> B["Expand into a sample-by-cell assignment matrix"]
+    C["Now: each sample's cell"] --> D{"FP64 cell sums are exact in any order?"}
+    D -->|Yes| E["Add to a fixed-size cell accumulator"]
+    D -->|No| F["Keep the original dense reduction order"]
+```
+
 Import `CPTCodebookConfig` from `gptqmodel` and set
 `codebook=CPTCodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
 FP32 block scales for a new quantization. Older checkpoints without a
@@ -114,6 +126,16 @@ feedback to form the tile targets for Viterbi. The tiles are 8 × 16 with
 128-weight blocks and 16 × 16 with 256-weight blocks. The default codebook
 fit uses the rotated projection before the two-sided feedback pass.
 The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
+It uses the same decoded tile for validation and two-sided feedback.
+
+```mermaid
+flowchart LR
+    A["Before: select E2M5 trellis path"] --> B["Decode and check the tile"]
+    A --> C["Decode the tile again for feedback"]
+    D["Now: select E2M5 trellis path"] --> E["Decode and check the tile"]
+    E --> F["Reuse the checked tile for feedback"]
+```
+
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
 width and must be divisible by their tile dimensions. The [CUDA/HIP
@@ -137,6 +159,14 @@ with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
 order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)
 
 ```mermaid
+flowchart LR
+    A["Before: finite positive projection RMS"] --> B["Use direct norm"]
+    C["Now: finite projection RMS"] --> D{"RMS stays above the square-underflow boundary?"}
+    D -->|Yes| E["Use direct norm"]
+    D -->|No| F["Normalize by the peak and accumulate energy"]
+```
+
+```mermaid
 flowchart TD
     A["GPTQModel.quantize"] --> B{"CPTCConfig.yaqa"}
     B -->|False| C["Choose codebook and encode source rows"]
@@ -154,7 +184,37 @@ flowchart TD
     F --> G
 ```
 
+### Preserving small YAQA weight-gradient directions
+
+Previously, the direct long-sequence contraction accumulated an FP32
+weight gradient into both partial-trace sketches without checking whether
+cancellation erased a feature.
+
+```mermaid
+flowchart LR
+    A[Calibration input rows and output gradients] --> B[Contract in FP32]
+    B --> C[Compare feature gradient norms with unsigned operand bounds]
+    C -->|Retained| D[Accumulate both partial traces]
+    C -->|At risk| E[Recompute bounded weight-gradient panels in FP64]
+    E --> D
+```
+
+The short-sequence contraction retains its existing energy check. Both
+branches share the bounded wide fallback before updating the sketches.
+
 ## E2M5 rounding grid
+
+Offline Gaussian table fitting accumulates each Lloyd round by codebook cell.
+When PyTorch enables deterministic algorithms on CUDA or ROCm, the fit uses
+deterministic scatter-add for the weighted cell sums.
+
+```mermaid
+flowchart LR
+    A["Before: weighted cell sums"] --> B["Weighted bincount"]
+    C["Now: weighted cell sums"] --> D{"Accelerator fit with deterministic algorithms?"}
+    D -->|Yes| E["Scatter-add into a zeroed table"]
+    D -->|No| F["Weighted bincount"]
+```
 
 Each call to `fit_gaussian_table` builds one FP32 grid on the calling device
 and reuses it to round every candidate. A standalone `snap_e2m5` call builds
@@ -432,6 +492,17 @@ For a CPU trellis with carry bits, the quantizer can load the
 `gptqmodel_cptc` for the selected device. When `trellis_depth == bits`, each
 symbol is independent and `viterbi_encode` selects the nearest codebook entry
 in Torch. CPU quantization skips the extension load for that geometry.
+
+The cached L16 FP16 encoder uses a transposed table layout. Quantization now
+prepares that layout once while a codebook is live. The ordinary, parity,
+and exact parity retry calls can all consume the prepared table.
+
+```mermaid
+flowchart LR
+    A["Before: one fixed codebook"] --> B["Each wave copies the native table layout"]
+    C["Now: one fixed codebook"] --> D["Prepare native layout once"]
+    D --> E["Encode waves and parity retries"]
+```
 
 ```mermaid
 flowchart TD

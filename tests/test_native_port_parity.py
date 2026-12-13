@@ -156,6 +156,45 @@ LLAMA4_VISION = {
     "projector_output_dim": 32, "pixel_shuffle_ratio": 0.5,
 }
 LLAMA4_IMAGE_TOKEN = 98
+@pytest.mark.parametrize("explicit_text_types", [False, True])
+def test_compass_generation_from_image_prefix_uses_saved_rotary_delta(explicit_text_types):
+    family = "cohere_compass"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_cohere_compass", "CohereCompassForConditionalGeneration")
+    oracle, port = _build_pair(
+        oracle_class, port_class, oracle_config.from_dict(spec["config"]), port_config.from_dict(spec["config"]),
+        attn_implementation="eager",
+    )
+    visual_prefix = torch.tensor([[6] + [5] * 16 + [17, 18, 19, 20], [6] + [5] * 16 + [21, 22, 23, 24]])
+    prefill = {
+        "input_ids": visual_prefix,
+        "attention_mask": torch.ones_like(visual_prefix),
+        "pixel_values": torch.randn(128, 1536, generator=torch.Generator().manual_seed(23)),
+        "image_grid_thw": torch.tensor([[1, 8, 8], [1, 8, 8]]),
+        "mm_token_type_ids": visual_prefix.eq(5).long(),
+        "use_cache": True,
+    }
+    new_ids = torch.tensor([[12, 14], [17, 22]])
+    mask = torch.ones(2, 23, dtype=torch.long)
+    text = torch.arange(21, 23).expand(2, -1)
+    spatial = torch.arange(9, 11).expand(3, 2, -1)
+    options = {"do_sample": False, "max_new_tokens": 1, "output_scores": True, "return_dict_in_generate": True}
+    if explicit_text_types:
+        options["mm_token_type_ids"] = torch.zeros_like(new_ids)
+
+    with torch.inference_mode():
+        reference_prefix = oracle(**prefill)
+        expected = oracle(
+            new_ids, attention_mask=mask, cache=reference_prefix.cache, use_cache=True,
+            position_ids=torch.cat((text[None], spatial)),
+        ).logits[:, -1]
+        stock = oracle.generate(new_ids, attention_mask=mask, cache=oracle(**prefill).cache, **options)
+        actual = port.generate(new_ids, attention_mask=mask, cache=port(**prefill).cache, **options)
+        torch.testing.assert_close(stock.scores[0], expected, atol=2e-7, rtol=1e-6)
+        torch.testing.assert_close(actual.scores[0], expected, atol=2e-7, rtol=1e-6)
+
+
 def _llama4_config(config_module, name):
     if name == "Llama4TextConfig":
         return config_module.Llama4TextConfig(**LLAMA4_TEXT, attn_implementation="eager")
@@ -330,6 +369,52 @@ def _accepts(model_class, name):
     return name in inspect.signature(model_class.forward).parameters
 
 
+def test_native_falcon_sdpa_decodes_from_compact_kv_heads():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA grouped SDPA")
+    from transformers import DynamicCache
+
+    from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
+    from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttention
+
+    torch.manual_seed(32)
+    raw = {
+        "hidden_size": 256, "num_attention_heads": 8, "num_kv_heads": 2,
+        "num_hidden_layers": 1, "new_decoder_architecture": True,
+    }
+    sdpa = FalconAttention(FalconConfig(**raw, attn_implementation="sdpa"), 0).cuda().half().eval()
+    eager = FalconAttention(FalconConfig(**raw, attn_implementation="eager"), 0).cuda().half().eval()
+    eager.load_state_dict(sdpa.state_dict(), strict=True)
+    old = tuple(torch.randn(1, 2, 128, 32, device="cuda", dtype=torch.float16) for _ in range(2))
+    hidden = torch.randn(1, 1, 256, device="cuda", dtype=torch.float16)
+
+    def cache(config):
+        cache = DynamicCache(config=config)
+        cache.update(*old, 0)
+        return cache
+
+    with torch.inference_mode():
+        expected, weights = eager(hidden, layer_past=cache(eager.config), output_attentions=True)
+        active_cache = cache(sdpa.config)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            actual, _ = sdpa(hidden, layer_past=active_cache)
+        torch.testing.assert_close(actual, expected, atol=2e-3, rtol=3e-3)
+        assert active_cache.layers[0].keys.shape == (1, 2, 129, 32)
+        assert weights.shape == (1, 8, 1, 129)
+        assert not any(event.key == "aten::repeat_interleave" for event in profile.key_averages())
+
+        prompt = torch.randn(1, 8, 256, device="cuda", dtype=torch.float16)
+        valid = torch.arange(8, device="cuda") > 0
+        allowed = torch.ones(1, 1, 8, 8, device="cuda", dtype=torch.bool).tril() & valid
+        additive = torch.zeros_like(allowed, dtype=prompt.dtype).masked_fill(~allowed, torch.finfo(prompt.dtype).min)
+        reference, ref_weights = eager(prompt, attention_mask=additive, output_attentions=True)
+        prefetched, _ = sdpa(prompt, attention_mask=allowed)
+        eager_fallback, out_weights = sdpa(prompt, attention_mask=additive, output_attentions=True)
+        torch.testing.assert_close(prefetched[:, 1:], reference[:, 1:], atol=2e-3, rtol=3e-3)
+        torch.testing.assert_close(eager_fallback, reference, atol=0, rtol=0)
+        torch.testing.assert_close(out_weights, ref_weights, atol=0, rtol=0)
+
+
 def _label_kwargs(name, model_class, config, inputs):
     """Label arguments shaped for the head, or ``None`` when the class computes no loss."""
 
@@ -483,6 +568,9 @@ def _copy_oracle_state(native, vendored, *, check_key_order=False):
     buffers = dict(vendored.named_buffers())
     native_buffers = _translate_oracle_tensors(dict(native.named_buffers()), buffers)
     for key, buffer in native_buffers.items():
+        if vendored.config.model_type == "gpt_bigcode" and key in {"bias", "transformer.bias"}:
+            # The stock model owns a non-persistent context triangle; GPTBigCode builds live masks.
+            continue
         runtime_buffer = vendored.get_buffer(key)
         assert runtime_buffer.shape == buffer.shape, f"{key}: translated buffer shape differs"
         runtime_buffer.copy_(buffer)
@@ -588,6 +676,37 @@ def test_vendored_family_call_variants_match_transformers(family):
     _record_report(family, unsupported, failures, compared)
     assert not failures, "\n".join(failures)
     assert sorted(raised) == sorted(NATIVE_UNSUPPORTED.get(family, {})), {label: unsupported[label] for label in raised}
+
+
+@pytest.mark.parametrize(
+    ("family", "name"),
+    [("deepseek_v32", "DeepseekV32ForCausalLM"), ("glm_moe_dsa", "GlmMoeDsaForCausalLM")],
+)
+@pytest.mark.parametrize("lengths", [(4, 4), (2, 3, 3)])
+def test_token_level_dsa_separates_packed_documents(family, name, lengths):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, f"modeling_{family}", name)
+    oracle, port = _build_pair(
+        oracle_class, port_class, oracle_config.from_dict(spec["config"]), port_config.from_dict(spec["config"]),
+        attn_implementation="sdpa",
+    )
+    ids = torch.tensor([[22, 32, 42, 52, 19, 29, 39, 49]])
+    boundaries = torch.tensor([0, *lengths], dtype=torch.int32).cumsum(0, dtype=torch.int32)
+    options = {
+        "position_ids": torch.cat([torch.arange(length) for length in lengths]).unsqueeze(0), "use_cache": False,
+        "cu_seq_lens_q": boundaries, "cu_seq_lens_k": boundaries,
+        "max_length_q": max(lengths), "max_length_k": max(lengths),
+    }
+    with torch.inference_mode():
+        expected = torch.cat([oracle(part, use_cache=False).logits for part in ids.split(lengths, dim=1)], dim=1)
+        torch.testing.assert_close(oracle(ids, **options).logits, expected, atol=2e-7, rtol=1e-6)
+        actual = port(ids, **options).logits
+        torch.testing.assert_close(actual, expected, atol=2e-7, rtol=1e-6)
+        ids[0, 0] = 63
+        torch.testing.assert_close(
+            port(ids, **options).logits[:, lengths[0]:], actual[:, lengths[0]:], atol=2e-7, rtol=1e-6,
+        )
 
 
 def _glm5_next_indexed_attention_pair():
@@ -696,6 +815,38 @@ BART_CONFIG = {
     "pad_token_id": 1, "bos_token_id": 0, "eos_token_id": 2, "decoder_start_token_id": 2,
     "forced_eos_token_id": None,
 }
+
+
+def test_compass_multimodal_rotary_metadata_uses_bounded_scalar_reads():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA for profiling rotary metadata")
+    family = "cohere_compass"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_cohere_compass", "CohereCompassModel")
+    oracle = oracle_class(oracle_config.from_dict(spec["config"]))
+    port = port_class(port_config.from_dict(spec["config"])).cuda()
+    # Two frames of the same video, separated by text, and one image per row.
+    types = torch.tensor([[0, 1, 1, 1, 1, 0, 2, 2, 2, 2, 0, 2, 2, 2, 2, 0]] * 2)
+    ids = torch.where(types == 0, 13, torch.where(types == 1, 5, 8))
+    mask = torch.ones_like(ids)
+    mask[:, 0] = 0
+    options = {
+        "image_grid_thw": torch.tensor([[1, 4, 4]] * 2),
+        "video_grid_thw": torch.tensor([[2, 4, 4]] * 2),
+        "attention_mask": mask,
+    }
+    expected = oracle.get_rope_index(ids, types, **options)
+    cuda_options = {name: value.cuda() for name, value in options.items()}
+    cuda_ids, cuda_types = ids.cuda(), types.cuda()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = port.get_rope_index(cuda_ids, cuda_types, **cuda_options)
+
+    for got, want in zip(actual, expected, strict=True):
+        assert got.device == cuda_ids.device
+        torch.testing.assert_close(got.cpu(), want, atol=0, rtol=0)
+    scalar_reads = sum(event.count for event in profile.key_averages() if event.key == "aten::item")
+    assert scalar_reads <= 2
 
 
 def _bart_inputs(model_name):

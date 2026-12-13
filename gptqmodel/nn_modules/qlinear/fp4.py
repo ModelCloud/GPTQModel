@@ -13,7 +13,9 @@ from ...models._const import DEVICE
 from ...quantization.dtype import dequantize_f4_e2m1
 from ...utils.torch import dynamo_is_compiling
 from ..forward_dtype_lock import ForwardDtypeLockMixin
+from . import empty_linear_output
 from ._numerics import (
+    autocast_active,
     bias_narrows_losslessly,
     linear_needs_wide_bias,
     linear_wide_bias,
@@ -424,10 +426,50 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
             return linear_wide_bias(x, weight, bias)
         return F.linear(x, weight, bias)
 
+    def _can_use_native_cuda(self, x: torch.Tensor) -> bool:
+        # The native kernel consumes the ordinary row-major packed bytes.
+        # TorchAO also accepts other metadata dtypes, which keep its fallback.
+        if (
+            not x.is_cuda or torch.version.hip is not None
+            or x.dtype not in (torch.float16, torch.bfloat16) or autocast_active("cuda")
+            or x.ndim == 0 or x.shape[-1] != self.in_features
+            or self.weight.device != x.device or self.weight_scale.device != x.device
+            or self.weight.dtype not in (torch.float4_e2m1fn_x2, torch.uint8, torch.int8)
+            or self.weight_scale.dtype != torch.float8_e4m3fn
+            or self.weight_block_size != 16 or not self._block_scaled_tiles()
+            or self.weight.shape[0] != self.out_features or self.weight.shape[1] * 2 != self.in_features
+            or (self.bias is not None and (
+                self.bias.device != x.device or self.bias.shape != (self.out_features,)
+                or self.bias.dtype not in (torch.float16, torch.bfloat16, torch.float32)
+            ))
+        ):
+            return False
+        if torch.is_grad_enabled() and (
+            x.requires_grad or self.weight_scale.requires_grad
+            or (self.bias is not None and self.bias.requires_grad)
+        ):
+            return False
+        from ...utils.nvfp4_triton import nvfp4_w4a16_available
+
+        return nvfp4_w4a16_available(x.device)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Dispatch one dense linear projection through the NVFP4 tensor wrapper."""
 
         bias = self.bias
+        if (
+            x.ndim > 0 and x.shape[-1] == self.in_features and x.numel() == 0
+            and x.device == self.weight.device
+            and (bias is None or (bias.device == x.device and not (torch.is_grad_enabled() and bias.requires_grad)))
+        ):
+            return empty_linear_output(x, self.out_features)
+
+        if self._can_use_native_cuda(x):
+            from ...utils.nvfp4_triton import nvfp4_w4a16_linear
+
+            global_scale = torch.ones((), dtype=torch.float32, device=x.device)
+            return nvfp4_w4a16_linear(x, self.weight.view(torch.uint8), self.weight_scale, global_scale, bias=bias)
+
         if x.device.type == "cpu" and self.weight.device.type == "cpu":
             return self._cpu_forward(x, bias)
         # The torchao wrapper dequantizes at ``orig_dtype``; an activation of any

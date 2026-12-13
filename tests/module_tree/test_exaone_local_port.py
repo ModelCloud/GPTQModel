@@ -34,9 +34,9 @@ RELEASES = {
                      "f447133a23855bc2a7776c23baeb8997a1041f73596f6b856b634510843217a8"),
 }
 QUANTIZED = {"self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v",
-             "self_attn.attention.out", "mlp.c_fc_0", "mlp.c_fc_1", "mlp.c_proj"}
+             "self_attn.attention.out", "mlp.gate", "mlp.up", "mlp.down"}
 BLOCKS = [["input_layernorm:!"], ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
-          ["self_attn.attention.out"], ["post_attention_layernorm:!"], ["mlp.c_fc_0", "mlp.c_fc_1"], ["mlp.c_proj"]]
+          ["self_attn.attention.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
 
 
 @pytest.mark.parametrize("release", RELEASES)
@@ -93,7 +93,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
 
 ATTENTION_GROUP = ("input_layernorm", ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"], [])
 VALUE_GROUP = ("self_attn.attention.v", ["self_attn.attention.out"], [])
-MLP_GROUPS = [("post_attention_layernorm", ["mlp.c_fc_0", "mlp.c_fc_1"], []), ("mlp.c_fc_1", ["mlp.c_proj"], [])]
+MLP_GROUPS = [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []), ("mlp.up", ["mlp.down"], [])]
 
 
 @pytest.mark.parametrize("kv_heads", [2, 4])

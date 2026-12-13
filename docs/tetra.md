@@ -16,6 +16,16 @@ reference source was copied.
 ## Quantization flow
 
 ```mermaid
+flowchart LR
+    A["Before: FP32 input"] --> B["Unnormalized FP32 butterfly"]
+    B --> C["Divide by the Hadamard normalization"]
+    D["Now: FP32 input"] --> E{"Can the unnormalized butterfly exceed FP32?"}
+    E -->|No| B
+    E -->|Yes| F["Recompute the affected rows in FP64"]
+    F --> G["Return the normalized coefficients in FP32"]
+```
+
+```mermaid
 flowchart TD
     A["GPTQModel.load with TetraConfig"] --> B["TetraProcessor"]
     B --> C["Calibration capture: H = mean x^T x per module"]
@@ -46,6 +56,14 @@ positive FP32 value. Gain fitting uses that stored scale, including for
 quiet rows in an otherwise ordinary layer. An exactly zero row uses a
 positive placeholder and encodes zero.
 
+```mermaid
+flowchart LR
+    A["Before: normalize the packed columns"] --> B["Allocate a second matrix for squared values"]
+    C["Now: normalize the packed columns"] --> D["Square the private normalization buffer"]
+    B --> E["Reduce each row's energy"]
+    D --> E
+```
+
 The encoder searches two trial scales (`1.0` and `1.14` times the
 shape-gain scale) and a short shrink grid. `search_effort` selects the grid:
 
@@ -59,6 +77,15 @@ The gain-centroid fit is deterministic: when a layer has more block gains than
 the sampling limit, it uses a stratified sample of the sorted gains instead of
 the global RNG, so re-quantizing the same weights and configuration produces
 bit-identical centroids.
+
+```mermaid
+flowchart LR
+    A["Before: one cluster mask"] --> B["Read the mask's any flag"]
+    B --> C["Gather the assigned gains"]
+    D["Now: one cluster mask"] --> E["Gather and use the resulting length"]
+    C --> F["Average a nonempty cluster"]
+    E --> F
+```
 
 Block norms are computed in tiles of whole blocks using up to 16 MiB of
 float64 weight scratch, including for rows wider than that budget. The fit
@@ -245,6 +272,18 @@ flowchart TD
 
 ## Checkpoint lifecycle
 
+On little-endian CPU and CUDA devices the serializer copies the low six
+bytes from each int64 packed word into an owned tensor. The checkpoint keeps
+the same byte order as the explicit shift-and-mask path.
+
+```mermaid
+flowchart LR
+    A["Before: int64 packed word"] --> B["Shift, mask, and write each byte"]
+    C["Now: little-endian int64 packed word"] --> D["Copy the low six bytes"]
+    B --> E["Owned checkpoint payload"]
+    D --> E
+```
+
 ```mermaid
 stateDiagram-v2
     [*] --> Packed: TetraLinear.pack
@@ -285,6 +324,18 @@ identity Hessian. Both cases record `fallback_used`.
 
 ## Failure contracts
 
+The diagnostic reports squared reconstruction error relative to the original
+source projection. Calibration-dead columns are zeroed only in the private
+solver weights.
+
+```mermaid
+flowchart LR
+    A["Before: neutralized solver weights"] --> B["Fit and score the reconstruction"]
+    C["Now: neutralized solver weights"] --> D["Fit the reconstruction"]
+    E["Original source weights"] --> F["Score the reconstruction"]
+    D --> F
+```
+
 - The encoder only emits rank vectors that are members of the shared table;
   a word that fails that check raises instead of producing a checkpoint.
 - A block whose target is zero encodes to word zero and reconstructs to zero.
@@ -298,6 +349,17 @@ identity Hessian. Both cases record `fallback_used`.
   dense weight after the forward.
 
 ## Measured behavior
+
+The reconstruction diagnostic evaluates FP64 error and energy in
+256-output-row panels. The packed checkpoint is independent of this
+reporting calculation.
+
+```mermaid
+flowchart LR
+    A["Before: source and reconstructed weights"] --> B["Widen both full projections for the diagnostic"]
+    C["Now: source and reconstructed weights"] --> D["Widen and reduce one output panel at a time"]
+    D --> E["Accumulate FP64 error and energy"]
+```
 
 The e2e model is `unsloth/Llama-3.2-1B-Instruct` (1.24B parameters). At this
 scale 2 bits is a realistic operating point rather than a toy rate, and its

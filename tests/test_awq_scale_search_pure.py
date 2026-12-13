@@ -397,3 +397,35 @@ def test_awq_search_preserves_caller_grid_between_objectives(device):
     assert (second.item(), second_loss) == (1.0, 0.0)
     if device == "cpu":
         assert second.data_ptr() != first_candidate.data_ptr()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU")
+@pytest.mark.parametrize("dtype, group_size", [(torch.bfloat16, 128), (torch.float16, -1)])
+def test_large_cuda_weight_statistics_use_bounded_reductions_and_exact_sums(dtype, group_size):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class RowReductions(TorchDispatchMode):
+        def __init__(self):
+            self.sizes = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.sum.dim_IntList:
+                self.sizes.append(args[0].numel())
+            return func(*args, **(kwargs or {}))
+
+    weight = torch.randn(4096, 4096, generator=torch.Generator().manual_seed(8928)).to(dtype)
+    chunks = weight.float().abs().reshape(4096, -1, 4096 if group_size < 0 else group_size)
+    normalized = chunks / (chunks.amax(dim=2, keepdim=True) + 1e-6)
+    reference = (normalized.reshape_as(weight).double().mean(dim=0)).to(dtype)
+    cuda_weight = weight.cuda()
+
+    with RowReductions() as reduction:
+        stats = weight_mean([cuda_weight], group_size)
+
+    assert reduction.sizes and max(reduction.sizes) <= 2 * 1024 * 1024
+    torch.testing.assert_close(stats.cpu(), reference, rtol=0, atol=0)
+    activation_stats = torch.ones_like(stats)
+    expected = candidate_scales(activation_stats, reference.cuda())
+    actual = candidate_scales(activation_stats, stats)
+    for got, want in zip(actual, expected):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)

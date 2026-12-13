@@ -183,7 +183,47 @@ the layer index; modules with different resolved seeds use separate replays.
 The seed is part of the serialized configuration, so repeated and resumed runs
 use the same draws without depending on the ambient process RNG state.
 
+## Finite Fisher symmetrization
+
+`G2PTQ._solve_grouped_quantization` adds the captured Hessian to its
+transpose and halves the sum before factorization. If the sum overflows
+at an entry, it averages the two halved source values there. Affected groups
+are factored in a power-of-two-scaled domain so the FP32 inverse stays
+representable, and the inverse-Cholesky factor is rescaled before solving.
+Ordinary entries keep the original FP32 rounding, including subnormal
+statistics.
+Previously a finite positive definite Fisher matrix could reach damping
+and factorization with infinities and fall back to RTN.
+
+```mermaid
+flowchart LR
+    A["G2PTQ captured FP32 Fisher"] --> B["Add transpose and halve"]
+    B --> C{"Overflowed entries?"}
+    C -->|yes| D["Average halved inputs at those entries"]
+    D --> F["Factor scaled affected groups and restore inverse factors"]
+    C -->|no| E["Factor the symmetric Fisher"]
+```
+
 ## Failure contracts
+
+The normal trust-region path uses the solver's FP32 statistics. If its
+quadratic bounds become nonfinite, `trust_region_beta` retries just that
+calculation on the host in FP64. It returns the ratio in the solver's
+original dtype and retains the factor representation.
+
+| Trust-region bounds | Before | After |
+| --- | --- | --- |
+| Finite in FP32 | Compute the FP32 ratio | Compute the same FP32 ratio |
+| Outside FP32 range | Intermediate infinities could corrupt a representable beta | Recompute the ratio in FP64 and return beta to the solve device |
+
+```mermaid
+flowchart TD
+    A["trust_region_beta: compute curvature and budget"] --> B{"FP32 quantities finite?"}
+    B -- Yes --> C["Use FP32 ratio"]
+    B -- No --> D["Retry factor-only trust calculation on CPU in FP64"]
+    C --> E["Return beta in the input dtype"]
+    D --> E
+```
 
 - **No statistics.** A module the refresh never reached (for example a routed
   expert outside the captured subset) keeps GPTQ's captured Hessian and runs
