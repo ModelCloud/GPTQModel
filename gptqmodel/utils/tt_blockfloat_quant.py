@@ -1824,7 +1824,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
 
     import os
 
-    from gptqmodel.utils.safe import safetensors_load_file as load_file
+    from ..weight_loader import safe_open
 
     weight_map = read_hf_weight_map(checkpoint_dir)
     by_shard: dict = {}
@@ -1841,20 +1841,21 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
                 "rather than loading a partial directory."
             )
         try:
-            tensors = load_file(path)
+            with safe_open(path) as archive:
+                available = set(archive.keys())
+                absent = [name for name in names if name not in available]
+                if not absent:
+                    state.update((name, archive.get_tensor(name)) for name in names)
         except ValueError as exc:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} is not a readable safetensors file "
                 f"({exc}). A truncated download is the usual cause."
             ) from exc
-        absent = [name for name in names if name not in tensors]
         if absent:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} does not contain {len(absent)} "
                 f"tensor(s) the index assigns to it, e.g. {absent[:3]}"
             )
-        for name in names:
-            state[name] = tensors[name]
     return state
 
 
@@ -2447,6 +2448,7 @@ def build_blockfloat_model(
         quantized_prefixes=sorted(widths),
         block_axis=block_axis,
         bias_dtypes=bias_dtypes,
+        checkpoint_state=state,
     )
 
     missing, unexpected = model.load_state_dict(state, strict=False)

@@ -5,6 +5,27 @@ Tenstorrent's block-float tensor formats on ordinary CPUs, so models and
 kernels that use them can be tested on non-Tenstorrent hardware. See
 [`gptqmodel_ext/ttbfp/README.md`](../gptqmodel_ext/ttbfp/README.md).
 
+## Indexed packed payload loading
+
+The standard index selects the TT checkpoint owners. Each shard is opened
+once for the planned names. Fresh modules use the archive storage directly
+when a packed tensor has the expected shape, dtype, contiguity and device.
+Legacy storage that needs a conversion retains the usual copy path.
+
+| Load stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Resolve indexed payloads | Obtain all shard tensors before selecting keys | Check headers and obtain indexed keys |
+| Install exact packed tensors | Allocate and copy into separate CPU buffers | Use compatible checkpoint storage directly |
+| Load a legacy packed dtype | Convert to the native buffer dtype | Convert to the native buffer dtype |
+
+```mermaid
+flowchart TD
+    I["Read the authoritative shard index"] --> R["Open only index-selected tensor ranges"]
+    R --> M{"Packed shape, dtype and device match?"}
+    M -->|Yes| A["Bind the checkpoint tensor as fresh storage"]
+    M -->|No| C["Use the standard validated copy and conversion"]
+```
+
 ## Dtype naming
 
 Tenstorrent block floats are **not** an industry-standard format.  Block
