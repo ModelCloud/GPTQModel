@@ -327,8 +327,13 @@ def test_mlx_sealkv_cache_runs_through_llama_attention():
     assert np.isfinite(np.array(logits)).all()
 
 
-@pytest.mark.parametrize("balanced", [False, True])
-def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch, balanced):
+@pytest.mark.parametrize("config,bits,book", [
+    (SealKVConfig(2, 2, codebook="cptc-rate2"), 2, "cptc-rate2"),
+    (SealKVConfig.qk_balanced_rate2(), 2, "cptc-rate2"),
+    (SealKVConfig.qk_balanced_rate3(), 3, "cptc-rate3"),
+    (SealKVConfig.qk_balanced_rate4(), 4, "cptc"),
+])
+def test_mlx_qwen3_generate_sealkv(monkeypatch, config, bits, book):
     from mlx_lm.models.qwen3 import Model, ModelArgs
 
     from gptqmodel.utils import mlx as mlx_utils
@@ -357,13 +362,15 @@ def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch, balanced):
         mx.eval(model(prompt, cache=prompt_cache))
         reference = [copy(cache) for cache in prompt_cache]
         token = mx.array([[4]])
-        if balanced:
+        cache_config = prompt_cache[0].config
+        assert (cache_config.key_bits, cache_config.value_bits, cache_config.codebook) == (bits, bits, book)
+        if config.balance_first_layer:
             attention = model.layers[0].self_attn
             assert mx.any(attention.k_norm.weight != original_gain).item()
             dense = copy(original)
             dense.model = copy(original.model)
             layer = copy(original.layers[0])
-            layer.self_attn = attention._upstream
+            layer.self_attn = attention._upstream if bits == 2 else attention
             dense.model.layers = [layer]
         else:
             dense = original
@@ -376,8 +383,7 @@ def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch, balanced):
 
     monkeypatch.setattr(SealKVMlxCache, "attend_packed", record_packed_call)
     monkeypatch.setattr(mlx_utils, "generate", generate)
-    config = SealKVConfig.qk_balanced_rate2() if balanced else SealKVConfig(2, 2, codebook="cptc-rate2")
     assert mlx_utils.mlx_generate(original, None, prompt=[1], kv=config, max_new_tokens=1) == "ok"
-    assert packed_calls == [4096]
+    assert packed_calls == ([4096] if bits == 2 else [])
     assert original.layers[0].self_attn is source_attention
     assert source_attention.k_norm.weight is original_gain

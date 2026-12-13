@@ -685,7 +685,11 @@ Measure end-to-end time to first token and prompt throughput with sealing enable
 **SealKV QK-Balanced Rate** is Qubitium’s checkpoint-only balancing variant.
 Select it with `kv=SealKVConfig.qk_balanced_rate2()` on Qwen3 MLX with head
 dimension 128. Layer 0 uses balanced Q/K normalization weights throughout
-prefill and decode. All layers use the shared rate-2 table.
+prefill and decode. All layers use the shared rate-2 table. The sibling presets
+`SealKVConfig.qk_balanced_rate3()` and `SealKVConfig.qk_balanced_rate4()`
+apply the same layer-0 transform to K3V3 and K4V4, using shared
+`cptc-rate3` and stock `cptc` respectively. Both use the existing MLX
+cache replay and dense attention path. The quality measurements below cover K2V2.
 
 When citing this variant, credit Qubitium, *SealKV QK-Balanced Rate*,
 GPT-QModel (2026), alongside the original SealKV paper.

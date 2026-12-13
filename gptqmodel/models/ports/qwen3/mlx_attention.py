@@ -48,12 +48,13 @@ class _SealKVAttention(nn.Module):
 
 def with_sealkv_attention(model, config):
     """Build a generation view with packed Qwen3 decode and shared weights."""
-    if config.key_bits not in (2, 3) or config.value_bits != 2:
+    packed = config.key_bits in (2, 3) and config.value_bits == 2
+    if not packed and not config.balance_first_layer:
         return model
     from mlx_lm.models.qwen3 import Model
 
     if config.balance_first_layer and (type(model) is not Model or model.args.head_dim != 128):
-        raise ValueError("qk_balanced_rate2 requires an MLX Qwen3 model with head dimension 128")
+        raise ValueError("SealKV QK-Balanced Rate requires an MLX Qwen3 model with head dimension 128")
     if type(model) is not Model or model.args.head_dim != 128:
         return model
     group = model.args.num_attention_heads // model.args.num_key_value_heads
@@ -77,7 +78,7 @@ def with_sealkv_attention(model, config):
             scale = mx.tile(mx.clip(scale / mx.exp(mx.mean(mx.log(scale))), 0.5, 2), 2)
             attention.q_norm.weight = (q / scale).astype(q.dtype)
             attention.k_norm.weight = (k * scale).astype(k.dtype)
-        layer.self_attn = _SealKVAttention(attention)
+        layer.self_attn = _SealKVAttention(attention) if packed else attention
         layers.append(layer)
     decoder = copy(model.model)
     decoder.layers = layers

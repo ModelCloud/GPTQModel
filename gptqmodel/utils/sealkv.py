@@ -44,14 +44,26 @@ class SealKVConfig:
         """Qubitium's experimental Qwen3 MLX preset for layer-0 RoPE-pair balancing."""
         return cls(key_bits=2, value_bits=2, seed=seed, codebook="cptc-rate2", balance_first_layer=True)
 
+    @classmethod
+    def qk_balanced_rate3(cls, *, seed=0):
+        """Experimental K3V3 with the rate-3 CPTC table and layer-0 QK balancing."""
+        return cls(key_bits=3, value_bits=3, seed=seed, codebook="cptc-rate3", balance_first_layer=True)
+
+    @classmethod
+    def qk_balanced_rate4(cls, *, seed=0):
+        """Experimental K4V4 with the stock rate-4 CPTC table and layer-0 QK balancing."""
+        return cls(key_bits=4, value_bits=4, seed=seed, codebook="cptc", balance_first_layer=True)
+
     def __post_init__(self):
-        if self.balance_first_layer and (self.key_bits, self.value_bits, self.codebook) != (2, 2, "cptc-rate2"):
-            raise ValueError("First-layer balancing requires shared cptc-rate2 K2V2")
         for bits in (self.key_bits, self.value_bits):
             if type(bits) is not int or bits not in (2, 3, 4):
                 raise ValueError("SealKV key_bits and value_bits must be integers from 2 through 4")
         if self.codebook not in (*_CPTC_TAPS, "1mad"):
             raise ValueError("SealKV codebook must be cptc, cptc-rate2, cptc-rate3 or 1mad")
+        if self.balance_first_layer and (
+            self.key_bits != self.value_bits or self.codebook != {2: "cptc-rate2", 3: "cptc-rate3", 4: "cptc"}[self.key_bits]
+        ):
+            raise ValueError("First-layer balancing requires matching K/V widths and the corresponding CPTC table")
         if type(self.seed) is not int:
             raise TypeError("SealKV seed must be an integer")
 
@@ -195,7 +207,7 @@ class _SealKVState(_TurboQuantState):
 
     def __init__(self, config):
         if config.balance_first_layer:
-            raise ValueError("qk_balanced_rate2 requires Qwen3 MLX generation")
+            raise ValueError("SealKV QK-Balanced Rate requires Qwen3 MLX generation")
         super().__init__(config)
         self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
         self.attention_workspace = []
