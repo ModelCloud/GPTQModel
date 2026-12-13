@@ -262,24 +262,29 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
             )
         return token_ids
 
-    @staticmethod
-    def _truncate(ids: List[int], truncation: bool = False, max_length: Optional[int] = None) -> List[int]:
-        if truncation and max_length is not None:
-            return ids[:max_length]
-        return ids
-
     def _format_chat_token_output(
         self,
         encoded_inputs: List[List[int]],
         *,
         is_batched: bool,
         padding=False,
-        truncation: bool = False,
+        truncation: bool | str = False,
         max_length: Optional[int] = None,
         return_tensors=None,
         return_dict: bool = False,
     ):
-        encoded_inputs = [self._truncate(ids, truncation=truncation, max_length=max_length) for ids in encoded_inputs]
+        _, truncation_strategy, max_length, _ = self._get_padding_truncation_strategies(
+            padding=padding, truncation=truncation, max_length=max_length, verbose=False,
+        )
+        if max_length is not None and truncation_strategy.value != "do_not_truncate":
+            encoded_inputs = [
+                self.truncate_sequences(
+                    ids,
+                    num_tokens_to_remove=len(ids) - max_length,
+                    truncation_strategy=truncation_strategy,
+                )[0]
+                for ids in encoded_inputs
+            ]
 
         needs_batch_encoding = is_batched or padding or return_tensors is not None or return_dict
         if not needs_batch_encoding:
@@ -347,7 +352,7 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
         add_generation_prompt: bool = True,
         thinking: bool = True,
         padding=False,
-        truncation: bool = False,
+        truncation: bool | str = False,
         max_length: Optional[int] = None,
         return_tensors=None,
         return_dict: bool = False,
