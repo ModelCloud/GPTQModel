@@ -286,7 +286,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel_torch/llama.py::_W1W3W2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel_torch/zamba2.py::_AdaptedMLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/beam/modeling.py::Experts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
