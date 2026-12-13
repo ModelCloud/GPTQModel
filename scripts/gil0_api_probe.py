@@ -1467,8 +1467,8 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         device = gpu_eigh_thread.device
         torch.cuda.set_device(device)
         generator = torch.Generator().manual_seed(gpu_eigh_thread.seed)
-        samples = torch.randn(16, 16, generator=generator, dtype=torch.float64)
-        matrix = samples @ samples.T
+        samples = torch.randn(5, 16, 16, generator=generator, dtype=torch.float64)
+        matrix = samples @ samples.mT
         expected = torch.linalg.eigvalsh(matrix)
 
         with torch.cuda.stream(gpu_eigh_thread.stream):
@@ -1477,7 +1477,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError("expected the native GPU eigensolver to accept the device")
             values, vectors = eigh(operand)
             actual_values = values.cpu()
-            reconstruction = ((vectors * values) @ vectors.T).cpu()
+            reconstruction = ((vectors * values.unsqueeze(-2)) @ vectors.mT).cpu()
 
         torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
         torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
