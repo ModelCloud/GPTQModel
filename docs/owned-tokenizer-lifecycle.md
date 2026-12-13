@@ -259,6 +259,26 @@ rows up to 2,048 IDs when the output fits its scratch buffer. The existing
 provider handles longer rows, unsupported IDs and any result containing
 U+FFFD so malformed byte-run replacement follows the saved graph.
 
+## XVERSE Metaspace and ByteFallback decode
+
+`load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned
+XVERSE BPE tokenizers with the saved `Metaspace` (`never`) and `ByteFallback`
+sequence. Legacy `add_prefix_space: false` resolves to the same sequence.
+Explicit pipeline overrides and installations without that native TokeNicer
+profile retain the existing provider, including TokeNicer 0.1.6.
+
+The XVERSE route allows up to 131,072 vocabulary entries. Its 100,534-entry
+MoE A4.2B asset takes approximately 52 ms to build the shared table on the
+measured machine, when a qualifying decode first needs it. Short cold requests
+use the existing decoder. Warm requests use the shared table in both special
+token modes, and malformed byte runs retain the saved decoder's replacement
+rules. The generic BPE ByteFallback vocabulary limit remains 32,768.
+
+| XVERSE load | Earlier decode | Current decode |
+| --- | --- | --- |
+| Released Metaspace graph and native capability | Rust saved decoder | Native decode for eligible rows |
+| Explicit pipeline, other graph or older TokeNicer | Rust saved decoder | Rust saved decoder |
+
 ## Historical validation
 
 An earlier combined suite passed **296 tests, no skips** in 24.34 seconds

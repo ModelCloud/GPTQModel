@@ -1277,6 +1277,10 @@ def load_hf_tokenizer(
         }
         if loader is not None and loader.tokenizer_class is not None:
             tokenizer_or_path = loader.load_tokenizer(tokenizer_or_path, **tokenizer_kwargs)
+            if getattr(model_config, "model_type", None) == "xverse":
+                from ..models.ports.xverse.tokenization_xverse import enable_xverse_decode
+
+                tokenizer_or_path = enable_xverse_decode(tokenizer_or_path, tokenizer_kwargs)
         elif loader is not None and not remote_tokenizer:
             tokenizer_or_path = _load_package_tokenizer(
                 tokenizer_or_path,
