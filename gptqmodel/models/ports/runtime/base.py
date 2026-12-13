@@ -11,9 +11,22 @@ and deliberately imports the framework module it rebinds.
 """
 
 import os
+from abc import abstractmethod
 
 import torch
-from transformers.modeling_utils import PreTrainedAudioTokenizerBase, PreTrainedModel
+from transformers.modeling_utils import PreTrainedModel
+
+
+class PreTrainedAudioTokenizerBase(PreTrainedModel):
+    """Audio-tokenizer model base: encode raw audio and decode its codes."""
+
+    @abstractmethod
+    def encode(self, input_values: torch.Tensor, *args, **kwargs):
+        """Encode raw audio into codebooks or continuous latents."""
+
+    @abstractmethod
+    def decode(self, audio_codes: torch.Tensor, *args, **kwargs):
+        """Decode codebooks or latents back to raw audio."""
 
 
 def load_checkpoint(checkpoint_file, map_location="cpu", weights_only=True):
