@@ -217,8 +217,13 @@ flowchart TD
 For standard BioGPT and XLM providers, sufficiently long ID lists can use
 TokeNicer to reconstruct the checkpoint’s token spellings. GPT-QModel
 applies the complete-string end-of-word rule and the existing BioGPT Moses
-detokenizer afterward. The reference path handles short lists, unknown IDs,
-custom added-token mappings, and callers who access the mutable decoder map.
+detokenizer afterward. The reference path handles lists with fewer than eight
+IDs, unknown IDs, custom added-token mappings, and callers who access the
+mutable decoder map. Before invoking native reconstruction, the provider
+checks that each added-token override agrees with the decoder vocabulary.
+That fixed check costs more than a direct lookup for single-token requests
+on both released checkpoints. Eight IDs is a shared cutoff that also covers
+XLM's larger default special-token table.
 
 ```mermaid
 flowchart TD
