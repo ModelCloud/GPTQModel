@@ -1938,9 +1938,12 @@ class GGUFCppKernel(GGUFTorchLinear):
                     # A nonzero activation block can acquire a zero FP16
                     # scale and produce a finite but incomplete native dot.
                     values = np.abs(native_input.detach().numpy())
-                    starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
-                    maxima = np.maximum.reduceat(values, starts, axis=1)
-                    invalid = ((maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any(axis=1)
+                    # Single-token decode usually has no value in this range.
+                    # Prefill checks block maxima in one pass across its rows.
+                    if values.shape[0] != 1 or ((values > 0) & (values <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any():
+                        starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
+                        maxima = np.maximum.reduceat(values, starts, axis=1)
+                        invalid = ((maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any(axis=1)
                 if not finite.all():
                     nonfinite = ~finite.all(axis=1)
                     invalid = nonfinite if invalid is None else invalid | nonfinite
