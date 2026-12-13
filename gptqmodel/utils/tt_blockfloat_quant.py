@@ -1310,8 +1310,11 @@ def recompose_blockfloat(
 
     levels = 1 << stored_mantissa_bits(bits)
     offset = 2 * levels - 1
-    scale = torch.pow(2.0, exponents.to(torch.float32)).repeat_interleave(block, dim=1)
-    return ((codes.to(torch.float32) - offset) / levels * scale).contiguous()
+    # Broadcast one scale per block instead of expanding it across every code:
+    # the repeat allocated a full FP32 scale matrix per call (#8776).
+    scale = torch.pow(2.0, exponents.to(torch.float32)).unsqueeze(-1)
+    blocks = codes.reshape(*exponents.shape, block).to(torch.float32)
+    return (((blocks - offset) / levels) * scale).reshape_as(codes).contiguous()
 
 
 def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:

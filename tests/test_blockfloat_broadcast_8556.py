@@ -11,6 +11,7 @@ from gptqmodel.utils.tt_blockfloat_quant import (
     decompose_blockfloat,
     quantize_blockfloat,
     recompose_blockfloat,
+    stored_mantissa_bits,
 )
 
 
@@ -42,3 +43,28 @@ def test_decompose_does_not_expand_block_scales():
         codes, exponents = decompose_blockfloat(grid, bits=4)
 
     assert torch.equal(recompose_blockfloat(codes, exponents, bits=4), grid)
+
+
+def test_recompose_does_not_expand_block_scales():
+    grid = _grid_weight(32, 4)
+    codes, exponents = decompose_blockfloat(grid, bits=4)
+
+    def _reject(*_args, **_kwargs):
+        raise AssertionError("block scales were expanded to a dense matrix")
+
+    with patch.object(torch.Tensor, "repeat_interleave", _reject):
+        restored = recompose_blockfloat(codes, exponents, bits=4)
+
+    assert torch.equal(restored, grid)
+
+
+def test_recompose_matches_ldexp_for_subnormal_blocks():
+    codes = torch.tensor(
+        [[0, 1, 7, 15, 2, 13, 8, 3, 4, 12, 6, 9, 10, 5, 14, 11]], dtype=torch.uint8
+    )
+    exponents = torch.full((1, 1), -140, dtype=torch.int32)
+    levels = 1 << stored_mantissa_bits(4)
+    offset = 2 * levels - 1
+    expected = torch.ldexp((codes.to(torch.float32) - offset) / levels, exponents)
+
+    assert torch.equal(recompose_blockfloat(codes, exponents, bits=4), expected.reshape_as(codes))
