@@ -636,10 +636,10 @@ def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp
     # Message-gate `down_weight` leaves need their own reverse rules: an
     # alternation group is dropped when the target is processed for reverse
     # lookup, which used to leave these gates on the meta device.
-    assert resolve("model.language_model.layers.6.q_message_gate.down_proj.weight") == (
+    assert resolve("model.language_model.layers.6.q_message_gate.down.weight") == (
         "model.llm.layers.6.controllers.attn.down_weight"
     )
-    assert resolve("model.language_model.layers.6.mlp_message_gate.down_proj.weight") == (
+    assert resolve("model.language_model.layers.6.mlp_message_gate.down.weight") == (
         "model.llm.layers.6.controllers.mlp.down_weight"
     )
     assert resolve("model.language_model.layers.6.q_message_gate.message_gate_proj.weight") == (
@@ -658,7 +658,7 @@ def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp
     assert resolve("model.language_model.layers.6.self_attn.relative_position_bias.norm.scale") == (
         "model.llm.layers.6.attn.rel_l2_clip.scale"
     )
-    assert resolve("model.language_model.embed_norm.weight") == "model.llm.embed_norm.weight"
+    assert resolve("model.language_model.token_embedding.embed_norm.weight") == "model.llm.embed_norm.weight"
     assert resolve("model.language_model.layers.6.post_attention_convolution.conv1d.weight") == (
         "model.llm.layers.6.attn_sconv.weight"
     )
