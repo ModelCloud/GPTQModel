@@ -4,6 +4,7 @@
 """Load explicitly selected local tokenizer assets."""
 
 import json
+from inspect import signature
 from pathlib import Path
 
 
@@ -58,13 +59,36 @@ class _SerializedTokenizer:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
 
+class _NativeSerializedTokenizer:
+    """Preserve the explicit GPT-QModel asset API for TokeNicer graphs."""
+
+    def __init__(self, backend):
+        self._backend = backend
+
+    def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
+        return self._backend.encode(text, special_tokens=add_special_tokens)
+
+    def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
+        return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
+
+
 def load_serialized(tokenizer_file):
-    """Load the exact tokenizer.json graph. Only its serialized pipeline is applied."""
-    from tokenizers import Tokenizer
+    """Load an explicit tokenizer.json, preferring TokeNicer's native BPE."""
+    from tokenicer.local_asset import load_serialized as load_tokenicer_graph
 
     path = Path(tokenizer_file)
     if path.name != "tokenizer.json" or not path.is_file():
         raise ValueError("Tokenicer: expected an explicit local tokenizer.json file")
+    if "require_native_bpe" in signature(load_tokenicer_graph).parameters:
+        try:
+            return _NativeSerializedTokenizer(load_tokenicer_graph(path, require_native_bpe=True))
+        except (NotImplementedError, ValueError):
+            # The Rust provider retains its graph coverage and error reporting
+            # when the installed TokeNicer cannot represent the saved graph.
+            pass
+
+    from tokenizers import Tokenizer
+
     content = path.read_bytes()
     graph = json.loads(content)
     if not isinstance(graph, dict):
