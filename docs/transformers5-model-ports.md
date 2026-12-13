@@ -290,6 +290,9 @@ When a sequence mask is supplied, the mixer applies its rightmost active
 positions before the input projection and after the convolution. The mixer
 previously ran every scan sequentially. With associative scan enabled, long
 CUDA queries compose the same state transitions in bounded windows.
+The native Jamba and Zamba mixers now select the same windowed scan using
+their `use_associative_scan` configuration. They previously always used
+the sequential recurrence, including when the option was enabled.
 
 | Input | Previous behavior | Current behavior |
 | --- | --- | --- |

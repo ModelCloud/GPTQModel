@@ -10,6 +10,8 @@ mask rebuild, and a tiny end-to-end GPTQ quantize/save/reload smoke run.
 """
 
 import copy
+import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -398,3 +400,45 @@ def test_recurrent_geometry_preserves_ffn_width_and_rank_checkpoint(tmp_path):
     assert settings["intermediate_size"] == 192
     assert settings["mamba_settings"]["intermediate_size"] == 144
     assert "n_mamba_heads" not in cfg.mixer.to_checkpoint()
+
+
+@pytest.mark.parametrize(("family", "model_name"), [("jamba", "JambaForCausalLM"), ("zamba", "ZambaForCausalLM")])
+def test_shared_mamba_scan_uses_associative_cuda_prefill(family, model_name):
+    from transformers.cache_utils import LinearAttentionCacheLayerMixin
+
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA")
+    root = f"gptqmodel.models.ports.native.{family}"
+    fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / f"{family}.json"
+    spec = json.loads(fixture.read_text())
+    config_class = getattr(importlib.import_module(f"{root}.{spec['config_module']}"), spec["config_class"])
+    model_class = getattr(importlib.import_module(f"{root}.modeling_{family}"), model_name)
+    sequential, parallel = (
+        model_class(config_class.from_dict({**spec["config"], "use_associative_scan": enabled})).cuda().eval()
+        for enabled in (False, True)
+    )
+    parallel.load_state_dict(sequential.state_dict(), strict=True)
+    ids = torch.randint(3, 96, (2, 230), device="cuda", generator=torch.Generator(device="cuda").manual_seed(9))
+
+    def prefill(model):
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            out = model(ids[:, :101], use_cache=True)
+        contractions = sum(event.count for event in profile.key_averages() if event.key == "aten::bmm")
+        return out, contractions
+
+    with torch.inference_mode():
+        expected, old_contractions = prefill(sequential)
+        before, new_contractions = prefill(parallel)
+        torch.testing.assert_close(before.logits, expected.logits, atol=2e-6, rtol=1e-5)
+        assert old_contractions - new_contractions >= 101
+        for start, stop in ((101, 229), (229, 230)):
+            run = {"use_cache": True}
+            expected = sequential(ids[:, start:stop], cache=expected.cache, **run)
+            actual = parallel(ids[:, start:stop], cache=before.cache, **run)
+            torch.testing.assert_close(actual.logits, expected.logits, atol=2e-6, rtol=1e-5)
+            for layer_index, layer in enumerate(actual.cache.layers):
+                if isinstance(layer, LinearAttentionCacheLayerMixin):
+                    torch.testing.assert_close(
+                        actual.cache.get_recurrent_state(layer_index), expected.cache.get_recurrent_state(layer_index),
+                        atol=2e-6, rtol=1e-5,
+                    )

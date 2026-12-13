@@ -27,6 +27,7 @@ class ZambaMambaMixer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
+        self.use_associative_scan = config.use_associative_scan
         mixer = config.mixer
         self.n_mamba_heads = heads = mixer.heads
         self.intermediate_size = inner = mixer.expand * config.hidden_size
@@ -76,6 +77,7 @@ class ZambaMambaMixer(nn.Module):
                 self.D[h].float(),
                 gate[:, h],
                 None if previous is None else previous[:, h],
+                use_associative_scan=self.use_associative_scan,
             )
             outputs.append(result)
             states.append(state)
