@@ -700,7 +700,8 @@ class JointQ(GPTQ):
         quantized, scales, zeros, g_idx, damp, nsamples = result
         # The capture already holds 2 X^T X / n. Keep the reported loss in
         # per-token squared output-error units.
-        phi = _row_objectives(weight, quantized.float(), hessian)
+        with torch.autocast(device_type=hessian.device.type, enabled=False):
+            phi = _row_objectives(weight, quantized.float(), hessian)
         avg_loss = 0.5 * phi.sum().item()
         self.jointq_diagnostics.update(dead_columns=int(dead_columns.sum()), avg_loss=avg_loss)
 
@@ -728,7 +729,8 @@ class JointQ(GPTQ):
         try:
             self.H = self._regularized_hessian(hessian, regularization, torch.float32)
             self.module_copy = weight.clone()
-            candidate = super().quantize(blocksize=blocksize)
+            with torch.autocast(device_type=hessian.device.type, enabled=False):
+                candidate = super().quantize(blocksize=blocksize)
         finally:
             self.H = None
             self.module_copy = None
@@ -739,9 +741,12 @@ class JointQ(GPTQ):
         # Hessian units. The warm start above uses GPTQ's normalized units.
         solver_hessian.mul_(self.nsamples / 2.0)
         solver_weight = safe_move_to(weight, solver_device, dtype=work_dtype)
-        quantized, scales, zeros, g_idx, damp, nsamples = self._refine(
-            solver_weight, solver_hessian, candidate, regularization
-        )
+        # An explicit FP32 solver (including an FP64 fallback) still needs
+        # the same quadratic objective when called under model autocast.
+        with torch.autocast(device_type=solver_device.type, enabled=False):
+            quantized, scales, zeros, g_idx, damp, nsamples = self._refine(
+                solver_weight, solver_hessian, candidate, regularization
+            )
         return safe_move_to(quantized, hessian.device), scales, zeros, g_idx, damp, nsamples
 
     def _regularized_hessian(
