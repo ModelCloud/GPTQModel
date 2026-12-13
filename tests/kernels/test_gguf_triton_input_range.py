@@ -189,3 +189,43 @@ def test_q1_fp32_dot_matches_packed_oracle_in_all_four_kernel_variants():
         relative_error = (output.double() - oracle).abs().max() / oracle.abs().max()
         assert relative_error.item() <= 2e-3
         assert torch.equal(output, outputs[0])
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("rows", [1, 9])
+def test_bf16_mixed_range_keeps_contribution_beside_a_zero_weight_lane(rows):
+    linear = torch.nn.Linear(256, 64, bias=False)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 64] = 1.0
+    options = {
+        "bits": "q4_k", "group_size": -1, "sym": True, "desc_act": False,
+        "in_features": 256, "out_features": 64, "bias": False,
+    }
+    source = GGUFTorchLinear(**options, register_buffers=False)
+    source.pack_original(linear, scales=None, zeros=None)
+    source.post_init()
+    kernel = GGUFTritonKernel(**options, register_buffers=True)
+    kernel.load_state_dict(source.state_dict())
+    kernel = kernel.cuda().eval()
+
+    weight = torch.from_numpy(_dequantize_gguf_tensor_numpy(
+        source.qweight.numpy(), source.gguf_tensor_qtype,
+    )).to("cuda", torch.float64)
+    assert weight[:, 0].eq(0).all()
+    assert weight[:, 64].gt(0).all()
+
+    x = torch.zeros((rows, 256), device="cuda", dtype=torch.bfloat16)
+    x[:, 64] = 1.0
+    x[0, 0] = 2.0**70
+    expected = (x.double() @ weight.t()).to(x.dtype)
+    with torch.inference_mode():
+        actual = kernel(x)
+        x[0, 0] = 0
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            replayed = kernel(x)
+        x[0, 0] = 2.0**70
+        graph.replay()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(replayed, expected, rtol=0, atol=0)
