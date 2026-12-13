@@ -144,3 +144,17 @@ flowchart TD
 ```
 
 Padding applies to params and buffers alike, so a suffix must name a parameter.
+
+## Module-scoped checkpoint reads
+
+`CheckpointSession` indexes the tensor names for its selected checkpoint once.
+Alias resolution checks candidate prefixes against that index. Materialization
+enumerates only the matching names in their original inventory order and reuses
+the session's existing per-shard readers.
+
+```mermaid
+flowchart TD
+    A["CheckpointSource receives a module request"] --> B["CheckpointTranslator checks alias candidates with CheckpointSession.has_prefix"]
+    B --> C["CheckpointSession.names_with_prefix returns matching leaves"]
+    C --> D["CheckpointSession.read reuses per-shard indexes"]
+```

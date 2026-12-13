@@ -879,26 +879,13 @@ class CheckpointSource:
 
         resolved_module_path = self.translator._resolve_checkpoint_module_path(module_path)
         prefix = f"{resolved_module_path}."
-        grouped_names: Dict[str, list[tuple[str, str]]] = {}
-        for full_name, shard in self.session.weight_map.items():
-            if not full_name.startswith(prefix):
-                continue
-
-            rel_name = full_name[len(prefix):]
-            if not rel_name:
-                continue
-            if not recurse and "." in rel_name:
-                continue
-
-            grouped_names.setdefault(shard, []).append((rel_name, full_name))
-
-        tensors: Dict[str, torch.Tensor] = {}
-        for shard, names in grouped_names.items():
-            shard_path = self.session.shard_path(shard)
-            with safe_open(shard_path, framework="pt", device="cpu") as handler:
-                for rel_name, full_name in names:
-                    tensors[rel_name] = handler.get_tensor(full_name)
-        return tensors
+        names = [
+            name for name in self.session.names_with_prefix(prefix)
+            if len(name) > len(prefix) and (recurse or "." not in name[len(prefix):])
+        ]
+        return {
+            name[len(prefix):]: tensor for name, tensor in self.session.read(names).items()
+        }
 
     def _decode_mimo_checkpoint_tensor(
         self,

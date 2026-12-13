@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+from bisect import bisect_left
 from typing import Dict, Iterable, List, Optional
 
 import torch
@@ -69,6 +70,8 @@ class CheckpointSession:
             self.weight_map = dict.fromkeys(keys, os.path.basename(checkpoint_file))
         else:
             raise UnsafeCheckpointError(f"{checkpoint_file}: not a safetensors checkpoint.")
+        self._tensor_names = tuple(sorted(self.weight_map))
+        self._tensor_name_order = {name: index for index, name in enumerate(self.weight_map)}
         self._indexes: Dict[str, CheckpointIndex] = {}
 
     @staticmethod
@@ -91,6 +94,23 @@ class CheckpointSession:
     # ------------------------------------------------------------------ lookup
     def has(self, name: str) -> bool:
         return name in self.weight_map
+
+    def has_prefix(self, prefix: str) -> bool:
+        """Whether a checkpoint tensor name starts with the literal prefix."""
+
+        index = bisect_left(self._tensor_names, prefix)
+        return index < len(self._tensor_names) and self._tensor_names[index].startswith(prefix)
+
+    def names_with_prefix(self, prefix: str) -> List[str]:
+        """Matching names in the original checkpoint inventory order."""
+
+        names = []
+        for index in range(bisect_left(self._tensor_names, prefix), len(self._tensor_names)):
+            name = self._tensor_names[index]
+            if not name.startswith(prefix):
+                break
+            names.append(name)
+        return sorted(names, key=self._tensor_name_order.__getitem__)
 
     def shard_of(self, name: str) -> Optional[str]:
         return self.weight_map.get(name)

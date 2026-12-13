@@ -1201,7 +1201,7 @@ class CheckpointTranslator:
                 continue
             seen.add(candidate)
             prefix = f"{candidate}."
-            if any(full_name.startswith(prefix) for full_name in self._weight_map):
+            if self.session.has_prefix(prefix):
                 return candidate
         return module_path
 
