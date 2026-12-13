@@ -327,6 +327,48 @@ def test_cross_moment_uses_the_teacher_independently(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_qqq_gsq_does_not_copy_single_device_moments(device):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel.quantization.config import GSQConfig, QQQConfig
+    from gptqmodel.quantization.qqq import QQQ
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    class CountZeroAdds(TorchDispatchMode):
+        def __init__(self, pointers):
+            self.pointers = pointers
+            self.count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if (
+                func is torch.ops.aten.add.Tensor and isinstance(args[1], int)
+                and args[1] == 0 and args[0].data_ptr() in self.pointers
+            ):
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    torch.manual_seed(4319)
+    linear = torch.nn.Linear(128, 16, bias=False, dtype=torch.float16, device=device)
+    config = QQQConfig(
+        bits=4, group_size=-1, desc_act=False, offload_to_disk=False,
+        gsq=GSQConfig(enabled=True, steps=1, candidates=3),
+    )
+    task = QQQ(linear, config)
+    task.quantizer.configure(bits=4, perchannel=True)
+    task.add_batch(torch.randn(192, 128, device=device, dtype=torch.float16), None)
+    ((gram, cross, _),) = task._gsq_moments.values()
+    gram_reference, cross_reference = gram.clone(), cross.clone()
+    with CountZeroAdds({gram.data_ptr(), cross.data_ptr()}) as trace:
+        result = task.quantize(blocksize=64)
+    assert torch.isfinite(result[0]).all()
+    assert trace.count == 0
+    torch.testing.assert_close(gram, gram_reference, rtol=0, atol=0)
+    torch.testing.assert_close(cross, cross_reference, rtol=0, atol=0)
+
+
 @CPU
 def test_qqq_quantizer_add_batch_accumulates_deployed_moments():
     """The real calibration consumer must collect the deployed grid.

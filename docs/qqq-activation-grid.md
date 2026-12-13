@@ -7,6 +7,12 @@ the portable inference kernel and the GSQ calibration statistics call it. This
 page records the arithmetic contract, why the calibration used to disagree with
 it, and how the two consumers stay pinned together.
 
+A single-device QQQ calibration reuses the collected Gram and cross moments
+when solving on the same device. With multiple devices, `QQQ.quantize` starts
+the ordered reduction at the first part and adds the later parts out of place,
+preserving the captured source buffers. Previously Python's implicit scalar
+zero copied each first part, including the complete single-device case.
+
 ## The deployed grid
 
 For one activation row `x` with `a = max_j |x_j|`:
