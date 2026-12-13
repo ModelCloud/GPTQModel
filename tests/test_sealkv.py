@@ -47,14 +47,35 @@ def test_sealkv_shares_codec_tables_per_cache_width_and_device(device):
 
 
 @pytest.mark.parametrize(
+    "kb,codebook,expected",
+    [
+        (2, "cptc", [-2.140625, 0.296875, 2.140625]),
+        (2, "cptc-rate2", [-1.296875, 0.0390625, 1.296875]),
+        (3, "cptc-rate3", [0.59765625, -3.71875, -0.59765625]),
+    ],
+)
+def test_sealkv_selects_shared_codebook(kb, codebook, expected):
+    config = LlamaConfig(head_dim=128, num_attention_heads=1, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(kb, 2, codebook=codebook)).layers[0]
+    states = torch.empty(1, 1, 0, 128, dtype=torch.bfloat16)
+    layer.lazy_initialization(states, states)
+    assert layer.book.shape == (1024,)
+    # Values at fixed trellis windows from the analytic reference.
+    torch.testing.assert_close(layer.book[[1, 2, 1023]], torch.tensor(expected), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
 )
-@pytest.mark.parametrize("codebook", ["cptc", "1mad"])
-@pytest.mark.parametrize("bits", [2, 3, 4])
-def test_sealed_payload_and_replay(device, codebook, bits):
+@pytest.mark.parametrize(
+    "kb,vb,codebook",
+    [(bits, bits, book) for book in ("cptc", "1mad") for bits in (2, 3, 4)]
+    + [(2, 2, "cptc-rate2"), (3, 2, "cptc-rate3")],
+)
+def test_sealed_payload_and_replay(device, kb, vb, codebook):
     config = LlamaConfig(hidden_size=32, head_dim=32, num_attention_heads=1, num_hidden_layers=1)
-    layer = make_kv_quant_cache(config, SealKVConfig(bits, bits, codebook=codebook)).layers[0]
+    layer = make_kv_quant_cache(config, SealKVConfig(kb, vb, codebook=codebook)).layers[0]
     generator = torch.Generator().manual_seed(123)
     x = torch.randn(1, 1, 401, 32, generator=generator).to(device)
     k, _ = layer.update(x, -x)
@@ -63,20 +84,23 @@ def test_sealed_payload_and_replay(device, codebook, bits):
     torch.testing.assert_close(k[..., :128, :], x[..., :128, :], rtol=0, atol=0)
     torch.testing.assert_close(v[..., 160:, :], -x[..., 160:, :], rtol=0, atol=0)
     block = layer._chunks[1]
-    # Decode each 10-bit circular window independently from the packed bytes.
-    row = int.from_bytes(bytes(block["k_codes"][0, 0, 0].tolist()), "little")
-    stream = row | (row << (32 * bits))
-    indices = [(stream >> (bits * i)) & 1023 for i in range(32)]
-    mean = int.from_bytes(bytes(block["k_mean"][0, 0, 0].tolist()), "little")
-    levels = torch.tensor([((mean >> (4 * i)) & 15) - 8 for i in range(32)], device=device)
-    rotated = layer.book[indices] * block["k_scale"][0, 0, 0] + levels * block["k_step"].float().item()
     hadamard = torch.tensor(
         [[(-1) ** ((i & j).bit_count()) for j in range(32)] for i in range(32)], device=device, dtype=torch.float32
     )
-    expected = ((rotated * layer.signs) @ hadamard) / 32**0.5
-    torch.testing.assert_close(k[0, 0, 128], expected)
-    error = (k[..., 128:160, :] - x[..., 128:160, :]).square().mean().item()
-    assert error < {2: 0.20, 3: 0.065, 4: 0.025}[bits]
+    for name, bits, decoded, original in (("k", kb, k, x), ("v", vb, v, -x)):
+        # Decode each 10-bit circular window independently from the packed bytes.
+        row = block[name + "_codes"][0, 0, 0]
+        assert row.numel() == 32 * bits // 8
+        row = int.from_bytes(bytes(row.tolist()), "little")
+        stream = row | (row << (32 * bits))
+        indices = [(stream >> (bits * i)) & 1023 for i in range(32)]
+        mean = int.from_bytes(bytes(block[name + "_mean"][0, 0, 0].tolist()), "little")
+        levels = torch.tensor([((mean >> (4 * i)) & 15) - 8 for i in range(32)], device=device)
+        rotated = layer.book[indices] * block[name + "_scale"][0, 0, 0] + levels * block[name + "_step"].float().item()
+        expected = ((rotated * layer.signs) @ hadamard) / 32**0.5
+        torch.testing.assert_close(decoded[0, 0, 128], expected)
+        error = (decoded[..., 128:160, :] - original[..., 128:160, :]).square().mean().item()
+        assert error < {2: 0.20, 3: 0.065, 4: 0.025}[bits]
 
 
 def test_replay_reuses_only_unchanged_consecutive_blocks():
@@ -189,16 +213,25 @@ def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypa
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("bits", [2, 3, 4])
 @pytest.mark.parametrize(
-    "width,dtype", [(8, torch.float32), (64, torch.float16), (128, torch.bfloat16), (256, torch.float32)]
+    "bits,width,dtype,codebook",
+    [
+        (bits, width, dtype, "cptc")
+        for bits in (2, 3, 4)
+        for width, dtype in ((8, torch.float32), (64, torch.float16), (128, torch.bfloat16), (256, torch.float32))
+    ]
+    + [
+        (2, 128, torch.bfloat16, "cptc-rate2"),
+        (2, 128, torch.bfloat16, "cptc-rate3"),
+        (3, 128, torch.bfloat16, "cptc-rate3"),
+    ],
 )
-def test_cuda_codec_matches_torch(bits, width, dtype):
+def test_cuda_codec_matches_torch(bits, width, dtype, codebook):
     from gptqmodel.utils import sealkv_cuda
     from gptqmodel.utils.sealkv import _encode
 
     config = LlamaConfig(hidden_size=width, head_dim=width, num_attention_heads=1, num_hidden_layers=1)
-    layer = make_kv_quant_cache(config, SealKVConfig(bits, bits)).layers[0]
+    layer = make_kv_quant_cache(config, SealKVConfig(bits, bits, codebook=codebook)).layers[0]
     device = torch.device("cuda", torch.cuda.current_device())
     x = torch.randn((2, 2, 16, width), device=device, dtype=dtype)
     if not sealkv_cuda.supported(x):
@@ -226,21 +259,23 @@ def test_cuda_codec_matches_torch(bits, width, dtype):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
-    "kb,vb,dtype,mask_kind",
+    "kb,vb,dtype,mask_kind,codebook",
     [
-        (2, 2, torch.bfloat16, None),
-        (2, 3, torch.bfloat16, "bool"),
-        (2, 4, torch.bfloat16, "additive"),
-        (3, 2, torch.bfloat16, "additive"),
-        (3, 3, torch.bfloat16, None),
-        (3, 4, torch.float16, "bool"),
-        (4, 2, torch.bfloat16, "additive"),
-        (4, 3, torch.float32, "additive"),
-        (4, 4, torch.bfloat16, None),
+        (2, 2, torch.bfloat16, None, "cptc"),
+        (2, 3, torch.bfloat16, "bool", "cptc"),
+        (2, 4, torch.bfloat16, "additive", "cptc"),
+        (3, 2, torch.bfloat16, "additive", "cptc"),
+        (3, 3, torch.bfloat16, None, "cptc"),
+        (3, 4, torch.float16, "bool", "cptc"),
+        (4, 2, torch.bfloat16, "additive", "cptc"),
+        (4, 3, torch.float32, "additive", "cptc"),
+        (4, 4, torch.bfloat16, None, "cptc"),
+        (2, 2, torch.bfloat16, None, "cptc-rate2"),
+        (3, 2, torch.bfloat16, "additive", "cptc-rate3"),
     ],
 )
 @torch.inference_mode()
-def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
+def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind, codebook):
     from types import SimpleNamespace
 
     from gptqmodel.utils import sealkv_cuda
@@ -250,7 +285,7 @@ def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
     config = LlamaConfig(
         hidden_size=6 * dim, head_dim=dim, num_attention_heads=6, num_key_value_heads=2, num_hidden_layers=1
     )
-    cache = make_kv_quant_cache(config, SealKVConfig(kb, vb))
+    cache = make_kv_quant_cache(config, SealKVConfig(kb, vb, codebook=codebook))
     layer = cache.layers[0]
     module = SimpleNamespace(
         training=False,

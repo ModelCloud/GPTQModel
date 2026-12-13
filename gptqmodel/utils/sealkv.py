@@ -19,9 +19,18 @@ from .turboquant import (
 )
 
 
+# CPTC Table 6 coefficients for L=10. Each preset produces one table
+# shared by keys and values independently of their packed bit widths.
+_CPTC_TAPS = {
+    "cptc": (0x39C0, 0x4E00),
+    "cptc-rate2": (0x41C0, 0x41C0),
+    "cptc-rate3": (0x8A80, 0x9540),
+}
+
+
 @dataclass(frozen=True)
 class SealKVConfig:
-    """Payload width per coordinate. Means, scales and protected tokens are extra."""
+    """Payload widths and a shared K/V codebook. Means, scales and protected tokens are extra."""
 
     key_bits: int = 4
     value_bits: int = 4
@@ -32,8 +41,8 @@ class SealKVConfig:
         for bits in (self.key_bits, self.value_bits):
             if type(bits) is not int or bits not in (2, 3, 4):
                 raise ValueError("SealKV key_bits and value_bits must be integers from 2 through 4")
-        if self.codebook not in ("cptc", "1mad"):
-            raise ValueError("SealKV codebook must be cptc or 1mad")
+        if self.codebook not in (*_CPTC_TAPS, "1mad"):
+            raise ValueError("SealKV codebook must be cptc, cptc-rate2, cptc-rate3 or 1mad")
         if type(self.seed) is not int:
             raise TypeError("SealKV seed must be an integer")
 
@@ -82,10 +91,9 @@ def _codec_tables(width, seed, codebook):
         byte_sum = sum((hashed >> shift) & 255 for shift in (0, 8, 16, 24))
         book = (byte_sum - 510) * (2 / 147.800537109375)
     else:
-        # CPTC Algorithm 1, Table 6 (L=10, default K=4 pair). Construct
-        # the Gaussian conditional-mean table from Eq. 2 on the CPU.
-        taps = [((windows * a) & 0xFFFF) >> 10 for a in (0x39C0, 0x4E00)]
-        indices = taps[0] + taps[1]
+        # CPTC Algorithm 1 and Eq. 2, using Gaussian conditional means.
+        a, b = _CPTC_TAPS[codebook]
+        indices = (((windows * a) & 0xFFFF) >> 10) + (((windows * b) & 0xFFFF) >> 10)
         counts = torch.bincount(indices, minlength=127).double()
         edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
         density = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / (2 * torch.pi) ** 0.5

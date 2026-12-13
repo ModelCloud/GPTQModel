@@ -7,26 +7,19 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from transformers import LlamaConfig
 
 
 mx = pytest.importorskip("mlx.core")
 
-from gptqmodel.utils.sealkv import SealKVConfig, SealKVLayer
+from gptqmodel.utils.sealkv import SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache, make_sealkv_mlx_cache
+from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
 def _torch_layer(config, head_dim):
-    layer = SealKVLayer.__new__(SealKVLayer)
-    layer.state = SimpleNamespace(config=config)
-    layer.head_dim = head_dim
-    layer.device = torch.device("cpu")
-    layer.dtype = None
-    layer._chunks = []
-    layer._seq_len = 0
-    layer.is_initialized = False
-    layer.cuda_backend = None
-    layer.mlx_backend = None
-    return layer
+    model_config = LlamaConfig(head_dim=head_dim, num_attention_heads=2, num_hidden_layers=1)
+    return make_kv_quant_cache(model_config, config).layers[0]
 
 
 def _step(layer, cache, key, value):
@@ -41,11 +34,14 @@ def _step(layer, cache, key, value):
     return expected, actual
 
 
-@pytest.mark.parametrize("bits", [2, 3, 4])
-@pytest.mark.parametrize("codebook", ["cptc", "1mad"])
-def test_mlx_sealkv_cache_matches_torch(bits, codebook):
+@pytest.mark.parametrize(
+    "kb,vb,codebook",
+    [(bits, bits, book) for book in ("cptc", "1mad") for bits in (2, 3, 4)]
+    + [(2, 2, "cptc-rate2"), (3, 2, "cptc-rate3")],
+)
+def test_mlx_sealkv_cache_matches_torch(kb, vb, codebook):
     config = SealKVConfig(
-        key_bits=bits, value_bits=bits, seed=3, codebook=codebook,
+        key_bits=kb, value_bits=vb, seed=3, codebook=codebook,
     )
     head_dim = 64
     layer = _torch_layer(config, head_dim)
@@ -93,6 +89,37 @@ def test_mlx_sealkv_cache_head_dim_width():
     np.testing.assert_allclose(
         np.array(actual[1]), expected[1].numpy(), rtol=1e-6, atol=1e-6,
     )
+
+
+@pytest.mark.parametrize("kb,codebook", [(2, "cptc-rate2"), (3, "cptc-rate3")])
+@pytest.mark.parametrize("spans", [1, 2, 4, 9])
+def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
+    mx.random.seed(193)
+    cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=mx.bfloat16)
+    seq = 128 + (spans + 8) * 16 + 256
+    key, value = (mx.random.normal((2, 2, seq, 128), dtype=mx.bfloat16) for _ in range(2))
+    cache.update_and_fetch(key, value)
+    sink, middle, tail = cache._chunks
+    groups = [
+        {field: array[:, :, i:i + 1 if i < spans - 1 else None] for field, array in middle.items()}
+        for i in range(spans)
+    ]
+    cache._chunks = [sink, *groups, tail]
+    mx.eval(*cache.state)
+    token_k, token_v = (mx.random.normal((2, 2, 1, 128), dtype=mx.bfloat16) for _ in range(2))
+    staged = cache._stage(token_k, token_v)
+    expected = [
+        mx.concatenate([cache._read(chunk, name, bits) for chunk in staged], axis=-2)
+        for name, bits in (("k", kb), ("v", 2))
+    ]
+    decoded = cache.update_and_fetch(token_k, token_v)
+    assert cache.size() == seq + 1
+    assert len(cache._chunks) <= 6
+    assert cache.nbytes == sum(array.nbytes for chunk in staged for array in chunk.values())
+    for actual, reference in zip(decoded, expected):
+        np.testing.assert_array_equal(
+            np.array(actual.astype(mx.float32)), np.array(reference.astype(mx.float32)),
+        )
 
 
 class _Args:
@@ -206,13 +233,14 @@ def test_mlx_sealkv_cache_runs_through_llama_attention():
         SealKVMlxCache(SealKVConfig(), 32, dtype=mx.float32)
         for _ in range(len(model.layers))
     ]
-    tokens = mx.array([[1, 2, 3, 4]])
+    tokens = (mx.arange(416) % args.vocab_size)[None, :]
     logits = model(tokens, cache=cache)
     mx.eval(logits)
-    assert logits.shape == (1, 4, 128)
+    assert logits.shape == (1, 416, 128)
     assert np.isfinite(np.array(logits)).all()
 
-    logits = model(mx.array([[5, 6, 7, 8]]), cache=cache)
+    assert all(len(layer._chunks) >= 3 for layer in cache)
+    logits = model(mx.array([[8]]), cache=cache)
     mx.eval(logits)
-    assert logits.shape == (1, 4, 128)
+    assert logits.shape == (1, 1, 128)
     assert np.isfinite(np.array(logits)).all()

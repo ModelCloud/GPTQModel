@@ -6,8 +6,7 @@ The cache keeps the same layout as the Torch :class:`SealKVLayer`: a dense sink
 of 128 tokens, packed 16-token blocks once the window is full, and a dense
 trailing window. Encoding and replay run on Metal through
 :mod:`gptqmodel.utils.sealkv_mlx`; ``update_and_fetch`` materialises the
-requested keys and values so ``mlx_lm``'s existing attention path needs no
-changes.
+requested keys and values directly into the tensors used by ``mlx_lm`` attention.
 """
 
 from __future__ import annotations
@@ -16,7 +15,8 @@ import mlx.core as mx
 
 from ..quantization.mlx_llvq import llvq_rotate_mlx
 from .sealkv import SealKVConfig, _codec_tables
-from .sealkv_mlx import _pack_codes, encode, replay
+from .sealkv_mlx import _REPLAY_SPANS, encode, replay, replay_cache
+from .turboquant_mlx import _pack_codes
 
 
 class SealKVMlxCache:
@@ -92,6 +92,10 @@ class SealKVMlxCache:
         return decoded
 
     def _materialize(self, chunks):
+        if len(chunks) <= _REPLAY_SPANS + 2 and self._can_replay_spans(chunks):
+            return replay_cache(
+                chunks, self.book, self.signs, self.config.key_bits, self.config.value_bits,
+            )
         return tuple(
             mx.concatenate(
                 [self._read(chunk, name, bits) for chunk in chunks], axis=-2,
@@ -100,6 +104,32 @@ class SealKVMlxCache:
                 ("k", self.config.key_bits), ("v", self.config.value_bits),
             )
         )
+
+    def _can_replay_spans(self, chunks):
+        return (
+            len(chunks) >= 3
+            and self.head_dim in (32, 64, 128, 256)
+            and mx.default_device() == mx.gpu
+            and all(name in chunk and chunk[name].dtype == self.dtype
+                    for chunk in (chunks[0], chunks[-1]) for name in ("k", "v"))
+        )
+
+    def _compact_for_decode(self, chunks):
+        """Bound replay spans while retaining large immutable packed prefixes."""
+        if len(chunks) == _REPLAY_SPANS + 3:
+            start = min(
+                range(1, len(chunks) - 2),
+                key=lambda i: chunks[i]["k_codes"].shape[-3] + chunks[i + 1]["k_codes"].shape[-3],
+            )
+            stop = start + 2
+        else:
+            # At the first decode after a chunked prefill, coalesce its prefix once.
+            start, stop = 1, len(chunks) - 1
+        merged = {
+            field: mx.concatenate([chunk[field] for chunk in chunks[start:stop]], axis=-3)
+            for field in chunks[start]
+        }
+        return [*chunks[:start], merged, *chunks[stop:]]
 
     def _stage(self, key_states, value_states):
         chunks = list(self._chunks)
@@ -154,6 +184,12 @@ class SealKVMlxCache:
     # -- mlx_lm KVCache API --------------------------------------------
     def update_and_fetch(self, keys, values):
         chunks = self._stage(keys, values)
+        if (
+            keys.shape[-2] == 1
+            and len(chunks) > _REPLAY_SPANS + 2
+            and self._can_replay_spans(chunks)
+        ):
+            chunks = self._compact_for_decode(chunks)
         output = self._materialize(chunks) if self.offset else (keys, values)
         self._chunks = chunks
         self.offset += keys.shape[-2]
