@@ -868,6 +868,10 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
         from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
 
         provider, native_decoder = select_owned_provider(provider, load_kwargs)
+    elif model_type == "omniasr":
+        from ..models.ports.omniasr.tokenization_omniasr import select_owned_provider
+
+        provider, native_decoder = select_owned_provider(provider, load_kwargs)
     tokenizer = Tokenicer.load_provider(provider, path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
     resolved = Tokenicer._resolve_serialized_tokenizer(
