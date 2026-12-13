@@ -32,6 +32,7 @@ from .gptq import (
     _device_reduction_key,
     _move_static_groups,
     _static_group_of_column,
+    accumulate_native_hessian_products,
     conv_patch_matrix,
 )
 
@@ -270,10 +271,7 @@ class GPTAQ(GPTQ):
 
         device_count += batch_request_count
         scale = math.sqrt(2 / device_count)
-        scaled_inp = scale * inp.float()
-        hessian.add_(scaled_inp.matmul(scaled_inp.t()))
-        if use_native:
-            dxxT.add_((scale * native_inp - scaled_inp).matmul(scaled_inp.t()))
+        accumulate_native_hessian_products(hessian, dxxT, inp, native_inp, scale)
 
         if self._gptaq_active_device is not None:
             self._gptaq_active_count = device_count

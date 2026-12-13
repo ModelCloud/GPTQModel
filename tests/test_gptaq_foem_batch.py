@@ -361,3 +361,28 @@ def test_foem_token_normalisation_matches_gptq_hessian_and_loss():
         atol=0,
     )
     torch.testing.assert_close(foem_out[0], gptq_out[0], rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["gptaq", "foem"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("autocast", [False, True])
+def test_native_correction_capture_matches_fp64_oracle(kind, device, autocast):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA with BF16 support")
+    generator = torch.Generator().manual_seed(19)
+    replay = torch.randn(1, 257, 128, generator=generator)
+    native = replay + 0.08 * torch.randn(replay.shape, generator=generator)
+    layer = nn.Linear(128, 32, bias=False, device=device)
+    named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+    named.state[NATIVE_INPUTS_STATE_KEY] = [native.to(device)]
+    solver = _cls(kind)(named, _qcfg(kind))
+    with torch.autocast(device, dtype=torch.bfloat16, enabled=autocast):
+        solver.add_batch(replay.to(device), None)
+
+    x = replay[0].double()
+    delta = native[0].double() - x
+    factor = 2 / replay.shape[1] if kind == "foem" else 2
+    for actual, expected in ((solver.H, factor * (x.T @ x)), (solver.dXXT, factor * (delta.T @ x))):
+        assert actual.dtype == torch.float32
+        error = (actual.cpu().double() - expected).norm() / expected.norm()
+        assert error <= 1e-6
