@@ -10,6 +10,7 @@ from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
 from .encoding_k3 import build_chat_segments, is_batched_conversation
 
@@ -20,7 +21,7 @@ logger = getLogger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tiktoken.model"}
 
 
-class TikTokenTokenizer(PythonBackend):
+class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     """
     Tokenizing and encoding/decoding text using the Tiktoken tokenizer. See megatron/tokenizer/tiktoken_tokenizer.py.
 

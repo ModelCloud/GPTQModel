@@ -15,13 +15,14 @@ from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
 
 logger = getLogger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tiktoken.model"}
 
 
-class TikTokenTokenizer(PythonBackend):
+class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     """Keep K2's positional APIs; Transformers options are accepted by keyword."""
     vocab_files_names = VOCAB_FILES_NAMES
     model_input_names = ["input_ids", "attention_mask"]
