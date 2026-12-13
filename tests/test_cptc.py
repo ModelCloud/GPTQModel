@@ -24,6 +24,7 @@ from gptqmodel.quantization.cptc import (
     decode_e2m5,
     decode_weight,
     fit_gaussian_table,
+    fit_projection_codebook,
     gaussian_table,
     pack_states,
     quantize_weight,
@@ -193,6 +194,31 @@ def test_fit_gaussian_table_reuses_grid_within_each_fit(monkeypatch):
     second = fit_gaussian_table(spec, device="cpu", sample_blocks=4, rounds=6, seed=1)
     assert second.tolist() == [213, 159, 35, 86]
     assert builds == [first.device, second.device]
+
+
+def test_codebook_fits_keep_candidate_selection_on_the_device():
+    from gptqmodel.utils.cptc import encoder_ops
+
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    weight = torch.randn(32, 128, generator=torch.Generator().manual_seed(11)).bfloat16()
+    native = encoder_ops(torch.device("cpu"), bits=spec.bits, trellis_depth=spec.trellis_depth)
+
+    def scalar_reads(run):
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            run()
+        return sum(e.count for e in profile.key_averages() if e.key == "aten::_local_scalar_dense")
+
+    # Only the pre-loop RMS guards drain the stream; every candidate loss is
+    # compared and selected on the device (#8669).
+    reads = scalar_reads(
+        lambda: fit_projection_codebook(
+            weight, spec, device=torch.device("cpu"), native=native, seed=1
+        )
+    )
+    assert reads <= 3
+    assert scalar_reads(
+        lambda: fit_gaussian_table(spec, device="cpu", sample_blocks=64, rounds=6, seed=0)
+    ) == 0
 
 
 @pytest.mark.parametrize("bits", range(1, 7))
