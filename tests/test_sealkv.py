@@ -43,6 +43,46 @@ def test_sealed_payload_and_replay(device, codebook, bits):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
+def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypatch):
+    config = LlamaConfig(hidden_size=128, head_dim=64, num_attention_heads=2, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits, bits)).layers[0]
+    rng = torch.Generator().manual_seed(8347)
+    x = torch.randn(2, 2, 537, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    y = torch.randn(2, 2, 537, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    layer.lazy_initialization(x, y)
+    assert layer.cuda_backend is not None
+    seal = layer._seal
+    sink, block, sealed = 128, 16, 160
+    expected = [
+        seal({"k": x[..., start:start + block, :], "v": y[..., start:start + block, :]})
+        for start in range(sink, sink + sealed, block)
+    ]
+    group_sizes = []
+
+    def trace(operand):
+        k = operand["k"]
+        group_sizes.append(k.shape[0] if k.ndim == 5 else 1)
+        return seal(operand)
+
+    monkeypatch.setattr(layer, "_seal", trace)
+    layer.update(x, y)
+    assert group_sizes == [8, 2]
+    assert len(layer._chunks) == len(expected) + 2
+    for expected_block, observed in zip(expected, layer._chunks[1:-1], strict=True):
+        for field, value in expected_block.items():
+            torch.testing.assert_close(value, observed[field], rtol=0, atol=0)
+    torch.testing.assert_close(layer._chunks[0]["k"], x[..., :sink, :], rtol=0, atol=0)
+    torch.testing.assert_close(layer._chunks[-1]["v"], y[..., sink + sealed:, :], rtol=0, atol=0)
+
+    # Crossing the dense-tail boundary by one token still seals a single block.
+    group_sizes.clear()
+    more = torch.randn(2, 2, 8, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    layer.update(more, more)
+    assert group_sizes == [1]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("bits", [2, 3, 4])
 @pytest.mark.parametrize(
     "width,dtype", [(8, torch.float32), (64, torch.float16), (128, torch.bfloat16), (256, torch.float32)]
 )

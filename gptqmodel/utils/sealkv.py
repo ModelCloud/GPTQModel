@@ -188,8 +188,25 @@ class SealKVLayer(TurboQuantLayer):
                 return chunks
         length = incoming["k"].shape[-2]
         sealed = max(0, length - self.window + self.block_size - 1) // self.block_size * self.block_size
-        for start in range(0, sealed, self.block_size):
-            chunks.append(self._seal({n: x[..., start : start + self.block_size, :] for n, x in incoming.items()}))
+        blocks = sealed // self.block_size
+        group_limit = 8 if self.cuda_backend else 1
+        for start in range(0, blocks, group_limit):
+            count = min(group_limit, blocks - start)
+            tensors = {
+                name: value[..., start * self.block_size:(start + count) * self.block_size, :]
+                for name, value in incoming.items()
+            }
+            if count == 1:
+                chunks.append(self._seal(tensors))
+            else:
+                grouped = {
+                    name: value.unflatten(-2, (count, self.block_size)).movedim(-3, 0)
+                    for name, value in tensors.items()
+                }
+                packed = self._seal(grouped)
+                chunks.extend(
+                    {name: value[index] for name, value in packed.items()} for index in range(count)
+                )
         if length > sealed:
             chunks.append(
                 {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}

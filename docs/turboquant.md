@@ -388,6 +388,20 @@ Model layers and cache updates are outside this attention timing. Run
 `python scripts/benchmark_sealkv_attention.py --seal-latency --batch 1 8 --bits 2 4`
 to time cache append and arena staging on steps with and without sealing.
 
+CUDA prefill seals up to eight complete 16-token blocks per `_seal` call.
+Each block keeps its own mean and scale and is appended as an individual
+packed record. The CPU and non-CUDA paths seal one block at a time. A
+single complete block uses that same path on CUDA. The sink and remaining
+window stay dense.
+
+```mermaid
+flowchart LR
+    Stage["SealKVLayer._stage"] --> Divide["Copy sink and find complete blocks"]
+    Divide --> Groups["Group up to eight CUDA blocks"]
+    Groups --> Seal["_seal emits independent block payloads"]
+    Seal --> Append["Append records in token order and copy dense tail"]
+```
+
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
