@@ -338,3 +338,27 @@ def test_clip_token_budget_selects_rows_across_the_capture(device):
                                expected, rtol=0, atol=0)
     torch.testing.assert_close(processor._compute_best_clip(weight, moved, n_sample_token=4),
                                expected_moved, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _GRID_DEVICES)
+@pytest.mark.parametrize("magnitude, weight_scale", [(1.0, 1.0), (2.0**80, 1.0), (2.0**80, 2.0**80)])
+def test_bfloat16_clip_grid_scores_finite_wide_residuals(device, magnitude, weight_scale):
+    weight = torch.tensor([[1.0, 0.27]], dtype=torch.bfloat16, device=device) * weight_scale
+    rows = torch.tensor([[0.0, magnitude]], dtype=torch.bfloat16, device=device)
+    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
+    processor = _ClipTestAWQProcessor(config)
+    reference = rows.double() @ weight.double().T
+
+    scores = []
+    for index in range(10):
+        bound = torch.tensor((1 - index / 20) * weight_scale, dtype=torch.bfloat16, device=device)
+        scale = bound / 7
+        code = (weight.clamp(-bound, bound).double() / scale.double()).round().clamp(-7, 7)
+        decoded = (code * scale.double()).to(weight.dtype).double()
+        loss = (rows.double() @ decoded.T - reference).square().item()
+        scores.append((loss, bound.item()))
+
+    expected_loss, expected_bound = min(scores)
+    assert expected_bound == 0.94921875 * weight_scale
+    assert expected_loss < scores[0][0]
+    assert processor._compute_best_clip(weight, rows).item() == expected_bound
