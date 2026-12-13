@@ -31,10 +31,74 @@ class EndOfWordBPE:
                 }
         self.ranks = ranks
         self.split = lru_cache(maxsize=16384)(self._split)
+        self._native_merge = None
+        self._native_checked = False
+        self._byte_ranks = None
+        self._byte_pieces = None
+
+    def _native_kernel(self):
+        """The already-loaded JIT pair engine, or ``None``.
+
+        The engine is only used when another tokenizer has already built and
+        loaded it. Building it here would add a multi-second Cython compile to
+        the first word merge, which costs more than these vocabularies save.
+        """
+
+        if not self._native_checked:
+            self._native_checked = True
+            try:
+                from tokenicer.engines import _jit
+
+                backend = getattr(_jit, "_backend", None)
+                merge = getattr(backend, "_byte_pair_merge_small", None)
+                if merge is not None and merge.__module__ != "tokenicer.engines._kernels":
+                    self._native_merge = merge
+            except Exception:  # pragma: no cover - optional accelerator
+                self._native_merge = None
+        return self._native_merge
+
+    def _prepare_bytes(self):
+        if self._byte_ranks is not None:
+            return
+        ranks = {}
+        for (left, right), rank in self.ranks.items():
+            merged = left + right
+            if merged.endswith("</w>"):
+                # ``</w>`` becomes a sentinel byte that UTF-8 never produces.
+                key = merged[:-4].encode() + b"\xff"
+            else:
+                key = merged.encode()
+            ranks[key] = rank
+        for byte in range(255):
+            # The last character starts merged with its word marker, exactly as
+            # the Python splitter builds ``last + "</w>"`` before any merge.
+            ranks.setdefault(bytes((byte, 0xFF)), -1)
+        pieces = {bytes((byte,)): bytes((byte,)) for byte in range(256)}
+        pieces.update({key: key for key in ranks})
+        self._byte_ranks, self._byte_pieces = ranks, pieces
+
+    def _native_split(self, word):
+        kernel = self._native_kernel()
+        if kernel is None or not word.isascii():
+            return None
+        self._prepare_bytes()
+        try:
+            pieces = kernel(
+                word.encode() + b"\xff", self._byte_ranks, None, 1, self._byte_pieces
+            )
+        except (KeyError, ValueError):
+            return None
+        return tuple(
+            (piece[:-1] if piece.endswith(b"\xff") else piece).decode()
+            for piece in pieces
+        )
 
     def _split(self, word):
         if not word:
             return ()
+        native = self._native_split(word)
+        if native is not None:
+            return native
         pieces = [*word[:-1], word[-1] + "</w>"]
         while len(pieces) > 1:
             candidates = (
