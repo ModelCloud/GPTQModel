@@ -343,6 +343,12 @@ any projection is quantized. It then uses
 `stage_layer._replay_layer_outputs` for block propagation. Its temporary
 packed module makes W4A4 activation quantization part of that replay.
 
+Weight and Hessian transforms use FP32 arithmetic with the stored BF16
+Hadamard coefficients. Previously, surrounding autocast could narrow those
+matrix products and alter the selected codes. `macaq_quantize_weight` now
+sets the transform precision locally. `restore_weight_frame` uses the same
+FP32 policy to undo the transform for dense replay and reconstruction loss.
+
 The paper's quantization-time advantage comes from the local D1 and
 block-Hadamard transforms, screening three exponent candidates, and a
 row-parallel flip sweep that updates its Hessian gradient using one column per

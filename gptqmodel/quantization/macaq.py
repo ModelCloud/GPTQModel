@@ -119,6 +119,21 @@ def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
     return (x.reshape(*lead, x.shape[-1] // block, block) @ bh.to(x.dtype)).reshape(*lead, x.shape[-1])
 
 
+def restore_weight_frame(
+    dequantized: torch.Tensor,
+    bh: Optional[torch.Tensor],
+    pre_scale: Optional[torch.Tensor],
+) -> torch.Tensor:
+    """Undo the stored MACaQ weight transform in FP32 for replay and loss."""
+    restored = dequantized.float()
+    if bh is not None:
+        with torch.autocast(device_type=restored.device.type, enabled=False):
+            restored = rotate_blocks(restored, bh.float().T)
+    if pre_scale is not None:
+        restored = restored * pre_scale.float().unsqueeze(0)
+    return restored
+
+
 # ---------------------------------------------------------------------------
 # D1 activation-aware diagonal pre-scale
 # ---------------------------------------------------------------------------
@@ -696,8 +711,9 @@ def macaq_quantize_weight(
 
     if rotation == "hadamard":
         bh_bf16 = make_hadamard(had_block, device=device, dtype=torch.float32).to(torch.bfloat16)
-        rotated_weight = rotate_blocks(weight, bh_bf16)
-        rotated_hessian = rotate_blocks(rotate_blocks(hessian, bh_bf16).T, bh_bf16).T
+        with torch.autocast(device_type=device.type, enabled=False):
+            rotated_weight = rotate_blocks(weight, bh_bf16)
+            rotated_hessian = rotate_blocks(rotate_blocks(hessian, bh_bf16).T, bh_bf16).T
     else:
         bh_bf16 = torch.eye(had_block, device=device, dtype=torch.bfloat16)
         rotated_weight = weight
@@ -1035,11 +1051,7 @@ class Macaq:
         # calibration Hessian. `dequantized` is stored in the (D1, Hadamard)
         # frame, so undo that transform first.
         weight = weight_original.float()
-        restored = dequantized.float()
-        if bh is not None:
-            restored = rotate_blocks(restored, bh.float().T)
-        if pre_scale is not None:
-            restored = restored * pre_scale.float().unsqueeze(0)
+        restored = restore_weight_frame(dequantized, bh, pre_scale)
         delta = restored.to(torch.float64) - weight.to(torch.float64)
         metric = hessian.to(torch.float64)
         error = (delta @ metric * delta).sum()
