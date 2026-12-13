@@ -137,6 +137,7 @@ def vptq_cuda_dequantize(
     res_bits: int,
     norm_dim: int,
     preserve_half_range: bool = False,
+    validate_on_device: bool = False,
 ):
     return _extension_api().op("vptq", "vptq_dequantize")(
         indices,
@@ -159,6 +160,7 @@ def vptq_cuda_dequantize(
         res_bits,
         norm_dim,
         preserve_half_range,
+        validate_on_device,
     )
 
 

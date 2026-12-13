@@ -500,6 +500,27 @@ token error drops from `4.1e-4` to `1.2e-6` for every batch inside the window
 outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
 0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
 
+### Dense CUDA prefill validation and bias
+
+The dense prefill path previously used a synchronous value check on every
+native dequantization and then checked whether it could narrow the bias.
+The prepared layer now applies the same stream-local value validation policy
+as packed decode. Direct and unprepared inputs still use the existing
+validation. The prefill reduction receives the stored bias at its original
+precision without a representability probe.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward dense prefill"] --> B["_dequantize_cuda"]
+    B --> C{"Prepared inputs match the native key?"}
+    C -->|Yes| D["Run native value validation on stream"]
+    C -->|No| E["Use existing direct-input validation"]
+    D --> F["Reconstruct weight for this operation"]
+    E --> F
+    F --> G["Wide reduction and canonical bias"]
+    G --> H["Round to activation dtype"]
+```
+
 ### Bias epilogue precision
 
 Both backends store one bias per output feature. The buffer is FP32 so an FP32

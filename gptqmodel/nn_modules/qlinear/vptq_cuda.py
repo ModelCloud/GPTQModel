@@ -130,6 +130,10 @@ class VPTQCudaLinear(VPTQLinear):
             tensor_cache_key(self.outlier_indices) if self.enable_outlier else None,
         )
 
+    def _can_validate_native_bounds_on_device(self) -> bool:
+        validated = getattr(self, "_validated_native_bounds", None)
+        return validated is not None and not dynamo_is_compiling() and validated == self._native_bounds_key()
+
     def clear_weight_cache(self):
         self._validated_native_bounds = None
         super().clear_weight_cache()
@@ -190,6 +194,7 @@ class VPTQCudaLinear(VPTQLinear):
             res_bits=self.res_index_bits,
             norm_dim=self.norm_dim,
             preserve_half_range=preserve_half_range,
+            validate_on_device=self._can_validate_native_bounds_on_device(),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -211,10 +216,6 @@ class VPTQCudaLinear(VPTQLinear):
         if x.dtype == self.centroids.weight.dtype and rows <= fused_max_rows and native_bias:
             from ...utils.vptq_cuda import vptq_cuda_linear
 
-            validated = getattr(self, "_validated_native_bounds", None)
-            device_validation = (
-                validated is not None and not dynamo_is_compiling() and validated == self._native_bounds_key()
-            )
             out = vptq_cuda_linear(
                 x.contiguous(),
                 self.indices,
@@ -237,7 +238,7 @@ class VPTQCudaLinear(VPTQLinear):
                 index_bits=self.index_bits,
                 res_bits=self.res_index_bits,
                 norm_dim=self.norm_dim,
-                validate_on_device=device_validation,
+                validate_on_device=self._can_validate_native_bounds_on_device(),
             )
         else:
             # The fused GEMV repeats weight reconstruction across activation
@@ -245,13 +246,12 @@ class VPTQCudaLinear(VPTQLinear):
             storage_dtype = self.centroids.weight.dtype
             preserve_half_range = torch.float16 in (x.dtype, storage_dtype) and not self._cuda_half_range_fits()
             weight = self._dequantize_cuda(preserve_half_range=preserve_half_range)
-            execution_bias = self._promote_stored_bias(x, bias)
             if preserve_half_range:
                 from ._numerics import linear_wide_bias
 
-                out = linear_wide_bias(x, weight, execution_bias)
+                out = linear_wide_bias(x, weight, bias)
             else:
-                out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), execution_bias)
+                out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), bias)
 
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)

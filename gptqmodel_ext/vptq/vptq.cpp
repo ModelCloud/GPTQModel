@@ -27,7 +27,8 @@ at::Tensor vptq_dequantize_dispatch(
     int64_t index_bits,
     int64_t res_bits,
     int64_t norm_dim,
-    bool preserve_half_range) {
+    bool preserve_half_range,
+    bool validate_on_device) {
   return gptqmodel::vptq::vptq_dequantize_cuda(
       indices,
       centroids,
@@ -48,7 +49,8 @@ at::Tensor vptq_dequantize_dispatch(
       index_bits,
       res_bits,
       norm_dim,
-      preserve_half_range);
+      preserve_half_range,
+      validate_on_device);
 }
 
 at::Tensor vptq_linear_dispatch(
@@ -109,7 +111,8 @@ TORCH_LIBRARY(gptqmodel_vptq, m) {
       "Tensor? weight_scale, Tensor? weight_bias, "
       "int group_size, int in_features, int out_features, int vector_len, "
       "int outlier_size, int outlier_vector_len, int num_centroids, "
-      "int num_res_centroids, int index_bits, int res_bits, int norm_dim, bool preserve_half_range=False"
+      "int num_res_centroids, int index_bits, int res_bits, int norm_dim, bool preserve_half_range=False, "
+      "bool validate_on_device=False"
       ") -> Tensor");
   m.def(
       "vptq_linear("
