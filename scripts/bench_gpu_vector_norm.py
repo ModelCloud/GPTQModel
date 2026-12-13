@@ -30,7 +30,9 @@ CASES = (
     ((4096, 8192), torch.bfloat16, -1, 2),
     ((2048, 4096), torch.float32, None, 2),
     ((4096, 4096), torch.float32, None, 2),
-    ((4096, 4096), torch.bfloat16, None, 2),
+    ((2048, 4096), torch.bfloat16, None, 2),
+    ((4096, 4096), torch.float16, None, 2),
+    ((4096, 8192), torch.float16, None, 2),
     ((4096, 8192), torch.bfloat16, None, 2),
 )
 

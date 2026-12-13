@@ -19,7 +19,11 @@ constexpr int kWarp = 32;
 constexpr int kThreads = 128;
 constexpr int kVector = 4;
 constexpr int kTile = 4096;
+#ifdef USE_ROCM
+constexpr int kMaxBlocks = 256;
+#else
 constexpr int kMaxBlocks = 1024;
+#endif
 
 // The aligned offset and width checks in the entry point make every read a
 // complete vector. Each lane retains four independent accumulators.
@@ -108,12 +112,25 @@ __global__ void row_norm(const T* input, Out* output, int vectors) {
 template <bool Max, typename T, typename Acc>
 __global__ void partial_norm(const T* input, Acc* partial, int vectors) {
   const auto* data = reinterpret_cast<const Vector<T>*>(input);
+#ifdef USE_ROCM
+  // The 256-block cap lets each RDNA4 block accumulate one contiguous
+  // segment, with fewer partials to merge in the second launch.
+  const int blocks = gridDim.x;
+  const int block_vectors = (vectors - 1) / blocks + 1;
+  const int begin = blockIdx.x * block_vectors;
+  Acc sum = 0;
+  if (begin < vectors) {
+    const int count = min(block_vectors, vectors - begin);
+    sum = accumulate<Max, T, Acc>(data + begin, threadIdx.x, count, kThreads);
+  }
+#else
   const int begin = blockIdx.x * (kTile / kVector);
   Acc sum = 0;
   for (int base = begin; base < vectors; base += gridDim.x * (kTile / kVector)) {
     const int count = min(kTile / kVector, vectors - base);
     sum = combine<Max>(sum, accumulate<Max, T, Acc>(data + base, threadIdx.x, count, kThreads));
   }
+#endif
   sum = reduce_block<Max>(sum);
   if (threadIdx.x == 0) {
     partial[blockIdx.x] = sum;

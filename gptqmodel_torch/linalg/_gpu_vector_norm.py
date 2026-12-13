@@ -12,9 +12,15 @@ from ._gpu_bridge import load_kernel, supported_device
 
 
 _LOW_PRECISION = (torch.float16, torch.bfloat16)
-_FP32_ROWS = frozenset({(1024, 8192), (1024, 11008), (4096, 4096)})
+_FP32_ROWS = frozenset({(1024, 11008), (4096, 4096)})
 _LOW_PRECISION_ROWS = frozenset({(2048, 8192), (4096, 8192)})
-_HIP_ROWS = frozenset({(32, 4096), (64, 4096), (128, 4096), (256, 4096), (128, 8192), (256, 8192)})
+_HIP_SMALL_ROWS = frozenset({(32, 4096), (64, 4096), (128, 4096), (256, 4096)})
+_HIP_WIDE_ROWS = frozenset({(128, 8192), (256, 8192)})
+_HIP_GLOBAL_COUNTS = {
+    torch.float32: (8 << 20, 16 << 20),
+    torch.float16: (8 << 20, 16 << 20, 32 << 20),
+    torch.bfloat16: (8 << 20,),
+}
 
 
 def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepdim=False) -> bool:
@@ -46,15 +52,20 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepd
         if ord != 2:
             return False
         count = x.numel()
-        supported = count == (1 << 24 if fp32 else 1 << 25)
         if torch.version.hip:
-            supported |= count == 1 << 23 or (not fp32 and count == 1 << 24)
+            supported = count in _HIP_GLOBAL_COUNTS[x.dtype]
+        else:
+            supported = count == (16 << 20 if fp32 else 32 << 20)
     elif type(dim) is int and dim in (-1, x.dim() - 1) and x.shape[-1] > 0:
         width = x.shape[-1]
         shape = (x.numel() // width, width)
         supported = shape in (_FP32_ROWS if fp32 else _LOW_PRECISION_ROWS)
         if torch.version.hip:
-            supported |= shape in _HIP_ROWS
+            supported |= shape in _HIP_WIDE_ROWS or (
+                shape in _HIP_SMALL_ROWS and (x.dtype != torch.float16 or ord == math.inf)
+            )
+        else:
+            supported |= fp32 and shape == (1024, 8192)
     else:
         return False
     return supported and supported_device(x)
@@ -62,7 +73,9 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepd
 
 def vector_norm(x: torch.Tensor, ord=2, dim=None, keepdim=False, dtype=None) -> torch.Tensor:
     """Compute a supported norm with forward-only native GPU kernels."""
-    if not vector_norm_supported(x, ord=ord, dim=dim, dtype=dtype, keepdim=keepdim):
+    if torch._C._are_functorch_transforms_active() or not vector_norm_supported(
+        x, ord=ord, dim=dim, dtype=dtype, keepdim=keepdim
+    ):
         raise ValueError("vector_norm operands fall outside the validated CUDA/ROCm envelope")
     return _unchecked_vector_norm(x, ord=ord, dim=dim, keepdim=keepdim, dtype=dtype)
 
