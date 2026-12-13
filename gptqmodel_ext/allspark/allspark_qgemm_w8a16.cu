@@ -1,4 +1,5 @@
 #include "allspark_utils.cuh"
+#include <algorithm>
 #include <torch/all.h>
 #include <cublas_v2.h>
 
@@ -997,6 +998,46 @@ void allspark_qgemm_w8a16_perc_ampere(
   }
 }
 
+// Either FP16 backend may turn a finite decoded coefficient into infinity
+// before it meets its activation. Recover only nonfinite outputs whose scale
+// admits this overflow, reading the original N32K16 bytes on the same stream.
+__global__ void repair_fp16_decoded_range(
+    const half* activations, const uint8_t* packed, const half* scales,
+    const half* zeros, half* output, const void* bias, bool bias32,
+    int64_t elements, int n, int k) {
+  for (int64_t output_idx = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+       output_idx < elements; output_idx += int64_t(gridDim.x) * blockDim.x) {
+    if (isfinite(__half2float(output[output_idx]))) continue;
+    const int column = output_idx % n;
+    const int n_lane = column % 32;
+    const int params_idx = column - n_lane + (n_lane % 8) * 4 + n_lane / 8;
+    const float scale = __half2float(scales[params_idx]);
+    const float zero = zeros == nullptr ? 0.0f : __half2float(zeros[params_idx]);
+    const float max_delta = fmaxf(fabsf(-128.0f - zero), fabsf(127.0f - zero));
+    if (!(fabsf(scale) * max_delta > 65504.0f)) continue;
+
+    // Invert the input-lane swizzle from the AllSpark repack, using a
+    // 64-bit row offset for the packed payload and the activation.
+    const int packed_row = (column / 32) * 8 + n_lane % 8;
+    const int64_t packed_base = int64_t(packed_row) * k * 4 +
+        (n_lane / 16) * 8 + ((n_lane % 16) / 8) * 4;
+    const half* input_row = activations + (output_idx / n) * k;
+    double sum = 0.0;
+    for (int input = 0; input < k; ++input) {
+      const int k_lane = input % 16;
+      const int packed_offset = (input / 16) * 64 +
+          ((k_lane % 8) / 2) * 16 + (k_lane / 8) * 2 + k_lane % 2;
+      const double weight = (double(packed[packed_base + packed_offset]) - 128.0 - zero) * scale;
+      sum += double(__half2float(input_row[input])) * weight;
+    }
+    if (bias != nullptr) {
+      sum += bias32 ? static_cast<const float*>(bias)[column]
+                    : __half2float(static_cast<const half*>(bias)[column]);
+    }
+    output[output_idx] = __double2half(sum);
+  }
+}
+
 }  // namespace allspark
 
 torch::Tensor allspark_w8a16_gemm(
@@ -1097,6 +1138,16 @@ torch::Tensor allspark_w8a16_gemm(
         reinterpret_cast<__half*>(c_ptr), m, n_32align, n, k, ws,
         fused_gemm_params, group_size, CUBLAS_M_THRESHOLD, sm_version, stream,
         handle, bias_ptr, bias32);
+    const int64_t output_elements = c.numel();
+    if (output_elements != 0) {
+      constexpr int threads = 128;
+      const int blocks = std::min<int64_t>((output_elements + threads - 1) / threads, 4096);
+      allspark::repair_fp16_decoded_range<<<blocks, threads, 0, stream>>>(
+          reinterpret_cast<const __half*>(a_ptr), b_ptr,
+          reinterpret_cast<const __half*>(b_scale_ptr),
+          reinterpret_cast<const __half*>(b_zero_ptr),
+          reinterpret_cast<__half*>(c_ptr), bias_ptr, bias32, output_elements, n, k);
+    }
   } else if (a.dtype() == at::ScalarType::BFloat16) {
     allspark::allspark_qgemm_w8a16_perc_ampere<__nv_bfloat16, uint8_t>(
         reinterpret_cast<const __nv_bfloat16*>(a_ptr), b_ptr,

@@ -121,3 +121,28 @@ stateDiagram-v2
 - Numerics follow the Torch-oracle contract for every changed path; the
   AllSpark oracles live in `tests/test_allspark_linear.py`,
   `tests/test_allspark_awq.py` and `tests/test_allspark_awq_cuda.py`.
+
+## CUDA FP16 reconstructed coefficients
+
+The CUDA W8A16 kernels reconstruct FP16 tensor-core operands. An extreme
+checkpoint scale can make an intermediate coefficient infinite even when
+its product with the input and the final output are finite. Both the packed
+MMA path and the cuBLAS prefill path previously returned their narrowed
+output directly.
+
+```mermaid
+flowchart TD
+    A["allspark_w8a16_gemm"] --> B["Packed MMA or cuBLAS prefill"]
+    B --> EY{"Nonempty FP16 output"}
+    EY -->|yes| C["repair_fp16_decoded_range on the same stream"]
+    EY -->|no| F["Return output"]
+    C --> D{"Output nonfinite and affine scale can overflow FP16"}
+    D -->|yes| E["Read packed N32K16 bytes and reduce with bias in FP64"]
+    D -->|no| F
+    E --> F
+```
+
+The correction walks only exceptional outputs. It applies the original
+byte code and optional AWQ zero point, adds the original supplied bias, and
+rounds the rebuilt output once. No expanded weights or extra workspace are
+allocated. CUDA graphs record the correction along with the initial GEMM.
