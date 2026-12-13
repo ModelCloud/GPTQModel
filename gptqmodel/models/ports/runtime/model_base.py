@@ -23,28 +23,12 @@ from transformers.utils.output_capturing import _CAN_RECORD_REGISTRY
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 
 
-def _copy_(tensor: torch.Tensor, other: torch.Tensor) -> None:
-    if not getattr(tensor, "_is_hf_initialized", False):
-        with torch.no_grad():
-            tensor.copy_(other)
-
-
-def _normal_(tensor: torch.Tensor, mean: float = 0.0, std: float = 1.0) -> None:
-    if not getattr(tensor, "_is_hf_initialized", False):
-        with torch.no_grad():
-            nn.init.normal_(tensor, mean=mean, std=std)
-
-
-def _zeros_(tensor: torch.Tensor) -> None:
-    if not getattr(tensor, "_is_hf_initialized", False):
-        with torch.no_grad():
-            nn.init.zeros_(tensor)
-
-
-def _ones_(tensor: torch.Tensor) -> None:
-    if not getattr(tensor, "_is_hf_initialized", False):
-        with torch.no_grad():
-            nn.init.ones_(tensor)
+def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:
+    """Apply ``op`` to ``tensor`` unless the checkpoint already filled it."""
+    if getattr(tensor, "_is_hf_initialized", False):
+        return
+    with torch.no_grad():
+        op(tensor, *args, **kwargs)
 
 
 class PreTrainedModel(nn.Module):
@@ -310,11 +294,11 @@ class PreTrainedModel(nn.Module):
 
         if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d, nn.ConvTranspose1d, nn.ConvTranspose2d)):
             if module.weight is not None:
-                _normal_(module.weight, mean=0.0, std=std)
+                _initialize(module.weight, nn.init.normal_, mean=0.0, std=std)
             if module.bias is not None:
-                _zeros_(module.bias)
+                _initialize(module.bias, nn.init.zeros_)
         elif isinstance(module, nn.Embedding):
-            _normal_(module.weight, mean=0.0, std=std)
+            _initialize(module.weight, nn.init.normal_, mean=0.0, std=std)
             if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
@@ -326,13 +310,13 @@ class PreTrainedModel(nn.Module):
             or "RMSNorm" in type(module).__name__
         ):
             if getattr(module, "weight", None) is not None:
-                _ones_(module.weight)
+                _initialize(module.weight, nn.init.ones_)
             if getattr(module, "bias", None) is not None:
-                _zeros_(module.bias)
+                _initialize(module.bias, nn.init.zeros_)
             if getattr(module, "running_mean", None) is not None:
-                _zeros_(module.running_mean)
-                _ones_(module.running_var)
-                _zeros_(module.num_batches_tracked)
+                _initialize(module.running_mean, nn.init.zeros_)
+                _initialize(module.running_var, nn.init.ones_)
+                _initialize(module.num_batches_tracked, nn.init.zeros_)
         elif "RotaryEmbedding" in type(module).__name__ and hasattr(module, "original_inv_freq"):
             rope_fn = {
                 "axial": getattr(module, "compute_axial_rope_parameters", None),
@@ -341,8 +325,8 @@ class PreTrainedModel(nn.Module):
                 **ROPE_INIT_FUNCTIONS,
             }[module.rope_type]
             buffer_value, _ = rope_fn(module.config)
-            _copy_(module.inv_freq, buffer_value)
-            _copy_(module.original_inv_freq, buffer_value)
+            _initialize(module.inv_freq, torch.Tensor.copy_, buffer_value)
+            _initialize(module.original_inv_freq, torch.Tensor.copy_, buffer_value)
 
     def get_expanded_tied_weights_keys(self, all_submodels: bool = False) -> dict:
         if all_submodels:

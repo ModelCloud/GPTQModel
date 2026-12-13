@@ -33,9 +33,8 @@ def _proxy(model):
     return proxy
 
 
-def from_pretrained(cls, *args, **kwargs):
-    bridge = _bridge(cls)
-    result = _FrameworkModel.from_pretrained.__func__(bridge, *args, **kwargs)
+def _restore(result, cls):
+    """Return ``result`` wearing the package class again."""
     if isinstance(result, tuple):
         model, *rest = result
         if model.__class__ is not cls:
@@ -44,19 +43,16 @@ def from_pretrained(cls, *args, **kwargs):
     if result.__class__ is not cls:
         result.__class__ = cls
     return result
+
+
+def from_pretrained(cls, *args, **kwargs):
+    bridge = _bridge(cls)
+    return _restore(_FrameworkModel.from_pretrained.__func__(bridge, *args, **kwargs), cls)
 
 
 def from_config(cls, config, **kwargs):
     bridge = _bridge(cls)
-    result = _FrameworkModel._from_config.__func__(bridge, config, **kwargs)
-    if isinstance(result, tuple):
-        model, *rest = result
-        if model.__class__ is not cls:
-            model.__class__ = cls
-        return (model, *rest)
-    if result.__class__ is not cls:
-        result.__class__ = cls
-    return result
+    return _restore(_FrameworkModel._from_config.__func__(bridge, config, **kwargs), cls)
 
 
 def save_pretrained(model, *args, **kwargs):
