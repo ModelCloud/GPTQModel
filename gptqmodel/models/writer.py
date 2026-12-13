@@ -2382,11 +2382,17 @@ def ModelWriter(cls):
             for tensor_name in removed_names:
                 weight_map.pop(tensor_name, None)
             weight_map.update(tensor_to_filename)
-            index.setdefault("metadata", {})["total_size"] = sum(
-                os.path.getsize(os.path.join(save_dir, filename))
-                for filename in set(weight_map.values())
-                if os.path.exists(os.path.join(save_dir, filename))
-            )
+            from datashoal import SafeTensors
+
+            shard_headers = {}
+            total_payload_bytes = 0
+            for name, filename in weight_map.items():
+                if filename not in shard_headers:
+                    path = resolve_checkpoint_path(save_dir, filename, kind="checkpoint weight_map shard")
+                    shard_headers[filename] = SafeTensors.wire.layout(path).wire.header()
+                start, end = shard_headers[filename][name]["data_offsets"]
+                total_payload_bytes += end - start
+            index.setdefault("metadata", {})["total_size"] = total_payload_bytes
             with open(index_path, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
         elif len(rewritten_files) > 1:
