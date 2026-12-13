@@ -368,3 +368,36 @@ def test_weight_only_quantize_takes_no_calibration(tmp_path, tiny_llama_dir):
     calibrated = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
     with pytest.raises(ValueError, match="CalibrationConfig.dataset is required"):
         calibrated.quantize()
+
+
+def test_auto_sizing_and_preparation_share_one_reiterable_snapshot(monkeypatch):
+    from types import SimpleNamespace
+
+    from gptqmodel.models.base import BaseQModel, _materialized_calibration_config
+    from gptqmodel.utils.calibration import prepare_calibration_dataset
+
+    class Source:
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            for index in range(1, 5):
+                yield {"input_ids": [index] * 16}
+
+    source = Source()
+    model = SimpleNamespace(
+        model=SimpleNamespace(
+            config=SimpleNamespace(hidden_size=64, num_hidden_layers=2),
+            parameters=lambda: iter([torch.empty(1, dtype=torch.bfloat16)]),
+        ),
+        quantize_config=SimpleNamespace(device=torch.device("cuda:0")),
+    )
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda index: (2**30, 2**30))
+
+    calibration = _materialized_calibration_config(CalibrationConfig(dataset=source, batch_size="auto"))
+    size = BaseQModel._auto_calibration_batch_size(model, calibration)
+    batches = prepare_calibration_dataset(model, calibration.dataset, batch_size=size)
+
+    assert source.scans == 1
+    assert size == 4
+    assert batches[0]["input_ids"].tolist() == [[i] * 16 for i in range(1, 5)]
