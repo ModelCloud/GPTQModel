@@ -293,6 +293,28 @@ which still runs on the frozen exponent. Kernel inference from the
 re-quantized packed payload was checked separately on accelerator hardware;
 the weight bytes are produced by the same packer.
 
+### D1 variance recovery
+
+`balance_pre_scale_from_diag` uses the original FP32 weight standard deviation
+when it is finite. If that reduction overflows, it recomputes the affected
+columns in FP64 on CPU or CUDA and uses a normalized reduction on other
+accelerators. The gain is clamped before casting back to FP32. Previously, a
+finite BF16 projection could abort quantization before applying its valid
+bounded gain.
+
+```mermaid
+flowchart LR
+    A["balance_pre_scale_from_diag"] --> B["FP32 column standard deviations"]
+    B --> C{"All finite?"}
+    C -->|yes| D["Compute and clamp D1 gain"]
+    C -->|no| E["Recompute affected columns"]
+    E --> F{"Recovered deviations finite?"}
+    F -->|yes| D
+    F -->|no| G["Reject nonfinite statistics"]
+    classDef error fill:#fdd,stroke:#c00,color:#000;
+    class G error;
+```
+
 ### Transformers interop
 
 Transformers 5.x only warns `Unknown quantization type` and then loads a
