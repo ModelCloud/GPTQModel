@@ -218,6 +218,24 @@ are present, so the MLX difference does not cost activation accuracy.
   to the base `-:pattern` rule before shared normalization, so it no longer
   crashes `MacaqConfig`.
 
+### Ridge mean has a wide recovery
+
+`macaq_quantize_weight` first computes the original FP32 ridge damping from
+the Hessian diagonal. If the FP32 result is nonfinite, it uses a wide mean on
+CPU and CUDA or a normalized mean on other accelerators. The selection stays
+on the operand device. The previous FP32 reduction could overflow on a finite
+diagonal even when the mean, damping and final diagonal all fit in FP32.
+
+```mermaid
+flowchart LR
+    A["macaq_quantize_weight diagonal"] --> B["FP32 ridge damping"]
+    A --> C["Wide or normalized ridge damping"]
+    B --> D{"FP32 damping finite?"}
+    C --> D
+    D -->|yes| E["Add FP32 damping"]
+    D -->|no| F["Add recovered damping"]
+```
+
 ### Exponent screen is scored per block in a normalized domain
 
 `screen_block_exponents` compares candidate E8M0 exponents per `(row, block)`

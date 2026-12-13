@@ -738,7 +738,17 @@ def macaq_quantize_weight(
     if do_flip or exp_screen:
         flip_hessian = rotated_hessian.clone()
         if ridge > 0:
-            flip_hessian.diagonal().add_(ridge * flip_hessian.diagonal().mean())
+            diagonal = flip_hessian.diagonal()
+            damping = ridge * diagonal.mean()
+            if diagonal.device.type in ("cpu", "cuda"):
+                # The sum inside a FP32 mean can overflow even when the
+                # mean and the final ridge are representable.
+                recovered = (ridge * diagonal.mean(dtype=torch.float64)).to(diagonal.dtype)
+            else:
+                peak = diagonal.abs().amax()
+                divisor = torch.where(torch.isfinite(peak) & (peak > 0), peak, 1.0)
+                recovered = (diagonal / divisor).mean() * ridge * divisor
+            diagonal.add_(torch.where(torch.isfinite(damping), damping, recovered))
     # `rotated_hessian` only seeds the flip metric; release it after the clone
     # so the sweep holds a single C^2 Hessian copy.
     del rotated_hessian

@@ -345,3 +345,31 @@ def test_macaq_exponent_search_keeps_finite_curvature_order_in_the_payload(devic
     actual = macaq.dequantize_mxfp4(result.W_packed, result.W_scales, BLOCK).cpu()
     expected = torch.tensor(_oracle_codes(row, exponent), dtype=actual.dtype).reshape_as(actual)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_macaq_ridge_mean_keeps_finite_damped_hessian_in_the_payload(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    weight = torch.tensor([[7.0] + [1.5] * 31], dtype=torch.bfloat16, device=device)
+    layer = torch.nn.Linear(BLOCK, 1, bias=False, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(weight)
+    task = macaq.Macaq(layer, MacaqConfig(
+        pre_mode="none", rotation="none", do_flip=False, exp_screen=True,
+        ridge=1.0, offload_to_disk=False,
+    ))
+    samples = torch.eye(BLOCK, dtype=torch.bfloat16, device=device) * 2.0**62
+    task.add_batch(samples, None)
+    captured = task.materialize_hessian(torch.device(device)).double()
+    damped = (captured + torch.eye(BLOCK, dtype=torch.float64, device=device) * captured.diagonal().mean()).float()
+    assert torch.isfinite(damped).all()
+    control = macaq.macaq_quantize_weight(
+        weight, damped, BLOCK, pre_mode="none", rotation="none", do_flip=False, ridge=0.0,
+    )
+    result, _, _ = task.quantize()
+
+    assert control.W_scales.view(torch.uint8).item() == 127
+    torch.testing.assert_close(result.W_scales.view(torch.uint8), control.W_scales.view(torch.uint8), rtol=0, atol=0)
+    torch.testing.assert_close(result.W_packed, control.W_packed, rtol=0, atol=0)
