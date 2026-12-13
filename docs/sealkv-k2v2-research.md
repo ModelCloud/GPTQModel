@@ -744,3 +744,138 @@ for head in 0 1 2 3 4 5 6 7; do
     python scripts/benchmark_sealkv_rope_pairs.py --head "$head"
 done
 ```
+
+## Value-Contrast Rate-2
+
+Select `kv=SealKVConfig.value_contrast_rate2()` for the experimental MLX
+two-direction fit. A directly constructed MLX SealKV cache fits every
+sealed block. On mlx-lm's Qwen3.5-MoE model class, which also loads
+Qwen3.6-35B-A3B, generation fits full-attention layers 3 and 7, uses
+plain shared rate-2 for other full-attention layers, and retains
+the model's recurrent caches for linear attention. Other supported
+dense MLX models fit every layer when this preset is selected.
+
+Center the values of each 16-token block and take the top two eigenvectors
+of their token Gram matrix as columns of U. For fixed trellis codes C and
+initial key reconstruction error E, fit scale adjustments d by minimizing
+
+    ||R||²_F + 4 ||UᵀR||²_F + ||diag(d) C||²_F,   R = E − diag(d) C.
+
+The encoder clamps the resulting scales to nonnegative values and stores them
+in the existing BF16 scale fields. Decoding uses the ordinary shared rate-2
+format. On Metal, two SIMD kernels perform the eigenproblem and scale solve
+on the GPU. The CPU backend uses MLX linear algebra.
+
+When citing the extensions, credit Qubitium, *SealKV QK-Balanced Rate and
+SealKV Value-Contrast Rate-2*, GPT-QModel (2026), alongside the
+[original SealKV paper](https://arxiv.org/abs/2612.02036).
+
+### Initial CPU-assisted fit against stock K2V2
+
+Stock uses 2-bit keys and values with the default CPTC codebook. Shared uses
+the rate-2 codebook alone. Fit adds the value-contrast scale solve. Quality
+ratios below one improve on stock. Each ratio is a median over paired head
+and document measurements at layers 3 and 7 of BF16 Qwen3.6-35B-A3B
+(`345d467b`). The short screen covers ten documents and both KV heads.
+The three long contexts are nested prefixes of one document stream, with
+the final 32 causal queries scored at each length. Measurements use fixed
+activations and the CPU-assisted implementation at b33bd43f8.
+
+| Context | Encoder | Attention KL / stock | Output NMSE / stock | Output wins vs stock |
+|---:|---|---:|---:|---:|
+| 768 | stock | 1.000 | 1.000 | — |
+| 768 | shared | 0.975 | 1.008 | 18/40 |
+| 768 | fit | 0.884 | 0.869 | 31/40 |
+| 32,768 | stock | 1.000 | 1.000 | — |
+| 32,768 | shared | 0.992 | 1.013 | 0/4 |
+| 32,768 | fit | 0.908 | 0.857 | 4/4 |
+| 65,536 | stock | 1.000 | 1.000 | — |
+| 65,536 | shared | 1.004 | 1.013 | 2/4 |
+| 65,536 | fit | 0.910 | 0.819 | 4/4 |
+| 131,072 | stock | 1.000 | 1.000 | — |
+| 131,072 | shared | 1.039 | 1.097 | 1/4 |
+| 131,072 | fit | 0.928 | 0.857 | 4/4 |
+
+The Apple M5 Ultra timing measures one full-attention layer, batch 1,
+two KV heads, 16 query heads and width 256. Each run constructs a cache
+from identical BF16 inputs, then performs 512 synchronized one-token
+cache updates and attention calls. Decode includes subsequent 16-token
+seals. The first two timings are medians over six runs. The last column
+uses median paired total time relative to stock. It excludes model
+projections, recurrent layers, MoE execution and token sampling.
+
+| Prompt | Encoder | Cache build (ms) | 512 decode steps (ms) | Total vs stock |
+|---:|---|---:|---:|---:|
+| 32,768 | stock | 15.7 | 190.0 | +0.0% |
+| 32,768 | shared | 15.7 | 189.8 | -0.0% |
+| 32,768 | value_contrast | 58.5 | 204.2 | +27.4% |
+| 65,536 | stock | 31.3 | 292.0 | +0.0% |
+| 65,536 | shared | 31.3 | 292.1 | -0.1% |
+| 65,536 | value_contrast | 114.5 | 310.8 | +31.3% |
+| 131,072 | stock | 62.5 | 474.1 | +0.0% |
+| 131,072 | shared | 62.5 | 474.0 | +0.2% |
+| 131,072 | value_contrast | 240.6 | 490.2 | +36.7% |
+
+The initial solve cost is spread over generated tokens. Continuing to
+generate also seals new blocks every 16 tokens. Both costs count toward
+the observed total. The decoder uses the existing representation, so the
+fit itself supplies no per-token computational saving to repay its encoder
+work. Full-model serving latency remains unmeasured.
+
+[Raw quality pairs](../research/sealkv_value_contrast_quality.csv) ·
+[Raw timing pairs](../research/sealkv_value_contrast_amortization.csv) ·
+[Timing benchmark](../scripts/benchmark_sealkv_value_contrast.py)
+
+### Metal two-direction scale fit
+
+The first custom kernel uses a 32-lane SIMD group for each 16-token block.
+Sixteen lanes update the value Gram matrix and sixteen accumulate the
+eigenvectors during Jacobi rotations. Register shuffles exchange columns
+without an intermediate CPU read. The kernel writes only the two leading
+directions. The second kernel uses SIMD shuffles to eliminate the damped
+16-by-16 key-scale system and writes the adjusted BF16 scales. Gram
+products and the right-hand side use MLX GPU operations.
+
+On the Apple M5 Ultra, the following are median times in milliseconds for
+a single 16-token seal (32 trials), or for a fresh cache build (six trials).
+Methods were interleaved on identical inputs. The final column compares
+the paired total of cache build plus 512 one-token decode steps with stock
+K2V2, including new seals.
+
+| Tokens | Stock K2V2 | Shared rate-2 | CPU-assisted fit | Metal fit | Fit speedup | Total overhead vs stock |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.286 | 0.286 | 0.806 | 0.524 | 1.50× | — |
+| 32,768 | 15.636 | 15.640 | 57.276 | 17.835 | 3.21× | +3.6% |
+| 65,536 | 31.155 | 31.147 | 113.349 | 36.132 | 3.14× | +3.3% |
+| 131,072 | 62.104 | 62.136 | 239.373 | 72.071 | 3.32× | +3.1% |
+
+On fixed Qwen3.6-35B-A3B activations, median output-error reductions
+against stock K2V2 were 13.1% at 768 tokens and 14.3%, 18.1%, and 14.3%
+at 32K, 64K and 128K. The Metal fit won 31/40 short and 12/12 long
+comparisons. Both KL and output NMSE differed by less than 0.002%
+relative to the CPU-assisted fit on every pair. These are per-layer
+measurements. Full-model serving throughput remains unmeasured.
+
+[Paired Metal timings](../research/sealkv_value_contrast_metal_timing.csv) ·
+[Paired Metal quality](../research/sealkv_value_contrast_metal_quality.csv)
+
+### Compiling the Metal fit and reusing the code Gram diagonal
+
+Each diagonal element of the code Gram matrix is already the squared norm of
+one code row. Reading that diagonal removes a second reduction over the head
+dimension. MLX compiles the GPU fit so it can fuse the operations surrounding
+the two SIMD solves.
+
+Warm per-layer encode/cache-build medians in milliseconds on the M5 Ultra,
+batch 1, two KV heads of width 256. The six paired long-context runs rotate
+method order. The 16-token row uses 32 repetitions of a single seal.
+
+| KV tokens | Stock K2V2 | Previous Metal fit | Compiled fit |
+| ---: | ---: | ---: | ---: |
+| 16 | 0.422 | 0.909 | 0.903 |
+| 32K | 15.614 | 17.767 | 17.152 |
+| 64K | 31.146 | 36.126 | 34.938 |
+| 128K | 62.263 | 72.207 | 69.961 |
+
+These measurements exclude cold compilation and decode. The small difference
+on a single seal is within timing variability.
