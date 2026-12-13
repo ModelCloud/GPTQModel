@@ -599,8 +599,12 @@ the FP32 Torch reference within `2e-6` absolute error in the tested cases.
 `GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` installs
 `SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
 (128-token dense sink, 16-token packed blocks, 256-token dense tail) and
-materializes keys and values for the stock `mlx_lm` attention path, so no
-model port changes are needed. The tested FP32 cache outputs match the Torch
+materializes keys and values for the stock `mlx_lm` attention path. At head
+widths 32, 64, 128 and 256, the Metal cache replay writes the protected and
+packed spans directly into the attention tensors. Each SIMD group reconstructs
+one row, including the full Hadamard transform. See the
+[direct replay timings](sealkv-k2v2-research.md#direct-decode-replay-on-metal).
+The tested FP32 cache outputs match the Torch
 `SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
 codebooks. Sliding-window models are rejected because the SealKV window
 would conflict with the model's own cache policy.

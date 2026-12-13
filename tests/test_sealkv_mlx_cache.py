@@ -91,6 +91,37 @@ def test_mlx_sealkv_cache_head_dim_width():
     )
 
 
+@pytest.mark.parametrize("kb,codebook", [(2, "cptc-rate2"), (3, "cptc-rate3")])
+@pytest.mark.parametrize("spans", [1, 2, 4, 9])
+def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
+    mx.random.seed(193)
+    cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=mx.bfloat16)
+    seq = 128 + (spans + 8) * 16 + 256
+    key, value = (mx.random.normal((2, 2, seq, 128), dtype=mx.bfloat16) for _ in range(2))
+    cache.update_and_fetch(key, value)
+    sink, middle, tail = cache._chunks
+    groups = [
+        {field: array[:, :, i:i + 1 if i < spans - 1 else None] for field, array in middle.items()}
+        for i in range(spans)
+    ]
+    cache._chunks = [sink, *groups, tail]
+    mx.eval(*cache.state)
+    token_k, token_v = (mx.random.normal((2, 2, 1, 128), dtype=mx.bfloat16) for _ in range(2))
+    staged = cache._stage(token_k, token_v)
+    expected = [
+        mx.concatenate([cache._read(chunk, name, bits) for chunk in staged], axis=-2)
+        for name, bits in (("k", kb), ("v", 2))
+    ]
+    decoded = cache.update_and_fetch(token_k, token_v)
+    assert cache.size() == seq + 1
+    assert len(cache._chunks) <= 6
+    assert cache.nbytes == sum(array.nbytes for chunk in staged for array in chunk.values())
+    for actual, reference in zip(decoded, expected):
+        np.testing.assert_array_equal(
+            np.array(actual.astype(mx.float32)), np.array(reference.astype(mx.float32)),
+        )
+
+
 class _Args:
     head_dim = 64
     hidden_size = 256
@@ -202,13 +233,14 @@ def test_mlx_sealkv_cache_runs_through_llama_attention():
         SealKVMlxCache(SealKVConfig(), 32, dtype=mx.float32)
         for _ in range(len(model.layers))
     ]
-    tokens = mx.array([[1, 2, 3, 4]])
+    tokens = (mx.arange(416) % args.vocab_size)[None, :]
     logits = model(tokens, cache=cache)
     mx.eval(logits)
-    assert logits.shape == (1, 4, 128)
+    assert logits.shape == (1, 416, 128)
     assert np.isfinite(np.array(logits)).all()
 
-    logits = model(mx.array([[5, 6, 7, 8]]), cache=cache)
+    assert all(len(layer._chunks) >= 3 for layer in cache)
+    logits = model(mx.array([[8]]), cache=cache)
     mx.eval(logits)
-    assert logits.shape == (1, 4, 128)
+    assert logits.shape == (1, 1, 128)
     assert np.isfinite(np.array(logits)).all()

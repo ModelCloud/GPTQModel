@@ -13,6 +13,36 @@ from .turboquant_mlx import _pack_codes
 
 
 _REPLAY_THREADS = 256
+_REPLAY_SPANS = 4
+_CACHE_REPLAY_ROWS = 4
+
+_REPLAY_HELPERS = r"""
+template <uint BITS, uint BYTES>
+inline uint sealkv_window(const device uchar* codes, uint index) {
+    uint bit = index * BITS;
+    uint byte = bit >> 3;
+    uint shift = bit & 7u;
+    uint window = uint(codes[byte]) | (uint(codes[(byte + 1u) % BYTES]) << 8);
+    if (BITS == 3 && shift == 7u) window |= uint(codes[(byte + 2u) % BYTES]) << 16;
+    return (window >> shift) & 1023u;
+}
+
+template <uint M>
+inline float sealkv_inverse(float value, uint lane, threadgroup float* scratch) {
+    for (uint width = 1u; width < 32u && width < M; width <<= 1u) {
+        float other = simd_shuffle_xor(value, width);
+        value = (lane & width) == 0u ? value + other : other - value;
+    }
+    for (uint width = 32u, stage = 0u; width < M; width <<= 1u, ++stage) {
+        uint slot = (stage & 1u) * M;
+        scratch[slot + lane] = value;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float other = scratch[slot + (lane ^ width)];
+        value = (lane & width) == 0u ? value + other : other - value;
+    }
+    return value * metal::rsqrt(float(M));
+}
+"""
 
 
 @lru_cache(maxsize=1)
@@ -137,6 +167,7 @@ def _replay_kernel():
         name="gptqmodel_sealkv_replay",
         input_names=["codes", "mean", "scale", "step", "book", "signs"],
         output_names=["output"],
+        header=_REPLAY_HELPERS,
         source=r"""
             threadgroup float values[M <= 256 ? 2 * M : M];
             uint row = threadgroup_position_in_grid.x;
@@ -148,34 +179,14 @@ def _replay_kernel():
             float row_step = step[block];
             float value = 0.0f;
             for (uint index = tid; index < M; index += THREADS) {
-                uint bit = index * BITS;
-                uint byte = bit >> 3;
-                uint shift = bit & 7u;
-                uint window = uint(codes[code_base + byte]);
-                window |= uint(codes[code_base + (byte + 1u) % BYTES]) << 8;
-                if (BITS == 3 && shift == 7u) {
-                    window |= uint(codes[code_base + (byte + 2u) % BYTES]) << 16;
-                }
-                uint symbol_index = (window >> shift) & 1023u;
+                uint symbol_index = sealkv_window<BITS, BYTES>(codes + code_base, index);
                 uint packed = uint(mean[mean_base + index / 2u]);
                 float level = float((packed >> (4u * (index & 1u))) & 15u) - 8.0f;
                 value = (book[symbol_index] * row_scale + level * row_step) * signs[index];
                 if (M > 256) values[index] = value;
             }
-            float output_scale = metal::rsqrt(float(M));
             if (M <= 256) {
-                for (uint width = 1u; width < 32u && width < M; width <<= 1u) {
-                    float other = simd_shuffle_xor(value, width);
-                    value = (tid & width) == 0u ? value + other : other - value;
-                }
-                for (uint width = 32u, stage = 0u; width < M; width <<= 1u, ++stage) {
-                    uint slot = (stage & 1u) * M;
-                    values[slot + tid] = value;
-                    threadgroup_barrier(mem_flags::mem_threadgroup);
-                    float other = values[slot + (tid ^ width)];
-                    value = (tid & width) == 0u ? value + other : other - value;
-                }
-                output[ulong(row) * M + tid] = OUT(value * output_scale);
+                output[ulong(row) * M + tid] = OUT(sealkv_inverse<M>(value, tid, values));
             } else {
                 threadgroup_barrier(mem_flags::mem_threadgroup);
                 for (uint width = 1u; width < M; width <<= 1u) {
@@ -189,10 +200,145 @@ def _replay_kernel():
                     threadgroup_barrier(mem_flags::mem_threadgroup);
                 }
                 for (uint index = tid; index < M; index += THREADS) {
-                    output[ulong(row) * M + index] = OUT(values[index] * output_scale);
+                    output[ulong(row) * M + index] = OUT(values[index] * metal::rsqrt(float(M)));
                 }
             }
         """,
+    )
+
+
+@lru_cache(maxsize=_REPLAY_SPANS)
+def _cache_replay_kernel(spans):
+    fields = ("codes", "mean", "scale", "step")
+    reads = "\n".join(
+        f"""
+            case {index}u: {{
+                float scale = float(scale{index}[packed_row]);
+                float step = float(step{index}[record]);
+                #pragma unroll
+                for (uint i = 0; i < M / 32u; ++i) {{
+                    uint col = 32u * i + lane;
+                    uint symbol = sealkv_window<BITS, bytes>(codes{index} + packed_row * bytes, col);
+                    uint packed = mean{index}[record * (M / 2u) + col / 2u];
+                    float level = float((packed >> (4u * (col & 1u))) & 15u) - 8.0f;
+                    values[i] = (book[symbol] * scale + level * step) * signs[col];
+                }}
+                break;
+            }}
+        """
+        for index in range(spans)
+    )
+    return mx.fast.metal_kernel(
+        name=f"gptqmodel_sealkv_cache_replay_{spans}",
+        input_names=[
+            "sink", "tail", "layout", "book", "signs",
+            *(f"{field}{index}" for index in range(spans) for field in fields),
+        ],
+        output_names=["output"],
+        header=_REPLAY_HELPERS,
+        source=r"""
+            uint token = threadgroup_position_in_grid.x * ROWS + simdgroup_index_in_threadgroup;
+            uint head = threadgroup_position_in_grid.y;
+            uint lane = thread_index_in_simdgroup;
+            uint front = layout[0];
+            uint back = layout[1];
+            uint blocks = layout[SPANS + 1];
+            uint context = front + 16u * blocks + back;
+            if (token >= context) return;
+            ulong dst = (ulong(head) * context + token) * M;
+            if (token < front) {
+                ulong src = (ulong(head) * front + token) * M;
+                #pragma unroll
+                for (uint col = lane; col < M; col += 32u) output[dst + col] = sink[src + col];
+                return;
+            }
+            token -= front;
+            if (token >= 16u * blocks) {
+                ulong src = (ulong(head) * back + token - 16u * blocks) * M;
+                #pragma unroll
+                for (uint col = lane; col < M; col += 32u) output[dst + col] = tail[src + col];
+                return;
+            }
+
+            uint block = token >> 4;
+            uint span = 0;
+            uint start = 0;
+            #pragma unroll
+            for (uint i = 0; i + 1u < SPANS; ++i) {
+                if (block >= layout[i + 2u]) {
+                    span = i + 1u;
+                    start = layout[i + 2u];
+                }
+            }
+            ulong record = ulong(head) * (layout[span + 2u] - start) + block - start;
+            ulong packed_row = record * 16u + (token & 15u);
+            constexpr uint bytes = M * BITS / 8u;
+            float values[M / 32u];
+            switch (span) {
+                READ_SPAN
+                default: return;
+            }
+            // Keep one row in a SIMD group. The first five stages shuffle
+            // within a slice, and the remaining stages combine registers.
+            #pragma unroll
+            for (uint width = 1u; width < 32u; width <<= 1u) {
+                #pragma unroll
+                for (uint i = 0; i < M / 32u; ++i) {
+                    float other = simd_shuffle_xor(values[i], width);
+                    values[i] = (lane & width) == 0u ? values[i] + other : other - values[i];
+                }
+            }
+            #pragma unroll
+            for (uint width = 1u; width < M / 32u; width <<= 1u) {
+                #pragma unroll
+                for (uint i = 0; i < M / 64u; ++i) {
+                    uint index = 2u * (i & ~(width - 1u)) + (i & (width - 1u));
+                    float left = values[index];
+                    float right = values[index + width];
+                    values[index] = left + right;
+                    values[index + width] = left - right;
+                }
+            }
+            float output_scale = metal::rsqrt(float(M));
+            #pragma unroll
+            for (uint i = 0; i < M / 32u; ++i) {
+                output[dst + 32u * i + lane] = OUT(values[i] * output_scale);
+            }
+        """.replace("READ_SPAN", reads),
+    )
+
+
+def replay_cache(chunks, book, signs, key_bits, value_bits):
+    """Replay packed spans directly into the dense tensors consumed by MLX attention."""
+    sink, *spans, tail = chunks
+    block_ends = []
+    blocks = 0
+    for span in spans:
+        blocks += span["k_codes"].shape[-3]
+        block_ends.append(blocks)
+    front, back = sink["k"].shape[-2], tail["k"].shape[-2]
+    layout = mx.array([front, back, *block_ends], dtype=mx.uint32)
+    batch, heads, _, width = sink["k"].shape
+    context = front + 16 * blocks + back
+    kernel = _cache_replay_kernel(len(spans))
+    threads = _CACHE_REPLAY_ROWS * 32
+    groups = (context + _CACHE_REPLAY_ROWS - 1) // _CACHE_REPLAY_ROWS
+    return tuple(
+        kernel(
+            inputs=[
+                sink[name], tail[name], layout, book, signs,
+                *(span[f"{name}_{field}"] for span in spans for field in ("codes", "mean", "scale", "step")),
+            ],
+            template=[
+                ("M", width), ("BITS", bits), ("SPANS", len(spans)),
+                ("ROWS", _CACHE_REPLAY_ROWS), ("OUT", sink[name].dtype),
+            ],
+            grid=(groups * threads, batch * heads, 1),
+            threadgroup=(threads, 1, 1),
+            output_shapes=[(batch, heads, context, width)],
+            output_dtypes=[sink[name].dtype],
+        )[0]
+        for name, bits in (("k", key_bits), ("v", value_bits))
     )
 
 

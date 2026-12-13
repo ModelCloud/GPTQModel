@@ -80,10 +80,19 @@ def benchmark(args, rows):
                 record[name + "_scale"] = mx.full((*packed_shape, 16, 1), 0.5, dtype=DTYPE)
                 record[name + "_step"] = mx.full((*packed_shape, 1, 1), 0.125, dtype=DTYPE)
             mx.eval(*record.values())
+            span_blocks = args.packed_span_blocks or packed_shape[-1]
+            packed = [
+                {
+                    field: mx.contiguous(array[:, :, start:start + span_blocks])
+                    for field, array in record.items()
+                }
+                for start in range(0, packed_shape[-1], span_blocks)
+            ]
+            mx.eval(*(array for span in packed for array in span.values()))
 
             def restore(cache):
                 cache.offset = length - 1
-                cache._chunks = [sink, record, tail]
+                cache._chunks = [sink, *packed, tail]
 
             def decode(cache):
                 keys, values = cache.update_and_fetch(token["k"], token["v"])
@@ -119,11 +128,12 @@ def main():
     parser.add_argument("--seal-repeats", type=int, default=21)
     parser.add_argument("--prefill-repeats", type=int, default=7)
     parser.add_argument("--long-prefill-repeats", type=int, default=0, help="also time 32K, 64K and 128K cache builds")
+    parser.add_argument("--packed-span-blocks", type=int, default=0, help="split the packed history to model chunked prefill")
     args = parser.parse_args()
     if min(args.decode_repeats, args.seal_repeats, args.prefill_repeats) < 1:
         parser.error("repeat counts must be positive")
-    if args.long_prefill_repeats < 0:
-        parser.error("long prefill repeat count must be nonnegative")
+    if args.long_prefill_repeats < 0 or args.packed_span_blocks < 0:
+        parser.error("long prefill repeat count and packed span size must be nonnegative")
     with args.output.open("w", newline="") as output:
         benchmark(args, csv.writer(output))
 

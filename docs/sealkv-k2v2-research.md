@@ -342,6 +342,44 @@ python scripts/benchmark_sealkv_mlx.py --long-prefill-repeats 3 \
   --output research/sealkv_mlx_fused_final.csv
 ```
 
+### Direct decode replay on Metal
+
+The cache passes the protected sink, packed spans and dense tail into the
+replay kernel. The kernel places them in the attention input tensors in
+chronological order. Each SIMD group reconstructs one head row. The
+Hadamard stages use lane shuffles and register butterflies. The existing MLX
+attention call consumes those tensors.
+
+Before the first decode after chunked prefill, the cache coalesces a history
+with more than four packed spans. Subsequent decode steps reuse the coalesced
+history. When a new seal creates a fifth span during decode, the cache joins
+the smallest adjacent pair. The grouping changes the packed allocations
+without changing the payload bytes or metadata.
+
+Warm batch-1 medians in milliseconds per layer, over 21 samples per
+configuration on the same Apple M6. The baseline is the fused encoder and
+replay at commit `933c521`.
+
+| History | Context | K2V2 rate-2 before → after | K3V2 rate-3 before → after |
+|---|---:|---:|---:|
+| Contiguous packed history | 32K | 4.813 → 2.274 | 4.976 → 2.347 |
+| Contiguous packed history | 64K | 9.498 → 4.356 | 9.800 → 4.559 |
+| Contiguous packed history | 128K | 19.388 → 9.129 | 20.056 → 9.350 |
+| First decode with 512-token packed spans | 32K | 5.468 → 2.575 | 5.610 → 2.723 |
+| First decode with 512-token packed spans | 64K | 10.671 → 5.049 | 10.977 → 5.343 |
+| First decode with 512-token packed spans | 128K | 21.734 → 10.514 | 22.427 → 11.146 |
+
+The fragmented-history timing includes the one-time packed-span coalescing.
+Both benchmarks time the cache append, replay and one MLX attention call.
+They use a non-sealing input token. Full-model throughput and CUDA timing
+remain open.
+
+```sh
+python scripts/benchmark_sealkv_mlx.py --output research/sealkv_mlx_replay_simd_0.csv
+python scripts/benchmark_sealkv_mlx.py --packed-span-blocks 32 \
+  --output research/sealkv_mlx_replay_simd_32.csv
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
