@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# GPU=-1
-"""Replay each decoder layer with the mask and rotary embeddings of its own layer type.
-
-Issue #4004: input capture recorded only the *first* decoder layer's
-`attention_mask` / `position_embeddings` and layer replay handed that pair to every
-layer. `transformers` 5 builds one mask per layer type
-(`causal_mask_mapping[config.layer_types[i]]`), and Gemma3 additionally builds one
-rotary tuple per type, so full-attention layers of a mixed-`layer_types` model were
-calibrated with the sliding-window mask and the local RoPE.
-
-These tests pin the invariant directly: for every decoder layer, the kwargs that
-`BaseQModel.prepare_layer_replay_kwargs` produces must equal the kwargs the model's
-own forward passes to that layer, and replaying the stack must reproduce the native
-last hidden state.
-"""
+"""Native Gemma3 replay only transfers metadata for the active layer type."""
 
 from collections import Counter
 
