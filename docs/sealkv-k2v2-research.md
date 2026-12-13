@@ -1,0 +1,161 @@
+# Improving SealKV K2V2 without adding work to attention
+
+Audited GPT-QModel `main` at `ac4215c77c04281d09315c2e58046497f3820c9e`. The subsequent key allocation sweep uses `bc5d02fb8897748e69e9cfb40fdd6e1b222bd521`. The experiments test alternate encoders on fixed Qwen3-0.6B activations.
+
+**Prioritize calibration-free candidates with bounded seal-time work.** Start with a uniform rate-2 CPTC table, then add a local search over the existing 4-bit key-mean scale. Both use the existing packed format and attention kernel. The four-direction key-scale experiment reduced median attention KL by 35% and attention-output NMSE by 22%, but requires offline query calibration. It remains a comparison point for the calibration-free work. The experiments measure fixed activations. Native GPU timings and end-to-end generation on the target workloads are still needed.
+
+## What the source and papers show
+
+| Failure mode | Evidence and diagnostic |
+|---|---|
+| Key errors perturb token selection | In the probe, K3V2 reduced median attention-output NMSE by 71%. K2V3 reduced it by 4%. SealKV Appendix E likewise reports WikiText-2 model KL of 0.0072 for K3V2 and 0.0156 for K2V3 at equal storage. Compare both asymmetric directions on the target workloads. [SealKV Appendix E](https://arxiv.org/html/2612.02036v1#A5.SS1) |
+| Two-bit encoding optimizes the wrong error | The Torch, CUDA and MLX encoders minimize squared coordinate error after rotation. Query covariance is generally anisotropic in those coordinates, even when the rotated cache has a roughly Gaussian marginal. Raw K MSE can fall while attention error rises. Measure QK errors, attention KL and output error as separate quantities. [Torch codec](../gptqmodel/utils/sealkv.py#L39), [CUDA codec](../gptqmodel/utils/sealkv_cuda.py#L63), [OSCAR](https://arxiv.org/abs/2605.17757), [KVQuant](https://arxiv.org/abs/2401.18079) |
+| The same normalization is used across rates | Every row gets population standard deviation and a Gaussian-targeted scale of `std / 2` chosen before Viterbi. The chosen path can have the wrong amplitude or project too strongly on query directions. Measure signed logit error, reconstructed residual norm and scale ratio by head, layer and token age. Simple MSE scale refit, RMS and fixed gains showed limited or inconsistent attention gains here. [Scale selection](../gptqmodel/utils/sealkv.py#L170), [KVarN](https://arxiv.org/abs/2606.03458), [TurboQuant](https://arxiv.org/abs/2504.19874) |
+| The shared table and fixed boundary constrain rate-2 paths | CPTC uses the same 1,024-entry mapping for K2 through K4. The taps in SealKV are the rate-4 pair in the CPTC coefficient table. K2 has 256 predecessor states and four branches per state. The encoder uses a short unconstrained pass to pick a single tail-biting boundary. Test rate-2 taps first, then fit the table or try multiple boundaries offline to bound search loss. Both multiple-boundary search and increasing the 10-bit window would raise encoding cost. [CPTC coefficients](../gptqmodel/quantization/cptc.py#L16), [CPTC](https://arxiv.org/abs/2611.22019), [QTIP](https://arxiv.org/abs/2406.11235) |
+| Outliers and shared offsets act differently | SealKV subtracts the stored INT4 block mean from both K and V. The mean is shared across 16 positions, so an uncompensated key mean error changes relative mass between blocks. The higher-precision mean ablation failed to improve output NMSE here. Query-weighted tail outliers, RoPE phase, and the first tokens and blocks beyond the protected regions remain worth profiling. KIVI identifies different K/V outlier structures, and RotateKV combines a structured rotation with sink protection. [SealKV Appendix E](https://arxiv.org/html/2612.02036v1#A5), [KIVI](https://arxiv.org/abs/2402.02750), [RotateKV](https://arxiv.org/abs/2501.16383) |
+| The tested runtime path matters | The native CUDA path fuses unpack, reconstruction and attention. The MLX path materializes the active dense cache before existing attention. Torch and MLX seal a full 16-token block when the trailing span first exceeds 256. A CPU check at length 385 produced a 128-token sink, one packed block, and a 241-token tail. The paper’s quality protocol describes a 256–271-token BF16 window and its serving implementation has a separate staged schedule. Measure both schedules as explicit controls. In CUDA, extending the tail beyond 256 requires revisiting the six dense splits as well as the Python cache constants. [Cache staging](../gptqmodel/utils/sealkv.py#L270), [CUDA tile split](../gptqmodel/utils/sealkv_cuda.py#L488), [MLX cache](../gptqmodel/utils/sealkv_mlx_cache.py#L140), [SealKV protocol](https://arxiv.org/html/2612.02036v1#A3) |
+
+Initial prefill returns the original dense K/V to attention while building the packed cache. GPU parity should compare the fused kernel with dense attention over the **same decoded records** before comparing those decoded records to BF16 K/V. Exercise all supported bit pairs, wraparound at the end of each row, GQA, masks, short versus long split schedules, and steps that seal a block. The native and paper codebooks and arithmetic deserve a controlled parity comparison. For example, the repository constructs a BF16-rounded table and feeds FP32 residuals to the encoder. SealKV Appendix H describes a compact table and FP16 encoder inputs for the paper backend. [Prefill and decode routing](../gptqmodel/utils/sealkv.py#L318), [SealKV Appendix H](https://arxiv.org/html/2612.02036v1#A8)
+
+The K2–K4 gap is plausible even with correct kernels. An ideal unit-variance Gaussian source has squared-error distortion proportional to \(4^{-b}\), and finite trellises face additional constraints. In this probe, raw sealed-key NMSE at K3 and K4 was 30% and 7% of K2’s respectively. Task accuracy can nevertheless saturate once logit noise is small enough. Report the error in key logits and model outputs alongside discrete task scores. [QTIP](https://arxiv.org/abs/2406.11235), [CPTC](https://arxiv.org/abs/2611.22019)
+
+## The key scale fit
+
+Let \(r_i\) be the rotated key residual for token \(i\) after subtracting its **stored** block mean. Let \(c_i\) be the codebook values from the current 2-bit Viterbi path, and let \(s_i\) be its existing BF16 scale. A query \(q\) in the same basis incurs logit error \(q^\top(s_i c_i-r_i)/\sqrt D\). With \(C=\mathbb E[qq^\top]\), the scale that minimizes mean squared logit error for a fixed path is
+
+\[
+s_i^*=\frac{c_i^\top C r_i}{c_i^\top C c_i}.
+\]
+
+Estimate \(C\) offline over the query heads mapped to each KV head. Shrink the estimate toward the identity and represent it as \(C\approx\delta I+U\Lambda U^\top\) using a few leading directions. Then the numerator and denominator only need two ordinary dot products and low-rank projections of \(r_i\) and \(c_i\). At \(D=128\), four directions require 1,024 projection multiply-adds per sealed key. The current Viterbi pass evaluates 131,072 branches per key. These counts describe the arithmetic, and a seal-time GPU benchmark will capture launch, memory and scheduling costs. Evaluate with the actual BF16-rounded scale, constrain it to a valid range, and use the original scale on ill-conditioned rows. Start with a seal-time postpass, then measure whether to fuse the reduction into the CUDA encoder or schedule it earlier during the dense window. The packed bytes, K2 index extraction, and fused attention code can all be reused. A calibration file would add fixed model metadata, with no additional per-token cache bytes or attention reads. [Normalization and encoder](../gptqmodel/utils/sealkv_cuda.py#L193), [Fused unpack and dequantization](../gptqmodel/utils/sealkv_cuda.py#L376), [OSCAR](https://arxiv.org/abs/2605.17757)
+
+For stronger calibration, account for softmax sensitivity. For dense attention probabilities \(p_i\), output \(o=\sum_i p_i v_i\), and first-order perturbations \(\Delta\),
+
+\[
+\Delta o\approx\sum_i p_i\Delta v_i+\sum_i p_i(v_i-o)\Delta s_i^{\text{logit}}.
+\]
+
+Softmax KL locally uses \(\tfrac12\Delta s^\top(\operatorname{diag}(p)-pp^\top)\Delta s\). This accounts for cancellation of a common logit shift. For a separable encoding proxy, estimate a static diagonal key metric from \(p_i(1-p_i)q_d^2/D\) for KL, or \(p_i^2\lVert v_i-o\rVert^2 q_d^2/D\) for output error. Apply such weights to each squared-error branch cost if the scale-only fit plateaus. A dense metric directly inside Viterbi couples channel errors and breaks the current additive recurrence. An offline basis change such as OSCAR or structured rotation as in RotateKV may help regain a diagonal approximation. Dense rotations or new per-token residual formats would require separate native performance evidence. [OSCAR](https://arxiv.org/abs/2605.17757), [RotateKV](https://arxiv.org/abs/2501.16383), [TurboQuant](https://arxiv.org/abs/2504.19874)
+
+## CPU measurements
+
+The probe used Qwen3-0.6B revision `c1899de289a04d12100db370d81485cdf75e47ca`, with BF16 model projections and post-RoPE Q/K. It sampled one KV head in each of layers 0, 13 and 27, and all query heads mapped to each sampled KV head. One repository document supplied calibration and three others supplied held-out activation captures. Each prompt used 768 tokens. The experiment reconstructed tokens 128 through 479 in contiguous 16-token blocks and measured the last 32 queries against the causal history in FP64. All modes saw identical source activations and protected tokens. This isolates attention distortion from autoregressive error accumulation and GPU arithmetic. It is a small set of technical documents, and neither the model size nor workloads were supplied by the user.
+
+The table reports median paired ratios relative to K2V2 across nine prompt-layer samples. Lower is better. KL is over attention weights, and NMSE is squared attention-output error divided by reference output energy.
+
+| Variant | QK logit MSE | Attention KL | Output NMSE |
+|---|---:|---:|---:|
+| Current K2V2 | 1.000 | 1.000 | 1.000 |
+| K3V2 | 0.280 | 0.266 | 0.292 |
+| K2V3 | 1.000 | 1.000 | 0.965 |
+| K3V3 | 0.280 | 0.266 | 0.225 |
+| K4V2 | 0.072 | 0.066 | 0.118 |
+| K4V4 | 0.072 | 0.066 | 0.063 |
+| Rate-2 CPTC table on K and V | 1.000 | 0.939 | 0.880 |
+| Euclidean scale fit on K | 0.998 | 1.015 | 0.995 |
+| Query-diagonal Viterbi and scale fit on K | 0.960 | 0.931 | 1.046 |
+| One-direction query-covariance scale fit on K | 0.880 | 0.701 | 0.803 |
+| Four-direction query-covariance scale fit on K | 0.856 | 0.650 | 0.780 |
+| Eight-direction query-covariance scale fit on K | 0.840 | 0.620 | 0.805 |
+| Full query-covariance scale fit on K | 0.686 | 0.567 | 0.587 |
+| Rate-2 table on K/V with four-direction scale fit on K | 0.850 | 0.635 | 0.633 |
+
+The four-direction fit lowered output NMSE in all nine samples. Combining it with the rate-2 table lowered median output NMSE further, with improvements in six of nine samples and a worst regression of 49%. The full covariance fit lowered QK MSE in all nine, attention KL in eight, and output NMSE in seven, even as raw key reconstruction NMSE rose 29% at the median. The rate-2 table alone lowered attention KL and output NMSE in six of nine. Refit of the 4-bit block mean after path selection changed output NMSE by under 1% at the median. A seed selected on the calibration prompt showed little transfer. The probe's baseline matched the source `SealKVLayer._seal` and `_read` bit-for-bit on a seeded FP32 block at widths 2, 3 and 4. A separate seeded FP32 fixture produced bit-identical replay from dense and factored versions of the same covariance fit.
+
+## Native experiment order
+
+1. **Calibrated K2V2.** Run the covariance scale fit with low-rank factors and keep K/V payload at 2/2. Test both covariance fit and a fixed rate-2 table individually before combining them. For the table-only trial, `0x41C0, 0x41C0` is the rate-2 pair with the current table construction, depth, and 1,024-entry footprint. Use a shared table in the K2V2 trial so the per-layer attention lookup working set stays the same. Keep the paper’s table as the baseline. [CPTC table source](../gptqmodel/quantization/cptc.py#L16)
+2. **Key precision controls.** Sweep BF16, K2V2, K3V2, K2V3, K4V2, K2V4, K3V3 and K4V4 against matched model weights, prompts, sampling seeds and protection policies. For a slightly higher rate, rank layers by measured output or model KL sensitivity and try K3V2 in a small fraction of them. GPT-QModel currently uses one bit pair for the whole cache, so this needs a per-layer policy fixed at cache creation. A layer-level choice allows uniform kernels inside each layer and avoids tag branches within a packed tile. [Codec policy](../gptqmodel/utils/sealkv.py#L20), [Key-weighted mixed precision](https://arxiv.org/abs/2502.15075), [Kitty](https://arxiv.org/abs/2511.18643)
+3. **Prove the speed constraint.** At head dimension 128, the current separate tensor records cost \(b+16/128+4/16+16/(16\cdot128)=b+0.3828125\) bits per sealed coordinate, before protected tokens, arena slack and shared tables. Promoting K in one eighth of layers to 3 bits adds 0.0625 bits per K/V coordinate, about 2.6% of sealed bytes for equally sized layers. Track actual memory alongside throughput. Supplement the existing quality benchmark with the asymmetric cases, long-context retrieval and sampled long reasoning. Use identical context and batch shapes for decoder throughput, including batch 1 and the production batch, and measure prefill and seal-step p95/p99 separately. The paper reports lookup-limited CUDA attention, so matching storage and instruction count is grounds for a benchmark, and hardware results determine whether the candidate preserves throughput. [Quality benchmark](../scripts/benchmark_sealkv_quality.py), [Attention and seal benchmark](../scripts/benchmark_sealkv_attention.py), [SealKV performance](https://arxiv.org/html/2612.02036v1#S4.SS7)
+
+## Reproduction
+
+Run from the checkout root with Torch and Transformers installed. The first run can fetch the public Qwen weights. Add `--local-only` to require a cached copy.
+
+```sh
+mkdir -p research
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca > research/sealkv_k2v2_probe.csv
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca --extra > research/sealkv_k2v2_extra.csv
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca --scale-ranks > research/sealkv_k2v2_scale_ranks.csv
+```
+
+## Calibration-free encoder variants
+
+These variants use the input being sealed and fixed analytic rules. No candidate estimates persistent query directions, fits a codebook to model activations, or uses a calibration prompt. Queries in the probe serve only to score the result. Each variant keeps the K2V2 payload and the existing scale and mean fields.
+
+**Rate-2 table plus a locally optimized key mean scale** is the first stack to test in production. The table improves the choice of trellis values at 2 bits. The mean-scale choice improves the input to the trellis. For each 16-token key block, the probe tries the current mean quantization step and two smaller BF16 steps, `0.85 ×` and `0.70 ×`. Choose the step that minimizes the mean-vector reconstruction error after INT4 rounding and clipping. For block rows \(x_i\), true block mean \(\mu\), and decoded mean \(\hat\mu\), the pre-encoding residual energy is \(\sum_i\lVert x_i-\mu\rVert^2+B\lVert\hat\mu-\mu\rVert^2\). The choice can only reduce that objective. Its effect on attention depends on the resulting trellis path. The CUDA mean search can be implemented in the existing block-mean kernel, and the fused decoder can read the same records. [Block mean kernel](../gptqmodel/utils/sealkv_cuda.py#L332), [CPTC](https://arxiv.org/abs/2611.22019)
+
+**Two-sided trellis boundary selection** adds a short cost pass over the other side of the circular seam before choosing the initial state. It retains the same final Viterbi pass and packed format. Six extra coordinate steps add roughly 4–5% to the branch evaluations for a 128-coordinate key. An independent FP64 oracle confirmed the selected boundary's optimal path on four seeded 16-coordinate rows. The probe improved raw key NMSE in every sample, but several attention regressions make it a lower priority. A further trial could use a second boundary only when a row's reconstruction error is unusually large. [Current tail-biting encoder](../gptqmodel/utils/sealkv.py#L39), [QTIP](https://arxiv.org/abs/2406.11235)
+
+**Key scale corrections from the key itself** tried moving the BF16 scale toward either the residual-norm match or the scale that preserves its projection onto the original residual. The projection target is \(\lVert r\rVert^2/(r^\top c)\) for residual \(r\) and trellis reconstruction \(c\). The probe used a half step and capped the change at 15%. Both variants worsened median attention error, which argues against a blanket boost of key scales. KVarN uses a different method that normalizes block columns and rows and stores an additional factor. It is worth treating as a separate cache-format experiment if changing the fused decoder is acceptable. [KVarN](https://arxiv.org/abs/2606.03458)
+
+**Scale the shared mean per token** reinterprets the existing fields. Decode as \(s_i(\mu+c_i)\), with the block mean learned from the current block after row normalization, so rows with different magnitudes can share an offset pattern. The storage and count of multiplies and additions match the current expression \(\mu+s_i c_i\). The new semantics need an explicit format choice and corresponding fused and fallback decoders. The experiment with the rate-2 table reduced median output error by 26% in the initial nine samples, with gains in six and a worst regression of 137%. Treat this as an experimental format. The rate-2 table and mean-scale search can both run through the current decoder.
+
+The following ratios combine two CPU sweeps with six evaluation prompts and three sampled layer/head pairs per prompt. The second sweep added CUDA source code, repository instructions, and weight-loader documentation. Each ratio compares a variant to stock K2V2 on the same activation capture. The samples cover several technical text types on Qwen3-0.6B, with end-to-end workload validation still pending.
+
+| Variant | Median QK MSE ratio | Median attention KL ratio | Median output NMSE ratio | Output improved |
+|---|---:|---:|---:|---:|
+| Rate-2 table on K only | 0.940 | 0.950 | 0.826 | 12/18 |
+| Rate-2 table on V only | 1.000 | 1.000 | 0.983 | 12/18 |
+| Rate-2 table on both | 0.940 | 0.950 | 0.853 | 12/18 |
+| Local key mean scale search | 0.980 | 0.943 | 0.733 | 11/18 |
+| Rate-2 table on both plus mean scale search on K | 0.948 | 0.964 | 0.762 | 14/18 |
+| Two-sided key boundary | 0.938 | 0.963 | 0.846 | 11/18 |
+| Rate-2 table on both plus two-sided key boundary | 0.936 | 0.874 | 0.844 | 15/18 |
+| Half-step toward residual norm match on K | 1.034 | 1.056 | 1.076 | 2/18 |
+| Half-step toward residual projection match on K | 1.074 | 1.120 | 1.214 | 1/18 |
+
+The table and mean-scale stack lowered QK MSE in 17 of 18 samples. It lowered output NMSE in eight of the initial nine samples and six of the next nine, with a worst output NMSE increase of 66%. The median output improvement from mean-scale search alone was larger on the combined set, with wins in fewer samples. The table and two-sided boundary stack won more often but had a worst output NMSE increase of 104% and a larger seal-time cost to test. These tails matter more than a ranking by the median when deciding on defaults.
+
+For a modest cache-rate increase, promote a strictly capped fraction of high-error key blocks to K3V2. Use an inference-time residual error score from the block and a fixed promotion budget. Keep promoted and ordinary blocks in separately packed tiles to avoid a format decision inside each tile. This preserves the training-free and calibration-free workflow. It is a mixed-rate cache and needs native throughput and quality evidence. [SealKV bit allocation](https://arxiv.org/html/2612.02036v1#A5.SS1)
+
+```sh
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca --calibration-free > research/sealkv_k2v2_calibration_free.csv
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca --calibration-free --prompt gptqmodel/utils/sealkv_cuda.py --prompt AGENTS.md --prompt docs/weight-loader.md > research/sealkv_k2v2_additional_prompts.csv
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca --scaled-mean > research/sealkv_k2v2_scaled_mean.csv
+```
+
+## Bounded key allocation without calibration
+
+The probe uses one K3 block in each completed group of four or eight 16-token blocks, with V2 throughout. Each group is scored independently and a partial group stays K2. Compare the first block in each group, the largest pre-encode residual energy, and the largest ratio of residual energy to original key energy. These rules use only keys from the group. Two controls choose based on measured K2 error or measured K3 error reduction. The latter evaluates both widths on every block and is an expensive distortion control. It does not know which errors later queries will amplify.
+
+The group fits in the dense window. A runtime implementation would need to choose the winning block before originals age out, then seal each block on schedule. For a pre-encode score, reduce the squared residuals during block centering and keep those scalars until the group is ready. Batch K2 and K3 rows for encoding and keep decode tiles width-homogeneous. Mixed-width tile layout, ordering, and masks need native validation. At full group utilization, one-in-eight K3 adds 0.0625 bits per combined K/V coordinate, or 2.6% of sealed bytes before layout overhead. One-in-four adds 0.125 bits, or 5.2%. The 768-token probe seals 22 blocks, so it promotes two or five complete blocks respectively.
+
+The probe also tries two table-selection policies at strict K2V2. An expensive control encodes each key block under both CPTC tables and picks the lower squared error. A one-pass policy uses the rate-2 table for the highest residual-energy block in each group of eight. A block-level table selector can use the sign bit of the existing nonnegative BF16 key mean step, with sign-bit extraction and absolute-value recovery, including signed zero. This retains the payload and metadata size. It requires a decoder that understands the tagged mean field and may increase the lookup working set. A uniform rate-2 table is the lower-cost reference.
+
+The sweep covered the same 18 samples as the calibration-free table and reproduced their stock K2V2 results on the newer base. Ratios are paired to stock K2V2. Lower is better.
+
+| Key policy | Median attention KL ratio | Median output NMSE ratio | Output improved | Worst output NMSE ratio |
+|---|---:|---:|---:|---:|
+| K3V2 everywhere | 0.267 | 0.275 | 18/18 | 0.800 |
+| One in four, first block | 0.844 | 0.809 | 14/18 | 1.184 |
+| One in four, pre-encode relative residual energy | 0.790 | 0.836 | 16/18 | 1.041 |
+| One in four, measured K2 error | 0.853 | 0.864 | 16/18 | 1.147 |
+| One in eight, first block | 0.959 | 0.975 | 12/18 | 1.013 |
+| One in eight, pre-encode relative residual energy | 0.942 | 0.946 | 17/18 | 1.001 |
+| Rate-2 table on all K2 blocks | 0.950 | 0.826 | 12/18 | 1.586 |
+| Adaptive table control, two K2 encodes | 0.929 | 0.816 | 11/18 | 1.590 |
+| Rate-2 table on one high-energy block in eight | 0.992 | 0.990 | 13/18 | 1.316 |
+
+Relative residual energy is the best candidate to carry forward if a higher cache rate is acceptable. At one in four, it reduced median attention KL by 21.0% and output NMSE by 16.5%. Its worst output regression was 4.1%. At one in eight the gains were about 6% and 5%, and the one measured output regression was under 0.1%. The deterministic first-block policy had stronger median output improvement at one in four and a worse tail. The extra encodes in the adaptive-table control improved median output NMSE by only about one percentage point relative to the uniform rate-2 key table, with fewer samples improved. That makes the adaptive table a poor candidate for the fast path.
+
+```sh
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --budgeted-keys --prompt README.md --prompt docs/cptc.md \
+  --prompt docs/transformers5-model-ports.md --prompt gptqmodel/utils/sealkv_cuda.py \
+  --prompt AGENTS.md --prompt docs/weight-loader.md > research/sealkv_k2v2_budgeted_keys.csv
+```
+
+## Prefill and decode cost
+
+The CPU probe ranks quality candidates. It cannot establish native throughput. Use stock K2V2 as the same-device timing baseline. Keep K3V2 and K4V4 as quality and memory controls. Record batch 1 and a production-sized batch at 4K, 16K and 64K where supported, then repeat on the target GPU and workload.
+
+| Candidate | Prefill and seal work | Decode considerations |
+|---|---|---|
+| Uniform rate-2 table on K and V | One trellis pass per row using the existing schedule | Same single lookup table shape and layout |
+| Add a local key mean-scale search | Two additional mean quantization candidates per 16-token block in the centering kernel. One trellis pass per row | Existing mean and scale records and fused decoder |
+| K3 quota chosen before encoding | One encode per key. Both widths have 1,024 branch candidates per coordinate at depth 10. Group scoring and separate width dispatch still cost time | More packed key bytes, mixed-width placement, and an extra dispatch or tile path to measure |
+| K3 quota chosen after measuring K2 error | All K2 encodes plus a K3 encode for each promotion. At a one-in-eight quota this is up to 12.5% more key-row trellis passes, and the policy also decodes K2 to measure error | Same mixed-width considerations |
+| Adaptive table from both K2 reconstructions | Two K2 encodes per key block in the control, plus error scoring | Table selection and potentially a larger lookup working set |
+
+Measure end-to-end time to first token and prompt throughput with sealing enabled. Measure steady-state tokens per second and median, p95 and p99 inter-token latency with the normal serving entry point. Time sealing steps separately so a 16-step cadence cannot hide spikes in the median. The existing `--prefill-seal`, `--decode-step`, `--seal-latency` and `--cuda-graph` modes provide attribution. For a candidate whose kernel needs new layout or dispatch, retain it only after checking runtime performance and held-out generation quality on the same prompts. [Native benchmark driver](../scripts/benchmark_sealkv_attention.py), [SealKV kernel and serving protocol](https://arxiv.org/html/2612.02036v1#A3)

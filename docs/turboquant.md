@@ -584,6 +584,10 @@ sequences after the final decode step (640 or 2,176 cached tokens).
 Reproduce with `python scripts/benchmark_sealkv_quality.py`. The measured model
 snapshot was `HuggingFaceTB/SmolLM2-135M@93efa2f097d58c2a74874c7e644dbc9b0cee75a2`.
 
+The [K2V2 research report](sealkv-k2v2-research.md) tracks experimental codec
+variants, fixed-activation quality results, and prefill and decode cost to
+measure before considering a runtime change.
+
 ### KV-cache size reductions versus BF16
 
 These are live cache-tensor sizes for **one Qwen3-8B-shaped attention layer and
