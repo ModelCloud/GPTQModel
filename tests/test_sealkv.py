@@ -402,6 +402,36 @@ def test_batched_prefill_preserves_individual_seal_records():
         torch.testing.assert_close(observed, expected.index_select(0, indices).repeat_interleave(2, dim=0), rtol=0, atol=0)
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_first_decode_reuses_complete_prefill_allocation():
+    from gptqmodel.utils import sealkv_cuda
+
+    keys = torch.randn(1, 4, 512, 64, device="cuda", dtype=torch.bfloat16)
+    values = torch.randn_like(keys)
+    if not sealkv_cuda.supported(keys):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    cfg = LlamaConfig(head_dim=64, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(4, 2)).layers[0]
+    layer.update(keys, values)
+    packed = layer._chunks[1].group
+    query = torch.randn(1, 16, 1, 64, device=keys.device, dtype=keys.dtype)
+    layer._decode_attention(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
+    # At 512 tokens the tail is full. First decode seals another block.
+    assert layer._arena is not packed
+
+    layer.reset()
+    layer.update(keys[..., :-1, :], values[..., :-1, :])
+    packed = layer._chunks[1].group
+    layer._decode_attention(query, keys[..., -1:, :], values[..., -1:, :], None, 64**-0.5)
+    assert layer._arena is packed
+    expected = layer.materialize()
+    layer._decode_attention(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
+    assert layer._arena is not packed
+    for actual, previous in zip(layer.materialize(), expected):
+        torch.testing.assert_close(actual[..., :256, :], previous[..., :256, :], rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
     "batch, heads, blocks, atol, rtol",
     [

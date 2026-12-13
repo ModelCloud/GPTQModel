@@ -388,6 +388,16 @@ class SealKVLayer(TurboQuantLayer):
             capacity = max(count, used + max(1, used // 8))
             if capacity >= 16:
                 capacity = (capacity + 15) // 16 * 16
+            first = chunks[1]
+            if arena is None and capacity == count and isinstance(first, _PackedBlock):
+                packed = first.group
+                if (
+                    packed is not None and packed["k_codes"].shape[0] == count
+                    and _packed_group_view(chunks[1:-1], tuple(packed)) is packed
+                ):
+                    # The entire prefill group already has the arena layout.
+                    chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
+                    return packed
             grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
             if used:
                 for n, t in grown.items():
