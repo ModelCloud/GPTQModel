@@ -118,6 +118,13 @@ Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
 width and must be divisible by their tile dimensions.
 
+For a short token sequence, `HessianSketch.add` usually contracts the
+token Gram matrices in FP32. It checks the retained gradient energy for
+each input and output feature before updating the sketches. If either
+side shows cancellation, it contracts the token axis in FP64 before
+squaring and accumulates one 256-row gradient panel at a time. The
+previous short path always used the token Gram formulation.
+
 A layer whose MLP is conditional (dense or routed experts, such as Qwen3-MoE)
 lists both layouts in its module tree. Only one exists on a given layer, so
 the sketch collector skips the branch the layer does not have and quantizes
@@ -132,7 +139,14 @@ flowchart TD
     A["GPTQModel.quantize"] --> B{"CPTCConfig.yaqa"}
     B -->|False| C["Choose codebook and encode source rows"]
     B -->|True| D["collect_hessian_sketches"]
-    D --> E["Rotate weights and both sketches"]
+    D --> J{"HessianSketch.add uses a short token axis?"}
+    J -->|No| K["Form the weight gradient"]
+    J -->|Yes| L{"Both projected sides retain per-feature energy?"}
+    L -->|Yes| M["Accumulate the short Gram contractions"]
+    L -->|No| N["_add_weight_gradient_panels contracts tokens before squaring"]
+    K --> E["Rotate weights and both sketches"]
+    M --> E
+    N --> E
     E --> F["Choose codebook and encode tiles with two-sided LDL feedback"]
     C --> G["Save packed CPTC checkpoint"]
     F --> G
