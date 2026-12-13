@@ -165,6 +165,13 @@ flowchart LR
     A --> P
 ```
 
+## MPT ALiBi allocation
+
+MPT previously built a position-bias table for the configured maximum
+context at every step. The decoder now builds the table for the current
+key axis. A static cache still uses its full masked capacity, while dynamic
+decode builds only the live suffix.
+
 ## Optional dependencies
 
 | Extra | Packages | Used by |
