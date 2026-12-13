@@ -3,6 +3,8 @@
 """Native ByteLevel decoding for package-owned Rust tokenizer providers."""
 
 import sys
+from array import array
+from codecs import charmap_encode
 from functools import partial
 from threading import Lock
 
@@ -24,10 +26,62 @@ def _native_decoder_builder():
     if not _supports_compact_decode():
         return None
     try:
-        from tokenicer.engines._saved_graph import _native_bytelevel_decoder
+        from tokenicer.engines._saved_graph import _native_bytelevel_decoder as build
+    except ImportError:
+        build = _released_bytelevel_decoder
+
+    def build_compact(pieces):
+        decoder = build(pieces)
+        batch = getattr(decoder, "decode_small_batch", None)
+        if batch is None:
+            return decoder
+        return _CompactDecode(getattr(decoder, "_try_decode_compact", None), batch)
+
+    return build_compact
+
+
+class _CompactDecode:
+    def __init__(self, scalar, batch):
+        self.scalar = scalar
+        self.batch = batch
+
+    def _try_decode_compact(self, ids):
+        if self.scalar is not None and (text := self.scalar(ids)) is not None:
+            return text
+        decoded = self.batch((ids,))
+        return None if decoded is None else decoded[0]
+
+
+def _released_bytelevel_decoder(pieces):
+    """Pack effective ByteLevel spellings for the released native encoder."""
+    try:
+        from tokenicer.engines import EngineConfig
+        from tokenicer.engines._jit import native
+        from transformers.convert_slow_tokenizer import bytes_to_unicode
     except ImportError:
         return None
-    return _native_bytelevel_decoder
+    backend = native(EngineConfig())
+    if backend is None or not hasattr(backend.Encoder, "decode_small_batch") or not pieces:
+        return None
+
+    charmap = {ord(symbol): byte for byte, symbol in bytes_to_unicode().items()}
+    blob = bytearray()
+    offsets = array("I", [0])
+    token_ids = array("I")
+    try:
+        for token_id, piece in pieces.items():
+            try:
+                raw, _ = charmap_encode(piece, "strict", charmap)
+            except UnicodeEncodeError:
+                # The ByteLevel decoder leaves the entire token literal if
+                # any character is outside the byte alphabet.
+                raw = piece.encode("utf-8")
+            blob.extend(raw)
+            offsets.append(len(blob))
+            token_ids.append(token_id)
+        return backend.Encoder(r"(?!)", blob, offsets, token_ids)
+    except (OverflowError, UnicodeEncodeError, ValueError):
+        return None
 
 
 class _DecodeVocabulary:

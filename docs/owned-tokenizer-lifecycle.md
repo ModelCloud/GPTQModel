@@ -147,6 +147,19 @@ flowchart TD
 | Cached words | Existing word cache | Existing word cache |
 | Moses and language processing | Existing provider | Existing provider |
 
+## Released TokeNicer ByteLevel decoding
+
+Package-owned ByteLevel providers can use the TokeNicer C decoder from the
+published wheel. TokeNicer's compact scalar decoder takes precedence when
+available. The published bounded batch decoder can also decode a single row
+using the same vocabulary bytes. The provider's existing Rust decoder handles
+other ID containers and rows outside the native decoder's budget.
+
+| TokeNicer capability | Earlier decode route | Current decode route |
+| --- | --- | --- |
+| Bounded native batch decoder only | Provider's Rust decoder | TokeNicer C for eligible rows |
+| Compact scalar decoder with bounded batch decoder | Compact scalar, then Rust | Compact scalar, then bounded native batch, then Rust |
+
 ## Upstream provenance
 
 Tokenicer 0.0.21 added
