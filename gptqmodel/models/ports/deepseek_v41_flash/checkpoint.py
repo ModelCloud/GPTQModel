@@ -11,6 +11,7 @@ import torch
 from transformers.utils.hub import cached_file, cached_files, extract_commit_hash
 
 from gptqmodel.weight_loader import safe_open
+from gptqmodel_torch.deepseek_v41.checkpoint import runtime_key as _runtime_key
 
 from ....exllamav3.q4nx import Q4NX_MULTIPLIER
 from ....quantization.config import METHOD
@@ -25,39 +26,6 @@ from ....utils.torch import as_torch_device
 from ....utils.vram import compute_module_sizes
 from ..._const import DEVICE, normalize_device
 from .layers import V41MarlinLinear, V41NativeMXLinear, V41PackedLinear
-
-
-_VISION_RENAMES = (
-    (".attn.wqkv.", ".self_attn.fused_qkv."),
-    (".attn.wo.", ".self_attn.out."),
-    (".mlp.w1.", ".mlp.fused_gate_up."),
-    (".mlp.w2.", ".mlp.down."),
-    (".norm1.", ".input_layernorm."),
-    (".norm2.", ".post_attention_layernorm."),
-)
-
-
-def _runtime_key(name):
-    if name.startswith("vision."):
-        if name == "vision.norm.weight":
-            return "vision.final_layernorm.weight"
-        for published, canonical in _VISION_RENAMES:
-            if published in name:
-                return name.replace(published, canonical)
-        return name.replace(".attn.", ".self_attn.")
-    if name.startswith(("layers.", "mtp.")):
-        layer, index, leaf = name.split(".", 2)
-        if leaf.startswith("attn."):
-            return f"{layer}.{index}.self_attn.{leaf[len('attn.'):]}"
-        for branch in ("attn", "ffn"):
-            prefix = f"hc_{branch}_"
-            if leaf.startswith(prefix):
-                return f"{layer}.{index}.{branch}_hc.{leaf[len(prefix):]}"
-        if leaf.startswith(("ffn.experts.", "ffn.shared_experts.")):
-            for published, canonical in ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")):
-                if published in leaf:
-                    return f"{layer}.{index}." + leaf.replace(published, canonical)
-    return name
 
 
 def _checkpoint_tensors(index, expected):
