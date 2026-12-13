@@ -3218,6 +3218,107 @@ def test_sinq_awq_capture_linear_inputs_uses_native_rows():
     torch.testing.assert_close(features["second"], expected_second)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_sinq_awq_capture_shares_identical_rows_and_preserves_mutation(device):
+    class Projections(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q = nn.Linear(8, 4, device=device)
+            self.k = nn.Linear(8, 4, device=device)
+            self.v = nn.Linear(8, 4, device=device)
+
+        def forward(self, activations, mutate):
+            rows = activations.clone()
+            self.q(rows)
+            self.k(rows)
+            if mutate:
+                rows.add_(1)
+            self.v(rows)
+
+    model = Projections().eval()
+    rows = torch.arange(8, dtype=torch.float32, device=device).view(1, 1, 8)
+    batches = [{"activations": rows, "mutate": False}, {"activations": rows, "mutate": True}]
+    features, _, _ = capture_linear_inputs(
+        model, batches, dict(model.named_children()), device=torch.device(device), max_samples=2,
+    )
+    expected = rows.cpu().reshape(-1, 8)
+    torch.testing.assert_close(features["q"], expected.repeat(2, 1))
+    torch.testing.assert_close(features["k"], features["q"])
+    torch.testing.assert_close(features["v"], torch.cat([expected, expected + 1]))
+    assert features["q"] is features["k"]
+    assert features["q"] is not features["v"]
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+@pytest.mark.parametrize("routed", [False, True])
+def test_sinq_awq_capture_drops_left_and_right_padding(flatten, routed):
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(16, 8)
+            self.proj = nn.Linear(8, 4)
+
+        def forward(self, input_ids, attention_mask):
+            rows = self.embed(input_ids)
+            return self.proj(rows.flatten(0, 1) if flatten else rows)
+
+    model = Model().eval()
+    ids = torch.tensor([[0, 1, 2], [3, 0, 0]])
+    mask = ids.ne(0)
+    test_rows = ids.masked_select(mask)
+    features, samples, tokens = capture_linear_inputs(
+        model, [{"input_ids": ids, "attention_mask": mask}], {"proj": model.proj},
+        device=torch.device("cpu"), max_samples=1,
+        is_routed=lambda _name: routed,
+    )
+    assert samples == 1
+    assert tokens == 3
+    torch.testing.assert_close(features["proj"], model.embed(ids.flatten() if routed else test_rows))
+
+
+def test_sinq_awq_capture_executes_requested_native_lm_head():
+    from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
+    from gptqmodel.models.ports.nanbeige.modeling_nanbeige import NanbeigeForCausalLM
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        model = NanbeigeForCausalLM(NanbeigeConfig(
+            vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=1,
+            num_attention_heads=4, num_key_value_heads=4, head_dim=16, num_loops=1,
+            max_position_embeddings=64, tie_word_embeddings=False,
+        )).eval()
+    row = {"input_ids": torch.arange(32).unsqueeze(0)}
+    with torch.inference_mode():
+        native = model.get_decoder()(**row).last_hidden_state
+    qcfg = SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload_to_disk=False)
+    expected, _ = compute_sinq_awq_scale(model.lm_head, native, qcfg, grid=4)
+    assert expected is not None
+    result = compute_sinq_awq_scales(
+        model, [row], qcfg, device=torch.device("cpu"), max_samples=1, grid=4,
+    )
+    assert "lm_head" not in result.skipped
+    torch.testing.assert_close(result.scales["lm_head"], expected, rtol=0, atol=0)
+
+    for disabled in (
+        SINQConfig(bits=4, group_size=32, awq=True, lm_head=False, offload_to_disk=False),
+        SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload_to_disk=False,
+                   dynamic={"-:lm_head": {}}),
+    ):
+        captures = []
+        hook = model.lm_head.register_forward_hook(lambda *_args: captures.append(True))
+        try:
+            result = compute_sinq_awq_scales(
+                model, [row], disabled, device=torch.device("cpu"), max_samples=1, grid=4,
+            )
+        finally:
+            hook.remove()
+        assert not captures
+        assert not any("lm_head" in names for names in (result.scales, result.plain, result.skipped))
+
+
+
 def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
     class TinyModel(nn.Module):
         def __init__(self):
