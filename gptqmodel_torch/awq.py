@@ -24,18 +24,23 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
         raise ValueError(f"AWQ packing requires 2 through 8 bits, got {bits}")
     count = values.shape[-1]
     blocks = math.ceil(count / 32)
-    padded = torch.zeros((*values.shape[:-1], blocks * 32), dtype=torch.int64, device=values.device)
-    padded[..., :count] = values.to(torch.int64) & ((1 << bits) - 1)
+    masked = torch.bitwise_and(values.to(torch.int32), (1 << bits) - 1)
+    padded = torch.nn.functional.pad(masked, (0, blocks * 32 - count)) if blocks * 32 != count else masked
     codes = padded.view(*values.shape[:-1], blocks, 32)
-    words = torch.zeros((*values.shape[:-1], blocks, bits), dtype=torch.int64, device=values.device)
-    for index in range(32):
-        bit = index * bits
-        word, shift = divmod(bit, 32)
-        words[..., word] |= codes[..., index] << shift
-        if shift + bits > 32:
-            words[..., word + 1] |= codes[..., index] >> (32 - shift)
-    packed = words.reshape(*values.shape[:-1], blocks * bits)
-    return packed[..., :math.ceil(count * bits / 32)].to(torch.int32)
+    words = torch.empty((*values.shape[:-1], blocks, bits), dtype=torch.int32, device=values.device)
+
+    # Each packed word reads only the source fields that overlap it. Signed
+    # INT32 sum is equivalent to OR because those fields share no bits.
+    for word in range(bits):
+        bit_start = word * 32
+        first_code = bit_start // bits
+        last_code = math.ceil((bit_start + 32) / bits)
+        shifts = torch.arange(first_code, last_code, dtype=torch.int32, device=values.device)
+        shifts.mul_(bits).sub_(bit_start)
+        fields = codes[..., first_code:last_code]
+        shifted = torch.where(shifts < 0, fields >> -shifts.clamp_max(0), fields << shifts.clamp_min(0))
+        torch.sum(shifted, dim=-1, dtype=torch.int32, out=words[..., word])
+    return words.flatten(-2)[..., :math.ceil(count * bits / 32)].contiguous()
 
 
 def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
