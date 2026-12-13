@@ -223,6 +223,12 @@ Replace, ByteFallback, Fuse, and optional Strip stages. A read-only Rust
 probe records skipped IDs in context so an ordinary metaspace remains a
 space inside a decoded row.
 
+The generic serialized provider also uses this table for BPE graphs with
+the same decoder stages and up to 32,768 vocabulary entries. The vocabulary
+limit bounds the first long request's table construction cost. When the
+provider cannot establish the skip-special mask, filtered rows continue
+through its existing decoder.
+
 ```mermaid
 flowchart TD
     A["FuyuTokenizer.from_pretrained or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}

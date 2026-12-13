@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Warm native decoding for owned Unigram graphs with ByteFallback."""
+"""Warm native decoding for owned BPE and Unigram graphs with ByteFallback."""
 
 import json
 from functools import partial
@@ -9,6 +9,10 @@ from itertools import islice
 from tokenizers import decoders, models
 
 from .owned_bytelevel import _UNSET, _DecodeVocabulary, _OwnedDecode, _supports_compact_decode
+
+
+# Larger BPE tables can cost hundreds of milliseconds on the first long row.
+_MAX_BPE_VOCAB_SIZE = 32_768
 
 
 def _native_decoder_builders():
@@ -23,7 +27,12 @@ def _native_decoder_builders():
 
 def _byte_fallback_descriptor(backend):
     decoder = backend.decoder
-    if type(decoder) is not decoders.Sequence or type(backend.model) is not models.Unigram:
+    if type(decoder) is not decoders.Sequence:
+        return None
+    model = type(backend.model)
+    if model is not models.Unigram and (
+        model is not models.BPE or backend.get_vocab_size() > _MAX_BPE_VOCAB_SIZE
+    ):
         return None
     node = json.loads(decoder.__getstate__())
     stages = node.get("decoders", ())

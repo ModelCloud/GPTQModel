@@ -23,7 +23,10 @@ def enable_owned_serialized_decode(tokenizer, provider, load_kwargs, *, model_ty
     ):
         return tokenizer
     backend = tokenizer._tokenizer
-    if model_type == "persimmon" and _byte_fallback_descriptor(backend) is not None:
+    if (
+        (model_type == "persimmon" or type(backend.model) is models.BPE)
+        and _byte_fallback_descriptor(backend) is not None
+    ):
         if (builders := _native_decoder_builders()) is not None:
             object.__setattr__(tokenizer, "__class__", TokenizersBackend)
             tokenizer._owned_decode = _OwnedByteFallbackDecode(backend, *builders)
