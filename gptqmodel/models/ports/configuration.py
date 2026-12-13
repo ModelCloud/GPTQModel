@@ -235,6 +235,17 @@ class ModelingConfig(PreTrainedConfig):
         # Geometry overrides participate in family validation and schedule construction.
         config_dict = config_dict.copy()
         cls._normalize_subconfigs(kwargs)
+        for key in (cls.sub_configs_defaults or {}).keys() & kwargs.keys():
+            if not isinstance(kwargs[key], dict):
+                continue
+            saved = config_dict.get(key)
+            if isinstance(saved, PreTrainedConfig):
+                saved = saved.to_dict()
+            if saved is None or isinstance(saved, dict):
+                original_child = {key: saved or {}}
+                cls._normalize_subconfigs(original_child)
+                # Merge raw metadata so constructors only derive defaults after overrides.
+                config_dict[key] = {**original_child[key], **kwargs.pop(key)}
         for name, wire in cls._checkpoint_fields.items():
             group = cls._field_groups[wire]
             fields = group & kwargs.keys()

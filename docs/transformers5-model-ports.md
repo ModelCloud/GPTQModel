@@ -346,13 +346,18 @@ Conflicting values for equivalent spellings fail at config construction.
 | --- | --- | --- |
 | Canonical spelling | Apply before deriving the schedule | Apply before deriving the schedule |
 | Published spelling on grouped hybrid configs | Mutate the constructed config and leave its old schedule | Apply before deriving the schedule |
+| A declared child config with no explicit schedule | Instantiate the child, then serialize its inferred schedule and overlay the new geometry | Merge the raw child metadata and override before constructing the child |
 | Contradictory equivalent spellings | Depends on the spelling that reached the early phase | Reject the conflicting overrides |
 
 ```mermaid
 flowchart TD
-    F["ModelingConfig.from_dict"] --> A["Collect overrides for each dimension alias group"]
+    F["ModelingConfig.from_dict"] --> N["Merge declared child overrides with raw metadata"]
+    N --> A["Collect overrides for each dimension alias group"]
     A --> V["_normalize_names validates equivalent spellings"]
     V -->|Conflict| E["Raise ValueError"]
     V -->|Valid| C["Construct the family config"]
     C --> S["Derive schedule from the selected geometry"]
 ```
+
+An explicit child schedule remains part of the checkpoint metadata. A geometry
+override must supply a matching schedule when the saved one no longer fits.
