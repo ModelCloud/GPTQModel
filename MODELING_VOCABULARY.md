@@ -290,8 +290,18 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel_torch/dots3_note_media.py` (inline `FusedSwiGLU`) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/zamba2.py::_AdaptedMLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/beam/modeling.py::Experts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/chatglm.py::_ChatGLMMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/moshi.py::_MoshiMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
+| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/grinmoe/modeling_grinmoe.py::GRINMoEBlockSparseTop2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/kimi_k3/modeling_kimi_linear.py::KimiBlockSparseMLP` | `w1`, `w2`, `w3` | `gate`, `down`, `up` |
+| `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel/models/ports/internlm2/modeling_internlm2.py::InternLM2Model` | `tok_embeddings` | `token_embedding` |
+| `gptqmodel/models/ports/modernbert_decoder/__init__.py::ModernBertEmbeddings` | `tok_embeddings` | `token_embedding` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
 `down_name` / `up_multiplier` class attributes so the deviations above can
@@ -301,6 +311,11 @@ fused gate and up live in one tensor. Migrating a deviation means adding its
 released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
 own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
+
+Several rows are hand-written ports that duplicate a `gptqmodel_torch` class
+under the same released schema (LFM3-Omni, GRIN-MoE, Kimi-Linear, the DBRX
+converted port). Migrate them together: a boundary adapter that covers only
+the shared class leaves the port's own `w1`/`w2`/`w3` unregistered.
 
 Two deviations need more than a rename and must not be attempted piecemeal:
 
