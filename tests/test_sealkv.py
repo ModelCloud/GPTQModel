@@ -118,6 +118,51 @@ def test_replay_reuses_only_unchanged_consecutive_blocks():
         assert _packed_group_view(group, fields) is None
 
 
+def test_packed_prefill_transform_batches_fields_across_groups():
+    from gptqmodel.utils.sealkv import _packed_blocks, _packed_group_view
+
+    config = LlamaConfig(head_dim=32, num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(2, 2)).layers[0]
+    fields = tuple(name + suffix for name in ("k", "v") for suffix in ("_codes", "_mean", "_scale", "_step"))
+
+    def group(offset):
+        packed = {}
+        for index, name in enumerate(fields):
+            shape = (2, 2, 1, 3, 2 if name.endswith("_codes") else 1)
+            size = math.prod(shape)
+            packed[name] = torch.arange(offset + index * size, offset + (index + 1) * size).reshape(shape)
+        return packed
+
+    first = group(0)
+    second = group(1_000_000)
+    dense = {
+        "k": torch.zeros(2, 1, 1, 32, dtype=torch.uint8),
+        "v": torch.ones(2, 1, 1, 32, dtype=torch.uint8),
+    }
+    tail = {name: tensor + 2 for name, tensor in dense.items()}
+    layer._chunks = [dense, *_packed_blocks(first), *_packed_blocks(second), tail]
+    calls = []
+
+    def repeat(tensor, dim):
+        calls.append(dim)
+        return tensor.repeat_interleave(2, dim=dim)
+
+    layer._transform_packed_batch(repeat, 4)
+
+    # One launch per sink field, one per packed field across both groups, and
+    # one per tail field.
+    assert len(calls) == 12
+    actual = _packed_group_view(layer._chunks[1:-1], fields)
+    expected = {
+        name: torch.cat((first[name].repeat_interleave(2, dim=1), second[name].repeat_interleave(2, dim=1)), dim=0)
+        for name in fields
+    }
+    for name in fields:
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+    torch.testing.assert_close(layer._chunks[0]["k"], dense["k"].repeat_interleave(2, dim=0), rtol=0, atol=0)
+    torch.testing.assert_close(layer._chunks[-1]["v"], tail["v"].repeat_interleave(2, dim=0), rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
 def test_grouped_cuda_replay_masks_partial_row_tile():
