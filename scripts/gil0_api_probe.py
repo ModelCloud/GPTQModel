@@ -906,6 +906,39 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         if flips != 1:
             raise AssertionError(f"expected one PairSwap row update, got {flips}")
 
+    svd_thread = threading.local()
+    svd_device_lock = threading.Lock()
+    svd_worker_count = 0
+
+    def native_gpu_svd_and_pinv() -> None:
+        """Exercise native decompositions on per-worker CUDA/HIP streams."""
+        from gptqmodel_torch.linalg import _gpu_svd
+
+        nonlocal svd_worker_count
+        if not hasattr(svd_thread, "device"):
+            with svd_device_lock:
+                index = svd_worker_count
+                svd_worker_count += 1
+            svd_thread.device = torch.device("cuda", index % 2)
+            svd_thread.stream = torch.cuda.Stream(device=svd_thread.device)
+            svd_thread.generator = torch.Generator().manual_seed(index)
+
+        device = svd_thread.device
+        torch.cuda.set_device(device)
+        matrix = torch.randn((3, 8, 8), generator=svd_thread.generator) + 8.0 * torch.eye(8)
+        expected = torch.linalg.pinv(matrix.double()).float()
+        with torch.cuda.stream(svd_thread.stream):
+            gpu_matrix = matrix.to(device)
+            factors = _gpu_svd.svd(gpu_matrix)
+            inverse = _gpu_svd.pinv(gpu_matrix)
+            rebuilt = (factors.U.double() * factors.S[..., None, :]) @ factors.Vh.double()
+            actual = rebuilt.float().cpu()
+            actual_inverse = inverse.cpu()
+        torch.testing.assert_close(actual, matrix, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
+        if sys._is_gil_enabled():
+            raise AssertionError("native Jacobi extension enabled the GIL")
+
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""
         from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
@@ -1441,6 +1474,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
+        "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
         "AWQ FP32 dequantize_gemm": awq_fp32_dequantize,
         "AWQ tiled dequantize_gemm": awq_tiled_dequantize,
         "GPTQ native GPU Cholesky": gpu_cholesky,
@@ -1573,6 +1607,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "ADMM-Q eigensolve and rank update",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
+                "Native GPU SVD and pinv",
                 "AWQ FP32 dequantize_gemm",
                 "AWQ tiled dequantize_gemm",
                 "GPTQ native GPU Cholesky",
@@ -1606,18 +1641,20 @@ def run_child(name: str) -> int:
     if name == "MACaQ compiled flips ROCm" and torch.version.hip is None:
         print(json.dumps({"status": "SKIP", "detail": "ROCm compiled flip probe is AMD-only"}))
         return 0
+    if name == "Native GPU SVD and pinv":
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+        if not all(supported_device(torch.empty(0, device=f"cuda:{index}")) for index in (0, 1)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
+            return 0
     if name in {
         "ADMM-Q eigensolve and rank update",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VPTQ deterministic segment sum",
         "CUDA/HIP FP64 triangular solve",
-
-        'ADMM-Q eigensolve and rank update',
-        'Native GPU eigh',
-        'VPTQ deterministic segment sum',
-        'CUDA/HIP FP64 triangular solve',
-        'Native CUDA/HIP LU',
+        "Native CUDA/HIP LU",
+        "Native GPU SVD and pinv",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
