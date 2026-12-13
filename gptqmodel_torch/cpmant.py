@@ -95,14 +95,21 @@ class StandaloneCpmAnt(_StandaloneDecoder):
         return rename_checkpoint_keys(
             index,
             lambda name: name.replace(".self_att.self_attention.", ".self_attn.attention.")
-            .replace(".self_att.", ".self_attn."),
+            .replace(".self_att.", ".self_attn.")
+            .replace(".ffn.layernorm_before_ffn.", ".mlp.layernorm_before_ffn.")
+            .replace(".ffn.ffn.", ".mlp.ffn."),
             "CPM-Ant attention container",
         )
 
     @staticmethod
     def checkpoint_export_key(name):
-        """Emit the released ``self_att.self_attention`` container."""
-        return name.replace(".self_attn.attention.", ".self_att.self_attention.").replace(".self_attn.", ".self_att.")
+        """Emit the released ``self_att``/``ffn`` containers."""
+        return (
+            name.replace(".self_attn.attention.", ".self_att.self_attention.")
+            .replace(".self_attn.", ".self_att.")
+            .replace(".mlp.layernorm_before_ffn.", ".ffn.layernorm_before_ffn.")
+            .replace(".mlp.ffn.", ".ffn.ffn.")
+        )
 
     def project_logits(self, hidden):
         if self.lm_head is None:

@@ -36,8 +36,15 @@ class NativePreTrainedModel(TypedPreTrainedModel):
     """
 
     # The canonical runtime leaf is ``token_embedding``; the aliases cover the
-    # handful of ports that still keep their released spelling.
-    _INPUT_EMBEDDING_NAMES = ("token_embedding", *TOKEN_EMBEDDING_ALIASES)
+    # handful of ports that still keep their released spelling. ``tokens_embed``
+    # (OpenAI GPT) and ``input_embedding`` (CPM-Ant) are released spellings
+    # that have no shared alias yet.
+    _INPUT_EMBEDDING_NAMES = (
+        "token_embedding",
+        *TOKEN_EMBEDDING_ALIASES,
+        "tokens_embed",
+        "input_embedding",
+    )
     _INPUT_EMBEDDING_OWNERS = ("embeddings", "model", "language_model", "base_model")
 
     @staticmethod
@@ -58,12 +65,18 @@ class NativePreTrainedModel(TypedPreTrainedModel):
         ``model.model``), so one level of lookup is not enough.
         """
 
+        owners = self._INPUT_EMBEDDING_OWNERS
+        # A LM-head wrapper stores its backbone under ``base_model_prefix``,
+        # which is ``transformer`` for GPT-2/OpenAI GPT and ``cpmant`` here.
+        prefix = getattr(self, "base_model_prefix", None)
+        if isinstance(prefix, str) and prefix and prefix not in owners:
+            owners = (*owners, prefix)
         seen = {id(self)}
         queue = [self]
         while queue:
             owner = queue.pop(0)
             yield owner
-            for attribute in self._INPUT_EMBEDDING_OWNERS:
+            for attribute in owners:
                 child = getattr(owner, attribute, None)
                 if isinstance(child, nn.Module) and id(child) not in seen:
                     seen.add(id(child))

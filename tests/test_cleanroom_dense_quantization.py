@@ -30,24 +30,22 @@ def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
     save_tokenizer(src)
     targets = {n for n, m in original.named_modules()
                if (".layers." in n or ".h." in n) and isinstance(m, (torch.nn.Linear, Conv1D))}
-    if family == "modernbert-decoder":
-        # The port registers canonical leaves; the published checkpoint keeps
-        # ``q_proj``/``Wo``/``Wi`` and maps them at the boundary.
-        targets = {
-            name.replace(".attn.q_proj", ".attn.q")
-            .replace(".attn.k_proj", ".attn.k")
-            .replace(".attn.v_proj", ".attn.v")
-            .replace(".attn.Wo", ".attn.out")
-            .replace(".mlp.Wi", ".mlp.gate_up")
-            .replace(".mlp.Wo", ".mlp.down")
-            for name in targets
-        }
     wrapper = GPTQModel.load(
         str(src), quantize_config=recipe(device="cpu", bits=4, group_size=16,
                                             offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")),
         backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager",
     )
     assert type(wrapper) is MODEL_MAP[family]
+    # The saved checkpoint uses the released spellings; resolve them through
+    # the same boundary the loader uses so the comparison is on runtime names.
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
+    definition = MODEL_MAP[family]
+    convert = getattr(definition, "checkpoint_key_for_load", None)
+    released = [f"{target}.weight" for target in targets]
+    if convert is not None:
+        released = [convert(name) for name in released]
+    targets = {name.removesuffix(".weight") for name in runtime_checkpoint_key_map(wrapper.model, released).values()}
     ids = torch.tensor([[3, 10, 21, 7, 17, 2, 11, 6]])
     samples = [{"input_ids": tokens, "attention_mask": torch.ones_like(tokens)} for tokens in (ids, ids.flip(-1))]
     wrapper.quantize(CalibrationConfig(dataset=samples, batch_size=1, min_length=1), backend=BACKEND.TORCH)
