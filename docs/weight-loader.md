@@ -231,6 +231,18 @@ loader.dispatch(model)
 
 - No hook ever empties a device cache.
 - An execution device is always given explicitly.
+- In mixed-device quantized dispatch, `simple_dispatch_model` moves
+  shell-created nonpersistent buffers covered by the resident root rule.
+  More specific placements and declared CPU-only module paths take priority.
+
+```mermaid
+flowchart TD
+    A["simple_dispatch_model"] --> B{"Resident root rule in mixed placement?"}
+    B -- Yes --> C["_place_non_persistent_buffers applies the root target"]
+    C --> D["Explicit execution hooks place their own subtrees"]
+    B -- No --> D
+```
+
 - On a quantized load (`simple_dispatch_model`), every entry returns its
   outputs on the input device: resident entries through
   `AlignDevicesHook(io_same_device=True)`, `cpu>` entries through
