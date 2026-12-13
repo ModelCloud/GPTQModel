@@ -69,9 +69,6 @@ class _AWQLinear(nn.Module):
 
 
 class _RMSNorm(LlamaRMSNorm):
-    def __init__(self, width, eps):
-        super().__init__(width, eps)
-
     @property
     def eps(self):
         return self.variance_epsilon
@@ -79,9 +76,6 @@ class _RMSNorm(LlamaRMSNorm):
     @eps.setter
     def eps(self, value):
         self.variance_epsilon = value
-
-    def forward(self, hidden):
-        return super().forward(hidden)
 
 
 class _FixedRowRMSNorm(_RMSNorm):

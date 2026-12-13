@@ -49,9 +49,6 @@ class Qwen3VLVisionPatchEmbed(SpatiotemporalPatchEmbedding):
     def __init__(self, config):
         super().__init__(config.in_channels, config.hidden_size, config.temporal_patch_size, config.patch_size, bias=True)
 
-    def forward(self, hidden_states):
-        return super().forward(hidden_states)
-
 
 class Qwen3VLVisionMLP(nn.Module):
     def __init__(self, config):

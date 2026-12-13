@@ -30,11 +30,6 @@ from .nn import rotary_cos_sin
 from .olmo2 import _Layer as _PostNormLayer
 
 
-class _ReleasedAttention(_Attention):
-    output_projection_name = "out"
-
-
-
 class _ReleasedMLP(_MLP):
     gate_name = "c_fc_0"
     up_name = "c_fc_1"
@@ -46,7 +41,7 @@ class _ReleasedBlock(nn.Module):
         super().__init__()
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.self_attn = nn.Module()
-        self.self_attn.attention = _ReleasedAttention(config, index, heads, kv, dim, group)
+        self.self_attn.attention = _Attention(config, index, heads, kv, dim, group)
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _ReleasedMLP(config, group)
 
