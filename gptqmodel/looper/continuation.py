@@ -167,13 +167,10 @@ class ContinuationCodec:
                     ["inline", base64.b64encode(path.read_bytes()).decode("ascii")]
                 )
                 continue
-            digest = hashlib.sha256()
-            with path.open("rb") as stream:
-                while chunk := stream.read(8 * 1024 * 1024):
-                    digest.update(chunk)
-            shards.append(["object", digest.hexdigest(), shard["path"]])
+            digest = sequence.checkpoint_shard_digest(path)
+            shards.append(["object", digest, shard["path"]])
             if shard_collector is not None:
-                shard_collector.append((digest.hexdigest(), path))
+                shard_collector.append((digest, path))
         return {
             "manifest": sequence.manifest,
             "devices": [str(device) for device in sequence.devices],

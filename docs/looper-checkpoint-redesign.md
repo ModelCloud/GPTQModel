@@ -604,3 +604,25 @@ libraries, and `CUDA_HOME=/usr/local/cuda-13.3` with the compiler directory on
 setup did not discard the test subprocess's `PYTHONPATH`. The successful E2E
 run follows fixes for AWQ method selection, compute dtype and zero-buffer schema;
 the earlier dependency/compiler and schema failures are not counted as passes.
+
+
+### Replay spill digests during checkpoint capture
+
+The checkpoint encoder records each finalized spill shard by SHA-256.
+Later captures of the same sequence reuse the digest when the path still
+identifies the same file version. New or changed shards are read and hashed.
+The checkpoint store retains its content verification when publishing objects.
+
+```mermaid
+flowchart TD
+    A["ContinuationCodec._encode_disk"] --> B["DiskBackedLayerOutputSequence.checkpoint_shard_digest"]
+    B --> C{"File version matches cached digest?"}
+    C -- Yes --> D["Reuse SHA-256"]
+    C -- No --> E["Read and hash shard"]
+    E --> F{"File stayed stable while hashing?"}
+    F -- Yes --> D
+    F -- No --> G["Raise before publishing"]
+    D --> H["CheckpointStore.put_file"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class G failure
+```
