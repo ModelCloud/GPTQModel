@@ -20,7 +20,7 @@ log = setup_logger()
 def _add_weight_gradient_panels(sketch, left, right):
     """Contract the tokens first and accumulate a bounded gradient panel."""
     for columns in left.split(256, dim=1):
-        panel = (columns.T @ right).float()
+        panel = (columns.T @ right).to(device=sketch.device, dtype=torch.float32)
         sketch.addmm_(panel.T, panel)
 
 
@@ -31,6 +31,24 @@ def _retains_column_energy(rows, projected, gram):
     energy = (rows * projected).sum(dim=0)
     bound = (rows.abs() * gram.diagonal().sqrt()[:, None]).sum(dim=0).square()
     return ((bound == 0) | (energy > (32 * torch.finfo(rows.dtype).eps) * bound)).all()
+
+
+def _retains_direct_energy(weight_gradient, inputs, gradients):
+    """Compare both gradient axes against the contraction's unsigned norm bounds."""
+
+    # Cauchy-Schwarz bounds each gradient feature by its operand's column
+    # norm times the opposite operand's Frobenius norm. Use the square root
+    # of the reassociated path's threshold because these are norms, not energies.
+    margin = (32 * torch.finfo(weight_gradient.dtype).eps) ** 0.5
+    input_norms = torch.linalg.vector_norm(inputs, dim=0)
+    output_norms = torch.linalg.vector_norm(gradients, dim=0)
+    input_bound = input_norms * (torch.linalg.vector_norm(output_norms) * margin)
+    output_bound = output_norms * (torch.linalg.vector_norm(input_norms) * margin)
+    input_gradient_norms = torch.linalg.vector_norm(weight_gradient, dim=0)
+    output_gradient_norms = torch.linalg.vector_norm(weight_gradient, dim=1)
+    retained_input = input_gradient_norms.isfinite() & ((input_bound == 0) | (input_gradient_norms > input_bound))
+    retained_output = output_gradient_norms.isfinite() & ((output_bound == 0) | (output_gradient_norms > output_bound))
+    return retained_input.all() & retained_output.all()
 
 
 @dataclass
@@ -58,14 +76,23 @@ class HessianSketch:
                     if input_retained & output_retained:
                         self.input.addmm_(x.T, input_projection)
                         self.output.addmm_(dy.T, output_projection)
-                    else:
-                        x, dy = x.double(), dy.double()
-                        _add_weight_gradient_panels(self.input, dy, x)
-                        _add_weight_gradient_panels(self.output, x, dy)
+                        continue
                 else:
                     grad_weight = dy.T @ x
-                    self.input.addmm_(grad_weight.T, grad_weight)
-                    self.output.addmm_(grad_weight, grad_weight.T)
+                    if _retains_direct_energy(grad_weight, x, dy):
+                        self.input.addmm_(grad_weight.T, grad_weight)
+                        self.output.addmm_(grad_weight, grad_weight.T)
+                        del grad_weight
+                        continue
+                    del grad_weight
+
+                # Keep FP64 contraction panels bounded. Accelerators without
+                # native FP64 use the CPU and move only the computed FP32 panel.
+                wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
+                x = x.to(device=wide_device, dtype=torch.float64)
+                dy = dy.to(device=wide_device, dtype=torch.float64)
+                _add_weight_gradient_panels(self.input, dy, x)
+                _add_weight_gradient_panels(self.output, x, dy)
 
 
 def _capture_projection(sketch, statistics_mask):

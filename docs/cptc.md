@@ -154,6 +154,24 @@ flowchart TD
     F --> G
 ```
 
+### Preserving small YAQA weight-gradient directions
+
+Previously, the direct long-sequence contraction accumulated an FP32
+weight gradient into both partial-trace sketches without checking whether
+cancellation erased a feature.
+
+```mermaid
+flowchart LR
+    A[Calibration input rows and output gradients] --> B[Contract in FP32]
+    B --> C[Compare feature gradient norms with unsigned operand bounds]
+    C -->|Retained| D[Accumulate both partial traces]
+    C -->|At risk| E[Recompute bounded weight-gradient panels in FP64]
+    E --> D
+```
+
+The short-sequence contraction retains its existing energy check. Both
+branches share the bounded wide fallback before updating the sketches.
+
 ## E2M5 rounding grid
 
 Each call to `fit_gaussian_table` builds one FP32 grid on the calling device
