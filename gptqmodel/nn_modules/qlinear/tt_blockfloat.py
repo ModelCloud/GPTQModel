@@ -752,6 +752,10 @@ def swap_blockfloat_modules(
     bias_dtypes = dict(bias_dtypes or {})
     targets = list(quantized_prefixes or bits_per_layer)
 
+    tied = bool(getattr(model.config, "tie_word_embeddings", False))
+    get_input_embeddings = getattr(model, "get_input_embeddings", None)
+    input_embedding = get_input_embeddings() if tied and callable(get_input_embeddings) else None
+    packed_input_embedding = None
     restored = {}
     for prefix in targets:
         try:
@@ -796,18 +800,14 @@ def swap_blockfloat_modules(
             setattr(model.get_submodule(parent_name), attr, replacement)
         else:
             setattr(model, attr, replacement)
+        if isinstance(replacement, TTBlockfloatEmbedding) and module is input_embedding:
+            packed_input_embedding = replacement
         restored[prefix] = [int(replacement.out_features), int(replacement.in_features)]
 
     # A tied head must follow the embedding it shares, or it keeps a stale dense
     # copy of the table.
-    head = getattr(model, "lm_head", None)
-    embed_prefix = next(
-        (prefix for prefix in restored if prefix.endswith("embed_tokens")), None
-    )
-    if head is not None and embed_prefix is not None:
-        if getattr(model.config, "tie_word_embeddings", False):
-            embedding = model.get_submodule(embed_prefix)
-            model.lm_head = TTBlockfloatTiedHead(embedding, name="lm_head")
+    if packed_input_embedding is not None and getattr(model, "lm_head", None) is not None:
+        model.lm_head = TTBlockfloatTiedHead(packed_input_embedding, name="lm_head")
 
     return restored
 

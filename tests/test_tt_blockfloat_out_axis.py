@@ -210,7 +210,15 @@ def test_out_axis_checkpoint_round_trip(tmp_path):
 
     reloaded, restored, _ = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
     assert len(restored) == 15
-    assert reloaded.model.layers[0].mlp.down_proj.block_axis == "out"
+    assert reloaded.model.layers[0].mlp.down.block_axis == "out"
+    assert reloaded.lm_head.embedding is reloaded.model.token_embedding
+    for legacy, runtime in (
+        ("model.embed_tokens", reloaded.model.token_embedding),
+        ("model.layers.0.self_attn.q_proj", reloaded.model.layers[0].self_attn.q),
+        ("model.layers.0.mlp.down_proj", reloaded.model.layers[0].mlp.down),
+    ):
+        for leaf in ("codes", "exponents", "code_shape"):
+            assert torch.equal(state[f"{legacy}.{leaf}"], getattr(runtime, leaf))
     with torch.no_grad():
         after = reloaded(ids).logits
     assert torch.equal(before, after)
@@ -220,8 +228,13 @@ def test_out_axis_checkpoint_round_trip(tmp_path):
     bq.save_blockfloat_model(reloaded, str(again))
     assert json.load(open(again / "config.json"))["quantization_config"]["block_axis"] == "out"
     state2 = bq.load_hf_state_dict(str(again))
-    for k, v in state.items():
-        assert torch.equal(v, state2[k]), k
+    canonical, canonical_restored, _ = bq.build_blockfloat_model(str(again), dtype=torch.float32)
+    assert canonical_restored == restored
+    assert set(state2) == set(canonical.state_dict())
+    for name, value in canonical.state_dict().items():
+        assert torch.equal(value, state2[name]), name
+    with torch.no_grad():
+        assert torch.equal(canonical(ids).logits, after)
 
 
 def test_in_axis_checkpoint_config_unchanged(tmp_path):

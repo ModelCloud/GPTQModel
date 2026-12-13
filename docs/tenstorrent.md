@@ -161,6 +161,29 @@ flowchart TD
     classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
 ```
 
+For native reload, `build_blockfloat_model()` resolves checkpoint module
+names against the constructed native shell. It uses each packed module's
+logical weight key to find the registered owner and applies that mapping to
+the codes, exponents, shape, and bias together. Canonical keys resolve to
+themselves. The loader rejects duplicate source keys that target the same
+runtime tensor.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Native reload | Swap modules using names read directly from the checkpoint | Translate released names before module swap and load |
+| Tied head | Find the embedding by a legacy suffix | Tie to the replacement of the model's input embedding |
+
+```mermaid
+flowchart TD
+    A["build_blockfloat_model"] --> B["_resolve_layer_widths"]
+    B --> C["_translate_blockfloat_checkpoint"]
+    C -- "duplicate destination" --> D["ValueError"]:::fail
+    C --> E["swap_blockfloat_modules"]
+    E --> F["load_state_dict"]
+    F --> G["_validate_restored_geometry"]
+    classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+```
+
 Biases are dense state, not part of the block-float grid. They are registered
 and packed at the source dtype, and `swap_blockfloat_modules()` passes the
 model's precision into each replacement, so an fp32 or bf16 bias keeps every
