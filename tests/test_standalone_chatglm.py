@@ -38,8 +38,8 @@ def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_form
 
 
 @pytest.mark.parametrize(("ratio", "layers", "vocab", "eps", "digest"), [
-    (None, 28, 65024, 1e-5, "98613d6c50d71fa73af648e8b8381b484feb661133a1bcdb7d0187f7a584e269"),
-    (500, 40, 151552, 1.5625e-7, "531510f4e870ed18042fbd8a660c01bf378b111c0c1e02be807e6820f15b8de1"),
+    (None, 28, 65024, 1e-5, "19add159bd550c652b977b0eb1b175e1b42ee7fccd768eacb24dada3686de299"),
+    (500, 40, 151552, 1.5625e-7, "276fadb97f415b83ebdbee7831084699166cf5dfa5c1d4eaa1214a2e85477006"),
 ])
 def test_chatglm_released_checkpoint_inventory(ratio, layers, vocab, eps, digest):
     from gptqmodel_torch.checkpoint import _source_shapes
@@ -92,7 +92,7 @@ def _worker(mode, root, checkpoint_format, device):
         assert model.dtype == torch.float16
         state = model.state_dict()
         assert "transformer.encoder.layers.0.self_attn.fused_qkv.qweight" in state
-        assert "transformer.encoder.layers.0.mlp.up.qweight" in state
+        assert "transformer.encoder.layers.0.mlp.fused_gate_up.qweight" in state
     else:
         from gptqmodel.models.ports.chatglm.configuration_chatglm import ChatGLMConfig
         from gptqmodel.models.ports.chatglm.modeling_chatglm import ChatGLMForConditionalGeneration
@@ -100,7 +100,13 @@ def _worker(mode, root, checkpoint_format, device):
 
         config = ChatGLMConfig.from_dict(json.loads((source / "config.json").read_text()))
         model = ChatGLMForConditionalGeneration._from_config(config, attn_implementation="sdpa").to(device, torch.float16).eval()
-        model.load_state_dict(_glm_unpacked_state(packed, device), strict=True)
+        from gptqmodel.models.definitions.chatglm import ChatGLMQModel
+
+        state = {
+            ChatGLMQModel.checkpoint_key_for_load(name): value
+            for name, value in _glm_unpacked_state(packed, device).items()
+        }
+        model.load_state_dict(state, strict=True)
 
     ids = torch.tensor([[0, 0, 5, 8, 9], [11, 16, 18, 20, 22]], device=device)
     mask = ids.ne(0)

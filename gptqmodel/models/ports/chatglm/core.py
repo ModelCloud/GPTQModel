@@ -331,7 +331,7 @@ class MLP(torch.nn.Module):
         self.add_bias = config.add_bias_linear
 
         # Project to 4h. If using swiglu double the output width, see https://arxiv.org/pdf/2002.05202.pdf
-        self.up = nn.Linear(
+        self.fused_gate_up = nn.Linear(
             config.hidden_size,
             config.ffn_hidden_size * 2,
             bias=self.add_bias,
@@ -356,7 +356,7 @@ class MLP(torch.nn.Module):
 
     def forward(self, hidden_states):
         # [s, b, 4hp]
-        intermediate_parallel = self.up(hidden_states)
+        intermediate_parallel = self.fused_gate_up(hidden_states)
         intermediate_parallel = self.activation_func(intermediate_parallel)
         # [s, b, h]
         output = self.down(intermediate_parallel)

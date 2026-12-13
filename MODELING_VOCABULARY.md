@@ -290,7 +290,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/beam/modeling.py::Experts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel_torch/chatglm.py::_ChatGLMMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/moshi.py::_MoshiMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
