@@ -323,6 +323,17 @@ flowchart LR
 
 ## Measured behavior
 
+The reconstruction diagnostic evaluates FP64 error and energy in
+256-output-row panels. The packed checkpoint is independent of this
+reporting calculation.
+
+```mermaid
+flowchart LR
+    A["Before: source and reconstructed weights"] --> B["Widen both full projections for the diagnostic"]
+    C["Now: source and reconstructed weights"] --> D["Widen and reduce one output panel at a time"]
+    D --> E["Accumulate FP64 error and energy"]
+```
+
 The e2e model is `unsloth/Llama-3.2-1B-Instruct` (1.24B parameters). At this
 scale 2 bits is a realistic operating point rather than a toy rate, and its
 2,048- and 8,192-wide projections are `24k + 8`, so every layer exercises the

@@ -592,11 +592,14 @@ class Tetra:
         )
         quantized = rotation.unrotate_rows(weight_rot_recon)
 
-        weight_fp64 = weight.to(torch.float64, copy=True)
-        delta = quantized.to(torch.float64) - weight_fp64
-        energy = weight_fp64.square_().sum().clamp_min(torch.finfo(torch.float64).tiny)
-        loss = float(delta.square_().sum() / energy)
-        del weight_fp64, delta
+        energy = torch.zeros((), dtype=torch.float64, device=weight.device)
+        error = torch.zeros_like(energy)
+        for source_rows, replay_rows in zip(weight.split(256), quantized.split(256), strict=True):
+            source = source_rows.to(torch.float64, copy=True)
+            delta = replay_rows.to(torch.float64, copy=True).sub_(source)
+            energy += source.square_().sum()
+            error += delta.square_().sum()
+        loss = float(error / energy.clamp_min_(torch.finfo(torch.float64).tiny))
 
         codes = _pack_codes(words)
         return (
