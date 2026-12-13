@@ -246,6 +246,39 @@ def test_replay_reuses_the_normalized_keep_mask(monkeypatch):
     assert first.tolist() == [[True, True, True, True, False]] * 2
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_replay_cache_scopes_versioned_cuda_masks_to_the_current_stream(monkeypatch):
+    from gptqmodel.utils.looper_helpers import normalize_replay_keep_mask
+
+    reductions = []
+    original = attn_mask._normalize_seq_mask
+
+    def record(mask, seq_len=None):
+        reductions.append(torch.cuda.current_stream(mask.device))
+        return original(mask, seq_len=seq_len)
+
+    monkeypatch.setattr(attn_mask, "_normalize_seq_mask", record)
+    device = torch.device("cuda", torch.cuda.current_device())
+    first, second = torch.cuda.Stream(device=device), torch.cuda.Stream(device=device)
+    expected = torch.arange(512).remainder(3).eq(1).reshape(1, -1)
+    mask = expected.to(device=device, dtype=torch.int64)
+    inputs = [torch.empty((1, 512, 8), device=device)]
+    first.wait_stream(torch.cuda.current_stream(device))
+    second.wait_stream(torch.cuda.current_stream(device))
+
+    with torch.cuda.stream(first):
+        a = normalize_replay_keep_mask(mask, inputs)
+        a_cached = normalize_replay_keep_mask(mask, inputs)
+    with torch.cuda.stream(second):
+        b = normalize_replay_keep_mask(mask, inputs)
+        b_cached = normalize_replay_keep_mask(mask, inputs)
+
+    first.synchronize()
+    second.synchronize()
+    assert reductions == [first, second]
+    for keep in (a, a_cached, b, b_cached):
+        assert torch.equal(keep.cpu(), expected)
+
 def test_replay_cache_is_immune_to_caller_mutation():
     mask = torch.tensor([[1, 0, 1]], dtype=torch.long)
     expected = normalize_seq_mask(mask)
