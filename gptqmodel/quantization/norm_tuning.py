@@ -72,6 +72,26 @@ def _logits(model: nn.Module, input_ids: torch.Tensor, attention_mask: torch.Ten
     return model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).logits
 
 
+class _TokenKLDivergence(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, student_logits, teacher_log_probs, valid):
+        student_log_probs = F.log_softmax(student_logits.float(), dim=-1)
+        teacher_probs = teacher_log_probs.exp()
+        ctx.save_for_backward(student_log_probs, teacher_probs, valid)
+        ctx.logit_dtype = student_logits.dtype
+        divergence = (teacher_log_probs - student_log_probs).mul_(teacher_probs).sum(-1)
+        return divergence.masked_fill_(~valid, 0)
+
+    @staticmethod
+    def backward(ctx, grad_tokens):
+        student_log_probs, teacher_probs, valid = ctx.saved_tensors
+        # Differentiate the two normalized distributions directly. Subtracting
+        # their probabilities gives an exact zero for equal logits.
+        grad_logits = student_log_probs.exp().sub_(teacher_probs)
+        grad_logits.mul_(grad_tokens.unsqueeze(-1)).masked_fill_(~valid.unsqueeze(-1), 0)
+        return grad_logits.to(ctx.logit_dtype), None, None
+
+
 def norm_type_of(module: nn.Module) -> Optional[NormType]:
     """Normalization family of ``module``, or ``None`` when it is not a norm.
 
@@ -391,6 +411,7 @@ def tune_norm_params(
             from ..models.ports.native.auto import NativePreTrainedModel
 
             reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
+            share_inputs = reuse_target and teacher_device == student_device
             targets: OrderedDict[int, torch.Tensor] = OrderedDict()
             target_bytes = 0
             for step, batch_index in enumerate(batch_schedule, 1):
@@ -399,12 +420,15 @@ def tune_norm_params(
                 attention_mask = batch.get("attention_mask")
                 if attention_mask is None:
                     attention_mask = torch.ones_like(input_ids)
-
                 target = targets.get(batch_index)
                 if target is not None:
                     targets.move_to_end(batch_index)
                 else:
                     with torch.no_grad():
+                        # Package-owned teachers on the student device read the staged batch.
+                        if share_inputs:
+                            input_ids = input_ids.to(student_device)
+                            attention_mask = attention_mask.to(student_device)
                         target = F.log_softmax(
                             _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)).float(),
                             dim=-1,
@@ -416,19 +440,18 @@ def tune_norm_params(
                             del evicted
                         targets[batch_index] = target
                         target_bytes += target.nbytes
-                mask = attention_mask.to(student_device).float()
-                student_logits = _logits(model, input_ids.to(student_device), attention_mask.to(student_device))
+                student_mask = attention_mask.to(student_device)
+                mask = student_mask.float()
+                student_logits = _logits(model, input_ids.to(student_device), student_mask)
                 if target.shape != student_logits.shape:
                     raise ValueError(
                         "Norm tuning: teacher and student logits must have the same shape, "
                         f"got {tuple(target.shape)} and {tuple(student_logits.shape)}."
                     )
-                student = F.log_softmax(student_logits.float(), dim=-1)
-                del student_logits
-                token_kl = (target - student).mul_(target.exp()).sum(-1)
+                token_kl = _TokenKLDivergence.apply(student_logits, target, mask != 0)
                 kl = (token_kl * mask).sum() / mask.sum().clamp_min(1.0)
                 kl.backward()
-                del target, student, token_kl
+                del student_logits, target, token_kl
 
                 report_step = step == 1 or step % log_every == 0 or step == config.steps
                 if regularized or report_step:

@@ -188,3 +188,28 @@ exercise the sizing helper with the issue's capture shape.
 Perplexity on the same 1B model (wikitext-2 test, 8 x 2048 chunks) keeps the
 expected ordering after the fix: FP 12.575, RTN 15.891, GPTQ 14.036, AWQ
 13.752. AWQ is 13.5% below RTN and 2.0% below GPTQ.
+
+## CUDA weight statistics
+
+For a large group of FP16 or BF16 projections on the same CUDA device,
+`weight_mean` processes contiguous slices of output rows. It normalizes the
+same weight groups in FP32, sums their channel values in FP64, and rounds only
+the completed mean to the source dtype. Row slicing works even with one
+weight group spanning the whole input row. CPU, mixed-device, and FP32
+statistics continue through the ordinary reduction.
+
+```mermaid
+flowchart LR
+    A["weight_mean"] --> B{"Large same-device CUDA group in FP16 or BF16?"}
+    B -- "Yes" --> C["Normalize an output-row tile in FP32"]
+    C --> D["Reduce into a channel vector in FP64"]
+    D --> E["Release tile and continue"]
+    E --> F["Divide and cast the completed mean"]
+    B -- "No" --> G["Reduce each full weight in FP32"]
+    G --> F
+```
+
+The old path reduced the full normalized matrix at once. A 4,096 × 4,096
+projection could allocate another 96 MiB of reduction workspace above its
+normalized matrix. Tiling limits the normal FP32 scratch to two million
+elements at a time, in addition to the backend's reduction workspace.

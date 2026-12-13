@@ -584,27 +584,29 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
     state = model.state_dict()
     skip = frozenset(skip)
     index = _selected_checkpoint_index(checkpoint)
-    by_file: Dict[str, List[str]] = {}
-    for name, ref in index.refs.items():
-        by_file.setdefault(ref.path, []).append(name)
-    for names in by_file.values():
+    plan: Dict[str, List[str]] = {}
+    runtime_names: Dict[str, str] = {}
+    for source, ref in index.refs.items():
+        runtime = key_converter(source) if key_converter is not None else source
+        if runtime is None or runtime in skip:
+            continue
+        if runtime not in state:
+            report.unexpected.append(runtime)
+            continue
+        plan.setdefault(ref.path, []).append(source)
+        runtime_names[source] = runtime
+
+    for names in plan.values():
         for ref, value in index.load(names):
-            source = ref.name
-            runtime = key_converter(source) if key_converter is not None else source
-            if runtime is None or runtime in skip:
-                continue
-            current = state.get(runtime)
-            if current is None:
-                report.unexpected.append(runtime)
-                continue
-            device = current.device
+            runtime = runtime_names[ref.name]
+            device = state[runtime].device
             if device.type == "meta":
                 device = torch.device("cpu")
             set_module_tensor_to_device(model, runtime, device, value=value)
             report.loaded.append(runtime)
         gc.collect()
     _retie(model, tied, set(report.loaded))
-    report.missing = sorted(set(state) - set(report.loaded))
+    report.missing = sorted(set(state) - set(report.loaded) - skip)
     if strict and (report.missing or report.unexpected):
         raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
     return report

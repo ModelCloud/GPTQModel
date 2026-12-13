@@ -33,6 +33,12 @@ __device__ __forceinline__ float load_float(const scalar_t* p, int64_t i) {
 }
 
 template <typename scalar_t>
+__device__ __forceinline__ float load_bias(const void* bias, bool bias_is_fp32, int row) {
+  if (bias_is_fp32) return load_float(static_cast<const float*>(bias), row);
+  return load_float(static_cast<const scalar_t*>(bias), row);
+}
+
+template <typename scalar_t>
 __device__ __forceinline__ scalar_t rounded(float v) {
   return static_cast<scalar_t>(v);
 }
@@ -181,7 +187,7 @@ __global__ void vptq_linear_kernel(
     const int32_t* inverse_perm,
     const weight_t* weight_scale,
     const weight_t* weight_bias,
-    const scalar_t* bias,
+    const void* bias,
     int batch,
     int group_size,
     int in_features,
@@ -201,7 +207,7 @@ __global__ void vptq_linear_kernel(
     bool has_outlier,
     bool has_perm,
     bool has_norm,
-    bool has_bias) {
+    bool bias_is_fp32) {
   const int linear = blockIdx.x;
   const int b = linear / out_features;
   const int row = linear - b * out_features;
@@ -239,7 +245,7 @@ __global__ void vptq_linear_kernel(
     for (int offset = 16; offset > 0; offset >>= 1)
       total += __shfl_down_sync(0xffffffff, total, offset);
     if (threadIdx.x == 0) {
-      if (has_bias) total += load_float(bias, row);
+      if (bias != nullptr) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
       output[linear] = rounded<scalar_t>(static_cast<float>(total));
     }
   }
@@ -258,7 +264,7 @@ __global__ void vptq_linear_vec4_kernel(
     const int32_t* inverse_perm,
     const weight_t* weight_scale,
     const weight_t* weight_bias,
-    const scalar_t* bias,
+    const void* bias,
     int batch,
     int group_size,
     int in_features,
@@ -274,7 +280,7 @@ __global__ void vptq_linear_vec4_kernel(
     bool has_residual,
     bool has_perm,
     bool has_norm,
-    bool has_bias) {
+    bool bias_is_fp32) {
   const int b = blockIdx.y;
   const int first_row = blockIdx.x * 4;
   const int vector = first_row / 4;
@@ -350,7 +356,7 @@ __global__ void vptq_linear_vec4_kernel(
         total += __shfl_down_sync(0xffffffff, total, offset);
       const int row = first_row + component;
       if (threadIdx.x == 0 && row < out_features) {
-        if (has_bias) total += load_float(bias, row);
+        if (bias != nullptr) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
         output[static_cast<int64_t>(b) * out_features + row] =
             rounded<scalar_t>(static_cast<float>(total));
       }
@@ -403,6 +409,8 @@ void launch_linear(
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
     int64_t norm_dim) {
+  const bool bias_is_fp32 = bias.has_value() && bias->scalar_type() == at::kFloat;
+  const void* bias_data = bias.has_value() ? bias->const_data_ptr() : nullptr;
   const bool vectorized = vector_len == 4 && !outlier_indices.has_value();
   if (vectorized) {
     const dim3 blocks((out_features + 3) / 4, batch);
@@ -412,11 +420,11 @@ void launch_linear(
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
       weight_scale.has_value() ? weight_scale->data_ptr<weight_t>() : nullptr,
       weight_bias.has_value() ? weight_bias->data_ptr<weight_t>() : nullptr,
-      bias.has_value() ? bias->data_ptr<scalar_t>() : nullptr, batch, group_size,
+      bias_data, batch, group_size,
       in_features, out_features, outlier_size, num_centroids, num_res_centroids,
       index_bits, res_bits, indices.size(2),
       (out_features + vector_len - 1) / vector_len, norm_dim, res_centroids.has_value(),
-      inverse_perm.has_value(), weight_scale.has_value(), bias.has_value());
+      inverse_perm.has_value(), weight_scale.has_value(), bias_is_fp32);
   } else {
     const int64_t n = batch * out_features;
     const int blocks = static_cast<int>(n);
@@ -428,13 +436,13 @@ void launch_linear(
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
       weight_scale.has_value() ? weight_scale->data_ptr<weight_t>() : nullptr,
       weight_bias.has_value() ? weight_bias->data_ptr<weight_t>() : nullptr,
-      bias.has_value() ? bias->data_ptr<scalar_t>() : nullptr, batch, group_size,
+      bias_data, batch, group_size,
       in_features, out_features, vector_len, outlier_size, outlier_vector_len,
       num_centroids, num_res_centroids, index_bits, res_bits, norm_dim,
       indices.size(2), outlier_indices.has_value() ? outlier_indices->size(1) : 0,
       (out_features + vector_len - 1) / vector_len, res_centroids.has_value(),
       outlier_indices.has_value(), inverse_perm.has_value(), weight_scale.has_value(),
-      bias.has_value());
+      bias_is_fp32);
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -793,7 +801,7 @@ at::Tensor vptq_linear_cuda(
   if (bias.has_value()) {
     TORCH_CHECK(bias->is_cuda() && bias->device() == x.device() && bias->is_contiguous(),
                 "VPTQ CUDA bias must be contiguous and on the activation device");
-    TORCH_CHECK(bias->scalar_type() == x.scalar_type(),
+    TORCH_CHECK(bias->scalar_type() == x.scalar_type() || bias->scalar_type() == at::kFloat,
                 "VPTQ CUDA bias has an unexpected dtype");
     TORCH_CHECK(bias->numel() == out_features, "VPTQ CUDA bias width mismatch");
   }

@@ -69,6 +69,19 @@ flowchart TD
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
 
+### Inherited image-generation constructors
+
+Image-token generation used to receive a framework config before the shared
+constructor adapter could run. The mixin now calls the same adapter as
+model-defined constructors before building its decoder and vocabulary head.
+Native config instances keep their identity.
+
+```mermaid
+flowchart LR
+    C["Caller config"] --> T["Normalize at the constructor boundary"]
+    T --> D["Build the owned decoder and output head"]
+```
+
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
@@ -126,6 +139,20 @@ flowchart TD
 Independent ports record their behavioral references in `NOTICE` files.
 The existing generated bundle retains its upstream notices and licenses.
 
+## Kimi K2.5 vision attention batches
+
+The vision tower now passes segment lengths to each attention block. Equal
+length segments use a single batched SDPA call with one batch entry per
+image or clip. Mixed sizes retain independent attention for each segment.
+
+```mermaid
+flowchart LR
+    L["Image and clip lengths"] --> W["Reuse lengths throughout the vision tower"]
+    W --> S{"Equal lengths and SDPA?"}
+    S -->|Yes| B["One batched attention call"]
+    S -->|No| C["Attention per segment"]
+```
+
 ## Independent modeling in the native package
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
@@ -178,6 +205,13 @@ flowchart LR
     T --> P["Build positions from the merged attention mask"]
     A --> P
 ```
+
+## MPT ALiBi allocation
+
+MPT previously built a position-bias table for the configured maximum
+context at every step. The decoder now builds the table for the current
+key axis. A static cache still uses its full masked capacity, while dynamic
+decode builds only the live suffix.
 
 ## Optional dependencies
 
@@ -264,6 +298,22 @@ flowchart LR
     I --> A["Apply the indexed attention mask"]
 ```
 
+## MPT sequence IDs
+
+MPT previously built only a causal mask even when `attn_uses_sequence_id`
+was enabled. In that mode, the native decoder now uses the current query
+positions to select the matching token types and disallows keys from other
+documents. Training requires the documented `token_type_ids` input. For
+cached continuation, the IDs cover both the cached prefix and current
+queries.
+
+```mermaid
+flowchart LR
+    I["Query and key sequence IDs"] --> E["Compare IDs at physical cache positions"]
+    E --> M["Combine the sequence and causal masks"]
+    M --> A["Apply the composed attention mask"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
@@ -332,6 +382,20 @@ flowchart LR
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## Falcon grouped-query attention
+
+Falcon's grouped-query decoder previously expanded cached keys and values
+before selecting an attention backend. SDPA now receives the compact cache
+and handles grouping using its available implementation. The eager path
+still expands heads when needed to compute attention probabilities.
+
+```mermaid
+flowchart LR
+    K["Compact K/V cache"] --> B{"Attention backend"}
+    B -->|SDPA| G["Dispatch grouped attention"]
+    B -->|Eager| E["Expand K/V for explicit attention probabilities"]
+```
 
 ## FalconMamba cached continuation
 
@@ -425,6 +489,20 @@ flowchart TD
     S --> N["canonical_checkpoint_load_config"]
     N --> D["Dense FFN gate assignment"]
     N --> R["Text and vision router assignments"]
+```
+
+## Falcon ALiBi with a static cache
+
+Falcon previously built relative bias over only the live tokens even when
+a static cache exposed additional key slots. The bias now uses the
+causal mask's physical capacity. Padding and unwritten slots keep their
+masked status, and live tokens retain their own cumulative key ranks.
+
+```mermaid
+flowchart LR
+    M["Causal mask and padding metadata"] --> K["Align valid keys to the cache capacity"]
+    K --> B["Compute ALiBi from live key ranks"]
+    B --> C["Combine the bias and causal mask"]
 ```
 
 ## Geometry overrides and decoder schedules

@@ -111,17 +111,31 @@ def _candidate_step_error(
     torch.mul(weight, scale.unsqueeze(0), out=folded)
     out_features, in_features = folded.shape
     full_groups, remainder = divmod(in_features, group_size)
-    full_columns = full_groups * group_size
+    full_width = full_groups * group_size
     if full_groups:
-        blocks = folded[:, :full_columns].view(out_features, full_groups, group_size)
-        step = (blocks.amax(dim=2, keepdim=True) - blocks.amin(dim=2, keepdim=True)) / maxq
-        group_scale = scale[:full_columns].view(1, full_groups, group_size)
-        torch.div(step, group_scale, out=blocks)
+        blocks = folded[:, :full_width].view(out_features, full_groups, group_size)
+        group_max, group_min = blocks.amax(dim=2), blocks.amin(dim=2)
+        del blocks
     if remainder:
-        block = folded[:, full_columns:]
-        step = (block.amax(dim=1, keepdim=True) - block.amin(dim=1, keepdim=True)) / maxq
-        torch.div(step, scale[full_columns:], out=block)
-    return float(folded.square_().mul_(x_mean.square().unsqueeze(0)).mean() / 12.0)
+        tail = folded[:, full_width:]
+        tail_max, tail_min = tail.amax(dim=1), tail.amin(dim=1)
+        del tail
+    del folded
+
+    # Every column in a group shares the same step. Reduce the activation
+    # weights first, so scoring only needs one value per row and group.
+    score_dtype = torch.float64 if weight.device.type in ("cpu", "cuda") else torch.float32
+    column_weight = (x_mean.to(score_dtype) / scale).square()
+    numerator = weight.new_zeros((), dtype=score_dtype)
+    if full_groups:
+        step = (group_max.to(score_dtype) - group_min) / maxq
+        group_weight = column_weight[:full_width].reshape(full_groups, group_size).sum(dim=1)
+        numerator = (step.square() * group_weight).sum()
+    if remainder:
+        step = (tail_max.to(score_dtype) - tail_min) / maxq
+        numerator = numerator + step.square().sum() * column_weight[full_width:].sum()
+    return float(numerator / (12.0 * out_features * in_features))
+
 
 
 def _top_candidates(
@@ -213,7 +227,8 @@ def compute_sinq_awq_scale(
     with torch.autocast(device_type=weight.device.type, enabled=False):
         reference = score_inputs @ score_weight.t()
 
-    task = SINQ(linear, qcfg)
+    codebook = qcfg.codebook != "uniform"
+    task = SINQ(linear, qcfg, replay_stored_codebook_scale=codebook)
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
     kurtosis = _kurtosis(weight)
 
@@ -225,13 +240,15 @@ def compute_sinq_awq_scale(
             kurtosis=kurtosis,
             group_size=group_size,
         )
-        effective = apply_sinq_scale(
-            tiles.replay, tiles.sinq_scale, tiles.group_size
-        )
+        effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
         with torch.autocast(device_type=weight.device.type, enabled=False):
             if normalize:
                 effective.div_(weight_unit)
             error = (score_inputs @ effective.t() - reference).square().mean()
+        if codebook:
+            stored = tiles.scale.to(torch.float16)
+            valid = (torch.isfinite(stored) & (stored > 0)).all()
+            error = torch.where(valid, error, float("inf"))
         del tiles, effective
         return float(error.item())
 

@@ -1126,6 +1126,12 @@ class CheckpointTranslator:
                 separate_leaf = separate_proj if tensor_name == "weight" else f"{separate_proj}_bias"
                 separate_parts = parts[: expert_pos + 1] + [separate_leaf]
                 candidates.append((".".join(separate_parts), expert_index, None, None))
+            elif proj_name in {"down_proj", "down"}:
+                # LFM2-MoE publishes the fused routed bank as ``experts.down``
+                # while most families spell it ``experts.down_proj``.
+                separate_leaf = "down" if tensor_name == "weight" else "down_bias"
+                separate_parts = parts[: expert_pos + 1] + [separate_leaf]
+                candidates.append((".".join(separate_parts), expert_index, None, None))
             return candidates
 
         if len(parts) < 2:

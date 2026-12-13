@@ -11,21 +11,33 @@ import torch
 
 from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
+from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
 from ...utils.vptq_cuda import vptq_cuda_runtime_available, vptq_cuda_runtime_error
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import bias_narrows_losslessly, linear_fp32_reduce, linear_needs_wide_bias
+from ._numerics import linear_fp32_reduce
 from ._runtime_cache import tensor_cache_key
 from .vptq_torch import VPTQLinear
 
 
-# Use the fused CUDA kernel for batches up to four rows.
+# Default crossover for CUDA devices and shapes outside the measured bands.
 _VPTQ_CUDA_FUSED_MAX_ROWS = 4
 
 
 def _vptq_cuda_fused_max_rows(module: VPTQLinear) -> int:
+    if module.in_features != 4096 or module.enable_outlier:
+        return _VPTQ_CUDA_FUSED_MAX_ROWS
+    centroids = module.centroids.weight
+    if centroids.dtype != torch.float16 or cuda_capability(centroids.device) not in ((8, 9), (12, 0)):
+        return _VPTQ_CUDA_FUSED_MAX_ROWS
+    if module.vector_len == 4 and 1024 <= module.out_features <= 4096:
+        # The vec4 kernel reconstructs each code once for four output rows.
+        return 8
+    if module.vector_len == 8 and module.out_features == 4096:
+        # The generic kernel reconstructs codes separately for each output row.
+        return 3
     return _VPTQ_CUDA_FUSED_MAX_ROWS
 
 
@@ -195,14 +207,8 @@ class VPTQCudaLinear(VPTQLinear):
             raise RuntimeError("VPTQ_CUDA requires VPTQ buffers and activations on the same CUDA device.")
 
         fused_max_rows = _vptq_cuda_fused_max_rows(self)
-        # A stored bias that FP16/BF16 cannot represent exactly keeps the FP32
-        # epilogue. An exactly representable one may still take the fused kernel:
-        # it adds the bias after its own FP32 (BF16: FP64) accumulation, so only
-        # the storage dtype changes, never the arithmetic.
-        wide_bias = linear_needs_wide_bias(x, bias) and not bias_narrows_losslessly(
-            bias, x.dtype
-        )
-        if x.dtype == self.centroids.weight.dtype and rows <= fused_max_rows and not wide_bias:
+        native_bias = bias is None or bias.dtype in (x.dtype, torch.float32)
+        if x.dtype == self.centroids.weight.dtype and rows <= fused_max_rows and native_bias:
             from ...utils.vptq_cuda import vptq_cuda_linear
 
             validated = getattr(self, "_validated_native_bounds", None)
@@ -219,7 +225,7 @@ class VPTQCudaLinear(VPTQLinear):
                 self.inverse_perm if self.enable_perm else None,
                 self.weight_scale if self.enable_norm else None,
                 self.weight_bias if self.enable_norm else None,
-                None if bias is None else bias.to(dtype=x.dtype),
+                None if bias is None else bias.contiguous(),
                 group_size=self.group_size,
                 in_features=self.in_features,
                 out_features=self.out_features,

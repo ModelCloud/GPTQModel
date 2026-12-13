@@ -122,3 +122,21 @@ never leaves the cache locked. torch 2.14+ also leaves an inert `lock` file in
 the build directory after every build; it is not a stale lock and is left in
 place. On older torch, whose `lock` file blocks builds by merely existing, a
 leftover one is removed (with a warning) while the cross-process lock is held.
+
+## NFX CPU published binaries
+
+The NFX CPU loader publishes a successfully built module under a source and
+runtime fingerprint. The fingerprint uses the Python and Torch ABI so a new
+worker can reuse a binary without a compiler or Ninja. Torch can give
+subsequent builds in the same process a numeric suffix, such as
+`gptqmodel_nfx_cpu_v1`. The published lookup accepts those names and passes
+the original filename stem to the Python extension loader, which expects the
+matching initialization symbol.
+
+```mermaid
+flowchart LR
+    Build["Native JIT build"] --> Publish["Publish using the module's JIT name"]
+    Publish --> Before["Before: probe only unversioned names"]
+    Publish --> After["After: probe standard and versioned names"]
+    After --> Import["Import using the matching filename stem"]
+```

@@ -86,27 +86,34 @@ def test_toolchain_reason_accepts_published_binary_without_tools(tmp_path, monke
 
 
 def test_warm_cache_loads_without_compiler(tmp_path, monkeypatch):
-    """A binary published with a toolchain stays loadable after it disappears (#7885)."""
+    """Versioned binaries stay loadable by a fresh worker without build tools."""
 
     _require()
-    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "cache"))
+    # New build directories cause real successive JIT builds of the same name.
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "first"))
     monkeypatch.delenv("CXX", raising=False)
     monkeypatch.setattr(cpu, "_loader", cpu._ExtensionLoader())
-    assert cpu.load() is not None
-    artifact = cpu._published_artifact()
-    assert artifact is not None and artifact.is_file()
-
-    # A fresh worker on the same cache has neither a compiler nor Ninja.
-    monkeypatch.setattr(cpu.shutil, "which", lambda name: None)
-    monkeypatch.setattr(cpu, "_find_ninja", lambda: None)
-    monkeypatch.setattr(
-        cpu, "_build",
-        lambda *args, **kwargs: pytest.fail("warm cache attempted a rebuild"),
-    )
+    first = cpu.load()
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "second"))
     monkeypatch.setattr(cpu, "_loader", cpu._ExtensionLoader())
+    second = cpu.load()
+    assert first.__name__ != second.__name__
 
-    assert cpu.available(), cpu.last_error()
-    assert cpu.load() is not None
+    script = f"""
+import sys
+import torch
+from gptqmodel_nfx import cpu
+assert cpu.available(), cpu.last_error()
+module = cpu.load()
+assert module.__name__ == {second.__name__!r}
+weight = torch.arange(512, dtype=torch.float32).reshape(8, 64) / 1024
+layer = cpu.NfxCpuLinear.from_weight(weight)
+assert torch.equal(layer(torch.ones(1, 64)), weight.sum(1).unsqueeze(0))
+assert 'torch.utils.cpp_extension' not in sys.modules
+"""
+    env = dict(os.environ, PATH=str(tmp_path / "empty-path"))
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_find_ninja_resolves_environment_executable(tmp_path, monkeypatch):

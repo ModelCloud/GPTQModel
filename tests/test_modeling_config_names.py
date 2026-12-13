@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib
 import json
 from pathlib import Path
 
 import pytest
+import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError, StrictDataclassFieldValidationError
 
 from gptqmodel.models.ports.moss_transcribe_diarize import MossTranscribeDiarizeAudioConfig
@@ -205,3 +207,36 @@ def test_nested_geometry_override_keeps_explicit_checkpoint_schedule():
     config = Qwen3_5Config.from_dict(saved, text_config={"layers_hidden": 2, "layer_types": schedule})
     assert config.text_config.layer_types == schedule
     assert saved["text_config"]["layer_types"] == ["linear_attention"] * 4
+
+
+@pytest.mark.parametrize(
+    ("family", "architecture"),
+    [
+        ("minicpmv4_6", "MiniCPMV4_6ForConditionalGeneration"),
+        ("llava", "LlavaForConditionalGeneration"),
+        ("lfm2_vl", "Lfm2VlForConditionalGeneration"),
+        ("idefics2", "Idefics2ForConditionalGeneration"),
+    ],
+)
+def test_inherited_image_generation_constructor_normalizes_stock_config(family, architecture):
+    fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / f"{family}.json"
+    spec = json.loads(fixture.read_text())
+    model_module = importlib.import_module(f"gptqmodel.models.ports.native.{family}.modeling_{family}")
+    oracle_config_module = importlib.import_module(f"transformers.models.{family}.{spec['config_module']}")
+    model_class = getattr(model_module, architecture)
+    config_class = getattr(oracle_config_module, spec["config_class"])
+    supplied = config_class.from_dict(spec["config"])
+    original = supplied.to_dict()
+    native_config = model_class.config_class.from_framework_config(supplied)
+    reference = model_class(native_config).eval()
+    actual = model_class(config=supplied).eval()
+    assert supplied.to_dict() == original
+    assert reference.config is native_config
+    assert type(actual.config) is type(native_config)
+    assert type(actual.config.text_config) is type(native_config.text_config)
+    actual.load_state_dict(reference.state_dict(), strict=True)
+    ids = torch.tensor([[12, 14, 19, 21]])
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            actual(ids, use_cache=False).logits, reference(ids, use_cache=False).logits, atol=0, rtol=0,
+        )

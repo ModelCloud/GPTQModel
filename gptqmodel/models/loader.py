@@ -404,38 +404,58 @@ def _canonicalize_external_checkpoint_filters(owner, model, qcfg, checkpoint) ->
         qcfg.dynamic = {**additional_exclusions, **(qcfg.dynamic or {})}
 
 
-def _canonicalize_cptc_checkpoint_dynamic(owner, model, qcfg, checkpoint):
-    """Resolve legacy CPTC rules against the modules that own the stored tensors."""
-    from ..weight_loader import CheckpointIndex, checkpoint_files
+def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
+    """Resolve dynamic module rules against checkpoint-owned runtime weights."""
+
+    if not qcfg.dynamic or qcfg.format not in (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+        return
+
+    from ..quantization.config import dynamic_matching_pattern
+    from ..utils.model import _checkpoint_tensor_keys
 
     runtime_modules = find_modules(model)
-    index = CheckpointIndex(checkpoint_files(checkpoint))
     source_modules = {
         key.rsplit(".", 1)[0]
-        for key in index.keys()
-        if key.endswith((".cptc_packed", ".weight"))
+        for key in _checkpoint_tensor_keys(checkpoint) or ()
+        if key.endswith((".cptc_packed", ".qweight", ".weight"))
     }
     convert = _checkpoint_key_converter(owner, model, to_runtime=True)
+    ranks = {pattern: index for index, pattern in enumerate(qcfg.dynamic)}
     changes = {}
     for source in sorted(source_modules.difference(runtime_modules)):
-        # At this point the shell still owns dense weights. Translate the
-        # source module through its weight slot just as the packed loader will
-        # translate its buffers after installing the quantized shell.
+        # Quantized placeholders are built after this phase, so resolve each
+        # source through the dense weight of its current module owner.
         runtime = convert(f"{source}.weight").removesuffix(".weight")
         if runtime not in runtime_modules or runtime in source_modules:
             continue
-        rule = qcfg.dynamic_get(source)
-        if rule != qcfg.dynamic_get(runtime):
-            changes[runtime] = rule
+        source_rule = dynamic_matching_pattern(qcfg.dynamic, source)
+        runtime_rule = dynamic_matching_pattern(qcfg.dynamic, runtime)
+        if qcfg.format != FORMAT.CPTC:
+            # Preserve GPTQ's first match across the released and runtime
+            # names. CPTC retains its existing checkpoint-name precedence.
+            if source_rule is None or ranks[source_rule] >= ranks.get(runtime_rule, len(ranks)):
+                continue
+            previous_rule = changes.get(runtime)
+            if previous_rule is not None and ranks[previous_rule] <= ranks[source_rule]:
+                continue
+        if source_rule != runtime_rule:
+            changes[runtime] = source_rule
+
     if not changes:
         return
 
-    # Snapshot each module's effective rule. The old regexes can overlap in
-    # the new vocabulary, so ordered appending is insufficient. Emit exact
-    # rules for the canonical names the writer will store on re-save.
+    # Materialize the effective rule for each concrete owner so the same
+    # decisions survive a re-save under canonical checkpoint names.
     converted = {}
     for runtime in runtime_modules:
-        rule = changes[runtime] if runtime in changes else qcfg.dynamic_get(runtime)
+        if runtime in changes:
+            source_rule = changes[runtime]
+            rule = (
+                False if source_rule is not None and source_rule.startswith("-:")
+                else qcfg.dynamic.get(source_rule)
+            )
+        else:
+            rule = qcfg.dynamic_get(runtime)
         if rule is None:
             continue
         pattern = f"^{pcre.escape(runtime)}$"
@@ -4087,6 +4107,11 @@ def ModelLoader(cls):
         from .tt_blockfloat_loader import is_tt_blockfloat_checkpoint
 
         if is_tt_blockfloat_checkpoint(checkpoint_dir):
+            if backend not in (BACKEND.AUTO, BACKEND.TT_BLOCKFLOAT):
+                raise ValueError(
+                    f"tt-blockfloat checkpoint load supports the AUTO and TT_BLOCKFLOAT "
+                    f"backends, got backend={backend.value!r}."
+                )
             if requested_placement is not None or (
                 requested_device is not None
                 and str(requested_device).split(":")[0].lower() != "cpu"
@@ -4442,8 +4467,7 @@ def ModelLoader(cls):
                 gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
 
             _canonicalize_external_checkpoint_filters(cls, model, qcfg, model_save_name)
-            if format_code == FORMAT.CPTC and qcfg.dynamic:
-                _canonicalize_cptc_checkpoint_dynamic(cls, model, qcfg, model_save_name)
+            _canonicalize_checkpoint_dynamic(cls, model, qcfg, model_save_name)
             dynamic_cache_stats_before = dynamic_override_cache_stats(qcfg.dynamic) if qcfg.dynamic else None
             _apply_requested_module_tree(
                 cls, model, module_tree, qcfg, allow_auto=False

@@ -147,7 +147,7 @@ def _unpack_columnwise(
     words = torch.zeros((*qtensor.shape[:-1], blocks * bits), dtype=torch.int64, device=qtensor.device)
     words[..., :qtensor.shape[-1]] = qtensor.to(torch.int64) & 0xFFFFFFFF
     words = words.view(*qtensor.shape[:-1], blocks, bits)
-    codes = torch.empty((*qtensor.shape[:-1], blocks, 32), dtype=torch.int64, device=qtensor.device)
+    codes = torch.empty((*qtensor.shape[:-1], blocks, 32), dtype=dtype or torch.int64, device=qtensor.device)
     mask = (1 << bits) - 1
     for index in range(32):
         bit = index * bits
@@ -156,8 +156,7 @@ def _unpack_columnwise(
         if shift + bits > 32:
             value |= words[..., word + 1] << (32 - shift)
         codes[..., index] = value & mask
-    codes = codes.flatten(-2)[..., :count]
-    return codes if dtype is None else codes.to(dtype)
+    return codes.flatten(-2)[..., :count]
 
 
 def unpack_awq(qweight: torch.Tensor, qzeros: torch.Tensor, bits: int, count: int = None):

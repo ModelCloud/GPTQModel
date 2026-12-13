@@ -403,3 +403,59 @@ def test_local_checkpoint_loads_when_both_metadata_files_agree(
         logits = model.model(input_ids=input_ids).logits
     assert torch.isfinite(logits).all()
     assert "`dynamic` exclusions disagree" not in capsys.readouterr().out
+
+
+def test_native_gptq_dynamic_released_exclusion_preserves_dense_owner_after_resave(tmp_path):
+    from safetensors.torch import save_file
+    from test_checkpoint_interop_4053 import _build_gptq_v1_checkpoint, _load, _logits, _tiny_llama
+
+    source = tmp_path / "released"
+    config, model = _tiny_llama()
+    released_name = "model.layers.0.mlp.down_proj"
+    expected_dense = model.get_submodule(released_name).weight.detach().clone()
+    packed = _build_gptq_v1_checkpoint(str(source), tiny_model=(config, model))
+    checkpoint = {
+        name: tensor for name, tensor in packed.items()
+        if not name.startswith(f"{released_name}.")
+    }
+    checkpoint[f"{released_name}.weight"] = expected_dense
+    save_file(checkpoint, source / "model.safetensors", metadata={"format": "pt"})
+    metadata = source / "quantize_config.json"
+    payload = json.loads(metadata.read_text(encoding="utf-8"))
+    payload["dynamic"] = {f"-:{released_name}": {}}
+    metadata.write_text(json.dumps(payload), encoding="utf-8")
+
+    wrapped = _load(str(source))
+    down = wrapped.model.model.layers[0].mlp.down
+    assert type(down) is torch.nn.Linear
+    torch.testing.assert_close(down.weight, expected_dense, rtol=0, atol=0)
+    logits = _logits(wrapped.model)
+    assert logits.isfinite().all()
+
+    published = tmp_path / "published"
+    wrapped.save(str(published))
+    reloaded = _load(str(published))
+    assert type(reloaded.model.model.layers[0].mlp.down) is torch.nn.Linear
+    torch.testing.assert_close(_logits(reloaded.model), logits, rtol=0, atol=0)
+
+
+def test_native_gptq_dynamic_first_match_includes_released_names(tmp_path):
+    from test_checkpoint_interop_4053 import _build_gptq_v1_checkpoint, _load
+
+    source = tmp_path / "released"
+    packed = _build_gptq_v1_checkpoint(str(source))
+    metadata = source / "quantize_config.json"
+    payload = json.loads(metadata.read_text(encoding="utf-8"))
+    payload["bits"] = 8
+    payload["dynamic"] = {
+        "+:.*_proj$": {"bits": 4},
+        "+:model.layers.0.self_attn.q$": {"bits": 8},
+    }
+    metadata.write_text(json.dumps(payload), encoding="utf-8")
+
+    wrapped = _load(str(source))
+    query = wrapped.model.model.layers[0].self_attn.q
+    assert query.bits == 4
+    torch.testing.assert_close(
+        query.qweight, packed["model.layers.0.self_attn.q_proj.qweight"], rtol=0, atol=0,
+    )

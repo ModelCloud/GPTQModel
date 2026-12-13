@@ -243,3 +243,16 @@ def test_prefill_and_decode_match_cpu_on_device(tmp_path):
         _no_dense_weight_retained(model, cfg)
     finally:
         close_mesh(owner="test_tt_llama")
+
+
+def test_tt_blockfloat_public_load_requires_matching_backend(tmp_path):
+    from gptqmodel import BACKEND, GPTQModel
+
+    path, _ = _checkpoint(tmp_path, _config())
+    for backend in (BACKEND.AUTO, BACKEND.TT_BLOCKFLOAT):
+        wrapper = GPTQModel.load(path, device="cpu", backend=backend)
+        assert type(wrapper.model.model.layers[0].self_attn.q).__name__ == "TTBlockfloatLinear"
+
+    for incompatible in (BACKEND.GPTQ_TORCH, BACKEND.MARLIN):
+        with pytest.raises((TypeError, ValueError), match="tt-blockfloat.*backend"):
+            GPTQModel.load(path, device="cpu", backend=incompatible)

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Custom CUDA/HIP FP64 triangular systems for CPTC YAQA block feedback."""
+"""Custom CUDA/HIP triangular solves and CPTC YAQA block feedback."""
 
 from __future__ import annotations
 
@@ -22,11 +22,30 @@ def solve_triangular_supported(
         return False
     if A.layout != torch.strided or B.layout != torch.strided:
         return False
-    if A.dtype != torch.float64 or B.dtype != A.dtype or B.device != A.device:
+    if A.dtype not in (torch.float32, torch.float64) or B.dtype != A.dtype or B.device != A.device:
         return False
-    if (torch.is_grad_enabled() and (A.requires_grad or B.requires_grad)) or A.is_neg() or B.is_neg():
+    if (
+        (torch.is_grad_enabled() and (A.requires_grad or B.requires_grad))
+        or A.is_neg()
+        or B.is_neg()
+        or torch.autograd.forward_ad._current_level >= 0
+    ):
         return False
-    if A.ndim != 3 or B.ndim != 3:
+    if A.ndim == B.ndim == 2:
+        rows, width = B.shape
+        if A.shape != (rows, rows) or not (2 <= rows <= 32 and 1 <= width <= 16384):
+            return False
+        contiguous = B.is_contiguous()
+        if not contiguous and B.stride() != (1, rows):
+            return False
+        # Exact order 32 specializes both substitution and shared-memory
+        # addressing. Intermediate orders use a padded 32-row kernel.
+        if torch.version.hip is not None:
+            return rows <= 24 or rows == 32
+        if A.dtype == torch.float64:
+            return rows <= 24 or (contiguous and (rows <= 28 or rows == 32))
+        return True
+    if A.ndim != 3 or B.ndim != 3 or A.dtype != torch.float64:
         return False
     batch, rows, width = B.shape
     return (
@@ -46,10 +65,23 @@ def solve_triangular(
     unitriangular: bool = False,
     left: bool = True,
 ) -> torch.Tensor:
-    """Solve the batched triangular system without materializing either view."""
+    """Solve the triangular system directly from its operand views."""
     if not solve_triangular_supported(A, B, upper=upper, unitriangular=unitriangular, left=left):
         raise ValueError("operands are outside the CUDA/HIP triangular solve envelope")
-    return load_kernel("solve_triangular").solve_triangular(A, B, upper, unitriangular)
+    return _unchecked_solve_triangular(A, B, upper=upper, unitriangular=unitriangular)
+
+
+def _unchecked_solve_triangular(
+    A: torch.Tensor,
+    B: torch.Tensor,
+    *,
+    upper: bool = False,
+    unitriangular: bool = False,
+    left: bool = True,
+) -> torch.Tensor:
+    extension = load_kernel("solve_triangular")
+    solve = extension.solve_matrix if A.ndim == 2 else extension.solve_triangular
+    return solve(A, B, upper, unitriangular)
 
 
 def try_cptc_feedback(factor: torch.Tensor, rows: int) -> torch.Tensor | None:

@@ -7,6 +7,7 @@ import torch
 
 from gptqmodel_torch.linalg import _gpu_cholesky as gpu
 from gptqmodel_torch.linalg._gpu_bridge import KernelBuildError, load_kernel, supported_device
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +24,11 @@ def accelerator():
     return device
 
 
-@pytest.mark.parametrize("n,dtype,batch", [(7, torch.float32, 2), (16, torch.float64, 1), (512, torch.float64, 1)])
+@pytest.mark.parametrize(
+    "n,dtype,batch",
+    [(7, torch.float32, 2), (13, torch.float32, 3), (16, torch.float64, 1),
+     (31, torch.float32, 7), (512, torch.float64, 1), (576, torch.float64, 1)],
+)
 @pytest.mark.parametrize("upper", [False, True])
 def test_cholesky_ex_against_fp64_factor(accelerator, n, dtype, batch, upper):
     generator = torch.Generator("cpu").manual_seed(4491)
@@ -49,16 +54,17 @@ def test_cholesky_ex_against_fp64_factor(accelerator, n, dtype, batch, upper):
     assert not output.L.cpu().masked_select(unused).any().item()
 
 
-def test_cholesky_ex_batch_failure_status(accelerator):
-    matrix = torch.eye(8, device=accelerator).expand(3, -1, -1).clone()
+@pytest.mark.parametrize("size", [8, 24, 32])
+def test_cholesky_ex_batch_failure_status(accelerator, size):
+    matrix = torch.eye(size, device=accelerator).expand(3, -1, -1).clone()
     matrix[1, 3, 3] = -1
-    matrix[2, 5, 5] = 0
+    matrix[2, size - 1, size - 1] = 0
     result = gpu.cholesky_ex(matrix)
     expected = torch.linalg.cholesky_ex(matrix)
     torch.testing.assert_close(result.info, expected.info, rtol=0, atol=0)
-    assert result.info.tolist() == [0, 4, 6]
+    assert result.info.tolist() == [0, 4, size]
     with pytest.raises(torch.linalg.LinAlgError, match="Batch element 1.+order 4"):
-        gpu.cholesky_ex(matrix, check_errors=True)
+        linalg_dispatch("cholesky_ex", matrix, check_errors=True)
 
 
 def test_cholesky_ex_blocked_failure_status(accelerator):

@@ -48,6 +48,18 @@ with centroid updates on sampled weight blocks. A separate subset of weight
 blocks selects the final table. The packer encodes the projection using
 those exact BF16 levels and saves no scale tensor.
 
+The fitted BF16 Lloyd update counts and sums assignments by cell. When the
+training samples fit exactly in the FP64 accumulator in any addition order,
+the fit uses fixed-size indexed accumulators.
+
+```mermaid
+flowchart LR
+    A["Before: each sample's cell"] --> B["Expand into a sample-by-cell assignment matrix"]
+    C["Now: each sample's cell"] --> D{"FP64 cell sums are exact in any order?"}
+    D -->|Yes| E["Add to a fixed-size cell accumulator"]
+    D -->|No| F["Keep the original dense reduction order"]
+```
+
 Import `CPTCodebookConfig` from `gptqmodel` and set
 `codebook=CPTCodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
 FP32 block scales for a new quantization. Older checkpoints without a
@@ -145,6 +157,14 @@ the routed experts.
 The CPTC paper's LLM experiment uses these transforms and two-sided rounding
 with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
 order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)
+
+```mermaid
+flowchart LR
+    A["Before: finite positive projection RMS"] --> B["Use direct norm"]
+    C["Now: finite projection RMS"] --> D{"RMS stays above the square-underflow boundary?"}
+    D -->|Yes| E["Use direct norm"]
+    D -->|No| F["Normalize by the peak and accumulate energy"]
+```
 
 ```mermaid
 flowchart TD
@@ -472,6 +492,17 @@ For a CPU trellis with carry bits, the quantizer can load the
 `gptqmodel_cptc` for the selected device. When `trellis_depth == bits`, each
 symbol is independent and `viterbi_encode` selects the nearest codebook entry
 in Torch. CPU quantization skips the extension load for that geometry.
+
+The cached L16 FP16 encoder uses a transposed table layout. Quantization now
+prepares that layout once while a codebook is live. The ordinary, parity,
+and exact parity retry calls can all consume the prepared table.
+
+```mermaid
+flowchart LR
+    A["Before: one fixed codebook"] --> B["Each wave copies the native table layout"]
+    C["Now: one fixed codebook"] --> D["Prepare native layout once"]
+    D --> E["Encode waves and parity retries"]
+```
 
 ```mermaid
 flowchart TD

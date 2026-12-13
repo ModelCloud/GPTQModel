@@ -244,30 +244,28 @@ def _sinkhorn_scales(
     log_mu_row = torch.zeros((tiles, rows, 1), dtype=dtype, device=device)
 
     for _ in range(max(int(iters), 0)):
+        # Propose a new pair of multipliers from the current tile.
+        running = 1.0 - gate
+        std_row = row_std.clamp(clip_min, clip_max)
+        std_col = col_std.clamp(clip_min, clip_max)
+        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
+        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
+        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
+        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
+
+        # Score this update, including the last one in the iteration budget.
         mu_col = log_mu_col.exp()
         mu_row = log_mu_row.exp()
         current = m / mu_col.unsqueeze(1) / mu_row
-
-        cur_row_std = _std_or_zero(current, dim=2)
-        cur_col_std = _std_or_zero(current, dim=1)
-        imbalance = _imbalance(cur_row_std, cur_col_std)
+        row_std = _std_or_zero(current, dim=2)
+        col_std = _std_or_zero(current, dim=1)
+        imbalance = _imbalance(row_std, col_std)
         better = imbalance <= best
 
         best = torch.minimum(best, imbalance)
         best_mu_col = torch.where(better.unsqueeze(1), mu_col, best_mu_col)
         best_mu_row = torch.where(better.unsqueeze(1).unsqueeze(2), mu_row, best_mu_row)
-
-        # A tile stops updating once its imbalance exceeds the best seen.
         gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
-        running = 1.0 - gate
-
-        std_row = cur_row_std.clamp(clip_min, clip_max)
-        std_col = cur_col_std.clamp(clip_min, clip_max)
-        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
-        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
-
-        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
-        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
 
     normalized = m / best_mu_col.unsqueeze(1) / best_mu_row
     return normalized, best_mu_row, best_mu_col.unsqueeze(1)
@@ -325,8 +323,11 @@ class SINQ(RTN):
         module,
         qcfg: SINQConfig,
         awq_scale: torch.Tensor | None = None,
+        *,
+        replay_stored_codebook_scale: bool = False,
     ):
         super().__init__(module=module, qcfg=qcfg)
+        self._replay_stored_codebook_scale = replay_stored_codebook_scale
         self.sinkhorn_stats: dict[str, object] | None = None
         self.sinq_scale: torch.Tensor | None = None
         if awq_scale is not None:
@@ -455,6 +456,7 @@ class SINQ(RTN):
                 row_scale,
                 self.qcfg.codebook,
                 codes_out=codes_out,
+                replay_stored_scale=self._replay_stored_codebook_scale,
             )
             if scale_view is not None:
                 col_scale = col_scale / scale_view
@@ -481,6 +483,7 @@ class SINQ(RTN):
         codebook: str,
         *,
         codes_out: torch.Tensor | None = None,
+        replay_stored_scale: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit the NF4/NF3 grid on a Sinkhorn-normalized tile.
 
@@ -545,8 +548,16 @@ class SINQ(RTN):
         codes = codes.view_as(centered)
         if codes_out is not None:
             codes_out.copy_(codes)
-        dequant = (levels[codes] - zero) * step * unit * row_scale
         stored_scale = step * unit * row_scale
+        values = levels[codes] - zero
+        if replay_stored_scale:
+            # A-SINQ scores the same step that its fitted codes will use
+            # after packing. The scorer rejects unrepresentable scales.
+            decoded_scale = stored_scale.to(torch.float16).float()
+            usable = torch.isfinite(decoded_scale) & (decoded_scale > 0.0)
+            dequant = values * torch.where(usable, decoded_scale, 1.0)
+        else:
+            dequant = values * step * unit * row_scale
         if not bool(
             torch.isfinite(dequant).all() and torch.isfinite(stored_scale).all()
         ):
@@ -1093,8 +1104,24 @@ class SINQ(RTN):
         replay = quantized.to(weight_dtype)
         # Both operands are in [out, in] order here. The column transform is
         # part of the reconstructed weight but stays separate during packing.
-        effective = apply_sinq_scale(replay, sinq_scale, group_size)
-        mean_abs_err = weights.sub_(effective).abs_().mean().item()
+        panel_rows = 256
+        if sinq_scale.ndim == 2 and group_size <= panel_rows:
+            panel_rows = panel_rows // group_size * group_size
+        start = 0
+        while start < out_features:
+            stop = min(start + panel_rows, out_features)
+            panel_scale = sinq_scale
+            if sinq_scale.ndim == 2:
+                first_tile = start // group_size
+                if group_size > panel_rows:
+                    stop = min(stop, (first_tile + 1) * group_size)
+                last_tile = (stop - 1) // group_size
+                panel_scale = sinq_scale[first_tile : last_tile + 1]
+            effective = apply_sinq_scale(replay[start:stop], panel_scale, group_size)
+            weights[start:stop].sub_(effective)
+            del effective
+            start = stop
+        mean_abs_err = weights.abs_().mean().item()
 
         if isinstance(self.module, transformers.Conv1D):
             quantized = quantized.t()

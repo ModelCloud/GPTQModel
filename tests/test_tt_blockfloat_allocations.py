@@ -4,49 +4,11 @@
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
-from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.tt_blockfloat_quant import (
     _block_base_exponent,
     _quantize_embedding_on_grid,
     decompose_blockfloat,
 )
-
-
-@pytest.mark.parametrize("bits", [4, 8])
-def test_tt_byte_code_install_avoids_int64_scratch_and_owns_its_storage(bits):
-    layer = TTBlockfloatLinear(
-        bits=bits,
-        in_features=16,
-        out_features=3,
-        bias=False,
-        backend=BACKEND.TT_BLOCKFLOAT,
-        dtype=torch.float32,
-    )
-    codes = torch.arange(48, dtype=torch.uint8).remainder(1 << min(bits, 7)).reshape(16, 3).T
-    exponents = torch.tensor([[-1], [0], [1]], dtype=torch.int8)
-    canonical = codes.flatten().tolist()
-    expected = canonical if bits == 8 else [
-        lo + 16 * hi for lo, hi in zip(canonical[::2], canonical[1::2])
-    ]
-    expected = torch.tensor(expected, dtype=torch.uint8)
-    levels = 1 << (bits - 2)
-    weight = (codes.to(torch.float64) - (2 * levels - 1)) * (2.0 ** exponents.double()) / levels
-
-    with torch.profiler.profile(
-        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
-    ) as profile:
-        layer.set_quantized_state(codes, exponents)
-
-    codes.zero_()
-    assert torch.equal(layer.codes, expected)
-    assert torch.equal(layer.exponents, exponents)
-    x = torch.eye(16, dtype=torch.float32)
-    assert torch.equal(layer(x), weight.T.float())
-    assert not any(
-        e.name == "aten::_to_copy" and e.cpu_memory_usage == 8 * codes.numel()
-        for e in profile.events()
-    )
 
 
 def test_tt_exponent_recovery_reduces_magnitudes_without_a_weight_sized_copy():

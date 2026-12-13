@@ -37,7 +37,7 @@ def _sequential_clip_grid(qcfg, w, input_feat, n_grid=20, max_shrink=0.5):
     for step in range(int(n_grid * max_shrink)):
         bound = original_bound * (1 - step / n_grid)
         clipped = torch.clamp(w, -bound, bound)
-        wide = torch.float64 if w.dtype in (torch.float16, torch.bfloat16) else w.dtype
+        wide = torch.float64
         if qcfg.sym:
             scale = clipped.abs().amax(-1, keepdim=True).clamp(min=1e-5)
             scale = scale / (2 ** (qcfg.bits - 1) - 1)

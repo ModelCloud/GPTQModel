@@ -51,3 +51,15 @@ def test_blockfloat_gptq_preserves_fp32_error_feedback_under_autocast(axis):
         assert torch.is_autocast_enabled("cpu")
     torch.testing.assert_close(ordinary, expected, rtol=0, atol=0)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_in_axis_gptq_computes_fixed_block_scales_once():
+    generator = torch.Generator().manual_seed(9)
+    weight = torch.randn(32, 144, generator=generator) * 0.1
+    x = torch.randn(256, 144, generator=generator)
+    hessian = x.T @ x
+    expected = _sequential_oracle(weight, hessian, "in")
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = gptq_solve_blockfloat(weight, hessian, bits=4, block_axis="in")
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert sum(event.count for event in profile.key_averages() if event.key == "aten::pow") <= 2

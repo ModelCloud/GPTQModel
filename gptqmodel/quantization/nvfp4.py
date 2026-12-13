@@ -308,7 +308,7 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
     grid = e4m3_positive_values(device=scale.device) * global_scale
-    return (_nearest_grid_index(scale, grid) + 1).to(torch.uint8)
+    return _scale_codes_on_grid(scale, grid)
 
 
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
@@ -387,6 +387,10 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
     return torch.where(upper_distance < lower_distance, upper, lower)
 
 
+def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+    return (_nearest_grid_index(scales, grid) + 1).to(torch.uint8)
+
+
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid.
 
@@ -439,6 +443,14 @@ def max_scale_per_block(
         amax = block_amax.to(torch.float32)
     scale = amax / E2M1_MAX
     return project_e4m3_scale(scale, global_scale)
+
+
+def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    # Validating the largest block maximum also validates all block maxima.
+    global_scale = nvfp4_global_scale(block_amax.amax())
+    grid = e4m3_positive_values(device=block_amax.device) * global_scale
+    scales = grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)]
+    return global_scale, grid, scales
 
 
 def _candidate_indices(
@@ -716,8 +728,7 @@ def gptq_nvfp4_quantize(
     # One block reduction serves both the global multiplier and the per-block
     # scales; ``abs()`` on the whole matrix would allocate a second copy.
     block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
-    global_scale = nvfp4_global_scale(block_amax.amax())
-    initial_scales = max_scale_per_block(work, global_scale, block_amax=block_amax)
+    global_scale, grid, initial_scales = _initialize_scale_grid(block_amax)
     hessian = hessian.to(work.device)
     if _factor_cache is None:
         u, hessian_scale = _solve_factor(hessian, damp_percent)
@@ -728,8 +739,6 @@ def gptq_nvfp4_quantize(
             (work.device, damp_percent),
             lambda: _solve_factor(hessian, damp_percent),
         )
-
-    grid = e4m3_positive_values(device=work.device) * global_scale
 
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     units = torch.empty((rows, columns), dtype=torch.float32, device=work.device)
@@ -787,7 +796,7 @@ def gptq_nvfp4_quantize(
     return NVFP4QuantResult(
         weight=units,
         packed=pack_e2m1_codes(codes),
-        scale_codes=encode_e4m3_codes(scales, global_scale),
+        scale_codes=_scale_codes_on_grid(scales, grid),
         global_scale=global_scale.detach(),
         stats=stats,
     )
@@ -798,14 +807,12 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """Max-scaled independent rounding for a projection without calibration."""
     blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
     block_amax = _block_absolute_max(blocks)
-    global_scale = nvfp4_global_scale(block_amax.amax())
-    scales = max_scale_per_block(weight, global_scale, block_amax=block_amax)
-    blocks = weight.reshape(*scales.shape, NVFP4_BLOCK)
+    global_scale, grid, scales = _initialize_scale_grid(block_amax)
     units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
     return NVFP4QuantResult(
         weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
         packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
-        scale_codes=encode_e4m3_codes(scales, global_scale),
+        scale_codes=_scale_codes_on_grid(scales, grid),
         global_scale=global_scale.detach(),
         stats=None,
     )

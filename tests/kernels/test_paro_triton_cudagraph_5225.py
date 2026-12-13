@@ -97,6 +97,27 @@ def _reset_dynamo() -> None:
     torch._dynamo.reset()
 
 
+def test_paro_triton_tunes_short_and_long_prefill_separately(monkeypatch):
+    module, _ = _build_nonidentity_layer()
+    if not module.paro_triton_autotune_enabled:
+        pytest.skip("requires the enabled native Paro autotune policy")
+    benchmark = module._benchmark_plan
+    measured_rows = []
+
+    def observe(candidate, rotated):
+        measured_rows.append(rotated.shape[0])
+        return benchmark(candidate, rotated)
+
+    monkeypatch.setattr(module, "_benchmark_plan", observe)
+    with torch.inference_mode():
+        for rows in (32, 128, 16, 256):
+            x = torch.randn(rows, module.in_features, device="cuda", dtype=torch.float16) * 0.125
+            oracle = module._forward_triton_dense(module._rotate_inputs(x))
+            torch.testing.assert_close(module(x), oracle, rtol=2e-3, atol=2e-3)
+    assert set(measured_rows) == {32, 128}
+    assert len(module._plan_cache) == 2
+
+
 def test_nonidentity_layer_traces_with_zero_graph_breaks():
     """A warmed eager forward must make the whole traced forward one graph."""
     module, x = _build_nonidentity_layer()
@@ -208,3 +229,23 @@ def test_optimize_compiles_a_tiny_paro_model_without_breaks():
         out = harness.model(x)
     assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
     torch.testing.assert_close(out, reference, atol=2e-2, rtol=1e-2)
+
+
+def test_paro_triton_flattens_a_batched_suffix_once():
+    module, _ = _build_nonidentity_layer()
+    k = module.in_features
+    x = torch.randn(8, 5, k, dtype=torch.float16, device="cuda")[:, -2:, :]
+    assert not x.is_contiguous()
+    with torch.inference_mode():
+        expected = module(x.reshape(-1, k)).reshape(*x.shape[:-1], module.out_features)
+        module(x)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True
+        ) as profile:
+            actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    clones = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::clone" and event.input_shapes[0] == list(x.shape)
+    )
+    assert clones == 1

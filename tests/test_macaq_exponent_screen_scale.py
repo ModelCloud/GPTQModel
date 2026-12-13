@@ -26,6 +26,7 @@ import pytest
 import torch
 
 from gptqmodel.quantization import macaq
+from gptqmodel.quantization.config import MacaqConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -95,7 +96,7 @@ def _oracle_screen(weight: torch.Tensor, hessian_diagonal: torch.Tensor, offsets
         total = 0.0
         for column, value in enumerate(row.tolist()):
             _, residual_sq = _nearest_level(value / scale)
-            total += float(hdiag[column].item()) * residual_sq
+            total += float(hdiag[column].item()) * residual_sq * scale * scale
         errors[offset] = total / normalizer
 
     ordered = list(offsets)
@@ -315,3 +316,32 @@ def test_wide_but_representable_diagonal_recenters_without_flushing():
     _, oracle_offset, oracle_exponent = _oracle_screen(weight, hdiag)
     assert int(log2_scale[0, 0].item()) == oracle_exponent
     assert oracle_offset == 0
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("power", [0, 126])
+def test_macaq_exponent_search_keeps_finite_curvature_order_in_the_payload(device, power):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    row = torch.tensor([[7.0] + [5.0] * 15 + [1.5] * 16], dtype=torch.bfloat16)
+    hdiag = torch.full((BLOCK,), 2.0**power, dtype=torch.float64)
+    errors, _, exponent = _oracle_screen(row, hdiag)
+    assert exponent == 0
+    assert errors[0] < errors[1] < errors[-1]
+
+    layer = torch.nn.Linear(BLOCK, 1, bias=False, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(row)
+    task = macaq.Macaq(layer, MacaqConfig(
+        pre_mode="none", rotation="none", do_flip=False, ridge=0.0,
+        exp_screen=True, offload_to_disk=False,
+    ))
+    task.add_batch(torch.eye(BLOCK, dtype=torch.bfloat16, device=device) * 2.0**(power // 2), None)
+    captured = task.materialize_hessian(torch.device(device))
+    torch.testing.assert_close(captured.cpu().double(), torch.diag(hdiag), rtol=0, atol=0)
+    result, _, _ = task.quantize()
+
+    assert result.W_scales.view(torch.uint8).item() == exponent + 127
+    actual = macaq.dequantize_mxfp4(result.W_packed, result.W_scales, BLOCK).cpu()
+    expected = torch.tensor(_oracle_codes(row, exponent), dtype=actual.dtype).reshape_as(actual)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

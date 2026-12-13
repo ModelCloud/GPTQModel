@@ -106,6 +106,14 @@ matmuls. Its shared AWQ weight statistic normalizes each group, including a
 short final group, by its own magnitude. Plain SINQ remains the baseline
 candidate on the resolved grid.
 
+For NF4/NF3, the scorer uses the fitted codebook indices and the FP16 row
+scales that the checkpoint stores. Previously the score used the unrounded
+working reconstruction, which could reverse the ordering of nearby
+candidates. SINQ produces the candidate replay from the stored step
+during the fit. `compute_sinq_awq_scale` folds the stored column multiplier
+into that replay and measures the output error. A candidate whose row scale cannot be stored receives infinite
+loss.
+
 ## Precision expectations
 
 4-bit is the recommended default. 3-bit remains behind calibrated GPTQ, and
@@ -189,6 +197,11 @@ FP32 and walks multiplicative row/column scales toward a common target:
   `[-0.3, 10.0]`;
 - the best imbalance seen during the walk is retained, and a tile whose
   imbalance rises is frozen so later updates cannot make it worse.
+
+`_sinkhorn_scales` scores the unscaled tile and every proposed update within
+`sinkhorn_iters`. The previous order scored before updating, leaving the last
+proposal unused. A one-iteration fit now accepts its first proposal when its
+imbalance improves and retains the unscaled tile when it regresses.
 
 The stored output-row scale is folded into `scales`; the input-column scale is
 stored separately as `sinq_scale`. The 1D uniform affine forward passes
@@ -457,6 +470,12 @@ runs one calibration pre-pass before the weight-only looper mutates any layer:
 4. Select the candidate with the smallest dense-output reconstruction error,
    including the calibration-free plain-SINQ result as a baseline.
 5. Fold that scale into the weight and store its inverse in `sinq_scale`.
+
+`_candidate_step_error` reduces the squared activation-to-scale ratio within
+each input group, then multiplies the group total by each output row's squared
+step. Previously the proxy expanded each step back to every input column.
+The grouped reduction keeps the original per-element normalization and uses
+the actual width of a partial final group.
 
 The scale is folded before the affine fit:
 
@@ -1043,6 +1062,18 @@ calibration and evaluation windows; the applied ratios are collected from
 - [Transformers SINQ documentation](https://huggingface.co/docs/transformers/main/quantization/sinq).
 
 ### Folding replay scales with partial output tiles
+
+The quantization error folds column scales into the replay in panels and
+subtracts the resulting values from the owned source copy. A panel stays
+within 256 output rows, and the final mean reads the whole error tensor.
+
+```mermaid
+flowchart LR
+    A["Before: replay weights"] --> B["Fold a full effective projection"]
+    C["Now: replay weights"] --> D["Fold and subtract one row panel at a time"]
+    B --> E["Reduce mean absolute error"]
+    D --> E
+```
 
 Before this change, a partial final output tile caused replay to repeat every
 tile's FP32 column scale for each row, then multiply the whole projection and

@@ -53,6 +53,27 @@ flowchart LR
     D -->|No| F[Use ordinary decode or existing wide fallback]
 ```
 
+### Logical operands and GPU gradients
+
+Native CPU and GPU launches resolve a tensor's lazy sign before reading its
+storage. The CUDA launcher also reads a contiguous view of checkpoint bias
+when needed. The registered bias retains its original shape and values.
+
+For GPU reverse-mode gradients, the projection and backward reconstruct the
+weight from packed output-row panels. Backward saves only the packed tensors
+needed for the input gradient. Small decode batches now take this path when
+the input or bias requires a gradient, regardless of the normal prefill
+threshold.
+
+```mermaid
+flowchart LR
+    Input["NfxDeviceLinear.forward"] --> Grad{"Input or bias needs a gradient?"}
+    Grad -- No --> Normal["Existing decode and prefill selection"]
+    Normal --> Launch["Canonical native decode resolves sign and strides"]
+    Grad -- Yes --> Panels["packed_linear reconstructs one weight panel"]
+    Panels --> Backward["Backward reads packed buffers and reconstructs panels"]
+```
+
 ## Apple MLX and Metal arithmetic
 
 Metal Shading Language has no `double` type, and MLX allows `float64` operations only on its CPU stream. NF57's custom Metal decoder restores the original binary64 bits into `uint64` buffers. The default `MlxNF57Linear` projection (`backend="auto"`), `backend="cpu"` and `emulate=False` use MLX CPU FP64 matmul after decoding. [Apple Metal Shading Language specification, §2.1](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf#page=25) · [MLX data types](https://ml-explore.github.io/mlx/build/html/python/data_types.html#supported-data-types)
@@ -126,6 +147,11 @@ flowchart TD
 ```
 
 ### AMD EPYC
+
+Bias-free packed CPU projections pass an absent launch bias. The native
+epilogue supplies zero without materializing a per-call vector. Projections
+with bias add the stored value once after their reduction.
+
 
 #### NF28 vs FP32
 

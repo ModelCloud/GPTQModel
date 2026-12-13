@@ -15,6 +15,7 @@ import torch
 
 #: AWQ's activation-aware scale search scores this many ratios in ``[0, 1)``.
 AWQ_SCALE_GRID = 20
+_AWQ_WEIGHT_STAT_TILE_ELEMENTS = 2 * 1024 * 1024
 
 
 class ScaleSearchError(ValueError):
@@ -84,7 +85,19 @@ def weight_mean(
     if len(group_sizes) != len(weights):
         raise ValueError("Expected one AWQ group size per linear layer.")
 
-    w_sum = torch.zeros(num_channels, dtype=torch.float32, device=first_weight.device)
+    # On CUDA the complete dim-0 reduction can allocate more scratch than
+    # the normalized matrix itself. Tile same-device half-precision groups,
+    # and sum their exact FP32 normalized values in FP64 before the final cast.
+    bounded = (
+        first_weight.device.type == "cuda"
+        and all(
+            weight.device == first_weight.device and weight.dtype in (torch.float16, torch.bfloat16)
+            for weight in weights
+        )
+        and any(weight.numel() > _AWQ_WEIGHT_STAT_TILE_ELEMENTS for weight in weights)
+    )
+    sum_dtype = torch.float64 if bounded else torch.float32
+    w_sum = torch.zeros(num_channels, dtype=sum_dtype, device=first_weight.device)
     row_count = 0
     for index, (weight, configured_group_size) in enumerate(zip(weights, group_sizes)):
         weight = weight.detach()
@@ -101,11 +114,14 @@ def weight_mean(
             )
 
         rows = weight.shape[0]
-        weight_abs = weight.abs().to(dtype=torch.float32)
-        weight_view = weight_abs.reshape(rows, -1, effective_group_size)
-        weight_view.div_(weight_view.amax(dim=2, keepdim=True).add_(1e-6))
-        # `to()` is a no-op on the accumulator's own device.
-        w_sum += weight_abs.sum(dim=0, dtype=torch.float32).to(w_sum.device)
+        tile_rows = max(1, _AWQ_WEIGHT_STAT_TILE_ELEMENTS // num_channels) if bounded else max(1, rows)
+        for tile in weight.split(tile_rows, dim=0):
+            weight_abs = tile.to(dtype=torch.float32, copy=True).abs_()
+            weight_view = weight_abs.reshape(tile.shape[0], -1, effective_group_size)
+            weight_view.div_(weight_view.amax(dim=2, keepdim=True).add_(1e-6))
+            # `to()` is a no-op on the accumulator's own device.
+            w_sum += weight_abs.sum(dim=0, dtype=sum_dtype).to(w_sum.device)
+            del weight_view, weight_abs
         row_count += rows
 
     if row_count == 0:

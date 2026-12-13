@@ -196,6 +196,33 @@ def test_fit_gaussian_table_reuses_grid_within_each_fit(monkeypatch):
     assert builds == [first.device, second.device]
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_fitted_bf16_replay_preserves_tiny_projection_energy(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    device = torch.device(device)
+    rng = torch.Generator().manual_seed(8886)
+    source = torch.randn((32, 128), generator=rng).to(device)
+    tokens = torch.randn((65, 128), generator=rng).to(device).double()
+    divisor = 2.0**77
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    options = {"device": device, "codebook_format": CPTC_CODEBOOK_BF16}
+    ordinary = quantize_weight(source, spec, **options)
+    tiny = quantize_weight(source / divisor, spec, **options)
+
+    projected = tokens @ source.double().T
+    expected = tokens @ decode_weight(*ordinary, spec, source.shape[1]).double().T
+    actual = tokens @ (decode_weight(*tiny, spec, source.shape[1]).double() * divisor).T
+    expected_loss = (expected - projected).square().sum() / projected.square().sum()
+    actual_loss = (actual - projected).square().sum() / projected.square().sum()
+    assert expected_loss < 0.02
+    torch.testing.assert_close(actual_loss, expected_loss, rtol=0, atol=0)
+    torch.testing.assert_close(tiny[0], ordinary[0], rtol=0, atol=0)
+    torch.testing.assert_close(
+        tiny[1].view(torch.bfloat16).float() * divisor, ordinary[1].view(torch.bfloat16).float(), rtol=0, atol=0
+    )
+
+
 def test_codebook_fits_keep_candidate_selection_on_the_device():
     from gptqmodel.utils.cptc import encoder_ops
 
@@ -208,14 +235,14 @@ def test_codebook_fits_keep_candidate_selection_on_the_device():
             run()
         return sum(e.count for e in profile.key_averages() if e.key == "aten::_local_scalar_dense")
 
-    # Only the pre-loop RMS guards drain the stream; every candidate loss is
+    # Only the pre-loop RMS and exact-sum guards drain the stream; every candidate loss is
     # compared and selected on the device (#8669).
     reads = scalar_reads(
         lambda: fit_projection_codebook(
             weight, spec, device=torch.device("cpu"), native=native, seed=1
         )
     )
-    assert reads <= 3
+    assert reads <= 4
     assert scalar_reads(
         lambda: fit_gaussian_table(spec, device="cpu", sample_blocks=64, rounds=6, seed=0)
     ) == 0
@@ -241,6 +268,44 @@ def test_fit_gaussian_table_respects_deterministic_cuda_mode():
     assert torch.unique(expected).numel() > 10
     assert torch.equal(first, expected)
     assert torch.equal(second, first)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_fitted_bf16_lloyd_updates_use_fixed_cell_storage(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.utils.cptc import encoder_ops
+
+    device = torch.device(device)
+    spec = CPTCSpec(bits=4, trellis_depth=4, block_size=256)
+    rng = torch.Generator().manual_seed(8815)
+    w = torch.randn((128, 4096), generator=rng).bfloat16().to(device)
+    native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        table = fit_projection_codebook(w, spec, device=device, native=native, seed=8815)
+
+    assert table.dtype == torch.bfloat16
+    assert torch.isfinite(table).all()
+    assert table.unique().numel() > 10
+    shape = [96 * spec.block_size, spec.table_size]
+    dense = [
+        event.key for event in profile.key_averages(group_by_input_shape=True)
+        if event.key in ("aten::sum", "aten::mul") and shape in event.input_shapes
+    ]
+    assert not dense
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_fitted_bf16_lloyd_retains_wide_range_reduction(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization.cptc import _exact_cell_sum_range
+
+    ordinary = torch.tensor([1.0, -0.125, 0.0, 0.125], device=device)
+    extreme = ordinary.clone()
+    extreme[-1] = 2.0**-51
+    assert _exact_cell_sum_range(ordinary, torch.float32)
+    assert not _exact_cell_sum_range(extreme, torch.float32)
 
 
 @pytest.mark.parametrize("bits", range(1, 7))
@@ -882,6 +947,10 @@ def test_instream_scale_trellis_roundtrip_and_decode(bits, block_size, depth, ac
     assert torch.equal(packed_scale_codes(packed, bits), codes)
     if accelerated:
         exact = ops.encode_parity(targets, values, bits, codes, True)
+        prepared = ops.prepare_encode_table(values, bits)
+        assert torch.equal(ops.encode(targets, prepared, bits), ops.encode(targets, values, bits))
+        assert torch.equal(encode_parity(targets, values, spec, ops, codes, prepared), paths)
+        assert torch.equal(ops.encode_parity(targets, prepared, bits, codes, True), exact)
         torch.testing.assert_close(exact.long(), unpack_states(pack_states(exact, spec), spec).long())
         assert torch.equal(packed_scale_codes(pack_states(exact, spec), bits), codes)
 
@@ -1056,6 +1125,31 @@ def test_yaqa_feedback_reuses_the_validated_e2m5_block(device):
         if event.key == "aten::index" and event.input_shapes[0] == [1 << spec.trellis_depth]
     )
     assert gathers == 47
+
+
+def test_yaqa_reuses_native_l16_search_table_layout(cptc_gpu):
+    device, _ = cptc_gpu
+    rng = torch.Generator().manual_seed(8907)
+    weight = torch.randn((256, 256), generator=rng).bfloat16().to(device)
+    sketch = HessianSketch(torch.eye(256, device=device), torch.eye(256, device=device))
+    spec = CPTCSpec(bits=4, trellis_depth=16)
+    options = {"device": device, "seed": 7, "name": "layout", "codebook_format": CPTC_CODEBOOK_E2M5}
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        packed, table, coeffs, scales, input_signs, output_signs = quantize_calibrated_weight(
+            weight, spec, sketch, **options
+        )
+
+    tiles = _decode_oracle(packed.cpu(), table.cpu(), coeffs.cpu(), scales.cpu(), spec, 256 * 8)
+    rotated = tiles.view(32, 16, 8, 16).transpose(1, 2).reshape(256, 256)
+    u = _walsh(256) * input_signs.cpu()
+    v = _walsh(256) * output_signs.cpu()
+    error = v.T @ rotated.double() @ u - weight.cpu().double()
+    assert error.square().mean() / weight.double().cpu().square().mean() < 0.05
+    copies = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::copy_" and event.input_shapes[:2] == [[8, 4096, 2], [8, 4096, 2]]
+    )
+    assert copies == 1
 
 
 def test_yaqa_partial_trace_and_tile_feedback():

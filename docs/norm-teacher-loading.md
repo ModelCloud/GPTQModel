@@ -199,6 +199,28 @@ threaded PyTorch, large trained-checkpoint or model-quality qualification is
 claimed. Existing norm lifecycle tests separately cover persistence. No shared
 quantization algorithm, norm optimizer or model registry fixture is changed.
 
+## Attended-token distillation
+
+`_TokenKLDivergence` measures the forward KL from the existing FP32
+log-probabilities. Its backward subtracts the two normalized probability
+vectors directly, so identical teacher and student logits give an exact
+zero gradient. Masked positions contribute zero divergence and zero logit
+gradient. A teacher can therefore leave their logits undefined.
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Identical logits | Log-softmax backward could leave a rounding residual | Exact zero gradient |
+| Undefined teacher values at padding | Nonfinite terms could poison the attended update | Padding contributes zero |
+| Distinct finite attended logits | KL and log-softmax chain rule | Same KL with the analytical probability difference |
+
+```mermaid
+flowchart TD
+    A["Read matching teacher/student logit geometry"] --> B["_TokenKLDivergence computes FP32 KL"]
+    B --> C["Zero masked token losses"]
+    C --> D["Backward takes the probability difference"]
+    D --> E["Zero masked logit gradients and restore the logit dtype"]
+```
+
 ## Gradient validation during norm tuning
 
 The optimizer proceeds only when every selected parameter has a gradient and
@@ -220,4 +242,25 @@ flowchart TD
     D -->|Yes| F["Run Adam and copy master values"]
     D -->|No| E
     style E fill:#fee2e2,stroke:#dc2626
+```
+
+## Calibration input placement during norm tuning
+
+The student forward and the loss use the same device copy of the attention
+mask. On a target-cache miss, a separate native teacher on the student's device
+also reads the staged calibration input. A teacher on a different device or a
+non-native teacher still receives inputs through its own placement path.
+
+| Consumer | Previous placement | Current placement |
+| --- | --- | --- |
+| Student forward and loss | Copy the attention mask separately for both consumers | Use one device copy and convert it to FP32 for the loss |
+| Native teacher on the student device | Stage input IDs and the mask separately on a target miss | Share the device inputs on a target miss |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params selects a calibration batch"] --> B{"Target miss with a separate native teacher on the student device?"}
+    B -->|Yes| C["Stage IDs and mask for the teacher and student"]
+    B -->|No| D["Run the teacher through its own placement only if needed"]
+    C --> E["Use one student mask for forward and loss"]
+    D --> E
 ```

@@ -394,7 +394,7 @@ def test_auto_batch_cap_allows_decoder_windows_from_one_document(monkeypatch):
     from gptqmodel.utils.calibration import prepare_calibration_dataset
 
     free = 46 * 1024**3
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (free, free))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *args: (free, free))
     stub = _stub_qmodel(device=torch.device("cuda"), hidden=4096, layers=32)
     stub.tokenizer = types.SimpleNamespace(pad_token_id=0, padding_side="right")
     document = [1 + index % 127 for index in range(16 * 512)]
@@ -416,7 +416,7 @@ def test_auto_batch_width_respects_model_position_budget(monkeypatch, nested_tex
     from gptqmodel.utils.calibration import prepare_calibration_dataset
 
     free = 2 * 1024**3
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (free, free))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *args: (free, free))
     stub = _stub_qmodel(device=torch.device("cuda"), hidden=4096, layers=32)
     stub.model.config.max_position_embeddings = 128
     if nested_text_config:
