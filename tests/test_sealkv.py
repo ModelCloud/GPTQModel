@@ -11,6 +11,41 @@ from gptqmodel import SealKVConfig
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda", "two_cuda"])
+def test_sealkv_shares_codec_tables_per_cache_width_and_device(device):
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    if device == "two_cuda" and torch.cuda.device_count() < 2:
+        pytest.skip("requires two CUDA devices")
+
+    config = LlamaConfig(hidden_size=128, head_dim=128, num_attention_heads=1, num_hidden_layers=4)
+    policy = SealKVConfig(4, 2, seed=8436)
+    cache = make_kv_quant_cache(config, policy)
+    reference = make_kv_quant_cache(config, policy)
+    target = "cuda:0" if device == "two_cuda" else device
+    other = "cuda:1" if device == "two_cuda" else target
+    for layer, width, placement in zip(cache.layers, (128, 128, 64, 128), (target, target, target, other)):
+        states = torch.empty(1, 1, 0, width, device=placement, dtype=torch.bfloat16)
+        layer.lazy_initialization(states, states)
+    states = torch.empty(1, 1, 0, 128, device=target, dtype=torch.bfloat16)
+    reference.layers[0].lazy_initialization(states, states)
+
+    first, second, narrower, other_layer = cache.layers
+    for name in ("signs", "book"):
+        table = getattr(first, name)
+        independent = getattr(reference.layers[0], name)
+        assert getattr(second, name) is table
+        assert getattr(narrower, name) is not table
+        assert independent is not table
+        torch.testing.assert_close(independent, table, rtol=0, atol=0)
+        if device == "two_cuda":
+            other_table = getattr(other_layer, name)
+            assert other_table.device != table.device
+            torch.testing.assert_close(other_table.to(table.device), table, rtol=0, atol=0)
+        else:
+            assert getattr(other_layer, name) is table
+
+
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],

@@ -377,7 +377,6 @@ class _TurboQuantState:
         self.config = config
         self._codebooks: dict[tuple[int, int, str], tuple[torch.Tensor, torch.Tensor]] = {}
         self._signs: dict[tuple[int, int], torch.Tensor] = {}
-        self._sealkv_attention_workspace = []
 
     def codebook(self, dim: int, bits: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
         key = (dim, bits, self.config.codebook)
@@ -723,6 +722,7 @@ class TurboQuantDynamicCache(DynamicCache):
     """DynamicCache whose full-attention layers store packed TurboQuant K/V."""
 
     layer_class = TurboQuantLayer
+    _state_class = _TurboQuantState
 
     def __init__(
         self,
@@ -745,7 +745,7 @@ class TurboQuantDynamicCache(DynamicCache):
                 f"TurboQuant KV cache does not support cache layer type {exc}"
             ) from exc
         self.turbo_config = turbo_config
-        self._state = _TurboQuantState(turbo_config)
+        self._state = self._state_class(turbo_config)
         self._install(config.get_text_config(decoder=True))
 
     def _install(self, config) -> None:
