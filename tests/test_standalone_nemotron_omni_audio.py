@@ -93,5 +93,5 @@ def test_parakeet_terminal_query_keeps_uniform_attention(device):
     hidden = torch.randn(2, 9, 1024, device=device)
     valid = torch.arange(9, device=device)[None] < torch.tensor([[8], [7]], device=device)
     actual = attention(hidden, _relative_positions(hidden), valid)
-    expected = attention.o_proj(attention.v_proj(hidden).mean(dim=1, keepdim=True))
+    expected = attention.out(attention.v(hidden).mean(dim=1, keepdim=True))
     torch.testing.assert_close(actual[~valid], expected.expand_as(actual)[~valid], atol=2e-5, rtol=2e-5)

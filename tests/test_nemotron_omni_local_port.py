@@ -317,23 +317,22 @@ def legacy_state(model):
                          ("vision_model.embeddings.patch_projection", "vision_model.radio_model.model.patch_generator.embedder"),
                          ("vision_model.embeddings.position_embedding", "vision_model.radio_model.model.patch_generator.pos_embed"),
                          ("vision_model.embeddings.cls_register_token", "vision_model.radio_model.model.patch_generator.cls_token.token"),
-                         ("vision_model.encoder.layer.", "vision_model.radio_model.model.blocks."),
-                         (".attention.o_proj.", ".attn.proj."),
-                         (".self_attn.out.", ".attn.proj.")):
+                         ("vision_model.encoder.layer.", "vision_model.radio_model.model.blocks.")):
             name = name.replace(old, new)
-        if name != "vision_model.summary_idxs":
-            state[name] = value.contiguous()
-    for name in list(state):
         if name.startswith("vision_model."):
-            renamed = (
-                name.replace(".input_layernorm.", ".norm1.")
+            name = (
+                name.replace(".attention.o_proj.", ".attn.proj.")
+                .replace(".self_attn.out.", ".attn.proj.")
+                .replace(".input_layernorm.", ".norm1.")
                 .replace(".post_attention_layernorm.", ".norm2.")
                 .replace(".mlp.up.", ".mlp.fc1.")
                 .replace(".mlp.down.", ".mlp.fc2.")
             )
-            if renamed != name:
-                state[renamed] = state.pop(name)
+        if name != "vision_model.summary_idxs":
+            state[name] = value.contiguous()
     for name in list(state):
+        if not name.startswith("vision_model."):
+            continue
         for marker in (".attention.q_proj.", ".self_attn.q."):
             if marker not in name:
                 continue
