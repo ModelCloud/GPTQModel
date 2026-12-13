@@ -22,6 +22,7 @@ from contextlib import contextmanager, nullcontext
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 
+import numpy as np
 import pcre
 import torch
 import torch.nn as nn
@@ -779,8 +780,8 @@ def _calibration_rows(calibration) -> List[Any]:
 def _sequence_length(value: Any) -> int:
     """Length of the last sequence dimension of a token-id container, else 0."""
 
-    if torch.is_tensor(value):
-        return int(value.shape[-1]) if value.dim() else 0
+    if torch.is_tensor(value) or isinstance(value, np.ndarray):
+        return int(value.shape[-1]) if value.ndim else 0
     if isinstance(value, (list, tuple)):
         if not value:
             return 0
