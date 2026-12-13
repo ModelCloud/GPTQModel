@@ -182,6 +182,29 @@ flowchart TD
 | `materialize_deferred_prefix(model, processors)` after the last layer | install restored state in `on_start` or the final `on_boundary` |
 | `is_catchup_layer` / `prepare_catchup_layer` / `finalize_catchup_layer` packed replay | removed: `CheckpointExtension` stores the layer inputs with each boundary, so a resumed layer never needs a packed catch-up forward |
 
+
+### Resume with automatic calibration batching
+
+Initial quantization resolves the automatic batch size from the active
+device. It stores that positive size with each committed generation. Resume
+reads the latest published size before preparing calibration or recreating
+a deterministic shuffle. The prepared batches still have to match the
+checkpoint's calibration identity.
+
+```mermaid
+flowchart TD
+    A["calibration.batch_size is auto"] --> B{"Resume has published batch size?"}
+    B -- "yes" --> C["Reuse the committed batch size"]
+    B -- "no" --> D["Estimate from current device memory"]
+    C --> E["Prepare calibration and verify checkpoint identity"]
+    D --> E
+```
+
+Before this change, a restart always ran the estimator again. If available
+memory had changed, an otherwise equivalent run could prepare different
+batches and fail identity verification. A legacy generation without the
+batch size still resolves it from the current device.
+
 ## Responsibilities
 
 | Component | Responsibility |
