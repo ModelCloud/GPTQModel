@@ -235,13 +235,18 @@ class ModelingConfig(PreTrainedConfig):
         # Geometry overrides participate in family validation and schedule construction.
         config_dict = config_dict.copy()
         cls._normalize_subconfigs(kwargs)
-        for name in cls._checkpoint_fields.keys() & kwargs.keys():
-            if name not in kwargs:
+        for name, wire in cls._checkpoint_fields.items():
+            group = cls._field_groups[wire]
+            fields = group & kwargs.keys()
+            if not fields:
                 continue
-            group = cls._field_groups[cls._checkpoint_fields[name]]
+            override = {field: kwargs.pop(field) for field in fields}
             for key in group:
                 config_dict.pop(key, None)
-            override = {field: kwargs.pop(field) for field in group & kwargs.keys()}
+            if name not in override:
+                constructor_name = cls._constructor_fields[name]
+                preferred = constructor_name if constructor_name in override else min(override)
+                override[name] = override[preferred]
             cls._normalize_names(override, cls._constructor_fields)
             config_dict.update(override)
 
