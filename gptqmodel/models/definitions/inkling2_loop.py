@@ -125,6 +125,9 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
 
     require_load_processor = True
     conversation_calibration = True
+    # The decoder builds the mask table once and passes read-only entries
+    # to each layer and recurrent invocation.
+    looped_attention_masks_are_read_only = True
     chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False

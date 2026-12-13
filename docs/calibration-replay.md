@@ -135,6 +135,23 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Sharing masks within full looped capture
+
+A full looped calibration forward can pass one mask to several layers and
+to repeated invocations of a layer. Each source batch now keeps one host
+copy of an unchanged mask. Versioned tensors have separate entries after
+mutation. For inference tensors, sharing requires a model whose capture
+masks are read-only throughout the forward, as in Inkling2. The previous
+path copied the same CUDA mask to the host from every invocation.
+
+```mermaid
+flowchart LR
+    A["Layer invocation in one source batch"] --> B{"Same eligible mask identity and version?"}
+    B -- "yes" --> C["Reuse the host mask"]
+    B -- "no" --> D["Copy to host and record eligible snapshot"]
+    D --> E["Clear memo before the next source batch"]
+```
+
 ## Raw example inputs in definitions
 
 The capture stage hands the same moved example to `begin_input_capture_example`
