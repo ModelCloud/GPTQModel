@@ -4,14 +4,26 @@
 
 These replace the ``transformers.modeling_*`` helper modules that modeling code
 used to import: attention backends, gradient checkpointing, flash-attention
-kwargs and the output dataclasses. Modeling code imports from here, never from
-``transformers.modeling_*``.
+kwargs, the output dataclasses and the KV cache primitives. Modeling code
+imports from here, never from ``transformers.modeling_*`` or
+``transformers.cache_utils``.
 """
 
 from transformers.utils import ModelOutput
 
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
+from .cache import (
+    Cache,
+    CacheLayerMixin,
+    DynamicCache,
+    DynamicLayer,
+    EncoderDecoderCache,
+    KVSharingDict,
+    LinearAttentionLayer,
+    StaticCache,
+    StaticLayer,
+)
 from .kwargs import FlashAttentionKwargs
 from .layers import (
     GenericForQuestionAnswering,
@@ -57,6 +69,15 @@ __all__ = [
     "PreTrainedAudioTokenizerBase",
     "PreTrainedModel",
     "load_checkpoint",
+    "Cache",
+    "CacheLayerMixin",
+    "DynamicCache",
+    "DynamicLayer",
+    "EncoderDecoderCache",
+    "KVSharingDict",
+    "LinearAttentionLayer",
+    "StaticCache",
+    "StaticLayer",
     "FlashAttentionKwargs",
     "GradientCheckpointingLayer",
     "GenericForQuestionAnswering",
