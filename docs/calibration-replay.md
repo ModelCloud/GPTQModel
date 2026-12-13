@@ -316,3 +316,26 @@ there and win over the generic selection.
 - Rebuilding masks for models whose per-type mask depends on model-specific
   overlays other than `use_bidirectional_attention`.
 - End-to-end GPTQ-vs-RTN quality sweeps for the affected families.
+
+## Replay masks for single-sample calibration
+
+`support_batch_quantize` controls dataset batching. The first decoder layer can
+still receive an explicit causal mask for one unpadded row, particularly with
+eager attention. Serial replay and the worker carry that mask forward before
+applying the definition's layer-specific overrides.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Replay kwargs | Dropped the captured mask when batching was disabled. | Preserve the captured layer mask independent of dataset batching. |
+| Definition overrides | Could rebuild masks for layer types. | Continue to select or rebuild the mask for the current layer. |
+
+```mermaid
+flowchart TD
+  Capture["StageInputsCapture records attention_mask"]
+  Serial["ForwardExecutor passes the captured mask"]
+  Worker["forward_batch_worker passes the mask for supported signatures"]
+  Rewrite["prepare_layer_replay_kwargs applies definition overrides"]
+  Layer["Decoder layer replays the captured sample"]
+  Capture --> Serial --> Rewrite --> Layer
+  Capture --> Worker --> Rewrite
+```

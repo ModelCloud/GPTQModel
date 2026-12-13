@@ -491,11 +491,7 @@ class ForwardExecutor:
                     seq_len = layer_input[0].shape[1] if (len(layer_input) > 0 and layer_input[0].dim() >= 2) else None
                     keep_mask = normalize_seq_mask(attn_tensor, seq_len=seq_len)
 
-                additional_inputs: Dict[str, Optional[torch.Tensor]] = {}
-                if self.looper.support_batch_quantize and attn_tensor is not None:
-                    additional_inputs["attention_mask"] = attn_tensor
-                else:
-                    additional_inputs["attention_mask"] = None
+                additional_inputs: Dict[str, Optional[torch.Tensor]] = {"attention_mask": attn_tensor}
 
                 pos = position_ids_for_batch(position_ids, batch_idx)
                 if pos is not None:
