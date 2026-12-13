@@ -56,6 +56,28 @@ flowchart TD
 
 The installation includes tokenizer support for original decoder vocabularies and the Emu3 visual token set. The in-tree readers handle binary SentencePiece model files and tiktoken-format rank files. Install `gptqmodel[moses]` for the Moses processing used by original XLM and BioGPT vocabularies, or `gptqmodel[roformer]` for RoFormer segmentation.
 
+## Marian and PLBART decode
+
+The original Marian and PLBART providers remap ordinary token IDs to TokeNicer
+SentencePiece IDs when native decoding produces the same literal metaspace
+rendering. The provider applies current special-token filtering and cleanup.
+The existing formatter handles retained special and added tokens, nonordinary
+pieces, and custom SentencePiece denormalizers.
+
+```mermaid
+flowchart TD
+    A["Marian or PLBART decode"] --> B{"Ordinary IDs after special-token filtering?"}
+    B -->|Yes| C["TokeNicer SentencePieceProcessor.DecodeIds"]
+    B -->|No| D["PythonBackend decode with provider formatter"]
+    C --> E["Existing text cleanup"]
+    D --> E
+```
+
+| Input | Earlier provider | Current provider |
+| --- | --- | --- |
+| Ordinary IDs | Convert each ID to a spelling and join | Decode the remapped SentencePiece IDs in TokeNicer |
+| Retained special, added, or nonordinary pieces | Existing provider formatter | Existing provider formatter |
+
 ## Salesforce CTRL
 
 The original Salesforce CTRL checkpoint still uses GPT-QModel's `CTRLTokenizer`
