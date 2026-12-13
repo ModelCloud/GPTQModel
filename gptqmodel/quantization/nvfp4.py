@@ -20,12 +20,16 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 from numbers import Integral
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import torch
 
 from ..utils.logger import setup_logger
 from ..utils.torch_linalg import cholesky_upper
+
+
+if TYPE_CHECKING:
+    from .gptq import SharedHessianFactorCache
 
 
 log = setup_logger()
@@ -628,6 +632,7 @@ def gptq_nvfp4_quantize(
     half_window: int = _DEFAULT_HALF_WINDOW,
     iterations: int = _DEFAULT_ITERATIONS,
     damp_percent: float = _DEFAULT_DAMP_PERCENT,
+    _factor_cache: SharedHessianFactorCache | None = None,
 ) -> NVFP4QuantResult:
     """Quantize one weight matrix with GPTQ and NVFP4 block scales.
 
@@ -659,7 +664,16 @@ def gptq_nvfp4_quantize(
     amax = work.abs().amax()
     global_scale = nvfp4_global_scale(amax)
     initial_scales = max_scale_per_block(work, global_scale)
-    u = _damped_inverse_factor(hessian.to(work.device), damp_percent)
+    hessian = hessian.to(work.device)
+    if _factor_cache is None:
+        u = _damped_inverse_factor(hessian, damp_percent)
+    else:
+        # The capture cohort fixes the Hessian values. Device and damping
+        # still vary with each projection's effective configuration.
+        (u,) = _factor_cache.get_or_compute(
+            (work.device, damp_percent),
+            lambda: (_damped_inverse_factor(hessian, damp_percent),),
+        )
 
     grid = e4m3_positive_values(device=work.device) * global_scale
 
@@ -778,8 +792,10 @@ class NVFP4Task:
         self.hessian: Optional[torch.Tensor] = None
         self._device_partials: dict = {}
         self._device_counts: dict = {}
+        self._shared_hessian_cache: SharedHessianFactorCache | None = None
 
     def free(self) -> None:
+        self._shared_hessian_cache = None
         self.hessian = None
         self._device_partials.clear()
         self._device_counts.clear()
@@ -802,6 +818,7 @@ class NVFP4Task:
         flat = flat.to(dtype=torch.float32)
 
         with self.lock:
+            self._shared_hessian_cache = None
             self.fwd_counter += 1
             partial = self._device_partials.get(device)
             if partial is None:
@@ -853,6 +870,7 @@ class NVFP4Task:
             fwd_counter = leader.fwd_counter
             copy = source.detach().to(self.dev, dtype=torch.float32, copy=True)
         with self.lock:
+            self._shared_hessian_cache = None
             self.hessian = copy
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
@@ -907,6 +925,7 @@ class NVFP4Task:
             half_window=self.qcfg.half_window,
             iterations=int(self.qcfg.iterations),
             damp_percent=float(self.qcfg.damp_percent),
+            _factor_cache=None if fallback_used else self._shared_hessian_cache,
         )
 
         delta = (result.weight - weight).to(torch.float64)
