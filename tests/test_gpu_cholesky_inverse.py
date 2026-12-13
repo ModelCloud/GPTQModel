@@ -42,7 +42,7 @@ def _assert_inverse(actual, reference):
     assert (actual.double() - reference).norm() <= 1e-6 * reference.norm()
 
 
-@pytest.mark.parametrize("n", [16, 256, 768, 4096], indirect=True)
+@pytest.mark.parametrize("n", [16, 256, 288, 768, 1568, 4096], indirect=True)
 @pytest.mark.parametrize("upper", [False, True])
 def test_cholesky_inverse_matches_float64(device, n, upper):
     factor = _factor(device, n)
@@ -63,7 +63,7 @@ def test_cholesky_inverse_matches_float64(device, n, upper):
     assert factor[unused].isnan().all()
 
 
-@pytest.mark.parametrize("n", [256, 768], indirect=True)
+@pytest.mark.parametrize("n", [256, 288, 768, 1568], indirect=True)
 @pytest.mark.parametrize("alias", [False, True])
 def test_out_storage_and_current_stream(device, n, alias):
     source = _factor(device, n)
@@ -116,7 +116,7 @@ def test_unsupported_inputs(device):
         cholesky_inverse(factor.unsqueeze(0))
 
 
-@pytest.mark.parametrize("n", [448, 1152], indirect=True)
+@pytest.mark.parametrize("n", [448, 1152, 1568], indirect=True)
 def test_singular_factor_reports_first_zero_across_tiles(device, n):
     factor = torch.eye(n, device=device)
     factor[63, 63] = 0.0

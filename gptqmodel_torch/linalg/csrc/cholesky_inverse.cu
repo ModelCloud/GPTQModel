@@ -12,7 +12,6 @@ namespace {
 
 constexpr int diagonal_tile = 32;
 constexpr int product_tile = 64;
-constexpr int depth_tile = 16;
 constexpr int thread_tile = 4;
 constexpr int threads_per_axis = product_tile / thread_tile;
 constexpr int product_threads = threads_per_axis * threads_per_axis;
@@ -137,7 +136,7 @@ __global__ void merge_diagonal_pair(
 
 enum class Product { right, left, gram };
 
-template <Product kind, bool compact_status = false>
+template <Product kind, bool compact_status = false, int depth_tile = 16, bool packed_scratch = true>
 __global__ void multiply_tiles(
     const float* factor,
     const float* inverse,
@@ -217,7 +216,11 @@ __global__ void multiply_tiles(
             float b = 0.0f;
             if (col < cols && k_b < depth) {
                 if constexpr (kind == Product::left) {
-                    b = temporary[(bottom + k_b) * n + top + col];
+                    if constexpr (packed_scratch) {
+                        b = temporary[(blockIdx.z * half + k_b) * half + col];
+                    } else {
+                        b = temporary[(bottom + k_b) * n + top + col];
+                    }
                 } else if (k_b >= col) {
                     if constexpr (kind == Product::right) {
                         b = inverse[(top + k_b) * n + top + col];
@@ -226,7 +229,11 @@ __global__ void multiply_tiles(
                     }
                 }
             }
-            b_tile[index / product_tile][index % product_tile] = b;
+            const int local_b_col = index % product_tile;
+            // The deeper RDNA 4 variant spreads the two 32-column halves
+            // across different banks for reads from four-column thread tiles.
+            const int shared_col = depth_tile == 32 ? local_b_col ^ (local_b_col / 32) : local_b_col;
+            b_tile[index / product_tile][shared_col] = b;
         }
         __syncthreads();
         #pragma unroll
@@ -235,7 +242,9 @@ __global__ void multiply_tiles(
             for (int i = 0; i < thread_tile; ++i) {
                 #pragma unroll
                 for (int j = 0; j < thread_tile; ++j) {
-                    partial[i][j] = fmaf(a_tile[k][local_row + i], b_tile[k][local_col + j], partial[i][j]);
+                    const int col = local_col + j;
+                    const int shared_col = depth_tile == 32 ? col ^ (col / 32) : col;
+                    partial[i][j] = fmaf(a_tile[k][local_row + i], b_tile[k][shared_col], partial[i][j]);
                 }
             }
         }
@@ -265,9 +274,14 @@ __global__ void multiply_tiles(
                             output[col * n + row] = sum[i][j];
                         }
                     }
+                } else if constexpr (kind == Product::right) {
+                    if constexpr (packed_scratch) {
+                        output[(blockIdx.z * half + row) * half + col] = sum[i][j];
+                    } else {
+                        output[(bottom + row) * n + top + col] = sum[i][j];
+                    }
                 } else {
-                    output[(bottom + row) * n + top + col] =
-                        kind == Product::left ? -sum[i][j] : sum[i][j];
+                    output[(bottom + row) * n + top + col] = -sum[i][j];
                 }
             }
         }
@@ -336,24 +350,53 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
             source, inverse_data, n, row_stride, col_stride);
         first_half *= 2;
     }
+    auto multiply_right = multiply_tiles<Product::right>;
+    auto multiply_left = multiply_tiles<Product::left>;
+    auto gram = compact ? multiply_tiles<Product::gram, true> : multiply_tiles<Product::gram>;
+#ifdef USE_ROCM
+    const bool packed_scratch = n < 3584 || n >= 6144;
+    if (!packed_scratch) {
+        multiply_right = multiply_tiles<Product::right, false, 16, false>;
+        multiply_left = multiply_tiles<Product::left, false, 16, false>;
+    }
+    if (n >= 1536 && n <= 3072) {
+        multiply_right = multiply_tiles<Product::right, false, 32>;
+        multiply_left = multiply_tiles<Product::left, false, 32>;
+        gram = multiply_tiles<Product::gram, false, 32>;
+    }
+#else
+    constexpr bool packed_scratch = true;
+#endif
     if (first_half < n) {
-        auto temporary = at::empty({n, n}, options);
+        // Each level stores only the rectangular right-product tiles, packed
+        // by block pair. Reuse the largest such buffer across all levels.
+        int64_t scratch_elements = 0;
+        if (packed_scratch) {
+            for (int half = first_half; half < n; half *= 2) {
+                const int pairs = (n + half - 1) / (2 * half);
+                const int rows = (pairs - 1) * half + std::min(half, n - (2 * pairs - 1) * half);
+                scratch_elements = std::max(scratch_elements, static_cast<int64_t>(rows) * half);
+            }
+        } else {
+            // Dense scratch benchmarked faster in this RDNA 4 order range.
+            scratch_elements = static_cast<int64_t>(n) * n;
+        }
+        auto temporary = at::empty({scratch_elements}, options);
         auto* scratch = temporary.data_ptr<float>();
-        // [A 0; B C]^-1 = [A^-1 0; -C^-1 B A^-1 C^-1]. Each level
+        // [A 0; B C]^-1 = [A^-1, 0; -C^-1 B A^-1, C^-1]. Each level
         // combines disjoint pairs of diagonal blocks with two tiled products.
         for (int half = first_half; half < n; half *= 2) {
             const int tiles = (std::min(half, n - half) + product_tile - 1) / product_tile;
             const int column_tiles = (half + product_tile - 1) / product_tile;
             const int pairs = (n + half - 1) / (2 * half);
             const dim3 grid(column_tiles, tiles, pairs);
-            multiply_tiles<Product::right><<<grid, product_threads, 0, stream>>>(
+            multiply_right<<<grid, product_threads, 0, stream>>>(
                 source, inverse_data, nullptr, scratch, n, half, row_stride, col_stride, nullptr);
-            multiply_tiles<Product::left><<<grid, product_threads, 0, stream>>>(
+            multiply_left<<<grid, product_threads, 0, stream>>>(
                 nullptr, inverse_data, scratch, inverse_data, n, half, 0, 0, nullptr);
         }
     }
     const int tiles = (n + product_tile - 1) / product_tile;
-    const auto gram = compact ? multiply_tiles<Product::gram, true> : multiply_tiles<Product::gram>;
     gram<<<dim3(tiles, tiles), product_threads, 0, stream>>>(
         nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0, info.data_ptr<int>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();

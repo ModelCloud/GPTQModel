@@ -260,6 +260,58 @@ PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major --upper
 ```
 
+## Packed Cholesky inverse workspace and aligned Hessians
+
+The CUDA/HIP FP32 Cholesky inverse accepts measured multiples of 32 from
+256 through 8192. Intervening orders have a shorter trailing block in
+one or more merge levels. At each level the right product writes only
+the rectangles consumed by the left product. The packed path reuses
+one allocation sized for the largest level.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Merge workspace | Reserve a square matrix and write each product into its original lower-left coordinates | Pack products by block pair and reuse the largest level's buffer |
+| Product depth on R9700 | Load 16 elements at each depth step | Load 32 at measured orders 1536–3072 and distribute shared reads across banks |
+| Dispatch | Multiples of 64 | Multiples of 32 with both input layouts and output modes |
+
+```mermaid
+flowchart TD
+    Dispatch[linalg_dispatch] --> Eligible{Measured aligned FP32 factor?}
+    Eligible -- otherwise --> Torch[torch.cholesky_inverse]
+    Eligible -- yes --> Diagonal[Invert diagonal tiles]
+    Diagonal --> Layout{Measured R9700 dense workspace band?}
+    Layout -- yes --> Dense[Use dense workspace at orders 3584 through 6143]
+    Layout -- otherwise --> Packed[Reserve the largest packed level]
+    Dense --> Merge[Write right product and apply left product]
+    Packed --> Merge
+    Merge --> Gram[Compute symmetric Gram and return pivot status]
+```
+
+At order 8192 with preallocated output, the RTX 4090 probe measured
+192 MiB less peak temporary allocation. The right-product buffer dropped
+from 256 MiB to 64 MiB.
+
+The timed sweep varied width, selected triangle, row-major and column-major
+factor layouts, and allocated or preallocated outputs. The newly enabled
+cases measured the following warmed speedups against PyTorch.
+
+| Device | Newly enabled orders sampled | Timed cases | Minimum vs Torch | Median vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 39 | 156 | 1.29× | 2.38× |
+| Radeon AI PRO R9700 | 43 | 172 | 2.12× | 2.90× |
+
+Previously enabled orders improved 1.01× at the median on RTX 4090. The
+deeper product range on R9700 improved 1.03× at the median. Normalized
+inverse error against the FP64 Torch reference stayed below `4.2e-7`.
+In the Hessian factorization sequence, the six newly enabled sampled
+orders improved 1.29× at the median on RTX 4090 and 1.17× on R9700. The
+resulting upper factors differed from the previous dispatch by at most
+`7.5e-7` in relative norm.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 288 64 8192)
+```
+
 ## Cholesky batches and blocked FP64 factors
 
 On RTX 4090, measured FP32 orders 25–32 use native `cholesky_ex`, and checked

@@ -652,13 +652,14 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             with torch.cuda.stream(stream):
                 for iteration in range(ITERS):
                     scale = float(2 ** (rank % 2 + iteration))
-                    factor = torch.eye(256, device=device) * scale
+                    size = (256, 288, 1536, 3584)[iteration]
+                    factor = torch.eye(size, device=device) * scale
                     assert not cholesky_inverse_supported(factor, out=factor.mT)
                     out = factor if iteration % 2 else torch.empty_like(factor)
                     version = out._version
                     assert cholesky_inverse(factor, out=out) is out
                     assert out._version == version + 1
-                    assert torch.equal(out, torch.eye(256, device=device) / (scale * scale))
+                    assert torch.equal(out, torch.eye(size, device=device) / (scale * scale))
 
         with ThreadPoolExecutor(max_workers=THREADS) as pool:
             list(pool.map(worker, range(THREADS)))

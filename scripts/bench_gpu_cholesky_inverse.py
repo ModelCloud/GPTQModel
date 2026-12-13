@@ -11,7 +11,8 @@ import time
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
+from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse_supported
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
 def _median_us(call, device, repeats):
@@ -65,7 +66,7 @@ def main():
                 return torch.cholesky_inverse(factor, upper=args.upper, **out)
 
             def custom():
-                return cholesky_inverse(factor, upper=args.upper, **out)
+                return linalg_dispatch("cholesky_inverse", factor, upper=args.upper, **out)
 
             reference = torch.cholesky_inverse(factor.double(), upper=args.upper)
             rel_error = ((custom().double() - reference).norm() / reference.norm()).item()
