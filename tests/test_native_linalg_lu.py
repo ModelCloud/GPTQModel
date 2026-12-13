@@ -177,3 +177,30 @@ def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
     failed = linalg_dispatch("solve_ex", x, rhs)
     assert failed.info[-1].item() == 1
     assert not failed.info[:-1].any()
+
+
+@pytest.mark.parametrize("n,batch,columns,dtype", [
+    (9, 5, 17, torch.float32),
+    (16, 3, 16, torch.float64),
+    (23, 9, 48, torch.float32),
+    (32, 17, 64, torch.float32),
+])
+def test_multi_rhs_dispatch_matches_pivoted_oracle(device, n, batch, columns, dtype):
+    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, columns, dtype=dtype, device=device)
+    expected = torch.linalg.solve(matrix.double(), rhs.double())
+    result = try_gpu("solve_ex", matrix, rhs)
+    assert result is not None and not result.info.any()
+    assert result.result.stride(-2) == 1
+    _assert_relative(result.result, expected)
+    _assert_relative(linalg_dispatch("solve", matrix, rhs), expected)
+
+    matrix[-1] = torch.eye(n, dtype=dtype, device=device)
+    matrix[-1, n // 2, n // 2] = 0
+    failed = linalg_dispatch("solve_ex", matrix, rhs)
+    assert failed.info[-1].item() == n // 2 + 1
+    assert not failed.info[:-1].any()
+    with pytest.raises(torch.linalg.LinAlgError):
+        linalg_dispatch("solve", matrix, rhs)
