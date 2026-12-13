@@ -51,8 +51,8 @@ def main():
     device = torch.device("cuda")
     if not torch.cuda.is_available() or not supported_device(torch.empty((), device=device)):
         parser.error("this benchmark requires a GeForce RTX 4090 or Radeon AI PRO R9700")
-    if not 1 <= args.batch <= 128 or (args.batch > 1 and max(args.sizes) > 32):
-        parser.error("batched inputs require batch 2 through 128 and sizes up to 32")
+    if not 1 <= args.batch <= 128 or (args.batch > 1 and max(args.sizes) > 64):
+        parser.error("batched inputs require batch 2 through 128 and sizes up to 64")
     if args.column_major and args.batch > 1:
         parser.error("column-major inputs must be unbatched")
     if min(args.sizes) < 1 or max(args.sizes) > 2048:

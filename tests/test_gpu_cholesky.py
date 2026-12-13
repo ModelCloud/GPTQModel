@@ -142,3 +142,39 @@ def test_blocked_cholesky_ex_graph_replays_on_the_current_stream(accelerator):
     graph.replay()
     assert result.info.item() == 0
     torch.testing.assert_close(result.L, matrix * 0.5, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "n,batch,dtype",
+    [(37, 5, torch.float32), (44, 3, torch.float64), (48, 65, torch.float32)],
+)
+@pytest.mark.parametrize("upper", [False, True])
+def test_medium_cholesky_mixed_batch_reports_first_pivot(accelerator, n, batch, dtype, upper):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    diagonal = 2 * torch.eye(n, dtype=dtype, device=accelerator)
+    lower = diagonal + diagonal.roll(1, dims=0).tril(-1) / 8
+    gram = (lower @ lower.mT).expand(batch, -1, -1).clone()
+    gram[-1, -1, -1] = 0
+    result = try_gpu("cholesky_ex", gram, upper=upper)
+    assert result is not None
+    assert result.info.tolist() == [0] * (batch - 1) + [n]
+    expected = (lower.mT if upper else lower).expand_as(result.L[:-1])
+    torch.testing.assert_close(result.L[:-1], expected, rtol=0, atol=0)
+    with pytest.raises(torch.linalg.LinAlgError, match=rf"Batch element {batch - 1}.+order {n}"):
+        linalg_dispatch("cholesky", gram, upper=upper)
+
+
+@pytest.mark.parametrize("n", [288, 352, 480])
+@pytest.mark.parametrize("upper", [False, True])
+def test_additional_blocked_orders_fill_the_full_selected_triangle(accelerator, n, upper):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    diagonal = 2 * torch.eye(n, dtype=torch.float64, device=accelerator)
+    lower = diagonal + diagonal.roll(1, dims=0).tril(-1) / 8
+    gram = lower @ lower.mT
+    if not upper:
+        gram = gram.mT.contiguous().mT
+    measured = try_gpu("cholesky_ex", gram, upper=upper, check_errors=True)
+    assert measured is not None
+    torch.testing.assert_close(measured.L, lower.mT if upper else lower, rtol=0, atol=0)

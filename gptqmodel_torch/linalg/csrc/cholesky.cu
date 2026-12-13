@@ -135,6 +135,58 @@ __global__ void factor_diagonal(
     factor_tile<scalar_t, Tile>(input, factor, info, n, row_stride, col_stride, offset, blockIdx.x);
 }
 
+// One subgroup owns each small matrix. Each lane keeps a complete row
+// in registers and broadcasts its normalized entry for the trailing update.
+#if defined(__HIP_PLATFORM_AMD__)
+template <typename T, int Width>
+__global__ void factor_subgroup(
+    const T* input, T* factor, int32_t* info, int n, int batch, int row_stride, int col_stride) {
+    const int system = (blockIdx.x * blockDim.x + threadIdx.x) / Width;
+    if (system >= batch) return;
+    const int row = threadIdx.x % Width;
+    input += system * n * n;
+    factor += system * n * n;
+    T values[Width];
+    #pragma unroll
+    for (int col = 0; col < Width; ++col) {
+        values[col] = row < n && col <= row ? input[row * row_stride + col * col_stride] : T(0);
+    }
+
+    int failure = 0;
+    #pragma unroll
+    for (int pivot = 0; pivot < Width; ++pivot) {
+        if (pivot >= n) break;
+        const T diagonal = __shfl(values[pivot], pivot, Width);
+        if (!(diagonal > 0)) {
+            failure = pivot + 1;
+            break;
+        }
+        T reciprocal = 0;
+        if (row == pivot) {
+            values[pivot] = root(diagonal);
+            reciprocal = T(1) / values[pivot];
+        }
+        reciprocal = __shfl(reciprocal, pivot, Width);
+        if (row > pivot) values[pivot] *= reciprocal;
+        #pragma unroll
+        for (int col = pivot + 1; col < Width; ++col) {
+            const T right = __shfl(values[pivot], col, Width);
+            if (col <= row) {
+                values[col] = subtract_product(values[col], values[pivot], right);
+            }
+        }
+    }
+
+    if (row < n) {
+        #pragma unroll
+        for (int col = 0; col < Width; ++col) {
+            if (col < n) factor[row * n + col] = values[col];
+        }
+    }
+    if (row == 0) info[system] = failure;
+}
+#endif
+
 template <typename scalar_t>
 __global__ void copy_triangle(
     const scalar_t* input, scalar_t* output, int n, int row_stride, int col_stride) {
@@ -286,7 +338,7 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
     const int n = static_cast<int>(n64);
     const int64_t batch64 = matrix.numel() / (n64 * n64);
     TORCH_CHECK(batch64 > 0 && batch64 <= 128, "expected a nonempty batch of up to 128 matrices");
-    TORCH_CHECK(matrix.dim() == 2 || n <= kTile, "large matrices must be unbatched");
+    TORCH_CHECK(matrix.dim() == 2 || n <= 64, "orders above 64 must be unbatched");
     const bool contiguous = matrix.is_contiguous();
     TORCH_CHECK(contiguous || (matrix.dim() == 2 && matrix.stride(-2) == 1 &&
                               matrix.stride(-1) == n),
@@ -297,7 +349,7 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
     const auto status_options = matrix.options().dtype(at::kInt);
     const int levels = (n + kTile - 1) / kTile;
 #if defined(__HIP_PLATFORM_AMD__)
-    const bool fused = matrix.scalar_type() == at::kDouble && n >= 384 && n <= 1024;
+    const bool fused = matrix.scalar_type() == at::kDouble && n >= 192 && n <= 1536;
 #else
     constexpr bool fused = false;
 #endif
@@ -311,11 +363,26 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
         const auto* source = matrix.const_data_ptr<scalar_t>();
         auto* destination = output.mutable_data_ptr<scalar_t>();
         auto* status = info.mutable_data_ptr<int32_t>();
+#if defined(__HIP_PLATFORM_AMD__)
+        if (n <= 8) {
+            constexpr int threads = 64;
+            constexpr int systems = threads / 8;
+            factor_subgroup<scalar_t, 8><<<(batch + systems - 1) / systems, threads, 0, stream>>>(
+                source, destination, status, n, batch, row_stride, col_stride);
+            return;
+        }
+#endif
         if (n <= 16) {
             factor_diagonal<scalar_t, 16, true><<<batch, 64, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride, 0);
         } else if (n <= kTile) {
             factor_diagonal<scalar_t, kTile, true><<<batch, kThreads, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride, 0);
+        } else if (n <= 48) {
+            factor_diagonal<scalar_t, 48, true><<<batch, kThreads, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride, 0);
+        } else if (n <= 64) {
+            factor_diagonal<scalar_t, 64, true><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride, 0);
         } else {
             copy_triangle<<<(n * n + kThreads - 1) / kThreads, kThreads, 0, stream>>>(
@@ -341,8 +408,8 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
                 }
             }
         }
-        C10_CUDA_KERNEL_LAUNCH_CHECK();
     });
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     return {upper ? output.transpose(-1, -2) : output, fused ? info.select(0, levels - 1) : info};
 }
 }  // namespace

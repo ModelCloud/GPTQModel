@@ -1091,6 +1091,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             matrix = lower @ lower.mT
             tiny = matrix[:16, :16].contiguous()
             small = matrix[:22, :22].float().contiguous()
+            small_batch = matrix[:7, :7].expand(9, -1, -1).contiguous()
+            medium_batch = matrix[:39, :39].expand(5, -1, -1).contiguous()
+            for source in (small_batch, medium_batch):
+                width = source.shape[-1]
+                expected = lower[:width, :width].expand_as(source)
+                actual_batch = cholesky_ex(source, check_errors=True).L
+                torch.testing.assert_close(actual_batch, expected, atol=1e-14, rtol=1e-14)
             assert cholesky_ex_supported(tiny, check_errors=True) and cholesky_ex_supported(matrix)
             actual, info = cholesky_ex(matrix)
             torch.testing.assert_close(actual, lower, atol=1e-14, rtol=1e-14)
