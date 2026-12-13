@@ -55,23 +55,29 @@ class FalconMambaWeightlessRMSNorm(nn.Module):
 
 
 def apply_mask_to_padding_states(hidden_states, attention_mask):
-    if attention_mask is None or attention_mask.shape[-1] == 1 or attention_mask.shape[0] == 1:
+    if attention_mask is None:
         return hidden_states
-    return hidden_states * attention_mask[:, :, None].to(hidden_states.dtype)
+    active_mask = attention_mask[:, -hidden_states.size(1):]
+    return hidden_states * active_mask[:, :, None].to(hidden_states.dtype)
 
 
 def causal_conv1d_forward(conv1d, hidden_states, cache=None, layer_idx=0, activation="silu", **kwargs):
     length = hidden_states.shape[-1]
     width = conv1d.kernel_size[0]
-    prior = cache is not None and cache.get_conv_state(layer_idx) is not None
-    if cache is not None:
+    previous = cache.get_conv_state(layer_idx) if cache is not None else None
+    if previous is not None and length == 1:
         source = cache.update_conv_state(hidden_states, layer_idx, conv_kernel_size=width)
+        signal = F.conv1d(source, conv1d.weight, conv1d.bias, groups=conv1d.groups)[..., -1:]
+    elif previous is not None:
+        # The cache only needs the tail, but every new token needs its convolution window.
+        history = previous[..., previous.size(-1) - (width - 1):]
+        source = torch.cat((history, hidden_states), dim=-1)
+        cache.update_conv_state(hidden_states, layer_idx, conv_kernel_size=width)
+        signal = F.conv1d(source, conv1d.weight, conv1d.bias, groups=conv1d.groups)
     else:
-        source = hidden_states
-    if prior and length == 1:
-        signal = F.conv1d(source, conv1d.weight, conv1d.bias, groups=conv1d.groups)[..., -length:]
-    else:
-        signal = conv1d(source)[..., : source.size(-1)]
+        if cache is not None:
+            cache.update_conv_state(hidden_states, layer_idx, conv_kernel_size=width)
+        signal = conv1d(hidden_states)[..., :length]
     signal = ACT2FN[activation](signal) if activation is not None else signal
     return signal[..., -length:]
 
@@ -82,7 +88,7 @@ def mamba_scan_forward(module, signal, dt, b, c, gate, cache=None):
     transitions = (delta[..., None] * spectrum[:, None, :]).exp()
     injection = delta[..., None] * b.float()[:, None, :, :] * signal.float()[..., None]
     state = cache.get_recurrent_state(module.layer_idx) if cache is not None else None
-    if state is None or signal.size(-1) > 1:
+    if state is None:
         state = torch.zeros_like(injection[:, :, 0])
     outputs = []
     for i in range(signal.size(-1)):

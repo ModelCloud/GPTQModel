@@ -265,3 +265,32 @@ save a GPT-QModel safetensors checkpoint for use in the new environment.
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## FalconMamba cached continuation
+
+FalconMamba stores the depthwise convolution tail and the selective scan's
+recurrent state separately. The convolution consumes the prior window and all
+new tokens, and the scan starts from the stored state on every continuation.
+When a sequence mask is supplied, the mixer applies its rightmost active
+positions before the input projection and after the convolution.
+
+| Input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Initial prefill | Padded causal convolution and zero initial state | Padded causal convolution and zero initial state |
+| One-token continuation | Updated window and prior recurrent state | Updated window and prior recurrent state |
+| Multi-token continuation | Cache tail used as the convolution input and recurrent state reset | Prior window prepended to the new tokens and recurrent state carried forward |
+| Singleton batch with padding | Padding mask skipped | Active sequence positions masked |
+
+```mermaid
+flowchart TD
+    F["FalconMambaMixer.forward"] --> M["apply_mask_to_padding_states"]
+    M --> C["causal_conv1d_forward"]
+    C --> P{"Prior convolution state?"}
+    P -->|No| Initial["Convolve the new sequence with left padding"]
+    P -->|Yes, one token| Step["Update the cache and convolve its window"]
+    P -->|Yes, multiple tokens| Chunk["Convolve prior history plus new tokens<br/>Update the cached tail"]
+    Initial --> S["mamba_scan_forward"]
+    Step --> S
+    Chunk --> S
+    S --> State["Use saved recurrent state when present<br/>Write the final state back to the cache"]
+```

@@ -42,3 +42,50 @@ def test_falcon_mamba_restores_non_persistent_layernorm_weights():
     assert torch.equal(mixer.c_layernorm.weight, torch.ones(4))
     assert torch.equal(mixer.b_c_rms, torch.ones(4))
     assert torch.equal(mixer.dt_rms, torch.ones(8))
+
+
+def test_falcon_mamba_cached_chunks_match_full_forward():
+    from gptqmodel.models.ports.native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
+    from gptqmodel.models.ports.native.falcon_mamba.modeling_falcon_mamba import FalconMambaForCausalLM
+
+    torch.manual_seed(80)
+    model = FalconMambaForCausalLM(FalconMambaConfig(
+        vocab_size=32, hidden_size=16, num_hidden_layers=2, state_size=4,
+        conv_kernel=4, expand=2,
+    )).eval()
+    ids = torch.tensor([[3, 8, 6, 9, 10, 14, 21, 8, 9, 12, 31, 29, 17, 11]])
+
+    with torch.inference_mode():
+        full = model(ids, use_cache=False).logits
+        first = model(ids[:, :8], use_cache=True)
+        torch.testing.assert_close(first.logits, full[:, :8], rtol=0, atol=1e-6)
+
+        for start, stop in ((8, 9), (9, 11), (11, 14)):
+            chunk = model(ids[:, start:stop], cache=first.cache, use_cache=True)
+            torch.testing.assert_close(chunk.logits, full[:, start:stop], rtol=0, atol=1e-6)
+
+        first = model(ids[:, :8], use_cache=True)
+        chunk = model(ids[:, 8:13], cache=first.cache, use_cache=True)
+        torch.testing.assert_close(chunk.logits, full[:, 8:13], rtol=0, atol=1e-6)
+        last = model(ids[:, 13:], cache=first.cache, use_cache=True)
+        torch.testing.assert_close(last.logits, full[:, 13:], rtol=0, atol=1e-6)
+
+
+def test_falcon_mamba_single_row_respects_padding():
+    from gptqmodel.models.ports.native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
+    from gptqmodel.models.ports.native.falcon_mamba.modeling_falcon_mamba import FalconMambaForCausalLM
+
+    torch.manual_seed(80)
+    model = FalconMambaForCausalLM(FalconMambaConfig(
+        vocab_size=32, hidden_size=16, num_hidden_layers=2, state_size=4,
+        conv_kernel=4, expand=2,
+    )).eval()
+    ids = torch.tensor([[3, 8, 6, 9, 10, 14], [21, 4, 6, 9, 10, 14]])
+    mask = torch.tensor([[0, 0, 1, 1, 1, 1]]).expand(2, -1)
+
+    with torch.inference_mode():
+        batch = model(ids, attention_mask=mask, use_cache=False).logits[:, 2:]
+        torch.testing.assert_close(batch[0], batch[1], rtol=0, atol=1e-6)
+        for row in range(2):
+            single = model(ids[row:row + 1], attention_mask=mask[row:row + 1], use_cache=False).logits
+            torch.testing.assert_close(single[0, 2:], batch[row], rtol=0, atol=1e-6)
