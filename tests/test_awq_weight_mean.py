@@ -165,7 +165,7 @@ def _oracle_pseudo_quantize_tensor_(
         )
 
 
-def _legacy_awq_best_scale(
+def _host_awq_best_scale(
     processor: AWQProcessor,
     x: torch.Tensor,
     w_mean: torch.Tensor,
@@ -177,7 +177,7 @@ def _legacy_awq_best_scale(
     chunked: bool,
     replay_batch_size: int,
 ) -> tuple[int, torch.Tensor, float, list[torch.Tensor]]:
-    """Host-loop oracle for the pre-device-selection AWQ scale search."""
+    """Independent host-loop selection over FP64 replay losses."""
 
     device = next(module2inspect.parameters()).device
     x_mean = x_mean.view(-1).to(device)
@@ -247,8 +247,8 @@ def _legacy_awq_best_scale(
                         device=int_w_output.device,
                         dtype=int_w_output.dtype,
                     )
-                    diff = (reference_chunk - int_w_output).float()
-                    chunk_sq = diff.pow(2).sum().double()
+                    diff = reference_chunk.double() - int_w_output.double()
+                    chunk_sq = diff.square().sum()
                     total = chunk_sq if total is None else total + chunk_sq
                     total_elements += diff.numel()
                 loss = (0.0 if total is None else total.item()) / max(total_elements, 1)
@@ -275,9 +275,8 @@ def _legacy_awq_best_scale(
                     torch.split(int_w_flat, chunk_size),
                 ):
                     loss += (
-                        (fp16_chunk.to(device) - int_w_chunk.to(device))
-                        .float()
-                        .pow(2)
+                        (fp16_chunk.to(device).double() - int_w_chunk.to(device).double())
+                        .square()
                         .sum()
                         .item()
                     )
@@ -1843,7 +1842,7 @@ def test_awq_best_scale_selection_matches_host_oracle(device, sym, chunked):
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
     original = linear.weight.detach().clone()
 
-    expected_ratio, expected_scales, expected_loss, candidates = _legacy_awq_best_scale(
+    expected_ratio, expected_scales, expected_loss, candidates = _host_awq_best_scale(
         processor,
         x,
         w_mean,
@@ -1888,7 +1887,7 @@ def test_awq_best_scale_first_minimum_tie_keeps_first_ratio(device):
     w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
 
-    expected_ratio, expected_scales, expected_loss, candidates = _legacy_awq_best_scale(
+    expected_ratio, expected_scales, expected_loss, candidates = _host_awq_best_scale(
         processor,
         x,
         w_mean,

@@ -22,6 +22,7 @@ class GraniteMoeQModel(BaseQModel):
 
     layer_modules_strict = False
     dynamic_expert_index = "num_local_experts"
+    published_moe_router_name = "router"
 
     pre_lm_head_norm_module = "model.norm"
 

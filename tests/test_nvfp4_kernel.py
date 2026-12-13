@@ -61,6 +61,38 @@ def _fused_device():
 _FUSED_DEVICE = _fused_device()
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", [
+    torch.device("cpu"),
+    pytest.param(_FUSED_DEVICE, marks=pytest.mark.skipif(
+        _FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable"
+    )),
+])
+def test_accepted_zero_scale_byte_decodes_as_smallest_positive_scale(device, dtype):
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, dtype=dtype
+    ).to(device)
+    state = {
+        "weight": torch.zeros((2, 8), dtype=torch.uint8),
+        "weight_scale": torch.tensor([[0], [1]], dtype=torch.uint8),
+        "weight_scale_2": torch.tensor(1.0),
+    }
+    state["weight"][:, 0] = 2  # E2M1 +1 in the first column only.
+    linear.load_state_dict(state, strict=True)
+    linear.post_init()
+
+    x = torch.zeros((1, 16), device=device, dtype=dtype)
+    x[0, 0] = 1024
+    assert linear._fused_forward_available(x) == (device.type == "cuda")
+    # The accepted byte 0 uses the same E4M3 subnormal (2**-9) as byte 1.
+    expected = torch.tensor([[2.0, 2.0]], device=device, dtype=dtype)
+    with torch.inference_mode():
+        for _ in range(2):
+            torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+    for name, value in linear.state_dict().items():
+        torch.testing.assert_close(value.cpu(), state[name], rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     ("value", "expected_code"),
     [

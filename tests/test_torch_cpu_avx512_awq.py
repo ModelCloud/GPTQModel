@@ -421,6 +421,40 @@ def test_awq_layer_train_mode_uses_differentiable_dequant_path(bias):
     torch.testing.assert_close(x.grad, expected_grad, atol=2e-3, rtol=2e-3)
 
 
+def test_awq_autocast_keeps_same_dtype_bias_in_reduction():
+    _skip_unless_avx512_bf16()
+    layer = TorchCpuAvx512AwqLinear(
+        bits=4, group_size=32, desc_act=False, sym=False, in_features=32,
+        out_features=32, bias=True, pack_dtype=torch.int32, dtype=torch.bfloat16,
+    ).eval()
+    codes = torch.ones((32, 32), dtype=torch.uint8)
+    zeros = torch.zeros((1, 32), dtype=torch.uint8)
+    qweight, qzeros = pack_awq(codes, zeros, 4)
+    layer.qweight.copy_(qweight)
+    layer.qzeros.copy_(qzeros)
+    layer.scales.fill_(1)
+    layer.bias = torch.full((32,), -256, dtype=torch.bfloat16)
+    x = torch.zeros((1, 32), dtype=torch.bfloat16)
+    x[0, :2] = torch.tensor([256.0, 1.0])
+    weight = codes.double() - zeros.double()
+    expected = (x.double() @ weight + layer.bias.double()).bfloat16()
+    x.requires_grad_(True)
+
+    torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = layer(x)
+        assert torch.is_autocast_enabled("cpu")
+    assert layer.linear_mode is None
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    actual.sum().backward()
+    torch.testing.assert_close(x.grad, weight.sum(dim=1).bfloat16()[None], atol=0, rtol=0)
+
+    with torch.inference_mode(), torch.autocast("cpu", dtype=torch.bfloat16):
+        native = layer(x.detach())
+    assert layer.linear_mode == "inference"
+    torch.testing.assert_close(native, expected, atol=0, rtol=0)
+
+
 def test_awq_training_bias_rounds_once_after_addition(monkeypatch):
     # Casting the FP32 bias to BF16 before adding rounds -3.99609375 to -4.0,
     # turning 4 + (-3.99609375) into 0 instead of the representable

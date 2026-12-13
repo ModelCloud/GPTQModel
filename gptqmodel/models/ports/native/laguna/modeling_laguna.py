@@ -81,7 +81,6 @@ class LagunaRotaryEmbedding(Lfm2RotaryEmbedding):
 
 class LagunaPreTrainedModel(Lfm2MoePreTrainedModel):
     output_class = MoeModelOutputWithPast
-    norm_name = "norm"
     config_class = LagunaConfig
     _can_record_outputs = {
         "hidden_states": LagunaDecoderLayer,
@@ -99,7 +98,9 @@ class LagunaModel(Lfm2MoeModel, LagunaPreTrainedModel):
     config_class = LagunaConfig
     rotary_class = LagunaRotaryEmbedding
     layer_class = LagunaDecoderLayer
-    norm_name = "norm"
+
+    def _register_final_norm(self, norm):
+        self.norm = norm
 
     def final_norm(self, x):
         return self.norm(x)

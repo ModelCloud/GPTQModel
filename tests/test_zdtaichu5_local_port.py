@@ -21,6 +21,8 @@ from gptqmodel.models.ports.zdtaichu5.configuration import ZDTaichu5_0_Config
 from gptqmodel.models.ports.zdtaichu5.image_processing import ZDTaichu5_0_ImageProcessor
 from gptqmodel.models.ports.zdtaichu5.modeling import ZDTaichu5_0_ForConditionalGeneration
 from gptqmodel.models.ports.zdtaichu5.processing import ZDTaichu5_0_Processor
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.port_assets import read_port_asset, read_port_json
 
 
@@ -186,7 +188,14 @@ def test_full_release_inventory_and_config_isolation():
     assert json.dumps(payload, sort_keys=True) == original
     with torch.device("meta"):
         model = ZDTaichu5_0_ForConditionalGeneration(config)
-    actual = {k: list(v.shape) for k, v in model.state_dict().items()}
+
+    def released_name(name):
+        # Only the text tower uses the standard decoder leaf names.
+        if name.startswith("language_model."):
+            return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return name
+
+    actual = {released_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(actual) == 820
     assert actual["language_model.model.embed_tokens.weight"] == [248320, 4096]
     assert actual["language_model.lm_head.weight"] == [248320, 4096]
@@ -323,7 +332,8 @@ def vision_oracle(model, pixels):
     ], 1)
     if model.ps_version == "v1":
         merged = merged.reshape(pixels.shape[0], side // factor, side // factor, -1).transpose(1, 2).flatten(1, 2)
-    merged = merged / torch.sqrt(merged.square().mean(-1, keepdim=True) + model.mlp1[0].eps)
+    # Released projector RMS epsilon.
+    merged = merged / torch.sqrt(merged.square().mean(-1, keepdim=True) + 1e-5)
     merged = merged * model.mlp1[0].weight.double()
     return linear(torch.relu(linear(merged, model.mlp1[1])).square(), model.mlp1[3])
 
@@ -447,15 +457,15 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
     # and up -> down scales (plus v -> o on MHA full-attention layers).
     layer_types = source.config.llm_config.layer_types
     assert applied == [
-        ["input_layernorm"] + (["self_attn.v_proj"] if kind == "full_attention" and kv_heads == 4 else [])
-        + ["post_attention_layernorm", "mlp.up_proj"]
+        ["input_layernorm"] + (["self_attn.v"] if kind == "full_attention" and kv_heads == 4 else [])
+        + ["post_attention_layernorm", "mlp.up"]
         for kind in layer_types
     ]
     # Fold sources and compensated consumers absorb the scales; every other
     # unquantized tensor (vision tower, projector, embeddings, q/k norms,
     # DeltaNet conv/norm/A/dt) stays bit-exact.
     folded = ("input_layernorm.weight", "post_attention_layernorm.weight",
-              "linear_attn.in_proj_a.weight", "linear_attn.in_proj_b.weight", "self_attn.v_proj.bias")
+              "linear_attn.in_proj_a.weight", "linear_attn.in_proj_b.weight", "self_attn.v.bias")
     for key, value in model.model.state_dict().items():
         if key in dense and not key.endswith(folded):
             torch.testing.assert_close(value, dense[key], atol=0, rtol=0)

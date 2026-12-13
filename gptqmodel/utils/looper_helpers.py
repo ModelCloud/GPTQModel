@@ -521,6 +521,9 @@ def _canonical_device(device: torch.device) -> torch.device:
     if device.type in {"cuda", "xpu", "npu"}:
         index = device.index if device.index is not None else 0
         return torch.device(f"{device.type}:{index}")
+    if device.type == "mps" and device.index is None:
+        # torch reports an MPS tensor as ``mps:0``; keep the two spellings equal.
+        return torch.device("mps", 0)
     return device
 
 

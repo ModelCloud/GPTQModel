@@ -4,6 +4,7 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.laguna import LagunaQModel
@@ -84,3 +85,30 @@ def test_laguna_consumes_defuser_for_fused_expert_conversion():
     assert hasattr(experts[0], "gate_proj")
     assert hasattr(experts[0], "up_proj")
     assert hasattr(experts[0], "down_proj")
+
+
+
+def test_mellum_shared_decoder_applies_its_checkpoint_norm():
+    from gptqmodel.models.ports.mellum import MellumConfig, MellumModel
+
+    config = MellumConfig(
+        vocab_size=64, hidden_size=64, intermediate_size=128, moe_intermediate_size=32,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
+        num_experts=4, num_experts_per_tok=2,
+        layer_types=["full_attention", "sliding_attention"], mlp_layer_types=["dense", "sparse"],
+    )
+    model = MellumModel(config).eval()
+    gain = torch.linspace(0.5, 1.5, config.hidden_size)
+    last_layer = []
+    hook = model.layers[-1].register_forward_hook(lambda _, args, output: last_layer.append(output))
+    try:
+        with torch.inference_mode():
+            model.norm.weight.copy_(gain)
+            actual = model(torch.tensor([[2, 4, 7, 13]]), use_cache=False).last_hidden_state
+    finally:
+        hook.remove()
+
+    assert len(last_layer) == 1
+    hidden = last_layer[0]
+    expected = hidden * (hidden.square().mean(-1, keepdim=True) + config.rms_norm_eps).rsqrt() * gain
+    torch.testing.assert_close(actual, expected)

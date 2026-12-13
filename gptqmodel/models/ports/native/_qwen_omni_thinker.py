@@ -237,6 +237,12 @@ class OmniThinkerModel(OmniRotaryPositions, CompositeModel):
 class OmniThinkerHead(ConditionalGeneration):
     input_modalities = OmniThinkerModel.input_modalities
 
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.model.set_input_embeddings(value)
+
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
         text = GenerationMixin._prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs)
         ids = model_kwargs.get("input_ids", inputs_tensor)

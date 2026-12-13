@@ -138,7 +138,8 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, (GPTBigCodeAttention, GPTBigCodeMLP)):
-            nn.init.normal_(module.down.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
+            residual = module.out if isinstance(module, GPTBigCodeAttention) else module.down
+            nn.init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
         if isinstance(module, GPTBigCodeModel):
             module.bias.copy_(torch.ones_like(module.bias).tril())
 

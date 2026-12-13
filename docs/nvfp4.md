@@ -32,8 +32,13 @@ flowchart TD
     B --> C["NVFP4Config validates bits=4, group_size=16, desc_act=False"]
     C --> D["QuantizationRunPlan picks ProcessorStep.NVFP4"]
     D --> E["NVFP4Processor captures X^T X per device"]
-    E --> F["NVFP4Task.quantize"]
-    F --> G["_damped_inverse_factor gives U = chol of inverse H"]
+    E --> S["NVFP4Processor hands one captured Hessian to each shared-input group member"]
+    S --> F["NVFP4Task.quantize"]
+    F --> T{"Shared capture and no fallback?"}
+    T -->|Yes| U["SharedHessianFactorCache looks up U by device and damping"]
+    U -->|Miss| G["_damped_inverse_factor gives U = chol of inverse H"]
+    U -->|Hit| H
+    T -->|No| G
     G --> H["Per 16-column group: schur_replay_group"]
     H --> I["Compute conditional curvature from the upper factor and score replay candidates"]
     I --> J["GPTQ error feedback into the remaining columns"]
@@ -49,6 +54,12 @@ GPTQ recursion already uses, and each group's conditional curvature
 `S_G = (U_GG^T U_GG)^-1` is computed from the upper-triangular `U_GG` once
 per group. The `max` selector uses the same GPTQ recursion and skips the
 conditional curvature calculation.
+
+Previously each projection factored its own copy of a captured Hessian.
+Projections in one shared-input capture cohort now reuse the read-only
+factor when device and damping match. A fallback solve computes its own
+factor from the fallback Hessian. The factor cache is released when the
+cohort's tasks finish.
 
 ## Load and save lifecycle
 

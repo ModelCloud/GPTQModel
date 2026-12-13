@@ -12,10 +12,15 @@ import os
 
 import torch
 from torch import nn
-from transformers.utils import is_torch_mps_available, is_torch_npu_available, is_torch_xpu_available
+from transformers.utils import is_torch_mps_available, is_torch_npu_available, is_torch_xpu_available, logging
 from transformers.utils.import_utils import is_torch_greater_or_equal, is_torchdynamo_compiling
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+
+from .base import get_framework_attention_interface
+
+
+logger = logging.get_logger(__name__)
 
 
 _TORCH_GE_2_8 = is_torch_greater_or_equal("2.8", accept_dev=True)
@@ -77,7 +82,7 @@ def sdpa_attention_forward(
     if kwargs.get("softcap") is not None:
         raise ValueError("`sdpa` attention does not support `softcap`; use eager or flex_attention")
     if kwargs.get("output_attentions", False):
-        raise ValueError("`sdpa` attention does not support `output_attentions=True`; use eager")
+        logger.warning_once("`sdpa` attention does not support `output_attentions=True`; use eager")
 
     sdpa_kwargs = {}
     q_length = query.shape[2]
@@ -189,16 +194,14 @@ class AttentionInterface(dict):
         super().__init__(self._global_mapping)
 
     def get_interface(self, attn_implementation: str | None, default):
-        """Return the requested backend, raising for an unknown non-eager name."""
-        if attn_implementation is not None:
-            if attn_implementation.startswith("paged|") and attn_implementation != "paged|eager":
-                attn_implementation = attn_implementation.removeprefix("paged|")
-            elif attn_implementation != "eager" and attn_implementation not in self:
-                raise KeyError(
-                    f"`{attn_implementation}` is not a valid attention implementation registered in the "
-                    "`AttentionInterface`"
-                )
-        return super().get(attn_implementation, default)
+        """Resolve built-in and framework-registered attention backends."""
+        if attn_implementation is None or attn_implementation == "eager":
+            return self.get(attn_implementation, default)
+        if attn_implementation.startswith("paged|") and attn_implementation != "paged|eager":
+            attn_implementation = attn_implementation.removeprefix("paged|")
+        if attn_implementation in self:
+            return self[attn_implementation]
+        return get_framework_attention_interface(attn_implementation, default)
 
 
 ALL_ATTENTION_FUNCTIONS = AttentionInterface()

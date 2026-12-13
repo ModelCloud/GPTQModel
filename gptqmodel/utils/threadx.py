@@ -93,12 +93,18 @@ def _coerce_device(d: DeviceLike) -> torch.device:
     interpret as accelerator indices if present, otherwise map to CPU/MPS.
     """
     if isinstance(d, torch.device):
+        # torch reports an MPS tensor as ``mps:0``; normalize the indexless
+        # spelling too so pool workers and module tensors compare equal.
+        if d.type == "mps" and d.index is None:
+            return torch.device("mps", 0)
         return d
     # ``DEVICE.ROCM`` (and the other DEVICE members) are support-family enums;
     # their value is not necessarily a torch device type. Resolve to the
     # runtime family (ROCm -> ``cuda``) so family-wide locks keep working.
     family = getattr(d, "type", None)
     if isinstance(family, str) and hasattr(d, "to_torch_device"):
+        if family == "mps":
+            return torch.device("mps", 0)
         return torch.device(family)
     if isinstance(d, int):
         if torch.cuda.is_available():
@@ -108,10 +114,13 @@ def _coerce_device(d: DeviceLike) -> torch.device:
         if HAS_NPU:
             return torch.device("npu", d)
         if _mps_available():
-            return torch.device("mps")
+            return torch.device("mps", 0)
         return torch.device("cpu")
     # Accept strings like 'cuda:0', 'xpu:1', 'npu:2', 'cpu', 'mps'
-    return torch.device(d)
+    device = torch.device(d)
+    if device.type == "mps" and device.index is None:
+        return torch.device("mps", 0)
+    return device
 
 
 @contextlib.contextmanager
@@ -2026,6 +2035,13 @@ class DeviceThreadPool:
     # --------------- Internals ---------------
 
     def _key(self, dev: torch.device) -> str:
+        # CPU and MPS are single-device families: torch reports an MPS tensor as
+        # ``mps:0`` while a config or the pool's discovery says plain ``mps``.
+        # Both name the same device, so collapse the ordinal here; keeping them
+        # distinct made a pool built from ``mps`` reject every ``mps:0`` submit
+        # ("Device not in pool") and broke MPS quantization entirely.
+        if dev.type in ("cpu", "mps"):
+            return dev.type
         idx = "" if dev.index is None else f":{dev.index}"
         return f"{dev.type}{idx}"
 
