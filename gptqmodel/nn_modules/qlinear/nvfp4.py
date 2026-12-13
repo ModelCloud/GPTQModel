@@ -272,43 +272,42 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------
     # decode / forward
     # ------------------------------------------------------------------
-    def _decode_tile(self, start: int, stop: int) -> torch.Tensor:
-        """Decode output channels ``[start, stop)`` to FP32.
-
-        The shared decoder owns the E2M1 codebook and caches it per device
-        and dtype, so a forward never rebuilds the table.
-        """
-
+    def _decode_tile(self, start: int, stop: int, dtype: torch.dtype) -> torch.Tensor:
+        """Decode output channels using the reduction's arithmetic dtype."""
         return dequantize_nvfp4(
             self.weight[start:stop],
             self.weight_scale[start:stop],
             self.weight_scale_2,
+            target_dtype=dtype,
         )
+
+    def _tiled_product(
+        self, x: torch.Tensor, bias: Optional[torch.Tensor], dtype: torch.dtype
+    ) -> torch.Tensor:
+        columns = x.shape[-1]
+        element_size = 8 if dtype == torch.float64 else 4
+        tile_rows = max(1, _DECODE_TILE_BYTES // max(1, columns * element_size))
+        flat_x = x.reshape(-1, columns).to(dtype)
+        pieces = [
+            torch.mm(flat_x, self._decode_tile(start, min(self.out_features, start + tile_rows), dtype).t())
+            for start in range(0, self.out_features, tile_rows)
+        ]
+        output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
+        if bias is not None:
+            output = output + bias.to(device=output.device, dtype=dtype)
+        return output.reshape(*x.shape[:-1], self.out_features)
 
     def _wide_forward(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:
         """Multiply, add the stored bias, and round once to ``x.dtype``."""
-
+        if x.numel() == 0 or self.out_features == 0:
+            return x.new_empty((*x.shape[:-1], self.out_features))
         compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
-        out_features = self.out_features
-        out_shape = x.shape[:-1] + (out_features,)
-        if x.numel() == 0 or out_features == 0:
-            output = torch.empty(out_shape, dtype=compute_dtype, device=x.device)
-        else:
-            flat_in = x.shape[-1]
-            tile_rows = max(1, _DECODE_TILE_BYTES // max(1, flat_in * 4))
-            with torch.autocast(device_type=x.device.type, enabled=False):
-                flat_x = x.reshape(-1, flat_in).to(compute_dtype)
-                pieces = [
-                    torch.mm(flat_x, self._decode_tile(start, stop).to(compute_dtype).t())
-                    for start, stop in (
-                        (start, min(out_features, start + tile_rows))
-                        for start in range(0, out_features, tile_rows)
-                    )
-                ]
-                output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
-                output = output.reshape(out_shape)
-                if isinstance(bias, torch.Tensor):
-                    output = output + bias.to(device=output.device, dtype=compute_dtype)
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            output = self._tiled_product(x, bias, compute_dtype)
+            # A product above FP32 range may return to range after the bias.
+            # Re-decode in FP64 too: a block scale can itself overflow FP32.
+            if compute_dtype == torch.float32 and not bool(torch.isfinite(output).all()):
+                output = self._tiled_product(x, bias, torch.float64)
         return output.to(x.dtype)
 
     def _fused_forward_available(self, x: torch.Tensor) -> bool:

@@ -579,3 +579,29 @@ def test_fused_availability_aliases_reject_cpu():
     for device in (torch.device("cpu"), "meta"):
         assert nvfp4_w4a16_available(device) is False
         assert mxfp8_w8a16_available(device) is False
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_portable_nvfp4_adds_bias_before_overflow_rounding(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, bias=True, dtype=torch.float32
+    ).to(device)
+    packed = torch.zeros((2, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = torch.tensor([4, 4 << 4], dtype=torch.uint8, device=device)
+    bias = torch.tensor([-2.0**127, 0], device=device)
+    linear.load_state_dict({
+        "weight": packed,
+        "weight_scale": torch.full((2, 1), 56, dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1., device=device),
+        "bias": bias,
+    })
+    linear.post_init()
+    x = torch.zeros((2, 16), dtype=torch.float32, device=device)
+    x[:, :2] = torch.tensor([[2.0**127, 2.0**-20], [1.0, 2.0]], device=device)
+    expected = (x[:, :2].double() * 2 + bias.double()).float()
+
+    with torch.inference_mode():
+        assert not linear._fused_forward_available(x)
+        torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)

@@ -106,6 +106,19 @@ flowchart TD
     class G,H fallback;
 ```
 
+The portable path keeps decoded weights in bounded output-channel tiles. If
+the FP32 result after the bias is nonfinite, it re-decodes those tiles and
+recomputes the product and bias in FP64 before the output cast.
+
+```mermaid
+flowchart LR
+    Input["_wide_forward"] --> Product["_tiled_product in FP32"]
+    Product --> Finite{"Result after bias is finite"}
+    Finite -->|yes| Output["Round to input dtype"]
+    Finite -->|no| Wide["_tiled_product in FP64"]
+    Wide --> Output
+```
+
 The previous forward had one path. It decoded an output-channel tile to FP32,
 ran `torch.mm`, added the bias, and rounded; every call re-decoded the whole
 layer and could not use the tensor cores.
