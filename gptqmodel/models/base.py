@@ -265,6 +265,18 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
 })
 
 
+def _is_model_object(model) -> bool:
+    """Whether ``model`` is a model object, framework-owned or a package port.
+
+    Ports inherit the package-owned base in ``models.ports.runtime``; the
+    framework class still covers models built outside GPT-QModel (for example
+    a caller-supplied ``transformers`` model).
+    """
+    from .ports.runtime import PreTrainedModel as PortPreTrainedModel
+
+    return isinstance(model, (PreTrainedModel, PortPreTrainedModel))
+
+
 def _needs_deterministic_hessian(run_plan: QuantizationRunPlan) -> bool:
     """Whether a run's quantization GEMMs must be reproducible on ROCm.
 
@@ -2174,7 +2186,7 @@ class BaseQModel(nn.Module):
             self.model.tokenizer = tokenizer # helpful for CI tests # TODO none?
 
         # auto-fix model config erors
-        if isinstance(self.model, PreTrainedModel):
+        if _is_model_object(self.model):
             autofix_hf_model_config(self.model, path=self.model_local_path)
         # `generation_config.pad_token_id` is part of the checkpoint's own
         # generation policy and is deliberately left alone here: an explicit id
