@@ -14,7 +14,7 @@ import os
 from copy import copy
 
 import pytest
-from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
+from tokenizers import AddedToken, Tokenizer, decoders, models, normalizers, pre_tokenizers
 
 
 TEXTS = [
@@ -126,6 +126,126 @@ def _write_qwen_bpe(directory, model_type, tokenizer_class, *, prefix=False):
     backend.decoder = decoders.ByteLevel()
     backend.save(os.path.join(path, "tokenizer.json"))
     return path
+
+
+@pytest.mark.parametrize(("model_type", "class_name"), [("gpt2", "GPT2Tokenizer"), ("gpt_neox", "GPTNeoXTokenizer")])
+def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkeypatch, model_type, class_name):
+    from gptqmodel.models.ports import gpt_bytelevel
+    from gptqmodel.models.ports.native.auto import NativeTokenizer
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", model_type, class_name)
+    config = load_model_config(path)
+    vendored = NativeTokenizer.tokenizer_class(path, config=config)
+    reference = vendored.from_pretrained(path, clean_up_tokenization_spaces=True)
+    native_calls = []
+
+    class Decoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            native_calls.append(tuple(ids))
+            return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+
+    monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
+    actual = load_hf_tokenizer(path, model_config=config, return_tokenicer=True, clean_up_tokenization_spaces=True)
+    assert type(actual.tokenizer) is getattr(gpt_bytelevel, class_name)
+    assert isinstance(actual.tokenizer, vendored)
+    options = {"text_pair": "a ab", "return_offsets_mapping": True, "return_special_tokens_mask": True}
+    assert actual("a b", **options).data == reference("a b", **options).data
+
+    short_ids = [1, 5, reference.eos_token_id]
+    long_ids = short_ids * 48
+    for skip in (False, True):
+        assert actual.decode(short_ids, skip_special_tokens=skip) == reference.decode(short_ids, skip_special_tokens=skip)
+    assert native_calls == []
+    for skip in (False, True):
+        assert actual.decode(long_ids, skip_special_tokens=skip) == reference.decode(long_ids, skip_special_tokens=skip)
+    assert native_calls == [tuple(long_ids)] * 2
+
+    saved = tmp_path / "saved"
+    actual.save_pretrained(saved)
+    assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == class_name
+    restored = load_hf_tokenizer(saved, model_config=config)
+    assert type(restored) is type(actual.tokenizer)
+    assert restored.decode(long_ids) == reference.decode(long_ids)
+    assert native_calls == [tuple(long_ids)] * 3
+
+    raw = restored.backend_tokenizer
+    raw.decoder = decoders.WordPiece()
+    assert restored.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
+    assert native_calls == [tuple(long_ids)] * 3
+
+    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_object=raw)
+    assert type(explicit) is vendored
+    assert explicit.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
+    assert native_calls == [tuple(long_ids)] * 3
+
+
+@pytest.mark.parametrize(("model_type", "class_name"), [("gpt2", "GPT2Tokenizer"), ("gpt_neox", "GPTNeoXTokenizer")])
+def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_path, monkeypatch, model_type, class_name):
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    from gptqmodel.models.ports import gpt_bytelevel
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    path = tmp_path / "ckpt"
+    _write_qwen_bpe(path, model_type, class_name + "Fast")
+    tokenizer_file = path / "tokenizer.json"
+    backend = Tokenizer.from_file(str(tokenizer_file))
+    backend.normalizer = normalizers.Replace("a", "b")
+    backend.save(str(tokenizer_file))
+
+    def unexpected_build(_pieces):
+        pytest.fail("the original class's native decoder should not attach to the serialized replacement")
+
+    monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: unexpected_build)
+    actual = load_hf_tokenizer(path, model_config=load_model_config(path))
+    assert type(actual) is TokenizersBackend
+    assert actual.encode("a", add_special_tokens=False) == backend.encode("a", add_special_tokens=False).ids
+    assert actual.decode([2] * 128) == backend.decode([2] * 128, skip_special_tokens=False)
+
+
+def test_owned_bytelevel_keeps_native_cache_with_transformers_cleanup(monkeypatch):
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend, logger
+
+    from gptqmodel_torch.tokenization.owned_bytelevel import OwnedByteLevelDecode
+
+    class OwnedTokenizer(OwnedByteLevelDecode, TokenizersBackend):
+        pass
+
+    raw = Tokenizer(models.BPE({"a": 0, "Ġ": 1, ".": 2}, []))
+    raw.decoder = decoders.ByteLevel()
+    tokenizer = OwnedTokenizer(tokenizer_object=raw, clean_up_tokenization_spaces=True)
+    native_calls = []
+    warnings = []
+    monkeypatch.setattr(logger, "warning_once", warnings.append)
+
+    class Decoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            native_calls.append(tuple(ids))
+            return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+
+    tokenizer._enable_owned_decode(Decoder)
+    short = [0, 1, 2]
+    long = short * 48
+    assert tokenizer.decode(short) == "a ."
+    assert native_calls == []
+    assert tokenizer.decode(long) == "a ." * 48
+    assert native_calls == [tuple(long)]
+    assert any(
+        "Ignoring clean_up_tokenization_spaces=True for BPE tokenizer OwnedTokenizer" in warning
+        for warning in warnings
+    )
+    tokenizer.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output = True
+    assert tokenizer.decode(short) == "a."
+    assert native_calls == [tuple(long)]
+    assert tokenizer.decode(short, clean_up_tokenization_spaces=False) == "a ."
+    assert native_calls == [tuple(long), tuple(short)]
 
 
 @pytest.mark.parametrize("model_type", ["qwen2", "qwen3", "qwen2_vl", "qwen3_vl", "qwen2_audio"])
