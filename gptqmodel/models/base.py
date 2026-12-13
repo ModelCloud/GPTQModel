@@ -823,13 +823,26 @@ def _count_calibration_tokens(qmodel, text: Any) -> int:
         return 0
 
 
-def _calibration_row_count(calibration) -> int:
-    """Rows the calibration set will produce, or a conservative estimate."""
-
+def _calibration_row_count(calibration, *, count_token_rows: bool = True) -> int:
+    """Count decoder rows carried by calibration records."""
     try:
-        return max(1, len(_calibration_rows(calibration)))
+        rows = _calibration_rows(calibration)
     except Exception:
         return 1
+
+    if not count_token_rows:
+        return max(1, len(rows))
+
+    count = 0
+    for row in rows:
+        ids = row.get("input_ids") if isinstance(row, Mapping) else row
+        if (torch.is_tensor(ids) or isinstance(ids, np.ndarray)) and ids.ndim == 2:
+            count += len(ids)
+        elif isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], (list, tuple, torch.Tensor, np.ndarray)):
+            count += len(ids)
+        else:
+            count += 1
+    return max(1, count)
 
 
 def _calibration_tokens_per_row(qmodel, calibration) -> int:
@@ -3284,27 +3297,35 @@ class BaseQModel(nn.Module):
         except Exception:  # pragma: no cover - exotic module trees
             dtype_bytes = 2
 
+        quantize_config = getattr(self, "quantize_config", None)
         free_bytes = None
-        device = getattr(getattr(self, "quantize_config", None), "device", None)
-        device_type = getattr(device, "type", None) or str(device).split(":")[0].lower()
-        if device_type == "cuda":
-            try:
-                index = getattr(device, "index", None)
-                free_bytes, _total = (
-                    torch.cuda.mem_get_info() if index is None else torch.cuda.mem_get_info(index)
-                )
-            except Exception:  # pragma: no cover - driver edge cases
-                free_bytes = None
+        try:
+            device = normalize_device_like(getattr(quantize_config, "device", None))
+            if device is not None and device.type == "cuda":
+                devices = select_forward_devices(device)
+                compute_filter = getattr(quantize_config, "compute_device_filter", None)
+                if compute_filter is not None:
+                    devices = compute_filter(devices)
+                free_bytes = min(torch.cuda.mem_get_info(target.index)[0] for target in devices)
+        except Exception:  # pragma: no cover - driver edge cases
+            free_bytes = None
 
-        # Packed windows may outnumber source documents. Collation applies
-        # the cap to the windows it actually emits.
-        rows = AUTO_BATCH_MAX_ROWS if calibration.concat_size else _calibration_row_count(calibration)
-        tokens = _calibration_tokens_per_row(self, calibration)
+        # The input may come from a single document that expands into several
+        # windows, or may be generated only after the run plan is built.
+        token_inputs = getattr(self, "calibration_inputs", None) != "tensor_kwargs"
+        ebss = getattr(getattr(quantize_config, "moequant", None), "ebss", None)
+        if calibration.concat_size:
+            rows, tokens = AUTO_BATCH_MAX_ROWS, calibration.concat_size
+        elif ebss is not None and calibration.dataset is None:
+            rows, tokens = ebss.num_sentences, ebss.seq_len
+        else:
+            rows = _calibration_row_count(calibration, count_token_rows=token_inputs)
+            tokens = _calibration_tokens_per_row(self, calibration)
         prepare_dataset = getattr(self, "prepare_dataset", None)
         if (
             not calibration.concat_size
             and not getattr(self, "conversation_calibration", False)
-            and getattr(self, "calibration_inputs", None) != "tensor_kwargs"
+            and token_inputs
             and getattr(prepare_dataset, "__func__", prepare_dataset) in (None, BaseQModel.prepare_dataset)
         ):
             max_positions, _ = calibration_position_budget(config)

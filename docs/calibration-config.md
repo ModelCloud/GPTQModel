@@ -271,3 +271,23 @@ flowchart TD
     E --> F
     F --> G["Collate only the prepared decoder rows"]
 ```
+
+## Automatic sizing for row batches, EBSS and selected CUDA devices
+
+Automatic sizing counts all logical rows inside a token-ID batch. Named
+tensor inputs retain their supplied batch semantics. An EBSS run can size
+from its configured number of sentences and sequence length before it
+generates its corpus. For CUDA, the memory budget comes from the eligible
+devices after applying the compute filter, using the smallest free-memory
+result.
+
+```mermaid
+flowchart TD
+    A["Calibration source"] --> B{"EBSS corpus pending?"}
+    B -- "yes" --> C["Use sampling geometry"]
+    B -- "no" --> D["Count decoder rows and estimate retained width"]
+    E["Enumerate and filter eligible CUDA devices"] --> F["Read the smallest free-memory budget"]
+    C --> G["Choose the memory-limited batch size"]
+    D --> G
+    F --> G
+```
