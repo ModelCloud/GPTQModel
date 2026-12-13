@@ -182,6 +182,49 @@ their input dtype with autocast disabled.
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
 ```
 
+## Range-safe norms of transposed calibration rows
+
+GPTAQ and FOEM can pass a feature-major capture to the sink-row cap. The
+norm helper sees a column-major view, including when each chunk has a
+padded column stride. The measured CUDA/HIP path lets adjacent lanes read
+adjacent rows and then combines their column partitions.
+
+| Stage | Previous column-major path | Current measured path |
+| --- | --- | --- |
+| Loads | One CTA per row, with lanes separated by the column stride | Four or eight adjacent rows per CTA, with lanes reading adjacent elements |
+| Range check | Retry when the FP32 sum overflows or is below the smallest normal FP32 value | Use the row width to bound the aggregate error of subnormal squares |
+| Exceptional rows | Reaccumulate the row in FP64 | Reaccumulate only the flagged rows in FP64 |
+
+```mermaid
+flowchart TD
+    Input[range_safe_vector_norm_rows] --> Layout{Measured column-major view?}
+    Layout -- yes --> Across[Load adjacent rows and reduce column partitions]
+    Layout -- otherwise --> Row[Reduce one row per block]
+    Across --> Check{FP32 sum in range?}
+    Row --> Check
+    Check -- yes --> Result[Return FP64-stored norms]
+    Check -- otherwise --> Wide[Reaccumulate affected rows in FP64]
+    Wide --> Result
+```
+
+The sweep varied row count, width, dtype, storage offset and column
+padding. It included 1,048 cases routed to the coalesced kernel, plus
+boundary cases using the one-row kernel.
+
+| Device | Coalesced cases | Median vs previous range-safe kernel | Median vs FP64 Torch norm |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 656 | 2.58× | 2.53× |
+| Radeon AI PRO R9700 | 392 | 2.26× | 4.23× |
+
+Maximum per-row relative error was below `6.7e-7` against FP64 Torch.
+A row with one `2**-63` value and 2,050 `2**-75` values previously lost
+about `6.1e-5` relative to the FP64 reference. The new range check retains
+that energy in FP32 and BF16 inputs by reaccumulating the row in FP64.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-transposed --iterations 10
+```
+
 ## Cholesky inverse at small aligned widths
 
 For measured aligned widths from 256 through 1024, the Cholesky inverse

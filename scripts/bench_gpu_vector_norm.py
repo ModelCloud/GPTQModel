@@ -13,6 +13,7 @@ from functools import partial
 import torch
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
+from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 
 
 CASES = (
@@ -78,14 +79,41 @@ def measure(fn, iterations, repeats):
     return statistics.median(device), statistics.median(wall)
 
 
+def sweep_transposed(iterations, repeats):
+    print("dtype rows width column_stride torch_wall_us native_wall_us wall_speedup")
+    for dtype in (torch.float32, torch.bfloat16):
+        for width in (384, 767, 1024, 1536, *WIDTHS, 16384):
+            chunk_rows = ((1 << 20) // width, (2 << 20) // width)
+            for rows in sorted(set(ROW_COUNTS).union(chunk_rows)):
+                for padding in (0, 5):
+                    x = torch.randn((width, rows + 2 * padding), dtype=dtype, device="cuda")
+                    operand = x[:, padding:padding + rows].mT
+                    reference = partial(torch.linalg.vector_norm, operand, dim=1, dtype=torch.float64)
+                    native = partial(range_safe_vector_norm_rows, operand)
+                    torch.testing.assert_close(native(), reference(), rtol=1e-6, atol=0)
+                    _, torch_wall = measure(reference, iterations, repeats)
+                    _, native_wall = measure(native, iterations, repeats)
+                    print(
+                        f"{str(dtype).removeprefix('torch.')} {rows} {width} {operand.stride(1)} "
+                        f"{torch_wall:.2f} {native_wall:.2f} {torch_wall / native_wall:.2f}x",
+                        flush=True,
+                    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=7)
-    parser.add_argument("--sweep-rows", action="store_true",
-                        help="Sweep projection and calibration chunk shapes")
+    sweeps = parser.add_mutually_exclusive_group()
+    sweeps.add_argument("--sweep-rows", action="store_true", help="Sweep projection and calibration chunk shapes")
+    sweeps.add_argument("--sweep-transposed", action="store_true", help="Sweep range-safe norms of padded column-major views")
     args = parser.parse_args()
+    if min(args.iterations, args.repeats) < 1:
+        parser.error("--iterations and --repeats must be positive")
     print(torch.cuda.get_device_name(), torch.__version__)
+    if args.sweep_transposed:
+        sweep_transposed(args.iterations, args.repeats)
+        return
     print("shape          input          axis     ord  CUDA/HIP events (us)                  dispatched wall (us)")
     cases = sweep_rows() if args.sweep_rows else CASES
     for shape, dtype, dim, ord in cases:
