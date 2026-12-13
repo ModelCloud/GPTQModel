@@ -939,6 +939,30 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         if sys._is_gil_enabled():
             raise AssertionError("native Jacobi extension enabled the GIL")
 
+    qr_thread = threading.local()
+    qr_worker_lock = threading.Lock()
+    qr_worker_count = 0
+
+    def native_qr() -> bool:
+        from gptqmodel_torch.linalg._gpu_qr import qr
+
+        nonlocal qr_worker_count
+        if not hasattr(qr_thread, "stream"):
+            with qr_worker_lock:
+                worker = qr_worker_count
+                qr_worker_count += 1
+            qr_thread.index = worker % 2
+            qr_thread.generator = torch.Generator(device="cpu").manual_seed(worker)
+            qr_thread.stream = torch.cuda.Stream(device=qr_thread.index)
+
+        torch.cuda.set_device(qr_thread.index)
+        matrix = torch.randn((3, 64, 64), generator=qr_thread.generator, dtype=torch.float64)
+        with torch.cuda.stream(qr_thread.stream):
+            q, r = qr(matrix.to(qr_thread.index))
+            q, r = q.cpu(), r.cpu()
+        torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
+        return True
+
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""
         from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
@@ -1571,6 +1595,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.is_autocast_enabled + torch.autocast (CUDA)": cuda_autocast_disable,
         "torch.get_autocast_dtype + torch.autocast (CUDA)": cuda_autocast_dtype,
         "torch.set_num_threads (per worker)": set_num_threads_thread_local,
+        "Native CUDA/HIP QR": native_qr,
     }
     return probes
 
@@ -1615,6 +1640,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "GPTQ weight scale floor",
                 "Paro affine fit",
                 "VPTQ deterministic segment sum",
+                "Native CUDA/HIP QR",
             ))
 
 
