@@ -78,8 +78,13 @@ class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
         self.language_model.set_input_embeddings(value)
 
     def _merge_input_ids_with_audio_features(self, audio_features, num_audio_tokens, inputs_embeds, input_ids, attention_mask, labels):
-        batch, size = input_ids.shape
-        markers = input_ids == self.config.audio_token_index
+        device = inputs_embeds.device
+        input_ids = input_ids.to(device)
+        attention_mask = attention_mask.to(device)
+        num_audio_tokens = num_audio_tokens.to(device)
+        batch = input_ids.size(0)
+        valid = attention_mask.bool()
+        markers = (input_ids == self.config.audio_token_index) & valid
         if markers.sum() != len(num_audio_tokens):
             raise ValueError("Each audio requires a placeholder")
         expanded = torch.ones_like(input_ids)
@@ -93,26 +98,36 @@ class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
                 raise ValueError("Use consistent padding within an audio batch")
             if left_pad or right_pad:
                 left = left_pad
+
+        active_widths = expanded.masked_fill(~valid, 0)
+        end = active_widths.cumsum(-1)
+        starts = end - active_widths
+        if left:
+            starts = starts + width - end[:, -1:]
+
         mask = attention_mask.new_zeros(batch, width)
         ids = input_ids.new_full((batch, width), self.config.pad_token_id)
         merged = inputs_embeds.new_zeros(batch, width, inputs_embeds.size(-1))
-        target = None if labels is None else labels.new_full((batch, width), self.config.ignore_index)
-        audio_idx = 0
-        for row in range(batch):
-            valid = attention_mask[row].bool()
-            cursor = width - int(expanded[row, valid].sum()) if left else 0
-            for column in valid.nonzero().flatten().tolist():
-                count = int(expanded[row, column])
-                if markers[row, column]:
-                    merged[row, cursor:cursor + count] = audio_features[audio_idx, :count]
-                    audio_idx += 1
-                else:
-                    merged[row, cursor] = inputs_embeds[row, column]
-                    ids[row, cursor] = input_ids[row, column]
-                    if target is not None:
-                        target[row, cursor] = labels[row, column]
-                mask[row, cursor:cursor + count] = 1
-                cursor += count
+        text_rows, text_columns = torch.where(valid & ~markers)
+        text_dest = starts[text_rows, text_columns]
+        merged[text_rows, text_dest] = inputs_embeds[text_rows, text_columns]
+        ids[text_rows, text_dest] = input_ids[text_rows, text_columns]
+        mask[text_rows, text_dest] = 1
+
+        target = None
+        if labels is not None:
+            labels = labels.to(device)
+            target = labels.new_full((batch, width), self.config.ignore_index)
+            target[text_rows, text_dest] = labels[text_rows, text_columns]
+
+        audio_rows, audio_columns = torch.where(markers)
+        offsets = torch.arange(audio_features.size(1), device=device)
+        audio_valid = offsets < num_audio_tokens[:, None]
+        audio_dest = starts[audio_rows, audio_columns, None] + offsets
+        active_rows = audio_rows[:, None].expand_as(audio_valid)[audio_valid]
+        active_dest = audio_dest[audio_valid]
+        merged[active_rows, active_dest] = audio_features.to(inputs_embeds)[audio_valid]
+        mask[active_rows, active_dest] = 1
         positions = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
         return merged, mask, target, positions, ids
 

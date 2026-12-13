@@ -149,6 +149,22 @@ decode step, the loss and greedy `generate`. A rewrite that cannot reproduce
 native tuple semantics stays verbatim, with an exact
 `STALE_PATTERN_EXCEPTIONS` entry in `tests/test_model_port_policy.py`.
 
+## Qwen2-Audio placeholder expansion
+
+Qwen2-Audio previously read two CUDA scalars and wrote embeddings for each
+live prompt token. When a prompt has one placeholder per clip, the port now
+cumulates each audio or text token's expansion width and scatters the
+embeddings in batches.
+
+```mermaid
+flowchart LR
+    M["Padding mask and audio placeholders"] --> W["Cumulative expanded token widths"]
+    W --> T["Assign text embeddings, IDs and labels"]
+    W --> A["Assign each clip's valid audio embeddings"]
+    T --> P["Build positions from the merged attention mask"]
+    A --> P
+```
+
 ## Optional dependencies
 
 | Extra | Packages | Used by |

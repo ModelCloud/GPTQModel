@@ -351,6 +351,64 @@ def _label_kwargs(name, model_class, config, inputs):
 CACHE_KEYS = ("cache",)
 
 
+@pytest.mark.parametrize("padding_side", ["left", "right"])
+def test_qwen2_audio_placeholder_expansion_matches_stock_without_token_synchronizations(padding_side):
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA for profiling the audio placeholder merge")
+    family = "qwen2_audio"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_qwen2_audio", "Qwen2AudioModel")
+    oracle = oracle_class(oracle_config.from_dict({**spec["config"], "ignore_index": -100})).eval().cuda()
+    port = port_class(port_config.from_dict({**spec["config"], "ignore_index": -100})).eval().cuda()
+    oracle.padding_side = port.padding_side = padding_side
+    generator = torch.Generator(device="cuda").manual_seed(10)
+    ids = torch.randint(3, 90, (2, 128), device="cuda", generator=generator)
+    ids[0, 23] = ids[0, 83] = ids[1, 65] = port.config.audio_token_index
+    mask = torch.ones_like(ids)
+    if padding_side == "left":
+        mask[0, :4], mask[1, :2] = 0, 0
+    else:
+        mask[0, -4:], mask[1, -2:] = 0, 0
+    labels = torch.arange(ids.numel(), device=ids.device).reshape_as(ids)
+    embeds = torch.randn(2, 128, 32, device="cuda", generator=generator)
+    features = torch.randn(3, 32, 32, device="cuda", generator=generator)
+    lengths = torch.tensor([32, 9, 16], device="cuda")
+    args = features, lengths, embeds, ids, mask, labels
+    with torch.inference_mode():
+        expected = oracle._merge_input_ids_with_audio_features(*args)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            actual = port._merge_input_ids_with_audio_features(*args)
+        for got, want in zip(actual, expected, strict=True):
+            torch.testing.assert_close(got, want, atol=0, rtol=0)
+    scalar_reads = sum(event.count for event in profile.key_averages() if event.key == "aten::item")
+    assert scalar_reads <= 12
+
+
+def test_qwen2_audio_single_placeholder_forward_matches_expanded_prompt():
+    family = "qwen2_audio"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_qwen2_audio", "Qwen2AudioForConditionalGeneration")
+    oracle, port = _build_pair(
+        oracle_class,
+        port_class,
+        oracle_config.from_dict(spec["config"]),
+        port_config.from_dict(spec["config"]),
+        attn_implementation="sdpa",
+    )
+    expanded = {key: value[:1] for key, value in _inputs(family, spec).items()}
+    marker = expanded["input_ids"].eq(port.config.audio_token_index)
+    keep = ~(marker & torch.nn.functional.pad(marker[:, :-1], (1, 0)))
+    collapsed = {**expanded}
+    for name in ("input_ids", "attention_mask"):
+        collapsed[name] = expanded[name][:, keep.flatten()]
+    with torch.no_grad():
+        expected = oracle(**collapsed, use_cache=False).logits
+        torch.testing.assert_close(port(**collapsed, use_cache=False).logits, expected, atol=2e-7, rtol=1e-5)
+        torch.testing.assert_close(port(**expanded, use_cache=False).logits, expected, atol=2e-7, rtol=1e-5)
+
+
 def _next_steps(inputs, output, config, cache_key, keep_mask=True):
     """Inputs for one cached decode step after a use_cache=True prefill (``None`` if impossible)."""
 
