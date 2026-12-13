@@ -160,3 +160,29 @@ the checkpoint loader's `finally`. Blocks owned by live tensors are untouched.
 and the `quantize()` call.
 FNUZ float8 serialization was added in
 [PR #3628](https://github.com/ModelCloud/GPTQModel/pull/3628).
+
+### Released checkpoint names
+
+The quantization loop supplies the checkpoint source's tensor resolver to
+`offload_to_disk`. If the runtime key is absent from the source map,
+`_module_source_reference_index` can resolve a released spelling. For
+example, Llama's `model.token_embedding.weight` can map directly to
+`model.embed_tokens.weight`. Shape, dtype and exact stored bytes still
+determine whether the live weight can reference the source.
+
+| Input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Identical tensor under a released key | Write an offload bundle | Map the original source payload |
+| Missing source, sliced source, or changed tensor | Write an offload bundle | Write an offload bundle |
+
+```mermaid
+flowchart TD
+    O["offload_to_disk"] --> I["_module_source_reference_index"]
+    I --> N{"Runtime source key exists?"}
+    N -->|Yes| V["Verify shape, dtype and bytes"]
+    N -->|No| T["CheckpointSource.resolve_tensor_source"]
+    T -->|Direct source| V
+    T -->|No direct source| F["file_back_module writes a bundle"]
+    V -->|Exact match| B["back_module_with_source maps source bytes"]
+    V -->|Different| F
+```
