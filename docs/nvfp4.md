@@ -301,6 +301,17 @@ bound `half_window` to `0..32`, which caps a group at 66 candidates (about
 6.6x the default replay tensor) and keeps the transient memory proportional to
 `rows x candidates x 16` rather than open-ended.
 
+The fixed-code proposal normalizes each weight row before reducing its
+numerator and restores the physical scale after division. This keeps a
+finite scale proposal from overflowing its FP32 intermediate.
+
+```mermaid
+flowchart LR
+    A["Before: reduce the physical numerator"] --> B["Divide by the curvature-weighted code energy"]
+    C["Now: normalize each weight row"] --> D["Reduce and divide in normalized units"]
+    D --> E["Restore the weight units before choosing the scale window"]
+```
+
 Three changes remove the largest per-step overheads without changing the
 discrete payload:
 
