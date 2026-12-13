@@ -242,6 +242,15 @@ keyword arguments, so generation projected every prompt token. The explicit
 parameter lets generation request one row, while a full forward retains
 all rows by default.
 
+## GPTBigCode encoder attention cache
+
+Cross-attention previously received a plain self-attention cache from the
+default decoder path, so it projected the complete encoder sequence again
+for every decoder token. The cross-attention variant now allocates a split
+cache when the model owns cache construction. The first cross-attention call
+stores its encoder keys and values. Subsequent decoder calls reuse those
+values while appending decoder tokens to the self-attention cache.
+
 ## Defused models in Python
 
 `gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths
