@@ -11,6 +11,7 @@ from functools import partial
 
 import torch
 
+from .decode_dtype import decode_dtype_for_extremes, scale_magnitude_extremes
 from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
@@ -357,7 +358,20 @@ def dequantize_gemm(qweight, qzeros, scales, bits, group_size, *, shifts=None, t
     return weight
 
 
-def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0):
+def awq_decode_dtype(scales, bits):
+    """Choose a range-safe decode without changing the checkpoint tensor."""
+    if scales.dtype == torch.float64:
+        return torch.float64
+    if torch.compiler.is_compiling() or (
+        scales.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+    ):
+        # A stateless projection may be captured without prepared metadata.
+        # Use a conservative dtype without reading a device scalar.
+        return torch.float32 if scales.dtype == torch.float16 else torch.float64
+    return decode_dtype_for_extremes(scale_magnitude_extremes(scales), scales.dtype, bits)
+
+
+def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0, decode_dtype=None):
     """Apply one packed AWQ projection with the checkpoint's scale dtype."""
     if type(bits) is not int or not 2 <= bits <= 8:
         raise ValueError("bits must be an integer between 2 and 8")
@@ -372,7 +386,17 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         raise ValueError("Packed AWQ shapes do not match the bit width and scales")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("Expected packed int32 AWQ weights and zero points")
-    weight = dequantize_gemm(qweight, qzeros, scales, bits, group_size)
+    if decode_dtype is None:
+        decode_dtype = awq_decode_dtype(scales, bits)
+    if x.device.type == "mps" and decode_dtype == torch.float64:
+        # MPS has no FP64 arithmetic. A checkpoint that exceeds even the
+        # FP32 weight range needs a call-local CPU decode and projection.
+        return awq_linear(
+            x.cpu(), qweight.cpu(), qzeros.cpu(), scales.cpu(),
+            bits=bits, group_size=group_size, bias=None if bias is None else bias.cpu(),
+            decode_dtype=decode_dtype,
+        ).to(x.device)
+    weight = dequantize_gemm(qweight, qzeros, scales.to(dtype=decode_dtype), bits, group_size)
     if (
         x.device.type == "cuda" and torch.version.hip is None
         and x.dtype == weight.dtype and x.dtype in (torch.float16, torch.bfloat16)
