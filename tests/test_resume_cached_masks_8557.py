@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+from safetensors.torch import load_file
+from test_checkpoint_quantization import _tiny_native, assert_identical_tensors
+
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
+from gptqmodel.utils import looper_helpers
+
+
+def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeypatch):
+    native, _ = _tiny_native(tmp_path, "llama")
+    rows = [{"input_ids": list(range(4, 4 + n))} for n in (9, 10, 12, 13)]
+    checkpoint = CheckpointConfig(tmp_path / "resume")
+    calibration = CalibrationConfig(dataset=rows, batch_size=2, min_length=1)
+    replay_reductions = []
+    original_normalize = looper_helpers.normalize_replay_keep_mask
+
+    def track(mask, layer_input):
+        if torch.is_tensor(mask) and mask.ndim == 4 and not mask.is_inference():
+            replay_reductions.append(mask.shape)
+        return original_normalize(mask, layer_input)
+
+    def run(label, checkpoint):
+        qcfg = QuantizeConfig(
+            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
+            offload_to_disk_path=str(tmp_path / f"offload-{label}"),
+        )
+        model = GPTQModel.load(
+            str(native), quantize_config=qcfg, backend=BACKEND.TORCH, attn_implementation="eager",
+        )
+        model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
+        model.save(tmp_path / label)
+        return load_file(tmp_path / label / "model.safetensors")
+
+    original_boundary = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            extension.request_stop()
+        return original_boundary(extension, boundary)
+
+    monkeypatch.setattr(looper_helpers, "normalize_replay_keep_mask", track)
+    expected = run("uninterrupted", CheckpointConfig(tmp_path / "full"))
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            run("interrupted", checkpoint)
+    replay_reductions.clear()
+    actual = run("resumed", checkpoint)
+
+    assert_identical_tensors(expected, actual)
+    assert replay_reductions == []
