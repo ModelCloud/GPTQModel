@@ -175,3 +175,32 @@ def test_empty_tritonv2_batch_avoids_dense_decode():
     assert output.dtype == x.dtype
     assert output.device == x.device
     assert peak < 2**20, f"decoding an empty batch allocated {peak} bytes"
+
+
+@requires_ada
+@pytest.mark.cuda
+@pytest.mark.parametrize("rows", [1, 8])
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_tritonv2_fused_wide_bias_preserved_under_cuda_autocast(rows, autocast_dtype):
+    module = _make_tritonv2(4096, 1024, torch.bfloat16, bias=True)
+    with torch.no_grad():
+        module.qweight.fill_(0x99999999 - 2**32)
+        module.qzeros.fill_(0x88888888 - 2**32)
+        module.scales.fill_(1.0)
+        module.bias = torch.full_like(module.bias, -256.0, dtype=torch.float32)
+        module.clear_weight_cache()
+
+    x = torch.zeros((rows, 4096), device="cuda", dtype=torch.bfloat16)
+    x[:, 0], x[:, 1] = 256.0, 1.0
+    assert module._can_use_rocm_gemv(x) if rows == 1 else module._can_use_rocm_gemm(x)
+
+    expected = torch.full((rows, 1024), 1.0, device="cuda", dtype=torch.bfloat16)
+    with torch.inference_mode():
+        control = module(x)
+        with torch.autocast("cuda", dtype=autocast_dtype):
+            actual = module(x)
+
+    assert control.dtype == torch.bfloat16
+    assert actual.dtype == torch.bfloat16
+    torch.testing.assert_close(control, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
