@@ -435,6 +435,14 @@ __device__ __forceinline__ float exl3_guard_to_float(__nv_bfloat16 value)
     return __bfloat162float(value);
 }
 
+// A finite value on a zero checkpoint scale makes no contribution. Exclude
+// it from the bound and from the FP16 operand, where an overflow times zero
+// would otherwise introduce a NaN. Nonfinite activations still propagate.
+__device__ __forceinline__ float exl3_guard_input_value(float value, float scale)
+{
+    return scale == 0.0f && isfinite(value) ? copysignf(0.0f, value) : value;
+}
+
 // One 128-element block of one row. `suh` is null when the checkpoint carries
 // no input scale, in which case only |x| is bounded (as the reference does).
 // Returns a quiet NaN when the row holds one, so the scale decision below keeps
@@ -455,12 +463,13 @@ __device__ __forceinline__ double exl3_guard_block_max
         #pragma unroll
         for (int j = 0; j < 4; ++j)
         {
-            const double value = static_cast<double>(exl3_guard_to_float(x[lane * 4 + j]));
+            const float scale = suh ? __half2float(suh[lane * 4 + j]) : 1.0f;
+            const double value = exl3_guard_input_value(exl3_guard_to_float(x[lane * 4 + j]), scale);
             nan |= static_cast<int>(isnan(value));
             amax = fmax(amax, fabs(value));
             if (suh)
             {
-                const double scaled = __dmul_rn(value, static_cast<double>(__half2float(suh[lane * 4 + j])));
+                const double scaled = __dmul_rn(value, static_cast<double>(scale));
                 nan |= static_cast<int>(isnan(scaled));
                 amax = fmax(amax, fabs(scaled));
             }
@@ -479,12 +488,13 @@ __device__ __forceinline__ double exl3_guard_block_max
         #pragma unroll
         for (int j = 0; j < 4; ++j)
         {
-            const float value = exl3_guard_to_float(x[lane * 4 + j]);
+            const float scale = suh ? __half2float(suh[lane * 4 + j]) : 1.0f;
+            const float value = exl3_guard_input_value(exl3_guard_to_float(x[lane * 4 + j]), scale);
             nan |= static_cast<int>(isnan(value));
             amax = fmaxf(amax, fabsf(value));
             if (suh)
             {
-                const float scaled = __fmul_rn(value, __half2float(suh[lane * 4 + j]));
+                const float scaled = __fmul_rn(value, scale);
                 nan |= static_cast<int>(isnan(scaled));
                 amax = fmaxf(amax, fabsf(scaled));
             }
@@ -549,19 +559,36 @@ __device__ __forceinline__ void had_guard_r_128_inner
     const int t = threadIdx.x & 31;
     const int exponent = exl3_guard_exponent<Wide>(amax, bound);
 
+    float inputs[4];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j)
+    {
+        const int index = t * 4 + j;
+        const float value = exl3_guard_to_float(input_ptr[index]);
+        if constexpr (Rotate)
+        {
+            const float scale = pre_scale ? __half2float(pre_scale[index]) : 1.0f;
+            inputs[j] = exl3_guard_input_value(value, scale);
+        }
+        else
+        {
+            inputs[j] = value;
+        }
+    }
+
     half4 v;
     if constexpr (Wide)
     {
         const double inv_scale = ldexp(1.0, -exponent);
         v.x = __floats2half2_rn
         (
-            static_cast<float>(__dmul_rn(static_cast<double>(exl3_guard_to_float(input_ptr[t * 4 + 0])), inv_scale)),
-            static_cast<float>(__dmul_rn(static_cast<double>(exl3_guard_to_float(input_ptr[t * 4 + 1])), inv_scale))
+            static_cast<float>(__dmul_rn(static_cast<double>(inputs[0]), inv_scale)),
+            static_cast<float>(__dmul_rn(static_cast<double>(inputs[1]), inv_scale))
         );
         v.y = __floats2half2_rn
         (
-            static_cast<float>(__dmul_rn(static_cast<double>(exl3_guard_to_float(input_ptr[t * 4 + 2])), inv_scale)),
-            static_cast<float>(__dmul_rn(static_cast<double>(exl3_guard_to_float(input_ptr[t * 4 + 3])), inv_scale))
+            static_cast<float>(__dmul_rn(static_cast<double>(inputs[2]), inv_scale)),
+            static_cast<float>(__dmul_rn(static_cast<double>(inputs[3]), inv_scale))
         );
     }
     else
@@ -569,13 +596,13 @@ __device__ __forceinline__ void had_guard_r_128_inner
         const float inv_scale = ldexpf(1.0f, -exponent);
         v.x = __floats2half2_rn
         (
-            __fmul_rn(exl3_guard_to_float(input_ptr[t * 4 + 0]), inv_scale),
-            __fmul_rn(exl3_guard_to_float(input_ptr[t * 4 + 1]), inv_scale)
+            __fmul_rn(inputs[0], inv_scale),
+            __fmul_rn(inputs[1], inv_scale)
         );
         v.y = __floats2half2_rn
         (
-            __fmul_rn(exl3_guard_to_float(input_ptr[t * 4 + 2]), inv_scale),
-            __fmul_rn(exl3_guard_to_float(input_ptr[t * 4 + 3]), inv_scale)
+            __fmul_rn(inputs[2], inv_scale),
+            __fmul_rn(inputs[3], inv_scale)
         );
     }
 
