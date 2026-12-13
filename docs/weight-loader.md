@@ -117,6 +117,23 @@ embedding.
 | `plan_budget(model, budgets)` | Units are packed in module order onto `{device: bytes or "10GiB"}` in the given order. A unit is never split and a budget is never exceeded. A `"cpu"` budget becomes `cpu><first accelerator>` and `"disk"` becomes `disk><first accelerator>`. Raises if the model does not fit. No memory is read. |
 | `accel:auto` (`plan_auto`) | **Balanced, then best fit** over every visible accelerator. Units get contiguous runs sized in proportion to each device's free memory (times a 0.9 headroom), which is an even split on identical devices. If a run does not fit its device, the units are re-packed first-fit in device order. Raises instead of spilling to CPU or disk. Rules more specific than the auto rule keep their explicit targets. With no visible accelerator the policy binds to CPU (#6165). |
 
+Explicit budget placement groups units connected by tied parameters before
+reserving capacity. The group occupies the position of its first registered
+unit and charges shared parameters once, including ties declared on an
+untied meta shell. Integral buffers use their stored widths and floating
+tensors use the requested load width when one is available.
+
+```mermaid
+flowchart TD
+    A["Placement.bind"] --> B["plan_budget enumerates placement_units"]
+    B --> C["_budget_unit_groups links tied owners and counts shared weights once"]
+    C --> D{"Next group fits a remaining device?"}
+    D -- Yes --> E["Reserve its bytes and assign its units"]
+    D -- No --> F["Raise PlacementError"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class F failure
+```
+
 ## Public API: `placement=`
 
 GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load`,

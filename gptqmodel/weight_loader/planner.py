@@ -146,6 +146,55 @@ def placement_units(model: nn.Module) -> List[Tuple[str, bool]]:
     return units
 
 
+def _connected_groups(groups: Iterable[Sequence[str]]) -> Iterable[set[str]]:
+    """Combine overlapping ties or placement units into disjoint groups."""
+
+    by_member: Dict[str, set[str]] = {}
+    for group in groups:
+        connected = set(group)
+        for name in group:
+            connected.update(by_member.get(name, ()))
+        for name in connected:
+            by_member[name] = connected
+    return {id(group): group for group in by_member.values()}.values()
+
+
+def _budget_unit_groups(model, sizes, dtype, tied_groups):
+    """Merge units linked by a tie, with each tied tensor counted once."""
+
+    groups = _connected_groups([*find_tied_parameters(model), *tied_groups])
+    group_for = {name: name for name in sizes}
+    if not groups:
+        return group_for
+
+    params = dict(model.named_parameters(remove_duplicate=False))
+    owners = {}
+    for group in groups:
+        for name in group:
+            if name not in params:
+                continue
+            unit = name
+            while unit not in sizes and "." in unit:
+                unit = unit.rsplit(".", 1)[0]
+            if unit in sizes:
+                owners[name] = unit
+
+    # Each unit already counts a parameter object only once. Deduct later
+    # copies across units or on a still-untied checkpoint shell.
+    for group in groups:
+        counted = {(owners[name], id(params[name])): params[name] for name in group if name in owners}
+        for (unit, _), param in list(counted.items())[1:]:
+            sizes[unit] -= _tensor_bytes(param, dtype)
+
+    components = _connected_groups([tuple(owners[name] for name in group if name in owners) for group in groups])
+    positions = {name: index for index, name in enumerate(sizes)}
+    for component in components:
+        first = min(component, key=positions.__getitem__)
+        for name in component:
+            group_for[name] = first
+    return group_for
+
+
 def _co_locate_ties(
     model: nn.Module,
     rules: "OrderedDict[str, object]",
@@ -158,10 +207,11 @@ def _co_locate_ties(
     before that load passes the declared pairs here (#6513).
     """
 
+    groups = _connected_groups([*find_tied_parameters(model), *tied_groups])
+    if not groups:
+        return
     order = {name: index for index, (name, _) in enumerate(model.named_parameters(remove_duplicate=False))}
     placement = Placement(rules)
-    groups = [list(group) for group in find_tied_parameters(model)]
-    groups.extend(list(group) for group in tied_groups if len(group) > 1)
     for group in groups:
         # Anchor on the first registered member that runs resident on an
         # accelerator (#4866: a tie follows its GPU member), else the first
@@ -177,6 +227,8 @@ def _co_locate_ties(
             if placement.resolve(name) != anchor:
                 module_name = name.rsplit(".", 1)[0] if "." in name else name
                 rules[module_name] = anchor
+                if name in rules:
+                    rules[name] = anchor
         placement = Placement(rules)
 
 
@@ -207,11 +259,14 @@ def plan_layers(model: nn.Module, devices: Sequence[DeviceLike]) -> Placement:
 
 def plan_budget(
     model: nn.Module, budgets: Mapping[DeviceLike, Union[int, str]], *, dtype=None,
+    tied_groups: Iterable[Sequence[str]] = (),
 ) -> Placement:
     """Pack units in module order into explicit per-device byte budgets (see module docs).
 
     ``dtype`` is the floating dtype the tensors will have after loading, so a
-    meta-built shell is sized at the width it will actually occupy.
+    meta-built shell is sized at the width it will actually occupy. Units
+    linked by a tied parameter are reserved together using one copy of that
+    parameter. A caller with an untied shell can supply its declared ties.
     """
 
     if not budgets:
@@ -241,11 +296,15 @@ def plan_budget(
 
     units = placement_units(model)
     sizes: Dict[str, int] = {name: _unit_bytes(model, name, dtype) for name, _ in units}
+    group_for = _budget_unit_groups(model, sizes, dtype, tied_groups)
+    group_sizes: Dict[str, int] = {}
+    for name, size in sizes.items():
+        group = group_for[name]
+        group_sizes[group] = group_sizes.get(group, 0) + size
 
     rules: "OrderedDict[str, object]" = OrderedDict({"": target_for(devices[0])})
     slot, used = 0, 0
-    for name, _ in units:
-        size = sizes[name]
+    for name, size in group_sizes.items():
         while slot < len(devices) and used + size > limits[slot]:
             slot, used = slot + 1, 0
         if slot == len(devices):
@@ -254,7 +313,8 @@ def plan_budget(
             )
         rules[name] = target_for(devices[slot])
         used += size
-    _co_locate_ties(model, rules)
+    for name, first in group_for.items():
+        rules[name] = rules[first]
     return Placement(rules)
 
 
