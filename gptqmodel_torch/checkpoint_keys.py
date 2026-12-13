@@ -21,6 +21,8 @@ FFN_PROJECTION_ALIASES = {
     "gate_up_proj": "fused_gate_up",
     "dense_h_to_4h": "up",
     "dense_4h_to_h": "down",
+    "intermediate_dense": "up",
+    "output_dense": "down",
     "lin1": "up",
     "lin2": "down",
     "c_fc": "up",
@@ -295,9 +297,17 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
     from .attention_keys import canonicalize_attention_key
 
     runtime = set(runtime_names)
+    modules = set()
+    for name in runtime:
+        parts = name.split(".")
+        modules.update(".".join(parts[:index]) for index in range(1, len(parts)))
+
+    def has_module(path):
+        return path in modules
+
     mapping = {}
     for key in checkpoint_keys:
-        attention = canonicalize_attention_key(canonicalize_container_key(key))
+        attention = canonicalize_attention_key(canonicalize_container_key(key, exists=has_module))
         candidates = (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),
