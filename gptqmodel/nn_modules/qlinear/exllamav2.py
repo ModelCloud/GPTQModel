@@ -29,6 +29,7 @@ from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
 from ._g_idx import validate_g_idx_bounds
+from ._numerics import fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
 
 
@@ -407,18 +408,20 @@ class ExllamaV2Linear(GPTQQuantLinear):
             from ...utils.exllamav2 import exllamav2_clone_q_matrix
 
             handle, temporaries = exllamav2_clone_q_matrix(self, compact=True)
-        # Keep FP16 activations on the quantized kernel and request an FP32
-        # output when a bias must be applied before the single visible cast.
-        # Upcasting the activations would route through dense reconstruction.
-        wide_bias = self.bias is not None and x.dtype == torch.float16
+        # Bias needs the wide reduction from either native FP16 GEMM or the
+        # BF16/FP32 reconstruction and matmul path.
+        wide_bias = self.bias is not None
         try:
-            out = self.ext_gemm_half_q_half(
-                x,
-                handle,
-                self.out_features,
-                force_cuda,
-                out_dtype=torch.float32 if wide_bias else None,
-            )
+            if wide_bias and x.dtype != torch.float16:
+                with fp32_epilogue_context(x.device.type):
+                    out = self.ext_gemm_half_q_half(
+                        x, handle, self.out_features, force_cuda, out_dtype=torch.float32,
+                    )
+            else:
+                out = self.ext_gemm_half_q_half(
+                    x, handle, self.out_features, force_cuda,
+                    out_dtype=torch.float32 if wide_bias else None,
+                )
         finally:
             if temporaries is not None:
                 from ...utils.exllamav2 import exllamav2_free_q_matrix
