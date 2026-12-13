@@ -98,24 +98,18 @@ def _oracle_sinkhorn(matrix: torch.Tensor, iters: int = 16, dtype=torch.float64)
     best = imbalance(m)
     best_mu_col = torch.ones(columns, dtype=dtype)
     best_mu_row = torch.ones(rows, 1, dtype=dtype)
-    gate = torch.tensor(0.0, dtype=dtype)
-
     for _ in range(iters):
         current = m / log_mu_col.exp() / log_mu_row.exp()
-        value = imbalance(current)
-        better = value <= best
-        best = torch.minimum(best, value)
-        if bool(better):
-            best_mu_col = log_mu_col.exp().clone()
-            best_mu_row = log_mu_row.exp().clone()
-        gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
-        running = 1.0 - gate
         std_row = std(current, 1).clamp(1e-3, 1e3)
         std_col = std(current, 0).clamp(1e-3, 1e3)
-        sal_col = (std_col / target).clamp(0.7, 2.0).log()
-        sal_row = (std_row[:, None] / target).clamp(0.7, 2.0).log()
-        log_mu_col = (log_mu_col + sal_col * running).clip(-0.3, 10.0)
-        log_mu_row = (log_mu_row + sal_row * running).clip(-0.3, 10.0)
+        log_mu_col = (log_mu_col + (std_col / target).clamp(0.7, 2.0).log()).clip(-0.3, 10.0)
+        log_mu_row = (log_mu_row + (std_row[:, None] / target).clamp(0.7, 2.0).log()).clip(-0.3, 10.0)
+        mu_col = log_mu_col.exp()
+        mu_row = log_mu_row.exp()
+        value = imbalance(m / mu_col / mu_row)
+        if not bool(value <= best):
+            break
+        best, best_mu_row, best_mu_col = value, mu_row, mu_col
 
     return m / best_mu_col / best_mu_row, best_mu_row, best_mu_col
 
@@ -267,6 +261,38 @@ def _quantize_and_pack(
     )
     module.post_init()
     return source, task, module
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_sinq_one_iteration_scores_its_proposed_update(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(1)
+    weights = (
+        torch.randn((32, 64))
+        * torch.logspace(-0.5, 0.6, 64)
+        * torch.logspace(-0.2, 0.4, 32).unsqueeze(1)
+    )
+    reference = weights.double()
+    row_std, col_std = reference.std(1), reference.std(0)
+    target = torch.minimum(row_std.min(), col_std.min()).clamp(1e-3, 1e3) + 1e-6
+    row_factor = (row_std.clamp(1e-3, 1e3) / target).clamp(0.7, 2.0).log().clamp(-0.3, 10.0).exp()
+    col_factor = (col_std.clamp(1e-3, 1e3) / target).clamp(0.7, 2.0).log().clamp(-0.3, 10.0).exp()
+    candidate = reference / col_factor / row_factor.unsqueeze(1)
+    original_std = torch.cat((row_std, col_std))
+    candidate_std = torch.cat((candidate.std(0), candidate.std(1)))
+    assert candidate_std.max() / candidate_std.min() < original_std.max() / original_std.min()
+
+    linear = nn.Linear(64, 32, bias=False, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(weights)
+    task = SINQ(linear, SINQConfig(
+        bits=4, group_size=64, kurtosis_threshold=None, sinkhorn_iters=1, offload_to_disk=False,
+    ))
+    task.quantize()
+
+    assert task.sinkhorn_stats["applied"]
+    torch.testing.assert_close(task.sinq_scale.cpu().double(), col_factor, rtol=1e-6, atol=0)
 
 
 def test_sinkhorn_matches_scalar_fp32_oracle():

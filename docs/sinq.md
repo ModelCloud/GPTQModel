@@ -190,6 +190,11 @@ FP32 and walks multiplicative row/column scales toward a common target:
 - the best imbalance seen during the walk is retained, and a tile whose
   imbalance rises is frozen so later updates cannot make it worse.
 
+`_sinkhorn_scales` scores the unscaled tile and every proposed update within
+`sinkhorn_iters`. The previous order scored before updating, leaving the last
+proposal unused. A one-iteration fit now accepts its first proposal when its
+imbalance improves and retains the unscaled tile when it regresses.
+
 The stored output-row scale is folded into `scales`; the input-column scale is
 stored separately as `sinq_scale`. The 1D uniform affine forward passes
 `sinq_scale` into the shared GPTQ Torch fast paths instead of reconstructing a
