@@ -152,6 +152,8 @@ _MOE_ROUTER_PARENTS = frozenset({
     "mlp",
     "moe",
     "sparse_moe",
+    "text_moe",
+    "vision_moe",
 })
 
 
