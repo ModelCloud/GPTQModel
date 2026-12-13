@@ -676,6 +676,27 @@ def test_activation_quantizer_saturates_infinite_endpoints(device):
     assert torch.isnan(quantize_activation(x, 4, group_size=16)).any()
 
 
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_activation_saturation_uses_owned_buffers(dtype, device):
+    x = torch.linspace(-2.0, 2.0, 32, device=device, dtype=dtype).reshape(2, 16)
+    x[0, 0] = -torch.inf
+    x[0, 1] = torch.inf
+    x[1, 0] = torch.nan
+    original = x.clone()
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = quantize_activation(x, 4, group_size=16)
+
+    assert torch.isfinite(actual[0]).all()
+    assert torch.isnan(actual[1]).all()
+    torch.testing.assert_close(x, original, rtol=0, atol=0, equal_nan=True)
+    # The grid still uses its own clamp. FP32 callers also need the initial
+    # out-of-place clamp because their dtype conversion is an alias.
+    clamps = sum(event.count for event in profile.key_averages() if event.key == "aten::clamp")
+    assert clamps == (2 if dtype == torch.float32 else 1)
+
+
 # ---------------------------------------------------------------------------
 # ILA-AMP dynamic program
 # ---------------------------------------------------------------------------
