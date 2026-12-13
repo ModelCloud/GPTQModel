@@ -11,7 +11,10 @@ from ..quantization.mlx_llvq import llvq_rotate_mlx
 from .sealkv_mlx import _REPLAY_HELPERS, unrotate
 
 
-_TILE = 48
+_SCALAR_TILE = 48
+_MATRIX_TILE_K2_32K = 112
+_MATRIX_TILE_K3_32K = 96
+_MATRIX_TILE_LONG = 112
 _SIMDS = 8
 # The tested 32K regime includes a 128-token sink and a 256-token tail.
 _MATRIX_MIN_PACKED_TOKENS = 32768 - 384
@@ -36,7 +39,7 @@ def _packed_tile_kernel(matrix):
             float scale = softmax_scale[0];
         """
     return mx.fast.metal_kernel(
-        name=f"gptqmodel_sealkv_packed_accumulate_tile_{int(matrix)}",
+        name=f"gptqmodel_sealkv_packed_accumulate_tile_v10_{int(matrix)}",
         input_names=[
             "q", "book", "signs", *geometry_inputs,
             "kc", "km", "ks", "kt", "vc", "vm", "vs", "vt",
@@ -60,6 +63,18 @@ def _packed_tile_kernel(matrix):
                 }
             }
 
+            template <typename T>
+            inline ushort sealkv_value_bits(float value) {
+                if (sizeof(T) == 2) return as_type<ushort>(T(value));
+                return as_type<ushort>(bfloat16_t(value));
+            }
+
+            template <typename T>
+            inline float sealkv_value_load(ushort value) {
+                if (sizeof(T) == 2) return float(as_type<T>(value));
+                return float(as_type<bfloat16_t>(value));
+            }
+
         """,
         source=r"""
             uint tile = threadgroup_position_in_grid.x;
@@ -72,7 +87,8 @@ def _packed_tile_kernel(matrix):
             uint tail_tiles = (tail_length + TILE - 1u) / TILE;
             uint packed_start = sink_tiles + tail_tiles;
             uint splits = packed_start + (packed_length + TILE - 1u) / TILE;
-            threadgroup float values[TILE][128];
+            threadgroup ushort values_half[VALUES_HALF_SIZE];
+            threadgroup float values_float[VALUES_FLOAT_SIZE];
             threadgroup float weights[MATRIX ? 8 : GROUP][TILE];
             threadgroup float tile_peaks[GROUP];
             threadgroup float normalizer[GROUP];
@@ -92,7 +108,10 @@ def _packed_tile_kernel(matrix):
                 uint token = position * TILE + local;
                 if (token >= length) {
                     #pragma unroll
-                    for (uint i = 0u; i < 4u; ++i) values[local][i * 32u + lane] = 0.0f;
+                    for (uint i = 0u; i < 4u; ++i) {
+                        if (MATRIX) values_half[local * 128u + i * 32u + lane] = 0u;
+                        else values_float[local * 128u + i * 32u + lane] = 0.0f;
+                    }
                     if (lane == 0u) {
                         #pragma unroll
                         for (uint g = 0u; g < GROUP; ++g) weights[g][local] = -INFINITY;
@@ -126,7 +145,12 @@ def _packed_tile_kernel(matrix):
                         float(vs[row]), float(vt[block]), lane, value);
                 }
                 #pragma unroll
-                for (uint i = 0u; i < 4u; ++i) values[local][i * 32u + lane] = value[i];
+                for (uint i = 0u; i < 4u; ++i) {
+                    if (MATRIX) {
+                        values_half[local * 128u + i * 32u + lane] = sealkv_value_bits<T>(value[i]);
+                    }
+                    else values_float[local * 128u + i * 32u + lane] = value[i];
+                }
                 #pragma unroll
                 for (uint g = 0u; g < GROUP; ++g) {
                     float score = 0.0f;
@@ -180,11 +204,21 @@ def _packed_tile_kernel(matrix):
                 #pragma unroll
                 for (uint token = 0u; token < TILE; token += 8u) {
                     simdgroup_float8x8 p;
-                    simdgroup_load(p, &weights[0][token], TILE);
+                    uint quadrant = lane / 4u;
+                    uint matrix_row = (quadrant & 4u) + (lane / 2u) % 4u;
+                    uint matrix_col = (quadrant & 2u) * 2u + (lane & 1u) * 2u;
+                    p.thread_elements()[0] = weights[matrix_row][token + matrix_col];
+                    p.thread_elements()[1] = weights[matrix_row][token + matrix_col + 1u];
                     #pragma unroll
                     for (uint f = 0u; f < fragments; ++f) {
                         simdgroup_float8x8 v;
-                        simdgroup_load(v, &values[token][(simd * fragments + f) * 8u], 128u);
+                        uint col = (simd * fragments + f) * 8u + matrix_col;
+                        v.thread_elements()[0] = sealkv_value_load<T>(
+                            values_half[(token + matrix_row) * 128u + col]
+                        );
+                        v.thread_elements()[1] = sealkv_value_load<T>(
+                            values_half[(token + matrix_row) * 128u + col + 1u]
+                        );
                         simdgroup_multiply_accumulate(sums[f], p, v, sums[f]);
                     }
                 }
@@ -209,13 +243,16 @@ def _packed_tile_kernel(matrix):
                     uint col = i & 127u;
                     float sum = 0.0f;
                     for (uint token = 0u; token < TILE; ++token) {
-                        sum = metal::fma(weights[g][token], values[token][col], sum);
+                        sum = metal::fma(weights[g][token], values_float[token * 128u + col], sum);
                     }
                     ulong row = (ulong(head) * GROUP + g) * splits + tile;
                     partial[row * 128u + col] = sum * normalizer[g];
                 }
             }
-        """.replace("GEOMETRY", geometry),
+        """.replace("GEOMETRY", geometry)
+        .replace("MATRIX", "true" if matrix else "false")
+        .replace("VALUES_HALF_SIZE", str(_MATRIX_TILE_LONG * 128 if matrix else 1))
+        .replace("VALUES_FLOAT_SIZE", str(1 if matrix else _SCALAR_TILE * 128)),
     )
 
 
@@ -232,8 +269,14 @@ def packed_attention(query, chunks, book, signs, key_bits, scale):
         tokens = span["k_codes"].shape[-3] * 16
         # Include each dense region once, including with fragmented packed histories.
         lengths = (tokens, sink["k"].shape[-2], tail["k"].shape[-2]) if index == 0 else (tokens, 0, 0)
-        splits = sum((length + _TILE - 1) // _TILE for length in lengths)
         matrix = group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS
+        if not matrix:
+            tile = _SCALAR_TILE
+        elif tokens < 65536 - 384:
+            tile = _MATRIX_TILE_K2_32K if key_bits == 2 else _MATRIX_TILE_K3_32K
+        else:
+            tile = _MATRIX_TILE_LONG
+        splits = sum((length + tile - 1) // tile for length in lengths)
         if matrix:
             geometry_inputs = []
             scale_bits = unpack("<i", pack("<f", scale))[0]
@@ -251,8 +294,7 @@ def packed_attention(query, chunks, book, signs, key_bits, scale):
             ],
             template=[
                 ("KB", key_bits), ("T", query.dtype), ("GROUP", group),
-                ("TILE", _TILE), ("SIMDS", _SIMDS),
-                ("MATRIX", matrix), *geometry_templates,
+                ("TILE", tile), ("SIMDS", _SIMDS), *geometry_templates,
             ],
             grid=(splits * _SIMDS * 32, batch * heads, 1),
             threadgroup=(_SIMDS * 32, 1, 1),
