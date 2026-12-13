@@ -1821,13 +1821,21 @@ class GGUFCppKernel(GGUFTorchLinear):
         needs_grad = torch.is_grad_enabled() and x_flat.requires_grad
         if not needs_grad and self._use_ggml_cpu_matmul(x_flat):
             try:
-                output = _finish_ggml_output(self, x_flat, self._forward_ggml_cpu(x_flat))
+                native = self._forward_ggml_cpu(x_flat)
+                output = _finish_ggml_output(self, x_flat, native)
             except Exception:
                 # A layout the backend cannot actually run must not make the
                 # path depend on timing or on call order: remember it and take
                 # the exact torch path from here on.
                 self._gguf_cpu_autotune_cache[self._ggml_cpu_matmul_key(x_flat)] = False
                 output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
+            else:
+                # Q8 activation metadata may overflow even for a finite
+                # weight dot. Recover only those rows, without marking the
+                # kernel unsupported for subsequent ordinary inputs.
+                if not np.isfinite(native.detach().numpy()).all():
+                    invalid = ~torch.isfinite(native).all(dim=1)
+                    output[invalid] = self._forward_torch_cpu(x_flat[invalid], bias=self.bias)
         else:
             output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
 
