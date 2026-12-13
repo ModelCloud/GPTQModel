@@ -150,7 +150,10 @@ def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
     save_file(state, legacy / "model.safetensors")
     restored = load_checkpoint(legacy)
     ids = torch.tensor([[1, 8, 9, 5]])
-    assert hasattr(restored.model.layers[0].mlp, "gate_up_proj")
+    assert hasattr(restored.model.layers[0].mlp, "fused_gate_up")
+    assert restored.checkpoint_export_key("model.layers.0.mlp.fused_gate_up.weight") == (
+        "model.layers.0.mlp.gate_up_proj.weight"
+    )
     assert hasattr(restored.model.layers[1].mlp, "gate")
     torch.testing.assert_close(restored(ids).logits, original(ids).logits)
 

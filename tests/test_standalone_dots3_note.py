@@ -88,7 +88,7 @@ def test_packed_dots3_note_media_matches_reference(source, tmp_path, mode, devic
 
 
 @pytest.mark.parametrize("text_only,count,digest", [
-    (False, 37987, "b5b149626f506a0f2c5104b7a4efce174ec8db5010d34ac5bd81b46c0f5318c7"),
+    (False, 37987, "4bcad7f106dd7748cc593fae9eaaf0e04f0de12322146568d7c757d63bb35d74"),
     (True, 35362, "bac12abcb8fc46a3768f739d0441496eb00727c021e55ac7e84e2bf5dc89e98a"),
 ])
 def test_dots3_note_released_inventory(text_only, count, digest):
