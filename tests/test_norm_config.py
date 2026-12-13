@@ -16,7 +16,6 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.gpt2 import GPT2QModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
-from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
 from gptqmodel.quantization.norm_tuning import norm_type_of, resolve_norm_params, tune_norm_params
 
 
@@ -285,6 +284,8 @@ def test_regularization_scale_matches_independent_oracle():
     pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")),
 ])
 def test_finite_large_norm_gains_keep_a_finite_regularization_scale(device):
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
+
     model = nn.Sequential(LlamaRMSNorm(128)).to(device)
     weight = model[0].weight
     with torch.no_grad():
