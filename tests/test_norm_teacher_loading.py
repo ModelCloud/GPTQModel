@@ -83,7 +83,7 @@ def dense_teacher(path, family):
         model = GPT2LMHeadModel(GPT2Config(vocab_size=64, n_embd=32, n_layer=1, n_head=2,
                                           n_inner=64, n_positions=64, bos_token_id=1, eos_token_id=2))
     model.eval().save_pretrained(path)
-    # The gpt2 definition loads the vendored Transformers 5.23 class.
+    # The GPT-2 definition loads the package-owned native port.
     teacher_class = type(model) if family == "owned" else VendoredGPT2LMHeadModel
     config_path = path / "config.json"
     payload = json.loads(config_path.read_text())
@@ -106,11 +106,11 @@ def state(model):
     return {name: value.detach().clone() for name, value in model.model.state_dict().items()}
 
 
-@pytest.mark.parametrize("family", ["owned", "native"])
+@pytest.mark.parametrize("family,teacher_calls", [("owned", 2), ("native", 1)])
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_norm_teacher_uses_own_config_and_matches_supplied_dense_teacher(
-    tmp_path, monkeypatch, packed_student, family, trust, bypass,
+    tmp_path, monkeypatch, packed_student, family, teacher_calls, trust, bypass,
 ):
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
@@ -128,9 +128,11 @@ def test_public_norm_teacher_uses_own_config_and_matches_supplied_dense_teacher(
 
     monkeypatch.setattr(teacher_class, "forward", forward)
     stats = tune(model, str(tmp_path))
-    assert len(observed) == 2
-    assert all(entry == (teacher_class, type(oracle.config), torch.float16, torch.device("cpu")) for entry in observed)
+    expected_calls = [(teacher_class, type(oracle.config), torch.float16, torch.device("cpu"))] * teacher_calls
+    assert observed == expected_calls
+    observed.clear()
     expected = tune(reference, oracle)
+    assert observed == expected_calls
     assert stats["modules"] == expected["modules"]
     assert stats["steps"] == 2 and stats["skipped_steps"] == 0
     changed = {name for name, value in state(model).items() if not torch.equal(value, before[name])}
@@ -140,8 +142,10 @@ def test_public_norm_teacher_uses_own_config_and_matches_supplied_dense_teacher(
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("family", ["owned", "native"])
-def test_teacher_requested_bfloat16_device_and_supplied_module_control(tmp_path, monkeypatch, packed_student, family):
+@pytest.mark.parametrize("family,teacher_calls", [("owned", 2), ("native", 1)])
+def test_teacher_requested_bfloat16_device_and_supplied_module_control(
+    tmp_path, monkeypatch, packed_student, family, teacher_calls,
+):
     teacher_class, marker = dense_teacher(tmp_path, family)
     model = student(packed_student, dtype=torch.bfloat16)
     observed = []
@@ -153,13 +157,14 @@ def test_teacher_requested_bfloat16_device_and_supplied_module_control(tmp_path,
 
     monkeypatch.setattr(teacher_class, "forward", forward)
     assert tune(model, str(tmp_path))["skipped_steps"] == 0
-    assert observed == [(torch.bfloat16, torch.device("cpu"))] * 2
+    assert observed == [(torch.bfloat16, torch.device("cpu"))] * teacher_calls
     teacher = teacher_class.from_pretrained(tmp_path, dtype=torch.float32)
     original_flags = {name: parameter.requires_grad for name, parameter in teacher.named_parameters()}
     teacher.train()
     before = {name: value.clone() for name, value in teacher.state_dict().items()}
+    observed.clear()
     assert tune(model, teacher)["skipped_steps"] == 0
-    assert observed[-2:] == [(torch.float32, torch.device("cpu"))] * 2
+    assert observed == [(torch.float32, torch.device("cpu"))] * teacher_calls
     assert teacher.training
     assert {name: parameter.requires_grad for name, parameter in teacher.named_parameters()} == original_flags
     for name, value in teacher.state_dict().items():
