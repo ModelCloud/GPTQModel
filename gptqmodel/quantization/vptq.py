@@ -435,11 +435,14 @@ def _chunked_assign(
         # result, its `-2 *` product and their difference. `alpha=-2.0` is a
         # power of two, so the fused form is bitwise identical to the expanded
         # one.
-        score = torch.addmm(
+        # The FP32 error bound assumes that autocast cannot narrow this score.
+        score = torch.empty((end - start, num_centroids), dtype=screen_dtype, device=data.device)
+        torch.addmm(
             centroid_norms.unsqueeze(0),
             shifted_block,
             shifted_centroids_t,
             alpha=-2.0,
+            out=score,
         )
         best_score, best_index = score.min(dim=1)
         # Blanking the winner in place reads the runner-up without a second
@@ -1233,13 +1236,19 @@ class VPTQ:
 
                 error = (column - q_column) * inv_scale[column_index]
                 if k + 1 < block_end - block_start:
-                    block_weight[:, k + 1 :] -= error @ block_inv[k : k + 1, k + 1 :]
+                    trailing = block_weight[:, k + 1 :]
+                    trailing -= torch.mm(
+                        error, block_inv[k : k + 1, k + 1 :], out=torch.empty_like(trailing),
+                    )
                 block_error[:, k : k + 1] = error
 
             quantized[:, block_start:block_end] = block_qweight
             qerror[:, block_start:block_end] = block_weight - block_qweight
             if block_end < columns:
-                weight[:, block_end:] -= block_error @ inv_hessian[block_start:block_end, block_end:]
+                trailing = weight[:, block_end:]
+                trailing -= torch.mm(
+                    block_error, inv_hessian[block_start:block_end, block_end:], out=torch.empty_like(trailing),
+                )
 
         return quantized, qerror, index_tensors, res_index_tensors
 
