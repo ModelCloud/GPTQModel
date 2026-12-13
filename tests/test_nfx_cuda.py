@@ -210,3 +210,46 @@ def test_linear_rejects_wrong_dtype():
     layer = nfx_cuda.NfxCudaLinear.from_weight(weight)
     with pytest.raises(TypeError):
         layer(torch.randn(1, 16, dtype=torch.float64, device="cuda"))
+
+
+@pytest.mark.parametrize("with_bias", [False, True])
+@pytest.mark.parametrize(
+    ("dtype", "width", "tail_power"),
+    [
+        (torch.float32, 64, 95),
+        (torch.float32, 4096, -149),
+        (torch.float64, 64, 985),
+        (torch.float64, 64, -1074),
+    ],
+)
+def test_canonical_linear_recovers_finite_sum_after_product_overflow(dtype, width, tail_power, with_bias):
+    from fractions import Fraction
+
+    maximum = torch.finfo(dtype).max
+    columns = 4096 if width == 4096 else 16
+    tail = 2.0**tail_power
+    weight = torch.zeros((columns, width), dtype=dtype)
+    weight[:, 0] = maximum
+    weight[:, 1] = -maximum
+    weight[:, 2] = tail
+    weight[1::2].neg_()
+    bias = torch.full((columns,), 2.0 * tail if with_bias else 0.0, dtype=dtype)
+    layer = NfxDeviceLinear.from_weight(weight, bias if with_bias else None, device="cuda", fp32_mode="native")
+    torch.testing.assert_close(layer.decode().cpu(), weight, rtol=0, atol=0)
+
+    inputs = torch.ones((3, width), dtype=dtype)
+    inputs[0, :2] = maximum
+    inputs[1, :2] = 0
+    inputs[2, :2] = torch.tensor([maximum, 0], dtype=dtype)
+    expected = torch.tensor([
+        [float(sum(Fraction(float(a)) * Fraction(float(w)) for a, w in zip(row[:3], column[:3]))
+               + Fraction(float(b))) for column, b in zip(weight, bias)]
+        for row in inputs[:2]
+    ], dtype=dtype)
+    with torch.inference_mode():
+        actual = layer(inputs.cuda()).cpu()
+        single = layer(inputs[:1].cuda()).cpu()
+    torch.testing.assert_close(actual[:2], expected, rtol=0, atol=0)
+    torch.testing.assert_close(single, expected[:1], rtol=0, atol=0)
+    assert torch.isposinf(actual[2, ::2]).all()
+    assert torch.isneginf(actual[2, 1::2]).all()

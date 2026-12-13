@@ -176,6 +176,121 @@ __global__ void decode57_generic_kernel(const uint8_t* __restrict__ packed,
 }
 
 // ---------------------------------------------------------------------------
+// A packed finite dot product can have a nonfinite native intermediate.
+// Each exact product is an integer multiple of 2**-2148. Products have
+// magnitude below 2**2048, so 67 words cover all int64_t-sized reductions
+// and their bias with a sign bit to spare. Only the recovery path uses them.
+struct NfxExactDot {
+  static constexpr int words = 67;
+  static constexpr int unit_exponent = -2148;
+  uint64_t sum[words] = {};
+
+  NFX_DEVICE void add_word(int index, uint64_t value, bool negative) {
+    while (value != 0 && index < words) {
+      const uint64_t previous = sum[index];
+      sum[index] = negative ? previous - value : previous + value;
+      value = negative ? previous < value : sum[index] < previous;
+      ++index;
+    }
+  }
+
+  NFX_DEVICE void add_product(double a, double b) {
+    const uint64_t ab = __double_as_longlong(a);
+    const uint64_t bb = __double_as_longlong(b);
+    const int ae = (ab >> 52) & 0x7ff;
+    const int be = (bb >> 52) & 0x7ff;
+    const uint64_t mask = (uint64_t{1} << 52) - 1;
+    const uint64_t am = (ab & mask) | (uint64_t{ae != 0} << 52);
+    const uint64_t bm = (bb & mask) | (uint64_t{be != 0} << 52);
+    if (am == 0 || bm == 0) return;
+
+    // Normal significands start at exponent (exp_field - 1075).
+    // A subnormal uses the same shift as the first normal exponent.
+    const int position = (ae == 0 ? 1 : ae) + (be == 0 ? 1 : be) - 2;
+    const int index = position / 64;
+    const int shift = position % 64;
+    const uint64_t lo = am * bm;
+    const uint64_t hi = __umul64hi(am, bm);
+    const bool negative = (ab ^ bb) >> 63;
+    add_word(index, lo << shift, negative);
+    if (shift == 0) {
+      add_word(index + 1, hi, negative);
+    } else {
+      add_word(index + 1, (hi << shift) | (lo >> (64 - shift)), negative);
+      add_word(index + 2, hi >> (64 - shift), negative);
+    }
+  }
+
+  template <typename T>
+  NFX_DEVICE T rounded() {
+    const bool negative = sum[words - 1] >> 63;
+    if (negative) {
+      uint64_t carry = 1;
+      for (int i = 0; i < words; ++i) {
+        sum[i] = ~sum[i] + carry;
+        carry = carry && sum[i] == 0;
+      }
+    }
+
+    int high = words - 1;
+    while (high >= 0 && sum[high] == 0) --high;
+    if (high < 0) return T{0};
+    const int msb = high * 64 + 63 - __clzll(sum[high]);
+    constexpr int fraction_bits = sizeof(T) == sizeof(float) ? 23 : 52;
+    constexpr int min_subnormal = sizeof(T) == sizeof(float) ? -149 : -1074;
+    const int shift = max(msb - fraction_bits, min_subnormal - unit_exponent);
+    const int word = shift / 64;
+    const int bit = shift % 64;
+    uint64_t significant = sum[word] >> bit;
+    if (bit > 0 && word < high) significant |= sum[word + 1] << (64 - bit);
+    const int round_word = (shift - 1) / 64;
+    const uint64_t round_bit = uint64_t{1} << ((shift - 1) % 64);
+    if (sum[round_word] & round_bit) {
+      bool sticky = (sum[round_word] & (round_bit - 1)) != 0;
+      for (int i = 0; i < round_word && !sticky; ++i) sticky = sum[i] != 0;
+      significant += sticky || (significant & 1u);
+    }
+    const double magnitude = ldexp(static_cast<double>(significant), shift + unit_exponent);
+    return static_cast<T>(negative ? -magnitude : magnitude);
+  }
+};
+
+template <typename T, typename Esc>
+__device__ __noinline__ T recover_finite_dot(const T* input, const uint8_t* row,
+                                            NfxEscapes<Esc> escapes, uint32_t exp_base,
+                                            int64_t groups, T bias, T original) {
+  if (!isfinite(bias)) return original;
+  NfxExactDot dot;
+  for (int64_t group = 0; group < groups; ++group) {
+    Esc bits[NFX_GROUP];
+    if constexpr (sizeof(T) == sizeof(float)) {
+      nfx_group28_fast(row + group * NF28_GROUP_BYTES, exp_base, escapes, bits);
+    } else {
+      nfx_decode_group57(row + group * NF57_GROUP_BYTES, exp_base, escapes, bits);
+    }
+    for (int lane = 0; lane < NFX_GROUP; ++lane) {
+      const double a = input[group * NFX_GROUP + lane];
+      double w;
+      if constexpr (sizeof(T) == sizeof(float)) {
+        w = __uint_as_float(bits[lane]);
+      } else {
+        w = __longlong_as_double(static_cast<long long>(bits[lane]));
+      }
+      if (!isfinite(a) || !isfinite(w)) return original;
+      dot.add_product(a, w);
+    }
+  }
+  dot.add_product(bias, 1.0);
+  return dot.rounded<T>();
+}
+
+template <typename T, typename Esc>
+NFX_DEVICE T finish_dot(T dot, T bias, const T* input, const uint8_t* row,
+                       NfxEscapes<Esc> escapes, uint32_t exp_base, int64_t groups) {
+  const T result = dot + bias;
+  return isfinite(result) ? result : recover_finite_dot(input, row, escapes, exp_base, groups, bias, result);
+}
+
 #if !defined(__HIP_PLATFORM_AMD__)
 // One lane handles one encoded group, so a 512-thread block covers K=4096.
 __global__ void gemv28_4096_kernel(const float* x, const uint8_t* packed,
@@ -203,7 +318,8 @@ __global__ void gemv28_4096_kernel(const float* x, const uint8_t* packed,
     float total = partial[0];
 #pragma unroll
     for (int i = 1; i < 16; ++i) total += partial[i];
-    out[n] = total + (bias ? bias[n] : 0.0f);
+    out[n] = finish_dot(total, bias ? bias[n] : 0.0f, x, packed + n * 512 * NF28_GROUP_BYTES,
+                        escapes, exp_base, 512);
   }
 }
 #endif
@@ -273,7 +389,10 @@ __global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __re
 #pragma unroll
     for (int j = 0; j < MT; ++j) {
       const int64_t m = m0 + j;
-      if (m < m_rows) out[m * n_cols + n] = shf[j * tgs] + (bias ? bias[n] : 0.0f);
+      if (m < m_rows) {
+        out[m * n_cols + n] = finish_dot(shf[j * tgs], bias ? bias[n] : 0.0f, x + m * k,
+                                                wrow, escapes, exp_base, groups_per_row);
+      }
     }
   }
 }
@@ -339,7 +458,10 @@ __global__ void linear57_kernel(const double* __restrict__ x, const uint8_t* __r
 #pragma unroll
     for (int j = 0; j < MT; ++j) {
       const int64_t m = m0 + j;
-      if (m < m_rows) out[m * n_cols + n] = shd[j * tgs] + (bias ? bias[n] : 0.0);
+      if (m < m_rows) {
+        out[m * n_cols + n] = finish_dot(shd[j * tgs], bias ? bias[n] : 0.0, x + m * k,
+                                                wrow, escapes, exp_base, groups_per_row);
+      }
     }
   }
 }
