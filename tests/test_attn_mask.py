@@ -286,3 +286,28 @@ def test_normalize_inference_mask_tracks_mutated_payload_without_version_counter
         mask[0, 0] = 0
         mask[0, 1] = 1
         assert normalize_seq_mask(mask, seq_len=2).tolist() == [[False, True]]
+
+
+@pytest.mark.parametrize("shape", [(1, 1, 2, 4), (1, 2, 1, 4)])
+@pytest.mark.parametrize("additive", [False, True])
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_calibration_keeps_keys_attended_by_any_query_or_head(shape, additive, device):
+    from types import SimpleNamespace
+
+    from gptqmodel.utils.calibration import prepare_calibration_dataset
+
+    mask = torch.tensor(
+        [[True, False, False, False], [False, True, True, False]], device=device,
+    ).reshape(shape)
+    if additive:
+        mask = torch.where(mask, 0.0, -10_000.0)
+
+    owner = SimpleNamespace(model=SimpleNamespace(config=SimpleNamespace()))
+    samples = [{"input_ids": [11, 12, 13, 14], "attention_mask": mask}]
+    prepared = prepare_calibration_dataset(owner, samples, calibration_data_min_length=0)
+
+    assert prepared[0]["input_ids"].tolist() == [[11, 12, 13]]
+    assert prepared[0]["attention_mask"].tolist() == [[1, 1, 1]]
