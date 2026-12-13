@@ -536,3 +536,26 @@ flowchart LR
     C --> E[Mask main and residual fields]
     D --> E
 ```
+
+### CUDA decode validation
+
+VPTQ CUDA validates packed codebook bounds, optional outlier indices and
+inverse permutations. Previously even prepared modules read the packed
+validation flag and permutation bounds synchronously from the GPU on each
+eager decode call.
+
+```mermaid
+flowchart TD
+    A["vptq_cuda_linear"] --> B["Validate shape, layout, dtype and device"]
+    B --> C{"Graph capture or prepared module operands"}
+    C -->|yes| D["Check packed and optional vector bounds on the GPU stream"]
+    C -->|no| E["Check values and report any bounds error before returning to the caller"]
+    D --> F["Launch the packed reduction after validation"]
+    E --> F
+```
+
+A prepared module records operand identity and version after post-load
+validation. Replacements and version changes keep the synchronous path
+until the module is prepared again. The ordinary raw operator keeps
+synchronous validation by default. The stream-ordered checks report invalid
+values before packed reduction and need no temporary status tensor.

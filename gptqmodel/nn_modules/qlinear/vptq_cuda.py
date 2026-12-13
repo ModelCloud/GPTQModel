@@ -13,9 +13,11 @@ from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.rocm import IS_ROCM
+from ...utils.torch import dynamo_is_compiling
 from ...utils.vptq_cuda import vptq_cuda_runtime_available, vptq_cuda_runtime_error
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import bias_narrows_losslessly, linear_fp32_reduce, linear_needs_wide_bias
+from ._runtime_cache import tensor_cache_key
 from .vptq_torch import VPTQLinear
 
 
@@ -98,6 +100,28 @@ class VPTQCudaLinear(VPTQLinear):
         kwargs.setdefault("backend", BACKEND.VPTQ_CUDA)
         super().__init__(*args, **kwargs)
 
+    def post_init(self):
+        super().post_init()
+        # The checkpoint lifecycle has validated these operands. Raw inputs
+        # and replacements still need an immediate error on the first use.
+        has_value_checks = (
+            self.enable_perm or self.enable_outlier
+            or self.num_centroids < (1 << self.index_bits)
+            or (self.enable_residual and self.num_res_centroids < (1 << self.res_index_bits))
+        )
+        self._validated_native_bounds = self._native_bounds_key() if has_value_checks else None
+
+    def _native_bounds_key(self):
+        return (
+            tensor_cache_key(self.indices),
+            tensor_cache_key(self.inverse_perm) if self.enable_perm else None,
+            tensor_cache_key(self.outlier_indices) if self.enable_outlier else None,
+        )
+
+    def clear_weight_cache(self):
+        self._validated_native_bounds = None
+        super().clear_weight_cache()
+
     def optimize(self, backend: str = None, mode: str = None, fullgraph: bool = False):
         # CUDA inference uses the fused native kernel (or its native
         # dequantizer for larger batches), so the portable Torch dequantize
@@ -157,6 +181,10 @@ class VPTQCudaLinear(VPTQLinear):
         if x.dtype == self.centroids.weight.dtype and rows <= fused_max_rows and not wide_bias:
             from ...utils.vptq_cuda import vptq_cuda_linear
 
+            validated = getattr(self, "_validated_native_bounds", None)
+            device_validation = (
+                validated is not None and not dynamo_is_compiling() and validated == self._native_bounds_key()
+            )
             out = vptq_cuda_linear(
                 x.contiguous(),
                 self.indices,
@@ -179,6 +207,7 @@ class VPTQCudaLinear(VPTQLinear):
                 index_bits=self.index_bits,
                 res_bits=self.res_index_bits,
                 norm_dim=self.norm_dim,
+                validate_on_device=device_validation,
             )
         else:
             # The fused GEMV repeats weight reconstruction across activation
