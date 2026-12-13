@@ -1016,6 +1016,10 @@ def calibration_masked_input_width(ids, mask):
     return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
 
 
+def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
+    return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
+
+
 def prepare_calibration_dataset(
     qmodel,
     calibration_dataset: CalibrationInputType,
@@ -1220,11 +1224,7 @@ def prepare_calibration_dataset(
         text_value: Any, idx: int, *, add_special_tokens: bool = True
     ) -> Dict[str, torch.Tensor]:
         _require_tokenizer("calibration data contains raw text")
-        tokenized = tokenizer(  # type: ignore[call-arg]
-            text_value,
-            add_special_tokens=add_special_tokens,
-            return_tensors="pt",
-        )
+        tokenized = tokenize_calibration_text(tokenizer, text_value, add_special_tokens=add_special_tokens)
         input_ids = tokenized["input_ids"]
         attention_mask = tokenized.get("attention_mask")
         return _pack_ids(input_ids, attention_mask, idx)
