@@ -768,3 +768,59 @@ format. The MLX implementation runs the eigenproblem and linear solve on CPU.
 When citing the extensions, credit Qubitium, *SealKV QK-Balanced Rate and
 SealKV Value-Contrast Rate-2*, GPT-QModel (2026), alongside the
 [original SealKV paper](https://arxiv.org/abs/2612.02036).
+
+### Paired quality and amortization against stock K2V2
+
+Stock uses 2-bit keys and values with the default CPTC codebook. Shared uses
+the rate-2 codebook alone. Fit adds the value-contrast scale solve. Quality
+ratios below one improve on stock. Each ratio is a median over paired head
+and document measurements at layers 3 and 7 of BF16 Qwen3.6-35B-A3B
+(`345d467b`). The short screen covers ten documents and both KV heads.
+The three long contexts are nested prefixes of one document stream, with
+the final 32 causal queries scored at each length. Measurements use fixed
+activations and the MLX cache implementation in this PR.
+
+| Context | Encoder | Attention KL / stock | Output NMSE / stock | Output wins vs stock |
+|---:|---|---:|---:|---:|
+| 768 | stock | 1.000 | 1.000 | — |
+| 768 | shared | 0.975 | 1.008 | 18/40 |
+| 768 | fit | 0.884 | 0.869 | 31/40 |
+| 32,768 | stock | 1.000 | 1.000 | — |
+| 32,768 | shared | 0.992 | 1.013 | 0/4 |
+| 32,768 | fit | 0.908 | 0.857 | 4/4 |
+| 65,536 | stock | 1.000 | 1.000 | — |
+| 65,536 | shared | 1.004 | 1.013 | 2/4 |
+| 65,536 | fit | 0.910 | 0.819 | 4/4 |
+| 131,072 | stock | 1.000 | 1.000 | — |
+| 131,072 | shared | 1.039 | 1.097 | 1/4 |
+| 131,072 | fit | 0.928 | 0.857 | 4/4 |
+
+The Apple M5 Ultra timing measures one full-attention layer, batch 1,
+two KV heads, 16 query heads and width 256. Each run constructs a cache
+from identical BF16 inputs, then performs 512 synchronized one-token
+cache updates and attention calls. Decode includes subsequent 16-token
+seals. The first two timings are medians over six runs. The last column
+uses median paired total time relative to stock. It excludes model
+projections, recurrent layers, MoE execution and token sampling.
+
+| Prompt | Encoder | Cache build (ms) | 512 decode steps (ms) | Total vs stock |
+|---:|---|---:|---:|---:|
+| 32,768 | stock | 15.7 | 190.0 | +0.0% |
+| 32,768 | shared | 15.7 | 189.8 | -0.0% |
+| 32,768 | value_contrast | 58.5 | 204.2 | +27.4% |
+| 65,536 | stock | 31.3 | 292.0 | +0.0% |
+| 65,536 | shared | 31.3 | 292.1 | -0.1% |
+| 65,536 | value_contrast | 114.5 | 310.8 | +31.3% |
+| 131,072 | stock | 62.5 | 474.1 | +0.0% |
+| 131,072 | shared | 62.5 | 474.0 | +0.2% |
+| 131,072 | value_contrast | 240.6 | 490.2 | +36.7% |
+
+The initial solve cost is spread over generated tokens. Continuing to
+generate also seals new blocks every 16 tokens. Both costs count toward
+the observed total. The decoder uses the existing representation, so the
+fit itself supplies no per-token computational saving to repay its encoder
+work. Full-model serving latency remains unmeasured.
+
+[Raw quality pairs](../research/sealkv_value_contrast_quality.csv) ·
+[Raw timing pairs](../research/sealkv_value_contrast_amortization.csv) ·
+[Timing benchmark](../scripts/benchmark_sealkv_value_contrast.py)
