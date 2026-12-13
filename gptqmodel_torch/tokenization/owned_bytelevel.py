@@ -143,6 +143,31 @@ class OwnedByteLevelDecode:
         decoder = self._tokenizer.decoder
         return decoder.decode(tokens) if decoder is not None else " ".join(tokens)
 
+    def decode(self, token_ids, skip_special_tokens=False, **kwargs):
+        """Decode token IDs with the provider's usual input and cleanup options."""
+        state = self._owned_decode
+        if (
+            state is not None
+            and not state.released
+            and self._tokenizer is state.backend
+            and type(token_ids) in (list, tuple)
+            and type(skip_special_tokens) is bool
+            and (not kwargs or kwargs.keys() == {"clean_up_tokenization_spaces"})
+            and type(self).__getattribute__ is object.__getattribute__
+            and type(self)._decode is OwnedByteLevelDecode._decode
+            and "_decode" not in self.__dict__
+        ):
+            cleanup = kwargs.get("clean_up_tokenization_spaces")
+            if cleanup is None:
+                cleanup = self.clean_up_tokenization_spaces
+            if cleanup is False:
+                # The warm native decoder validates the exact container and each
+                # ID itself. Declines retain Transformers' normalization and dispatch.
+                decode = state.get_warm(skip_special_tokens)
+                if decode is not _UNSET and decode is not None and (text := decode(token_ids)) is not None:
+                    return text
+        return super().decode(token_ids, skip_special_tokens=skip_special_tokens, **kwargs)
+
     def _add_tokens(self, new_tokens, special_tokens=False):
         self._release_decode_snapshot()
         return super()._add_tokens(new_tokens, special_tokens=special_tokens)
