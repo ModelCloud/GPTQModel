@@ -849,6 +849,30 @@ def uses_grouped_tiles(query, heads):
     return query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and query.shape[-1] >= 16
 
 
+def _attention_strip(batch, qheads, dim, context, blocks, dtype, output_only, key_bits, value_bits):
+    # More independent CTAs hide the two wider dots at batch one.
+    if output_only and dtype == torch.bfloat16:
+        return 1
+    if batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
+        # Short sequences are launch-bound. Longer sequences need enough CTAs
+        # to hide the wider dots, while oversized strips duplicate the shared
+        # sink and tail work.
+        if batch == 1 and context < 12288:
+            return 1
+        if context >= 49152:
+            # K4V2 spends more of each tile decoding K, so the long-context
+            # schedule gives it more independent work than balanced widths.
+            if batch == 1:
+                return 16 if (key_bits, value_bits) == (4, 2) else 8
+            return 32 if batch >= 8 else 16
+        if context >= 24576:
+            if batch >= 8 and (key_bits, value_bits) == (4, 2):
+                return 16
+            return 8
+        return 4
+    return 4 if blocks >= 2048 else 1
+
+
 def _packed_attention(
     query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None, append=(),
 ):
@@ -859,14 +883,7 @@ def _packed_attention(
     head_merge = grouped and dim == 128 and qheads >= 16
     output_only = head_merge and batch == 1 and 4096 <= context <= 6144
     if strip is None:
-        # More independent CTAs hide the two wider dots at batch one.
-        if output_only and query.dtype == torch.bfloat16:
-            strip = 1
-        # Elsewhere two tiles reduce intermediate writes at small batches.
-        elif batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
-            strip = 2
-        else:
-            strip = 4 if blocks >= 2048 else 1
+        strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
     splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
     out = torch.empty_like(query, memory_format=torch.contiguous_format)
     mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
