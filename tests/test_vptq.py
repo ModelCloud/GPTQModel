@@ -3254,9 +3254,9 @@ def test_tiny_qwen3_vptq_quantization_smoke(tmp_path: Path):
 
     expected_modules = [
         f"model.model.layers.0.self_attn.{projection}"
-        for projection in ("q_proj", "k_proj", "v_proj", "o_proj")
+        for projection in ("q", "k", "v", "out")
     ] + [
-        f"model.model.layers.0.mlp.{projection}" for projection in ("gate_proj", "up_proj", "down_proj")
+        f"model.model.layers.0.mlp.{projection}" for projection in ("gate", "up", "down")
     ]
     for name in expected_modules:
         module = dict(model.named_modules())[name]
@@ -3338,11 +3338,16 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     expected_modules = {
-        "model.transformer.h.0.attn.c_attn": (32, 96),
-        "model.transformer.h.0.attn.c_proj": (32, 32),
-        "model.transformer.h.0.mlp.c_fc": (32, 128),
-        "model.transformer.h.0.mlp.c_proj": (128, 32),
+        "model.transformer.h.0.self_attn.fused_qkv": (32, 96),
+        "model.transformer.h.0.self_attn.out": (32, 32),
+        "model.transformer.h.0.mlp.up": (32, 128),
+        "model.transformer.h.0.mlp.down": (128, 32),
     }
+    wide_bias_name = "model.transformer.h.0.self_attn.fused_qkv"
+    wide_bias_module = dict(model.named_modules())[wide_bias_name]
+    assert wide_bias_module.bias is not None
+    wide_bias_module.bias.data[0] = -65537.0
+
     for name, (in_features, out_features) in expected_modules.items():
         module = dict(model.named_modules())[name]
         assert isinstance(module, VPTQLinear), name
@@ -3353,10 +3358,6 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
 
     prompt = "tiny vptq calibration sample"
     inputs = tokenizer(prompt, return_tensors="pt")
-    wide_bias_name = "model.transformer.h.0.attn.c_attn"
-    wide_bias_module = dict(model.named_modules())[wide_bias_name]
-    assert wide_bias_module.bias is not None
-    wide_bias_module.bias.data[0] = -65537.0
     model.save(quantized_dir)
 
     for load_dtype in (torch.float16, torch.bfloat16):
@@ -3460,7 +3461,7 @@ def test_tiny_qwen3_vptq_cuda_smoke(tmp_path: Path):
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
-    module = dict(model.named_modules())["model.model.layers.0.self_attn.q_proj"]
+    module = dict(model.named_modules())["model.model.layers.0.self_attn.q"]
     assert isinstance(module, VPTQLinear)
     # packed modules are created on CPU and moved to the accelerator afterwards
     module = module.to("cuda")
