@@ -230,11 +230,14 @@ class OwnedByteLevelDecode:
             cleanup = kwargs.get("clean_up_tokenization_spaces")
             if cleanup is None:
                 cleanup = self.clean_up_tokenization_spaces
-            if cleanup is False:
+            ignore_cleanup = cleanup is True and self._ignores_bpe_cleanup(state.is_bpe)
+            if cleanup is False or ignore_cleanup:
                 # The warm native decoder validates the exact container and each
                 # ID itself. Declines retain Transformers' normalization and dispatch.
                 decode = state.get_warm(skip_special_tokens)
                 if decode is not _UNSET and decode is not None and (text := decode(token_ids)) is not None:
+                    if ignore_cleanup:
+                        self._warn_bpe_cleanup()
                     return text
         return super().decode(token_ids, skip_special_tokens=skip_special_tokens, **kwargs)
 
@@ -262,14 +265,14 @@ class OwnedByteLevelDecode:
             " force cleanup anyway."
         )
 
+    def _ignores_bpe_cleanup(self, is_bpe):
+        return is_bpe and not self.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output
+
     def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
         state = self._owned_decode
         cleanup = self.clean_up_tokenization_spaces if clean_up_tokenization_spaces is None else clean_up_tokenization_spaces
         owned_cleanup = cleanup is True and state is not None
-        ignore_cleanup = (
-            owned_cleanup and state.is_bpe
-            and not self.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output
-        )
+        ignore_cleanup = owned_cleanup and self._ignores_bpe_cleanup(state.is_bpe)
         if state is not None and (cleanup is False or ignore_cleanup) and type(skip_special_tokens) is bool and not kwargs:
             ids = [token_ids] if type(token_ids) is int else token_ids
             if type(ids) in (list, tuple):
@@ -300,7 +303,7 @@ class OwnedByteLevelDecode:
                 is_bpe = state.is_bpe
             else:
                 is_bpe = type(self._tokenizer.model).__name__ == "BPE"
-            if is_bpe and not self.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output:
+            if self._ignores_bpe_cleanup(is_bpe):
                 self._warn_bpe_cleanup()
             else:
                 text = self.clean_up_tokenization(text)

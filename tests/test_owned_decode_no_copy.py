@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import decoders
-from transformers import tokenization_utils_base
+from transformers import tokenization_utils_base, tokenization_utils_tokenizers
 
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
@@ -101,3 +101,42 @@ def test_backend_shared_by_shallow_copy_disables_no_copy_decode(tmp_path, monkey
     backend.decoder = decoders.Fuse()
     assert tokenizer.decode(ids) == backend.decode(ids, skip_special_tokens=False)
     assert tokenizer.decode(ids) != reference.decode(ids)
+
+
+def test_warm_bpe_decode_bypasses_copy_when_cleanup_is_ignored(tmp_path, monkeypatch):
+    tokenizer, reference = _load_qwen(tmp_path / "checkpoint", monkeypatch)
+    ids = reference.encode("ab a", add_special_tokens=False) * 128
+    expected = reference.decode(ids)
+    tokenizer.clean_up_tokenization_spaces = True
+    normalizing = []
+    warnings = []
+    to_py_obj = tokenization_utils_base.to_py_obj
+
+    def track(obj):
+        normalizing.append(obj)
+        return to_py_obj(obj)
+
+    monkeypatch.setattr(tokenization_utils_base, "to_py_obj", track)
+    monkeypatch.setattr(tokenization_utils_tokenizers.logger, "warning_once", warnings.append)
+    assert tokenizer.decode(ids) == expected
+    assert len(normalizing) == 1 and normalizing.pop() is ids
+    assert len(warnings) == 1 and "Ignoring clean_up_tokenization_spaces=True for BPE tokenizer" in warnings[0]
+
+    row = tuple(ids)
+    assert tokenizer.decode(row, clean_up_tokenization_spaces=True) == expected
+    assert tokenizer.decode(ids) == expected
+    assert normalizing == []
+    assert warnings == warnings[:1] * 3
+
+    unknown = [999_999]
+    assert tokenizer.decode(unknown) == ""
+    assert len(normalizing) == 1 and normalizing.pop() is unknown
+    assert warnings == warnings[:1] * 4
+
+    tokenizer.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output = True
+    assert tokenizer.decode(ids) == expected
+    assert len(normalizing) == 1 and normalizing.pop() is ids
+    assert len(warnings) == 4
+    assert tokenizer.decode(ids, clean_up_tokenization_spaces=False) == expected
+    assert normalizing == []
+    assert len(warnings) == 4
