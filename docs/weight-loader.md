@@ -321,3 +321,19 @@ flowchart TD
     V -->|No matching destination| R["Load report"]
     V -->|Match| W["Canonical parameters"]
 ```
+
+A scoped attention converter can name a split output by leaf alone, such as
+`q_proj.weight`. The native loader checks the converter's module scope for
+the old spelling and its canonical attention owner. The converter still
+performs the same split and uses the same scope. A live legacy destination
+keeps its original spelling.
+
+```mermaid
+flowchart TD
+    T["_canonical_converter_targets"] --> S["_scoped_attention_target"]
+    S --> O{"Scoped runtime owns the released leaf?"}
+    O -->|Yes| K["Keep the converter target"]
+    O -->|No| C{"Canonical attention owner exists in the scope?"}
+    C -->|Yes| R["Use the canonical projection suffix"]
+    C -->|No| K
+```
