@@ -9,7 +9,7 @@ class FuyuQModel(PersimmonQModel):
         config_class="gptqmodel.models.ports.fuyu.FuyuConfig",
         model_class="gptqmodel.models.ports.fuyu.FuyuForCausalLM",
         processor_class="gptqmodel.models.ports.fuyu.processing.FuyuProcessor",
-        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        tokenizer_class="gptqmodel.models.ports.fuyu.tokenization_fuyu.FuyuTokenizer",
     )
     conversation_calibration = True
     accept_processor_calibration_rows = True
