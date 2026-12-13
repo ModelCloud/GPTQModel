@@ -273,6 +273,22 @@ released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
 own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
 
+### Tower final norms
+
+A vision or audio tower's post-encoder norm is a final norm: register it as
+`final_layernorm`. The released spelling is `post_layernorm`, which names the
+end of the tower, not a block's attention/MLP boundary, so it must not be
+mapped to `post_attention_layernorm`.
+
+Pending migration: `gptqmodel/models/ports/minicpmv/vision.py` and
+`gptqmodel/models/ports/ovis2_5/vision_ovis2_5.py` still register
+`post_attention_layernorm` on the tower, and
+`gptqmodel_torch/checkpoint_keys.py` maps `post_layernorm` to it
+unconditionally. Migrating them means renaming those tower attributes to
+`final_layernorm`, making the `post_layernorm` alias positional (block
+boundary versus tower final), and re-verifying the Ovis2.6 released-archive
+non-finite allowance in `gptqmodel_torch/checkpoint.py`.
+
 ## Module identity
 
 Give each module a `node_name` and a root-relative `node_path` when assembling
