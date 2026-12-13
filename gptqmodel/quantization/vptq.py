@@ -44,6 +44,7 @@ from ..utils.vptq import (
     vptq_index_bits,
     vptq_outlier_enabled,
 )
+from .gptq import gather_symmetric_permutation
 from .quantizer import _neutralize_dead_columns
 
 
@@ -950,7 +951,7 @@ class VPTQ:
         if qcfg.enable_perm:
             perm = torch.argsort(torch.diagonal(hessian), descending=True, stable=True)
             weight = weight[:, perm]
-            hessian = hessian[perm][:, perm]
+            hessian = gather_symmetric_permutation(hessian, perm)
 
         # ``norm_dim=0`` divides each input channel by its own scale, so the
         # error in the original weight space is ``D * e`` with

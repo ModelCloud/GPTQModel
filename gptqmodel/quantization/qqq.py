@@ -50,6 +50,7 @@ from .gptq import (
     _move_static_groups,
     _propagate_block_error,
     _uniform_column_group,
+    gather_symmetric_permutation,
     get_number_of_rows_and_cols,
     recover_damped_hessian_factor,
 )
@@ -1133,7 +1134,7 @@ class QQQ:
         if actorder:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
-            H = H[perm][:, perm]
+            H = gather_symmetric_permutation(H, perm)
             invperm = torch.argsort(perm, stable=True)
 
         threshold_raw, is_percent = resolve_threshold(self.fallback, self.expected_nsamples)

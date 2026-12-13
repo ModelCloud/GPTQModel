@@ -243,6 +243,28 @@ allocated memory does not grow with the group size. CUDA peak measured on the
 same fixture stayed within 0.02% of `origin/main` for every method (allocator
 noise; no directional regression).
 
+## Bounded Hessian permutation
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Apply the ordering | Index every row into a full intermediate, then gather columns | `gather_symmetric_permutation` gathers both axes one row chunk at a time |
+| Scratch | One extra full-size row-gather matrix | One reusable row workspace bounded by `_PERMUTE_CHUNK_VALUES` |
+| GPTQ retry | Restart on CPU with the original unpermuted operands | Keep the original operands until the gather and weight scratch preparation succeed |
+
+```mermaid
+flowchart TD
+  A["Use the selected stable input order"] --> B["gather_symmetric_permutation allocates result and row scratch"]
+  B --> C["Gather source rows for one chunk"]
+  C --> D["Gather selected columns directly into the output slice"]
+  D -- Rows remain --> C
+  D -- Complete --> E["Return the fully gathered matrix"]
+  B -- Allocation failure --> F["Caller handles the existing fallback"]
+  C -- Allocation failure --> F
+  D -- Allocation failure --> F
+  classDef error fill:#fdd,stroke:#c33
+  class F error
+```
+
 ## Hessian release before the block pass
 
 `GPTQ.quantize` needs the full fp32 `columns x columns` Hessian only to build

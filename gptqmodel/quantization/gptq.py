@@ -757,6 +757,19 @@ def _apply_column_permutation(weight, perm, scratch, chunk):
         weight[start:stop].copy_(view)
 
 
+def gather_symmetric_permutation(matrix: torch.Tensor, perm: torch.Tensor) -> torch.Tensor:
+    """Gather both axes into a new matrix using a bounded row workspace."""
+
+    result = torch.empty_like(matrix, memory_format=torch.contiguous_format)
+    scratch, chunk = _permutation_scratch(matrix)
+    for start in range(0, matrix.shape[0], chunk):
+        stop = min(start + chunk, matrix.shape[0])
+        rows = scratch[: stop - start]
+        torch.index_select(matrix, 0, perm[start:stop], out=rows)
+        torch.index_select(rows, 1, perm, out=result[start:stop])
+    return result
+
+
 def recover_damped_hessian_factor(
     H: torch.Tensor,
     *,
@@ -3865,12 +3878,11 @@ class GPTQ:
         if self.qcfg.desc_act and use_hessian:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             try:
-                # Gather H first: it needs two ``cols x cols`` temporaries and
-                # is the allocation most likely to exhaust the device.  The
+                # Gather H first: its result allocation can exhaust the device. The
                 # weight permutation then runs in place through a bounded
                 # scratch, so it never doubles ``W`` and the fallback below
                 # still sees an unpermuted ``W`` when either step fails.
-                H_permuted = self.H[perm][:, perm]
+                H_permuted = gather_symmetric_permutation(self.H, perm)
                 W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
@@ -3882,7 +3894,7 @@ class GPTQ:
                 cpu_device = torch.device("cpu")
                 perm = perm.to(device=cpu_device)
                 W = W.to(device=cpu_device)[:, perm]
-                self.H = self.H.to(device=cpu_device)[perm][:, perm]
+                self.H = gather_symmetric_permutation(self.H.to(device=cpu_device), perm)
                 self._fit_weight_params(W)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
@@ -3913,7 +3925,7 @@ class GPTQ:
                 # See the desc_act branch above: a failed H gather or scratch
                 # allocation still leaves ``W`` unpermuted for the CPU
                 # fallback.
-                H_permuted = self.H[final_perm][:, final_perm]
+                H_permuted = gather_symmetric_permutation(self.H, final_perm)
                 W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
@@ -3925,7 +3937,7 @@ class GPTQ:
                 cpu_device = torch.device("cpu")
                 final_perm = final_perm.to(device=cpu_device)
                 W = W.to(device=cpu_device)[:, final_perm]
-                self.H = self.H.to(device=cpu_device)[final_perm][:, final_perm]
+                self.H = gather_symmetric_permutation(self.H.to(device=cpu_device), final_perm)
                 self._fit_weight_params(W)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
