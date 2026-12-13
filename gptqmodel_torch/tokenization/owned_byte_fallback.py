@@ -97,16 +97,17 @@ def _decode_row(decode, strip, ids, *, skip_bits=None):
 
 
 class _OwnedByteFallbackDecode(_OwnedDecode):
-    def __init__(self, backend, build_decoder, build_skip_mask, build_limit=sys.maxsize):
+    def __init__(self, backend, build_decoder, build_skip_mask, build_limit=sys.maxsize, *, descriptor=None):
         super().__init__(backend, build_decoder)
         self.build_limit = build_limit
+        self._descriptor = descriptor
         self._build_locks[True] = self._build_locks[False]
         self._build_skip_mask = build_skip_mask
         self._shared = _UNSET
 
     def _capture_decoder(self, skip_special_tokens):
         if self._shared is _UNSET:
-            descriptor = _byte_fallback_descriptor(self.backend)
+            descriptor = self._descriptor if self._descriptor is not None else _byte_fallback_descriptor(self.backend)
             if descriptor is None:
                 return None
             pieces = _ByteFallbackVocabulary(self.backend)
