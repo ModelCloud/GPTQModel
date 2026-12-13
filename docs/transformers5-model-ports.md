@@ -69,6 +69,19 @@ flowchart TD
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
 
+### Inherited image-generation constructors
+
+Image-token generation used to receive a framework config before the shared
+constructor adapter could run. The mixin now calls the same adapter as
+model-defined constructors before building its decoder and vocabulary head.
+Native config instances keep their identity.
+
+```mermaid
+flowchart LR
+    C["Caller config"] --> T["Normalize at the constructor boundary"]
+    T --> D["Build the owned decoder and output head"]
+```
+
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
