@@ -62,6 +62,27 @@ def test_replay_reuses_only_unchanged_consecutive_blocks():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_grouped_cuda_replay_masks_partial_row_tile():
+    from gptqmodel.utils import sealkv_cuda
+
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    x = torch.randn(1, 1, 9, 64, **opts)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    cfg = LlamaConfig(head_dim=64, num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(3, 3)).layers[0]
+    layer.lazy_initialization(x, x)
+    chunks = [layer._seal({"k": rows, "v": rows}) for rows in x.split(3, dim=-2)]
+    packed = {name: torch.stack([chunk[name] for chunk in chunks]) for name in chunks[0]}
+    expected = torch.cat([layer._read(chunk, "k", 3) for chunk in chunks], dim=-2)
+    out = torch.full((1, 1, 11, 64), -7, **opts)
+    sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1, tiled=True)
+    torch.testing.assert_close(out[..., 1:-1, :], expected, rtol=0, atol=0)
+    assert (out[..., ::10, :] == -7).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("exponent", [10, 70])
 def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
     width = 64

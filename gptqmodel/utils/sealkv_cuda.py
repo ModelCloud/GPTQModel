@@ -93,50 +93,72 @@ if tl is not None:
                 tl.store(OUT + (row * (D // 8) + group) * B + byte, (word >> (8 * byte)).to(tl.uint8))
 
     @jit
-    def _replay_kernel(
-        CODES,
-        MEAN,
-        SCALE,
-        STEP,
-        BOOK,
-        SIGNS,
-        OUT,
-        D: tl.constexpr,
-        B: tl.constexpr,
-        TOKENS: tl.constexpr,
-        LOG_D: tl.constexpr,
-        HEADS_PER_BLOCK: tl.constexpr,
-        out_tokens,
-        token_offset,
+    def _replay_values(
+        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, active,
+        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
     ):
-        row = tl.program_id(0)
-        col = tl.arange(0, D)
         nbytes: tl.constexpr = D * B // 8
-        byte = col * B // 8
-        shift = col * B % 8
-        base = CODES + row.to(tl.int64) * nbytes
-        window = tl.load(base + byte).to(tl.int32)
-        window |= tl.load(base + ((byte + 1) % nbytes)).to(tl.int32) << 8
-        window |= tl.load(base + ((byte + 2) % nbytes)).to(tl.int32) << 16
+        if len(row.shape):
+            rows = row[:, None]
+            columns = col[None, :]
+            valid = active[:, None]
+        else:
+            rows = row
+            columns = col
+            valid = active
+        byte = columns * B // 8
+        shift = columns * B % 8
+        base = CODES + rows.to(tl.int64) * nbytes
+        window = tl.load(base + byte, valid, 0).to(tl.int32)
+        window |= tl.load(base + (byte + 1) % nbytes, valid, 0).to(tl.int32) << 8
+        if B == 3:
+            # A 10-bit window needs a third byte only at a 7-bit offset.
+            extra = tl.load(base + (byte + 2) % nbytes, valid & (shift == 7), 0)
+            window |= extra.to(tl.int32) << 16
         code = (window >> shift) & 1023
-        head = row // TOKENS
-        packed_mean = tl.load(MEAN + head * (D // 2) + col // 2).to(tl.int32)
-        level = ((packed_mean >> ((col % 2) * 4)) & 15) - 8
-        value = tl.load(BOOK + code) * tl.load(SCALE + row).to(tl.float32)
-        value += level * tl.load(STEP + head).to(tl.float32)
-        value *= tl.load(SIGNS + col)
-        for stage in tl.static_range(LOG_D):
-            stride = 1 << stage
-            partner = tl.gather(value, col ^ stride, 0)
-            value = tl.where((col & stride) == 0, value + partner, partner - value)
-        output_row = row.to(tl.int64)
+        head = rows // TOKENS
+        packed_mean = tl.load(MEAN + head * (D // 2) + columns // 2, valid, 0).to(tl.int32)
+        level = ((packed_mean >> ((columns % 2) * 4)) & 15) - 8
+        value = tl.load(BOOK + code) * tl.load(SCALE + rows, valid, 0).to(tl.float32)
+        value += level * tl.load(STEP + head, valid, 0).to(tl.float32)
+        value *= tl.load(SIGNS + columns)
+        return _hadamard_vector(value, col, LOG_D) * (D**-0.5)
+
+    @jit
+    def _replay_output_row(row, out_tokens, token_offset, TOKENS: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr):
         if HEADS_PER_BLOCK:
             # Packed storage is block-major. Write directly into the final
             # head-major token sequence used by dense attention.
-            block = head // HEADS_PER_BLOCK
+            head = row // TOKENS
             output_head = (head % HEADS_PER_BLOCK).to(tl.int64)
-            output_row = output_head * out_tokens + token_offset + block * TOKENS + row % TOKENS
-        tl.store(OUT + output_row * D + col, value * (D**-0.5))
+            block = head // HEADS_PER_BLOCK
+            return output_head * out_tokens + token_offset + block * TOKENS + row % TOKENS
+        return row.to(tl.int64)
+
+    @jit
+    def _replay_kernel(
+        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, OUT,
+        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
+        HEADS_PER_BLOCK: tl.constexpr, out_tokens, token_offset,
+    ):
+        row = tl.program_id(0)
+        col = tl.arange(0, D)
+        value = _replay_values(CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, True, D, B, TOKENS, LOG_D)
+        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
+        tl.store(OUT + output_row * D + col, value)
+
+    @jit
+    def _replay_tile_kernel(
+        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, OUT,
+        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
+        HEADS_PER_BLOCK: tl.constexpr, out_tokens, token_offset, nrows, ROWS: tl.constexpr,
+    ):
+        row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+        col = tl.arange(0, D)
+        active = row < nrows
+        value = _replay_values(CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, active, D, B, TOKENS, LOG_D)
+        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
+        tl.store(OUT + (output_row * D)[:, None] + col[None, :], value, active[:, None])
 
 
 def _check_book(book, device):
@@ -182,7 +204,7 @@ def encode(rows, bits, book):
     return payload.view(*rows.shape[:-1], -1)
 
 
-def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0):
+def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0, tiled=False):
     codes = chunk[name + "_codes"]
     width = signs.numel()
     grouped = out is not None
@@ -227,24 +249,22 @@ def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0):
         out = codes.new_empty((*codes.shape[:-1], width), dtype=dtype)
     if not codes.numel():
         return out
+    nrows = codes.numel() // codes.shape[-1]
+    args = (
+        codes, chunk[name + "_mean"], chunk[name + "_scale"], chunk[name + "_step"],
+        book, signs, out, width, bits, tokens, width.bit_length() - 1,
+        batch * heads if grouped else 0, out.shape[-2], token_offset,
+    )
     with torch.cuda.device(codes.device):
-        _replay_kernel[(codes.numel() // codes.shape[-1],)](
-            codes,
-            chunk[name + "_mean"],
-            chunk[name + "_scale"],
-            chunk[name + "_step"],
-            book,
-            signs,
-            out,
-            width,
-            bits,
-            codes.shape[-2],
-            width.bit_length() - 1,
-            batch * heads if grouped else 0,
-            out.shape[-2],
-            token_offset,
-            enable_fp_fusion=False,
-        )
+        if tiled:
+            # Amortize CTA overhead across adjacent token rows.
+            rows = min(16, 1024 // width)
+            warps = 2 if width >= 128 else 4
+            _replay_tile_kernel[((nrows + rows - 1) // rows,)](
+                *args, nrows, rows, num_warps=warps, enable_fp_fusion=False,
+            )
+        else:
+            _replay_kernel[(nrows,)](*args, enable_fp_fusion=False)
     return out
 
 
