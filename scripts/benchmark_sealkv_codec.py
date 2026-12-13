@@ -8,9 +8,12 @@ It does not execute GPT-QModel generation or native packed attention.
 """
 
 import argparse
+import ctypes
 import importlib
 import math
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
 
@@ -38,7 +41,7 @@ def load_codec():
     return importlib.import_module("_probe.utils.sealkv")
 
 
-def qwen_captures(texts, tokens, revision, local_only):
+def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_text=None):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
 
@@ -64,13 +67,23 @@ def qwen_captures(texts, tokens, revision, local_only):
         model.model.layers[layer].self_attn.register_forward_pre_hook(
             lambda module, args, kwargs, head=head: capture(module, args, kwargs, head), with_kwargs=True,
         )
-    for path in texts:
-        ids = tokenizer((ROOT / path).read_text(), return_tensors="pt", max_length=tokens, truncation=True)
-        if ids.input_ids.shape[1] != tokens:
-            raise ValueError(f"{path} has fewer than {tokens} tokens")
-        with torch.inference_mode():
-            model(**ids, use_cache=False, logits_to_keep=1)
-        yield path, captured.copy()
+    sources = [(path, windows) for path in texts]
+    if calibration_text is not None:
+        sources.insert(0, (calibration_text, 1))
+    for path, count in sources:
+        text = (ROOT / path).read_text()
+        args = {"max_length": tokens, "truncation": True} if count == 1 else {"verbose": False}
+        ids = tokenizer(text, return_tensors="pt", **args)
+        length = ids.input_ids.shape[-1]
+        if length < tokens * count:
+            raise ValueError(f"{path} has fewer than {tokens * count} tokens")
+        for index in range(count):
+            start = 0 if count == 1 else index * (length - tokens) // (count - 1)
+            window = {name: value[:, start:start + tokens] for name, value in ids.items()}
+            with torch.inference_mode():
+                model(**window, use_cache=False, logits_to_keep=1)
+            label = path if count == 1 else f"{path}#window{index}"
+            yield label, captured.copy()
 
 
 def rate_book(distribution="gaussian", *, bits=2):
@@ -110,19 +123,68 @@ def rate_book(distribution="gaussian", *, bits=2):
     return table[index].bfloat16().float()
 
 
-def k3v3_cases(stock):
+def k3v3_cases(stock, *, factorial=False):
     rate3 = rate_book(bits=3)
     mean = {"optimize_mean": True}
-    return (
-        ("K3V3", 3, 3, stock, {}),
-        ("K4V4_reference", 4, 4, stock, {}),
-        ("K3V3_rate2_table", 3, 3, rate_book(), {}),
+    baseline = ("K3V3", 3, 3, stock, {})
+    treatments = (
         ("K3V3_rate3_table", 3, 3, rate3, {}),
         ("K3V3_mean", 3, 3, stock, mean),
         ("K3V3_rate3_mean", 3, 3, rate3, mean),
+    )
+    if factorial:
+        return (baseline, *treatments)
+    return (
+        baseline,
+        ("K4V4_reference", 4, 4, stock, {}),
+        ("K3V3_rate2_table", 3, 3, rate_book(), {}),
+        *treatments,
         ("K3V3_rate3_mean_joint", 3, 3, rate3, {**mean, "block_refit": "joint"}),
         ("K3V3_rate3_mean_ridge", 3, 3, rate3, {**mean, "block_refit": "ridge_joint"}),
     )
+
+
+def make_encoder(codec, backend, batch_rows, threads):
+    if backend == "torch":
+        return codec._encode
+    if backend == "cpu-simd":
+        with tempfile.TemporaryDirectory() as scratch:
+            library = Path(scratch) / "sealkv_probe.so"
+            subprocess.run(
+                ["c++", "-O3", "-ffp-contract=off", "-std=c++17", "-shared", "-fPIC", "-pthread",
+                 str(ROOT / "scripts/sealkv_probe_encoder.cpp"), "-o", str(library)],
+                check=True,
+            )
+            cpp = ctypes.CDLL(str(library))
+        cpp.sealkv_probe_encode.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int] * 3
+        cpp.sealkv_probe_encode.restype = None
+
+        def encode(rows, bits, book):
+            rows = rows.contiguous()
+            output = torch.empty((rows.shape[0], 128 * bits // 8), dtype=torch.uint8)
+            cpp.sealkv_probe_encode(rows.data_ptr(), book.data_ptr(), output.data_ptr(), rows.shape[0], bits, threads)
+            return output
+    else:
+        import mlx.core as mx
+        import numpy as np
+
+        mlx_codec = importlib.import_module("_probe.utils.sealkv_mlx")
+
+        def encode(rows, bits, book):
+            codebook = mx.array(book)
+            chunks = []
+            for chunk in rows.split(batch_rows):
+                packed = mlx_codec.encode(mx.array(chunk.contiguous()), bits, codebook)
+                chunks.append(torch.from_numpy(np.array(packed)))
+            return torch.cat(chunks)
+
+    generator = torch.Generator().manual_seed(73)
+    example = torch.randn(64, 128, generator=generator) * 2
+    _, stock = codec._codec_tables(128, 0, "cptc")
+    for table in (stock, rate_book(), rate_book(bits=3)):
+        for bits in (2, 3, 4):
+            torch.testing.assert_close(encode(example, bits, table), codec._encode(example, bits, table), rtol=0, atol=0)
+    return encode
 
 
 def encode_weighted(codec, rows, book, column_weights, *, two_sided=False):
@@ -391,12 +453,12 @@ def choose_blocks(score, group_size):
     return mask
 
 
-def budgeted_keys(codec, sample, signs, book, rate2, start, end, query_count):
+def budgeted_keys(codec, sample, signs, book, rate2, start, end, query_count, *, encoder=None):
     q, k, v = sample
-    k2 = reconstruct(codec, k, 2, signs, book, start, end)
-    k3 = reconstruct(codec, k, 3, signs, book, start, end)
-    k2_rate2 = reconstruct(codec, k, 2, signs, rate2, start, end)
-    v2 = reconstruct(codec, v, 2, signs, book, start, end)
+    k2 = reconstruct(codec, k, 2, signs, book, start, end, encoder=encoder)
+    k3 = reconstruct(codec, k, 3, signs, book, start, end, encoder=encoder)
+    k2_rate2 = reconstruct(codec, k, 2, signs, rate2, start, end, encoder=encoder)
+    v2 = reconstruct(codec, v, 2, signs, book, start, end, encoder=encoder)
     blocks = k[start:end].unflatten(0, (-1, 16)).double()
     source_energy = blocks.square().sum((-2, -1))
     residual_energy = (blocks - blocks.mean(-2, keepdim=True)).square().sum((-2, -1))
@@ -439,6 +501,8 @@ def main():
     parser.add_argument("--threads", default=2, type=int)
     parser.add_argument("--local-only", action="store_true")
     parser.add_argument("--prompt", action="append", help="text file for evaluation, repeatable")
+    parser.add_argument("--windows-per-prompt", default=1, type=int, help="evenly spaced disjoint windows in each file")
+    parser.add_argument("--encoder", choices=("torch", "cpu-simd"), default="torch")
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--extra", action="store_true", help="measure rotation, mean, and covariance scale variants")
     variants.add_argument("--scale-ranks", action="store_true", help="measure low-rank covariance scale variants")
@@ -451,13 +515,17 @@ def main():
     variants.add_argument("--regularized-refit", action="store_true", help="measure K2V2 ridge and token-centered refits")
     variants.add_argument("--relative-mean", action="store_true", help="measure K2V2 with a weighted block mean")
     variants.add_argument("--k3v3", action="store_true", help="test whether K2V2 encoder changes transfer to K3V3")
+    variants.add_argument("--k3v3-factorial", action="store_true", help="compare K3V3 table and mean changes independently")
     args = parser.parse_args()
     query_count, start = 32, 128
     end = (args.tokens - query_count - 256) // 16 * 16
     if end <= start:
         parser.error("use enough tokens for a sealed block, sink, recent window, and query slice")
+    if min(args.windows_per_prompt, args.threads) < 1:
+        parser.error("use positive window and thread counts")
     torch.set_num_threads(args.threads)
     codec = load_codec()
+    encoder = make_encoder(codec, args.encoder, 4096, args.threads)
     signs, default = codec._codec_tables(128, 0, "cptc")
     tuned = rate_book()
     _, one_mad = codec._codec_tables(128, 0, "1mad")
@@ -566,10 +634,13 @@ def main():
             )
     calibration_free = (
         args.calibration_free or args.scaled_mean or args.budgeted_keys or args.strict_k2v2 or args.strict_centering
-        or args.block_refit or args.regularized_refit or args.relative_mean or args.k3v3
+        or args.block_refit or args.regularized_refit or args.relative_mean or args.k3v3 or args.k3v3_factorial
     )
-    if args.k3v3:
-        cases = tuple((label, kb, vb, book, book, options, {}) for label, kb, vb, book, options in k3v3_cases(default))
+    if args.k3v3 or args.k3v3_factorial:
+        cases = tuple(
+            (label, kb, vb, book, book, options, {})
+            for label, kb, vb, book, options in k3v3_cases(default, factorial=args.k3v3_factorial)
+        )
     if args.relative_mean:
         clips = {"optimize_mean": True}
         relative = {**clips, "relative_mean": True}
@@ -580,8 +651,10 @@ def main():
             ("rate2_relative_mean_ridge_key", 2, 2, tuned, tuned, {**relative, "block_refit": "ridge_joint"}, {}),
         )
     holdout = args.prompt or HOLDOUT
-    prompts = holdout if calibration_free else (TRAIN, *holdout)
-    captures = qwen_captures(prompts, args.tokens, args.revision, args.local_only)
+    captures = qwen_captures(
+        holdout, args.tokens, args.revision, args.local_only, args.windows_per_prompt,
+        calibration_text=None if calibration_free else TRAIN,
+    )
     train = {} if calibration_free else next(captures)[1]
     query_diag = {}
     full_covariance = {}
@@ -605,7 +678,7 @@ def main():
             candidates = []
             for seed in range(5):
                 candidate, _ = codec._codec_tables(128, seed, "cptc")
-                key = reconstruct(codec, k, 2, candidate, default, start, end)
+                key = reconstruct(codec, k, 2, candidate, default, start, end, encoder=encoder)
                 kl = attention_metrics(q, k, v, key, v, start, end, query_count)[3]
                 candidates.append((kl, seed, candidate))
             _, seed, selected_signs[layer] = min(candidates)
@@ -615,7 +688,9 @@ def main():
     for path, sample in captures:
         for layer, (q, k, v) in sample.items():
             if args.budgeted_keys:
-                for label, metrics in budgeted_keys(codec, (q, k, v), signs, default, tuned, start, end, query_count):
+                for label, metrics in budgeted_keys(
+                    codec, (q, k, v), signs, default, tuned, start, end, query_count, encoder=encoder,
+                ):
                     print(f"{path},{layer},{label}," + ",".join(f"{value:.9g}" for value in metrics), flush=True)
                 continue
             cache = {"k": {}, "v": {}}
@@ -636,7 +711,7 @@ def main():
                 ):
                     key = (bits, id(book), id(trial_signs), tuple(sorted(options.items())))
                     if key not in cache[name]:
-                        cache[name][key] = reconstruct(codec, x, bits, trial_signs, book, start, end, **options)
+                        cache[name][key] = reconstruct(codec, x, bits, trial_signs, book, start, end, encoder=encoder, **options)
                     if name == "k":
                         kq = cache[name][key]
                     else:

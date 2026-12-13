@@ -141,6 +141,79 @@ for kv_probe_head in 0 2 4 7; do
 done
 ```
 
+### K3V3 table and mean-search interaction on fresh inputs
+
+The paired experiment evaluates stock, rate-3 table only, key mean-scale search only, and the stack. The three sources are *Moby-Dick*, Python source files under `gptqmodel/quantization` and `gptqmodel/utils`, and GSM8K test questions followed by their reference solutions. For each short corpus, use eight disjoint 768-token windows spaced across the entire stream, and one KV head at each of layers 0, 13 and 27. For each long corpus, use its first 131,072 tokens with the pinned Qwen3 checkpoint and fixed YaRN settings. Replay layer 0 at 32K, 64K and 128K for KV heads 0, 2, 4 and 7. The nested lengths and heads share their source tokens, so treat their ratios as descriptive paired observations. GSM8K is an activation source here. These are not generated math answers or task-accuracy measurements. [Project Gutenberg](https://www.gutenberg.org/ebooks/2701), [GSM8K data](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c)
+
+For a given window and head, let \(r_T\), \(r_M\), and \(r_{TM}\) be its output NMSE under the table, mean search, and stack divided by the stock NMSE. A table win becomes a stack regression when \(r_T<1<r_{TM}\). A table regression becomes a win when \(r_{TM}<1<r_T\). The multiplicative interaction is \(r_{TM}/(r_T r_M)\), evaluated on matched samples before aggregation. A value below one means the stack reduced that sample's error more than the separate relative effects would predict. This measures the empirical interaction and imposes no assumption that the two encoder changes act independently.
+
+Fresh long-context results, 36 matched head–length pairs across the three new corpora. Lower ratios are better.
+
+| Variant | Median attention-output NMSE ratio | Output wins | Worst output ratio | Median attention KL ratio |
+|---|---:|---:|---:|---:|
+| Stock K3V3 | 1.000 | — | 1.000 | 1.000 |
+| Rate-3 table only | 0.959 | 22/36 | 2.480 | 0.798 |
+| Mean-scale search only | 1.030 | 12/36 | 1.553 | 1.014 |
+| Both | 1.003 | 18/36 | 1.896 | 0.850 |
+
+Mean search reversed four of the table's 22 output wins and rescued none of the 14 table-only regressions. The stack beat both single changes in 11 of 36 pairs. Its median output interaction factor was 1.006. By corpus, table-only median output ratios were 0.980 for prose, 0.903 for code, and 0.981 for math. Stacking yielded 0.991, 0.941, and 1.067 respectively. The rate-3 table reduced raw key reconstruction NMSE in all 36 pairs, by 11.3% at the median. The variation in attention output survived that consistent key-space improvement. The larger cohort did not reproduce the earlier 14.5% pooled long-context gain for the stack.
+
+Fresh short-context results, 72 matched window–layer pairs across the same three corpora. The p90 is the inclusive empirical 90th percentile of the paired ratios.
+
+| Variant | Median attention-output NMSE ratio | Output wins | p90 output ratio | Median attention KL ratio |
+|---|---:|---:|---:|---:|
+| Stock K3V3 | 1.000 | — | 1.000 | 1.000 |
+| Rate-3 table only | 0.943 | 39/72 | 3.161 | 0.871 |
+| Mean-scale search only | 0.967 | 40/72 | 1.698 | 0.989 |
+| Both | 0.882 | 42/72 | 3.205 | 0.844 |
+
+On short windows, stacking reversed eight table wins and rescued 11 table regressions. It beat both single changes in 30 of 72 pairs, with a median interaction factor of 0.949. The table and stack both reduced raw key NMSE in every short pair. The worst short output example used the same prose window and head for both table arms, with absolute output NMSE 0.0133 for stock, 0.343 for the table and 0.345 for the stack. The stack improves the short median and has a worse short p90 than the mean search alone. For long context, keep the table-only and mean-only arms separate in native and full-model testing rather than presuming a pooled advantage from supplying both.
+
+Prepare the text files in an evaluation directory. The SHA-256 hashes of the input files for this run are below. The text files are local evaluation inputs.
+
+| Corpus | Qwen3 tokens | SHA-256 |
+|---|---:|---|
+| Prose | 312,243 | `b5e88b71a1cda068e9ab1d94344c9d932338ba6da1a66def97a1aecd9cfcc87d` |
+| Code | 1,725,567 | `b32e07500fa1c3058d56542c1dbf15d97d433642de795142b22c089f6e0e9996` |
+| Math | 245,943 | `c5e89d076eca566f8b6fb598601405805b75c5aa00485dfe841b1febc79db463` |
+
+```sh
+mkdir -p research/k3v3-eval
+curl -fLsS https://www.gutenberg.org/ebooks/2701.txt.utf-8 -o research/k3v3-eval/prose.txt
+curl -fLsS https://raw.githubusercontent.com/openai/grade-school-math/3101c7d5072418e28b9008a6636bde82a006892c/grade_school_math/data/test.jsonl \
+  -o research/k3v3-eval/gsm8k.jsonl
+python - <<'PY'
+import json
+import subprocess
+from pathlib import Path
+
+root = Path('research/k3v3-eval')
+with (root / 'gsm8k.jsonl').open() as source:
+    rows = [json.loads(line) for line in source]
+(root / 'math.txt').write_text('\n\n'.join(f"{row['question']}\n{row['answer']}" for row in rows))
+ref = '99a82ba0018a91c5d33b58e6faf1699c48121835'
+paths = subprocess.check_output([
+    'git', 'ls-tree', '-r', '--name-only', ref, '--', 'gptqmodel/quantization', 'gptqmodel/utils',
+], text=True).splitlines()
+with (root / 'code.txt').open('w') as target:
+    for path in sorted(path for path in paths if path.endswith('.py')):
+        target.write(subprocess.check_output(['git', 'show', f'{ref}:{path}'], text=True))
+        target.write('\n\n')
+PY
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --k3v3-factorial --encoder cpu-simd --threads 3 --windows-per-prompt 8 \
+  --prompt research/k3v3-eval/prose.txt --prompt research/k3v3-eval/code.txt \
+  --prompt research/k3v3-eval/math.txt > research/sealkv_k3v3_factorial_short.csv
+for probe_corpus in prose code math; do
+  for kv_probe_head in 0 2 4 7; do
+    python scripts/benchmark_sealkv_long_context.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+      --contexts 32768 65536 131072 --head "$kv_probe_head" --encoder cpu-simd --threads 7 \
+      --k3v3-factorial --text-file "research/k3v3-eval/${probe_corpus}.txt" \
+      > "research/sealkv_k3v3_factorial_long_${probe_corpus}_head${kv_probe_head}.csv"
+  done
+done
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
