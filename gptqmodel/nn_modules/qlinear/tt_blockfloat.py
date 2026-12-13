@@ -460,7 +460,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
         if getattr(linear, "bias", None) is not None:
             # Preserve the source dtype exactly: this buffer is dense state,
             # not a quantized payload, so there is nothing to gain by narrowing.
-            self.bias = linear.bias.detach().to(linear.bias.dtype).contiguous()
+            self.bias = linear.bias.detach().clone(memory_format=torch.contiguous_format)
         return self
 
     def load_codes_from(self, grid_weight: torch.Tensor) -> None:
