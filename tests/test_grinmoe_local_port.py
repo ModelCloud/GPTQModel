@@ -37,6 +37,19 @@ def tiny_model(**kwargs):
 def poisoned_checkpoint(path, **kwargs):
     model = tiny_model(**kwargs)
     model.save_pretrained(path)
+    # Publish the released routed-expert spellings; the definition boundary
+    # must map them back to canonical gate/up/down on load.
+    from safetensors.torch import load_file, save_file
+
+    payload_path = path / "model.safetensors"
+    state = load_file(payload_path)
+    released = {}
+    for name, tensor in state.items():
+        if ".block_sparse_moe.experts." in name:
+            for runtime, source in ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")):
+                name = name.replace(runtime, source)
+        released[name] = tensor
+    save_file(released, payload_path, metadata={"format": "pt"})
     marker = path / "executed"
     (path / "checkpoint_code.py").write_text(
         f"from pathlib import Path\nPath({str(marker)!r}).write_text('EXECUTED')\nraise RuntimeError('checkpoint code')\n"
@@ -85,7 +98,7 @@ def test_public_dense_load_and_generation(tmp_path, monkeypatch, trust, bypass):
     wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert type(wrapper) is GrinMoeQModel
     assert type(wrapper.model) is GRINMoEForCausalLM
-    assert wrapper.module_plan().find("block_sparse_moe.experts.2.w1").quantize
+    assert wrapper.module_plan().find("block_sparse_moe.experts.2.gate").quantize
     ids = torch.tensor([[1, 5, 7]])
     torch.testing.assert_close(wrapper.model(ids).logits, model(ids).logits, atol=0, rtol=0)
     assert torch.equal(wrapper.model.generate(ids, max_new_tokens=3, do_sample=False),
@@ -159,7 +172,10 @@ def reference_forward(model, ids, mask, positions, *, window=None):
         for token in range(x.shape[0]):
             for slot in range(2):
                 name = f"block_sparse_moe.experts.{experts[token, slot].item()}."
-                expert = linear(F.silu(linear(x[token], name + "w1")) * linear(x[token], name + "w3"), name + "w2")
+                expert = linear(
+                    F.silu(linear(x[token], name + "gate")) * linear(x[token], name + "up"),
+                    name + "down",
+                )
                 result[token] += expert * weights[token, slot]
         hidden = hidden + result.reshape(batch, seq, width)
         routers.append(router)
@@ -372,7 +388,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
         backend=BACKEND.TORCH,
     )
     expected = {"self_attn." + name for name in ("q", "k", "v", "out")}
-    expected |= {f"block_sparse_moe.experts.{i}.{name}" for i in range(3) for name in ("w1", "w2", "w3")}
+    expected |= {f"block_sparse_moe.experts.{i}.{name}" for i in range(3) for name in ("gate", "up", "down")}
     layer = wrapper.model.model.layers[0]
     packed = {name for name, module in layer.named_modules() if isinstance(module, AwqTorchLinear)}
     assert packed == expected
@@ -392,6 +408,11 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
+    from safetensors.torch import load_file
+
+    saved_keys = load_file(next(saved.glob("*.safetensors")))
+    assert any(".block_sparse_moe.experts.0.w1." in key for key in saved_keys)
+    assert not any(".block_sparse_moe.experts.0.gate." in key for key in saved_keys)
     reloaded = GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH,
                              dtype=torch.float16, trust_remote_code=False)
     assert isinstance(reloaded.model, GRINMoEForCausalLM)

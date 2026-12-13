@@ -5,7 +5,8 @@
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ..moe_lifecycle import W1W3W2MoELifecycleHooks
+from ..moe_lifecycle import ExpertProjectionMoELifecycleHooks
+from ._routed_experts import CANONICAL_TO_W1W3W2, W1W3W2_TO_CANONICAL, routed_expert_key
 
 
 class GrinMoeQModel(BaseQModel):
@@ -18,8 +19,11 @@ class GrinMoeQModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
-    # MoE lifecycle hooks for w1/w3/w2 pattern
-    moe_lifecycle_hooks = W1W3W2MoELifecycleHooks()
+    moe_lifecycle_hooks = ExpertProjectionMoELifecycleHooks(
+        gate_proj_name="gate",
+        up_proj_name="up",
+        down_proj_name="down",
+    )
 
     module_tree = [
         "model",
@@ -33,8 +37,17 @@ class GrinMoeQModel(BaseQModel):
                 # Top-k router keeps its checkpoint dtype.
                 "router": ("router:!",),
                 "experts": {
-                    "#": ("w1:0", "w3:0", "w2:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 }
             }
         }
     ]
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        """Map released routed-expert ``w1/w3/w2`` leaves to canonical roles."""
+        return routed_expert_key(name, W1W3W2_TO_CANONICAL)
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        return routed_expert_key(name, CANONICAL_TO_W1W3W2)
