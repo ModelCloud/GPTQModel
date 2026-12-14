@@ -169,7 +169,7 @@ class HunYuanVLVisionPatchMerger(nn.Module):
         out = config.text_hidden_size
         merge = config.patch_grid.merge_edge
         self.proj_conv = nn.Conv2d(d, 2 * d, merge, stride=merge)
-        self.proj_act = ACT2FN["silu"]
+        self.proj_act = ACT2FN[config.hidden_act]
         self.proj_out = nn.Conv2d(2 * d, 4 * d, 1)
         self.mlp = nn.Linear(4 * d, out)
         self.before_rms = HunYuanVLRMSNorm(d, config.rms_norm_eps)
