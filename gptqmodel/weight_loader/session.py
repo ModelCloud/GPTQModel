@@ -76,19 +76,14 @@ class CheckpointSession:
 
     @staticmethod
     def _discover(root: str):
-        from ..utils.model import get_checkpoints
+        from .loader import _checkpoint_directory_candidate
 
-        try:
-            _is_sharded, resolved, _ = get_checkpoints(
-                root,
-                extensions=[".safetensors"],
-                possible_model_basenames=["model", "pytorch_model"],
-            )
-        except FileNotFoundError:
+        resolved = _checkpoint_directory_candidate(root) if os.path.isdir(root) else None
+        if resolved is None:
             raise UnsafeCheckpointError(
                 f"{root}: no safetensors weights. GPT-QModel does not load pickle "
                 "checkpoints (.bin/.pt/.pth/.ckpt); convert the checkpoint to safetensors first."
-            ) from None
+            )
         return resolved
 
     # ------------------------------------------------------------------ lookup

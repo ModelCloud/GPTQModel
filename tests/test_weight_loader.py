@@ -1158,6 +1158,28 @@ def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
         assert torch.count_nonzero(target["right"].weight).item() == 0
 
 
+@pytest.mark.parametrize("single_name", ["model.safetensors", "pytorch_model.safetensors"])
+def test_checkpoint_session_uses_weight_loader_layout_precedence(tmp_path, single_name):
+    from gptqmodel.weight_loader import CheckpointSession, read_checkpoint
+
+    save_file({"weight": torch.tensor([1.0])}, tmp_path / single_name)
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    save_file({"weight": torch.tensor([2.0])}, shard)
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(
+        json.dumps({"weight_map": {"weight": shard.name}}),
+        encoding="utf-8",
+    )
+
+    session = CheckpointSession(str(tmp_path))
+    assert session.weight_map == {"weight": single_name}
+    assert session.read(["weight"])["weight"].item() == 1.0
+    assert read_checkpoint(str(tmp_path), ["weight"])["weight"].item() == 1.0
+
+    explicit = CheckpointSession(str(tmp_path), checkpoint_file=str(index))
+    assert explicit.read(["weight"])["weight"].item() == 2.0
+
+
 @pytest.mark.parametrize("placed", [False, True], ids=["in-place", "placement"])
 @pytest.mark.parametrize("reverse", [False, True], ids=["released-first", "canonical-first"])
 def test_rejects_two_checkpoint_sources_for_one_runtime_owner(tmp_path, placed, reverse):
