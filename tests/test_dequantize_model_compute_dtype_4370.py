@@ -113,6 +113,18 @@ def test_dequantize_model_explicit_dtype_overrides_model(kernel_cls, dequantize)
     assert model.proj.weight.dtype is torch.float16
 
 
+@pytest.mark.parametrize(("kernel_cls", "dequantize"), _BACKENDS)
+def test_dequantize_model_accepts_a_plain_module_without_config(kernel_cls, dequantize):
+    layer = _make_layer(kernel_cls)
+    model = nn.Sequential(layer)
+
+    result = dequantize(model, dtype=torch.float16)
+
+    assert result is model
+    assert type(model[0]) is nn.Linear
+    assert model[0].weight.dtype is torch.float16
+
+
 def _tiny_bf16_gptq_model():
     """A tiny BF16 Llama whose packed layers keep FP16 checkpoint scales."""
 
