@@ -8,24 +8,41 @@ here so a port never imports ``transformers.modeling_utils``; the optional
 flash and flex kernels are loaded on demand.
 """
 
+import logging
 import os
 
 import torch
 from torch import nn
-from transformers.utils import is_torch_mps_available, is_torch_npu_available, is_torch_xpu_available, logging
-from transformers.utils.import_utils import is_torch_greater_or_equal, is_torchdynamo_compiling
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
 
-logger = logging.get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 
-_TORCH_GE_2_8 = is_torch_greater_or_equal("2.8", accept_dev=True)
-_TORCH_GE_2_13 = is_torch_greater_or_equal("2.13", accept_dev=True)
-_XPU_AVAILABLE = is_torch_xpu_available()
-_NPU_AVAILABLE = is_torch_npu_available()
-_MPS_AVAILABLE = is_torch_mps_available()
+def _torch_at_least(major, minor):
+    """Whether the running torch is at least ``major.minor``, ignoring dev tags."""
+    try:
+        release = tuple(int(part) for part in torch.__version__.split("+", 1)[0].split(".")[:2])
+    except ValueError:
+        return False
+    return release >= (major, minor)
+
+
+_TORCH_GE_2_8 = _torch_at_least(2, 8)
+_TORCH_GE_2_13 = _torch_at_least(2, 13)
+_XPU_AVAILABLE = hasattr(torch, "xpu") and torch.xpu.is_available()
+_NPU_AVAILABLE = hasattr(torch, "npu") and torch.npu.is_available()
+_MPS_AVAILABLE = torch.backends.mps.is_available()
+
+_warned_once: set[str] = set()
+
+
+def _warn_once(message):
+    if message in _warned_once:
+        return
+    _warned_once.add(message)
+    logger.warning(message)
 
 
 def pack_gqa(hidden_states, n_rep):
@@ -80,14 +97,14 @@ def sdpa_attention_forward(
     if kwargs.get("softcap") is not None:
         raise ValueError("`sdpa` attention does not support `softcap`; use eager or flex_attention")
     if kwargs.get("output_attentions", False):
-        logger.warning_once("`sdpa` attention does not support `output_attentions=True`; use eager")
+        _warn_once("`sdpa` attention does not support `output_attentions=True`; use eager")
 
     sdpa_kwargs = {}
     q_length = query.shape[2]
     if hasattr(module, "num_key_value_groups") and module.num_key_value_groups > 1:
         if use_gqa_in_sdpa(attention_mask, key, value):
             sdpa_kwargs["enable_gqa"] = True
-        elif q_length == 1 and not is_torchdynamo_compiling():
+        elif q_length == 1 and not torch.compiler.is_compiling():
             query = pack_gqa(query, module.num_key_value_groups)
             attention_mask = pack_gqa(attention_mask, module.num_key_value_groups)
             position_bias = pack_gqa(position_bias, module.num_key_value_groups)

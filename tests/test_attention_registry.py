@@ -35,3 +35,23 @@ def test_runtime_bridge_has_no_attention_resolver():
     from gptqmodel.models.ports.runtime import _framework_io
 
     assert not hasattr(_framework_io, "get_framework_attention_interface")
+
+
+def test_runtime_attention_module_has_no_framework_import():
+    """The attention registry is package-owned; only optional kernels import framework code."""
+    import ast
+    from pathlib import Path
+
+    import gptqmodel.models.ports.runtime.attention as runtime_attention
+
+    tree = ast.parse(Path(runtime_attention.__file__).read_text())
+    module_level = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    assert not [
+        node for node in module_level
+        if (isinstance(node, ast.ImportFrom) and (node.module or "").startswith("transformers"))
+        or (isinstance(node, ast.Import) and any(alias.name.startswith("transformers") for alias in node.names))
+    ]
