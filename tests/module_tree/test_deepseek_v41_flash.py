@@ -729,6 +729,28 @@ def test_v41_marlin_backend_requires_cuda(v41_checkpoint):
         GPTQModel.load(v41_checkpoint, device="cpu", backend="marlin")
 
 
+def test_v41_accepts_canonical_gptq_torch_backend_9492(monkeypatch):
+    from gptqmodel.models.ports.deepseek_v41_flash import checkpoint
+    from gptqmodel.utils.backend import BACKEND
+
+    observed = []
+
+    class _ReachedCheckpoint(Exception):
+        pass
+
+    def stop_at_checkpoint(_checkpoint, *, backend, **_kwargs):
+        observed.append(backend)
+        raise _ReachedCheckpoint
+
+    monkeypatch.setattr(checkpoint, "load_checkpoint", stop_at_checkpoint)
+
+    for backend in (BACKEND.TORCH, BACKEND.GPTQ_TORCH):
+        with pytest.raises(_ReachedCheckpoint):
+            DeepSeekV41FlashQModel.from_quantized(".", backend=backend)
+
+    assert observed == [BACKEND.TORCH, BACKEND.TORCH]
+
+
 def test_v41_auto_prefers_native_mx_on_blackwell(monkeypatch):
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.ports.deepseek_v41_flash import checkpoint
