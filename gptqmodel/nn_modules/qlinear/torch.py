@@ -301,9 +301,13 @@ def _decode_248_weight(
 
     if num_itr == 1:
         if wide:
+            # ``code - zero`` is an exact small integer. Subtract in the
+            # narrow dequant dtype and widen only the difference instead of
+            # materializing two full FP32 operands for the subtraction. The
+            # product is unchanged, so the result stays bitwise identical.
+            diff = weight[:in_features] - zeros[g_idx_long]
             return (
-                scales.to(work_dtype)[g_idx_long]
-                * (weight[:in_features].to(work_dtype) - zeros[g_idx_long])
+                scales.to(work_dtype)[g_idx_long] * diff.to(work_dtype)
             ).to(decode_dtype)
         return scales[g_idx_long] * (weight[:in_features] - zeros[g_idx_long])
 
@@ -322,9 +326,9 @@ def _decode_248_weight(
         zeros_i = zeros[:, col_start:col_end]
         g_idx_i = g_idx_long[row_start:row_end]
         if wide:
-            weight_i = weight_i.to(work_dtype)
+            diff_i = weight_i - zeros_i[g_idx_i]
             weights.append(
-                (scale_i[g_idx_i] * (weight_i - zeros_i[g_idx_i])).to(decode_dtype)
+                (scale_i[g_idx_i] * diff_i.to(work_dtype)).to(decode_dtype)
             )
         else:
             weights.append(scale_i[g_idx_i] * (weight_i - zeros_i[g_idx_i]))

@@ -220,11 +220,21 @@ def _cpu_int4pack_mm(x, qweight, group_size, scales_and_zeros, out_dtype=None):
         # boundary so ATen/Fused GPTQ and AWQ callers all get the same
         # contract; a contiguous input passes through without an allocation.
         x = x.contiguous()
-    compute_dtype = (
-        torch.float32
-        if x.dtype in (torch.float32, torch.bfloat16) or out_dtype == torch.float32
-        else scales_and_zeros.dtype
-    )
+    if out_dtype == torch.float32:
+        # A biased half-precision layer adds the stored bias to an FP32
+        # product, so the wide output is part of the epilogue contract.
+        compute_dtype = torch.float32
+    elif x.dtype is scales_and_zeros.dtype:
+        # The ATen CPU op accepts BF16 operands directly and accumulates them
+        # in FP32. Widening BF16 activations (and metadata) to FP32 here sent
+        # the call to the scalar FP32 kernel, which is two orders of magnitude
+        # slower on an AVX512-BF16 host. The values are unchanged: a BF16
+        # input widened to FP32 is exact and both kernels accumulate in FP32.
+        compute_dtype = x.dtype
+    elif x.dtype in (torch.float32, torch.bfloat16):
+        compute_dtype = torch.float32
+    else:
+        compute_dtype = scales_and_zeros.dtype
     if x.dtype is compute_dtype and scales_and_zeros.dtype is compute_dtype:
         out = torch.ops.aten._weight_int4pack_mm_for_cpu(
             x, qweight, group_size, scales_and_zeros
