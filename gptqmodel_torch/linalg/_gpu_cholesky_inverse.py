@@ -34,7 +34,7 @@ def cholesky_inverse_supported(
     elif factor.dtype == torch.float32:
         measured_size = (128 <= size <= 1536 and size % 16 == 0) or (256 <= size <= 8192 and size % 32 == 0)
     else:
-        measured_size = False
+        measured_size = size <= 2048 or (size <= 4096 and size % 64 == 0)
     return (
         measured_size
         and factor.shape[0] == factor.shape[1]

@@ -644,6 +644,11 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
 
         devices = _cholesky_inverse_devices(torch)
         barrier = threading.Barrier(THREADS)
+        cases = (
+            (56, torch.float64), (129, torch.float64), (176, torch.float32),
+            (1025, torch.float64), (1536, torch.float32), (2112, torch.float64),
+            (3584, torch.float32),
+        )
 
         def worker(rank: int) -> None:
             device = devices[rank % len(devices)]
@@ -651,18 +656,24 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             stream = torch.cuda.Stream(device=device)
             barrier.wait(timeout=30)
             with torch.cuda.stream(stream):
-                for iteration in range(ITERS):
+                for iteration, (size, dtype) in enumerate(cases):
                     scale = float(2 ** (rank % 2 + iteration))
-                    size = (56, 176, 1536, 3584)[iteration]
-                    dtype = torch.float64 if iteration == 0 else torch.float32
                     identity = torch.eye(size, dtype=dtype, device=device)
                     factor = identity * scale
+                    expected = identity / (scale * scale)
+                    if size > 64 and dtype == torch.float64:
+                        factor[1, 0] = scale * 0.25
+                        expected[0, 0] *= 1.0625
+                        expected[0, 1] = expected[1, 0] = -0.25 / (scale * scale)
+                    upper = bool(rank % 2)
+                    if upper:
+                        factor = factor.mT
                     assert not cholesky_inverse_supported(factor, out=factor.mT)
                     out = factor if iteration % 2 else torch.empty_like(factor)
                     version = out._version
-                    assert cholesky_inverse(factor, out=out) is out
+                    assert cholesky_inverse(factor, upper=upper, out=out) is out
                     assert out._version == version + 1
-                    assert torch.equal(out, identity / (scale * scale))
+                    assert torch.equal(out, expected)
                 small = torch.eye(63, device=device)
                 assert cholesky_inverse(small, out=small) is small
                 assert torch.equal(small, torch.eye(63, device=device))
