@@ -142,13 +142,19 @@ the forward decorators (`can_return_tuple`, `deprecate_kwarg`,
 `merge_with_config_defaults`), the deprecation helper (`deprecate_attr`), the
 output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs` and flash-attention kwargs, output
 dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
-`PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), and the
-generic task heads. It never imports
+`PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), the
+`torch.compile` helpers (`is_torchdynamo_compiling`, `torch_int`,
+`torch_compilable_check`), and the generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
 that every port inherits. The framework loader and saver are confined to
 `runtime/_framework_io.py`, the single checkpoint-boundary bridge; it is the
 next migration target, so a new modeling file must not add a second one.
+
+A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
+compile-safe check semantics but deliberately does not reproduce the
+framework's `TRANSFORMERS_DISABLE_TORCH_CHECK` environment variable: disabling
+checks silently changes results, so it is not a package option.
 
 ### Shared runtime contracts
 

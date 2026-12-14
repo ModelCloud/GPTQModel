@@ -28,7 +28,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.processing_utils import Unpack
-from transformers.utils import auto_docstring, torch_compilable_check
+from transformers.utils import auto_docstring
 from transformers.utils.import_utils import is_tracing
 
 from gptqmodel_torch.activations import ACT2FN
@@ -48,6 +48,7 @@ from ..runtime import (
     capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
+    torch_compilable_check,
 )
 from .configuration_lfm3 import Lfm3Config
 
