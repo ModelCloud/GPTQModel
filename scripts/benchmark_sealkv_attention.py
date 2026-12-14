@@ -92,7 +92,7 @@ def run(batch, length, policy, repeats, strips, cuda_graph, decode_step=False):
     for strip in strips:
         def packed_decode():
             return _packed_attention(
-                q, sink, tail, arena, blocks, layer.book, layer.signs, kb, vb, None, dim**-0.5,
+                q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, kb, vb, None, dim**-0.5,
                 workspace=layer._attention_workspace, strip=strip,
             )
 
@@ -164,7 +164,9 @@ def cache_size(batch, length, policy):
     q = torch.randn(batch, 32, 1, dim, device=keys.device, dtype=keys.dtype)
     layer._decode_attention(q, keys[..., -1:, :], values[..., -1:, :], None, dim**-0.5)
     dense_bytes = sum(t.numel() * t.element_size() for t in (keys, values))
-    packed_bytes = layer.storage_bytes() + sum(t.numel() * t.element_size() for t in (layer.signs, layer.book))
+    packed_bytes = layer.storage_bytes() + sum(
+        t.numel() * t.element_size() for t in (layer.signs, layer.book, layer.book_lookup)
+    )
     print(
         f"{batch},{length},{kb},{vb},{dense_bytes},{packed_bytes},{100 * (1 - packed_bytes / dense_bytes):.2f}",
         flush=True,

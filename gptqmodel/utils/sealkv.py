@@ -250,6 +250,7 @@ class _SealKVState(_TurboQuantState):
             raise ValueError("SealKV QK-Balanced Rate requires Qwen3 MLX generation")
         super().__init__(config)
         self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
+        self._lookups: dict[tuple[int, torch.device], torch.Tensor] = {}
         self.attention_workspace = []
 
     def codec_tables(self, width: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -260,6 +261,18 @@ class _SealKVState(_TurboQuantState):
             tables = signs.to(device), book.to(device)
             self._tables[key] = tables
         return tables
+
+    def codec_lookup(self, width: int, device: torch.device) -> torch.Tensor:
+        # The codebook is built on the BF16 grid, so a BF16 table is exact.
+        # Attention reads it per decoded element; half the bytes is half the
+        # lookup traffic in the packed tile.
+        key = (width, device)
+        table = self._lookups.get(key)
+        if table is None:
+            _, book = self.codec_tables(width, device)
+            table = book.to(torch.bfloat16)
+            self._lookups[key] = table
+        return table
 
 
 class SealKVLayer(TurboQuantLayer):
@@ -276,6 +289,7 @@ class SealKVLayer(TurboQuantLayer):
 
     def _prepare(self):
         self.signs, self.book = self.state.codec_tables(self.head_dim, self.device)
+        self.book_lookup = self.state.codec_lookup(self.head_dim, self.device)
         self.cuda_backend = None
         self.mlx_backend = None
         if self.device.type == "cuda":
@@ -752,7 +766,7 @@ class SealKVLayer(TurboQuantLayer):
             tail,
             arena,
             len(chunks) - 2,
-            self.book,
+            self.book_lookup,
             self.signs,
             self.state.config.bits.key,
             self.state.config.bits.value,

@@ -31,7 +31,7 @@ def test_sealkv_shares_codec_tables_per_cache_width_and_device(device):
     reference.layers[0].lazy_initialization(states, states)
 
     first, second, narrower, other_layer = cache.layers
-    for name in ("signs", "book"):
+    for name in ("signs", "book", "book_lookup"):
         table = getattr(first, name)
         independent = getattr(reference.layers[0], name)
         assert getattr(second, name) is table
@@ -44,6 +44,17 @@ def test_sealkv_shares_codec_tables_per_cache_width_and_device(device):
             torch.testing.assert_close(other_table.to(table.device), table, rtol=0, atol=0)
         else:
             assert getattr(other_layer, name) is table
+
+
+def test_sealkv_attention_lookup_table_is_lossless():
+    config = LlamaConfig(hidden_size=128, head_dim=128, num_attention_heads=1, num_hidden_layers=1)
+    cache = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 2), seed=8436))
+    layer = cache.layers[0]
+    states = torch.empty(1, 1, 0, 128, dtype=torch.bfloat16)
+    layer.lazy_initialization(states, states)
+
+    assert layer.book_lookup.dtype is torch.bfloat16
+    torch.testing.assert_close(layer.book_lookup.float(), layer.book, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -163,6 +174,41 @@ def test_packed_prefill_transform_batches_fields_across_groups():
         torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
     torch.testing.assert_close(layer._chunks[0]["k"], dense["k"].repeat_interleave(2, dim=0), rtol=0, atol=0)
     torch.testing.assert_close(layer._chunks[-1]["v"], tail["v"].repeat_interleave(2, dim=0), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@torch.inference_mode()
+def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(0)
+    dim, qheads, heads, batch, blocks = 128, 32, 8, 2, 40
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(bits, bits))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    byte_opts = {"device": "cuda", "dtype": torch.uint8}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    arena = {}
+    for name in ("k", "v"):
+        shape = (blocks, batch, heads)
+        arena[name + "_codes"] = torch.randint(256, (*shape, 16, dim * bits // 8), **byte_opts)
+        arena[name + "_mean"] = torch.randint(256, (*shape, 1, dim // 2), **byte_opts)
+        arena[name + "_step"] = torch.full((*shape, 1, 1), 0.125, **opts)
+        arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
+    exact = sealkv_cuda._packed_attention(
+        q, sink, tail, arena, blocks, layer.book, layer.signs, bits, bits, None, dim**-0.5,
+    )
+    lookup = sealkv_cuda._packed_attention(
+        q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, bits, bits, None, dim**-0.5,
+    )
+    torch.testing.assert_close(lookup, exact, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
