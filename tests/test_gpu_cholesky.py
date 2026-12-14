@@ -235,3 +235,61 @@ def test_additional_blocked_orders_fill_the_full_selected_triangle(accelerator, 
     measured = try_gpu("cholesky_ex", gram, upper=upper, check_errors=check_errors)
     assert measured is not None
     torch.testing.assert_close(measured.L, lower.mT if upper else lower, rtol=0, atol=0)
+
+
+def _spd_matrix(device, order, dtype):
+    generator = torch.Generator(device="cpu").manual_seed(order)
+    samples = torch.randn((order, order), generator=generator, dtype=torch.float64)
+    matrix = samples @ samples.mT + order * torch.eye(order, dtype=torch.float64)
+    return matrix.to(device=device, dtype=dtype)
+
+
+def _band_support(device, dtype, upper, check_errors, order):
+    target = gpu._device_target(device)
+    if target == "sm_120" and upper and check_errors and dtype == torch.float64 and order <= 512:
+        return False
+    return gpu._in_bands(gpu._bands_for(target, dtype, upper, check_errors), order)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("upper", [False, True])
+def test_measured_cholesky_bands_cover_every_edge(accelerator, dtype, upper):
+    target = gpu._device_target(accelerator)
+    bands = gpu._bands_for(target, dtype, upper)
+    if not bands:
+        pytest.skip(f"no measured bands for {target} {dtype} upper={upper}")
+    tolerance = 1e-6 if dtype == torch.float32 else 1e-14
+    for low, high in bands:
+        for order in {low, high}:
+            matrix = _spd_matrix(accelerator, order, dtype)
+            assert gpu.cholesky_ex_supported(matrix, upper=upper)
+            assert gpu.cholesky_supported(matrix, upper=upper) is _band_support(
+                accelerator, dtype, upper, True, order
+            )
+            factors = gpu.cholesky_ex(matrix, upper=upper)
+            assert not factors.info.any().item()
+            oracle = torch.linalg.cholesky(matrix.double(), upper=upper)
+            relative = (factors.L.double() - oracle).norm() / oracle.norm()
+            assert relative < tolerance
+            del matrix, factors, oracle
+            torch.cuda.empty_cache()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("upper", [False, True])
+def test_orders_outside_the_measured_bands_stay_on_torch(accelerator, dtype, upper):
+    target = gpu._device_target(accelerator)
+    bands = gpu._bands_for(target, dtype, upper)
+    if not bands:
+        pytest.skip(f"no measured bands for {target} {dtype} upper={upper}")
+    candidates = {low - 1 for low, _ in bands} | {high + 1 for _, high in bands}
+    checked_any = False
+    for order in sorted(candidates):
+        if order <= 32 or gpu._in_bands(bands, order):
+            continue
+        matrix = torch.eye(order, device=accelerator, dtype=dtype)
+        assert not gpu.cholesky_ex_supported(matrix, upper=upper)
+        checked_any = True
+        del matrix
+    if not checked_any:
+        pytest.skip("every band edge abuts another measured band")

@@ -1029,6 +1029,52 @@ PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 64 --si
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes $(seq 192 32 512)
 ```
 
+### Measured unbatched order bands
+
+The blocked solver is competitive well outside the 32- and 64-aligned
+orders it was originally gated on. The dispatcher now uses per-GPU,
+per-dtype and per-triangle order bands measured through the public call,
+including the status read that `cholesky` performs. Orders outside a band
+stay on PyTorch: the 48- and 64-row diagonal tiles and the 64-row panel
+tile leave ragged tails that Torch handles faster.
+
+| Target | FP64 lower | FP64 upper | FP32 upper |
+| --- | --- | --- | --- |
+| RTX 4090 (`sm_89`) | 33–2048 | 33–55, 65–2048 | 33–47, 65–79, 544–2048 |
+| RTX 5090 (`sm_120`) | 33–48, 65–2048 | 33–48, 65–127, 160–512, 544–2048 | 65–2048 |
+| Radeon AI PRO R9700 (`gfx1201`) | 33–64, 136–2048 | 33–64, 136–2048 | 33–48, 544–2048 |
+
+FP32 lower factorization stays on Torch: the native path is slower at every
+measured order. On Ada, the checked FP32 upper path ends its first band at
+order 43 because the extra host status read erases the 44–47 wins that
+`cholesky_ex` keeps. On Blackwell the checked FP64 upper path keeps its
+existing order-512 cutoff.
+
+Each band edge was timed through `linalg_dispatch` against PyTorch on the
+same resident matrix, alternating the two calls. The table reports the
+minimum speedup across every band edge and midpoint.
+
+| GPU | FP64 lower | FP64 upper | FP32 upper |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 1.60× | 1.04× | 1.04× |
+| RTX 5090 | 1.25× | 1.05× | 1.27× |
+| Radeon AI PRO R9700 | 1.40× | 1.22× | 1.01× |
+
+The checked `cholesky` entry also reads the factor status on the host, so its
+small-order timings move with CPU load; the table reports device time measured
+on an idle host.
+
+Large orders keep the gain: order 2048 runs at 1.61× on the RTX 4090 and
+2.38× on the R9700, both of which the old envelope already admitted. The new
+bands add the ragged orders around them: order 70 reaches 2.84× on the RTX
+4090 and order 136 reaches 1.71× on the R9700.
+Maximum factor reconstruction residual against the FP64 oracle was
+`1.3e-7` in FP32 and `8.9e-16` in FP64.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --sweep
+```
+
 ## FP32 diagonal factorization and aligned FP64 Cholesky
 
 For small FP32 orders 12–32, each diagonal tile accumulates the trailing

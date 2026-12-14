@@ -11,6 +11,38 @@ import torch
 from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
+#: Measured unbatched order bands where the native factor beats Torch on the
+#: RTX 4090 (``sm_89``), RTX 5090 (``sm_120``) and Radeon AI PRO R9700
+#: (``gfx1201``). Each entry maps a target and dtype to ``(lower, upper)``
+#: band tuples. Outside them the 48- and 64-row diagonal tiles and the 64-row
+#: panel tile leave ragged tails that Torch handles faster.
+_CHOLESKY_BANDS = {
+    ("sm_89", torch.float64): (((33, 2048),), ((33, 55), (65, 2048))),
+    ("sm_89", torch.float32): ((), ((33, 47), (65, 79), (544, 2048))),
+    ("sm_120", torch.float64): (((33, 48), (65, 2048)), ((33, 48), (65, 127), (160, 512), (544, 2048))),
+    ("sm_120", torch.float32): ((), ((65, 2048),)),
+    ("gfx1201", torch.float64): (((33, 64), (136, 2048)), ((33, 64), (136, 2048))),
+    ("gfx1201", torch.float32): ((), ((33, 48), (544, 2048))),
+}
+
+#: Ada's checked FP32 path adds a host status read, so the 48-row tile only
+#: stays ahead of Torch below order 44.
+_ADA_CHECKED_FP32 = ((33, 43), (65, 79), (544, 2048))
+
+
+def _in_bands(bands: tuple[tuple[int, int], ...], n: int) -> bool:
+    return any(low <= n <= high for low, high in bands)
+
+
+def _bands_for(target: str, dtype: torch.dtype, upper: bool, check_errors: bool = False):
+    spec = _CHOLESKY_BANDS.get((target, dtype))
+    if spec is None:
+        return ()
+    if check_errors and target == "sm_89" and dtype is torch.float32 and upper:
+        return _ADA_CHECKED_FP32
+    return spec[1 if upper else 0]
+
+
 def _supported(matrix: torch.Tensor, *, upper: bool, check_errors: bool) -> bool:
     """Check whether the native kernel accepts the input without compiling it."""
 
@@ -31,39 +63,43 @@ def _supported(matrix: torch.Tensor, *, upper: bool, check_errors: bool) -> bool
         # Ada's checked FP32 path reads status before returning.
         if check_errors and matrix.dtype == torch.float32 and n > 22 and target == "sm_89":
             return False
-        if blackwell and check_errors and upper and matrix.dtype == torch.float64 and n >= 17 and matrix.numel() == n * n:
+        if (
+            blackwell
+            and check_errors
+            and upper
+            and matrix.dtype == torch.float64
+            and n >= 17
+            and matrix.numel() == n * n
+        ):
             return False
         return matrix.ndim == 2 or 0 < math.prod(matrix.shape[:-2]) <= 128
-    if n <= 64:
-        batch = math.prod(matrix.shape[:-2])
-        if not 1 <= batch <= 128:
+    if matrix.ndim == 2:
+        # The checked Blackwell upper FP64 path reads a host status whose cost
+        # is not recovered below order 512.
+        if blackwell and upper and check_errors and matrix.dtype == torch.float64 and n <= 512:
             return False
-        if blackwell and check_errors and n > 38:
-            return False
-        if matrix.dtype == torch.float64:
-            return torch.version.hip is not None or n <= 44
-        if torch.version.hip:
-            return n <= 40 or (n <= 48 and batch >= 64)
-        if blackwell:
-            return n <= 40 and batch >= 64
-        return n <= 48 and batch >= 3
-    if matrix.ndim != 2:
+        return _in_bands(_bands_for(target, matrix.dtype, upper, check_errors), n)
+    if n > 64:
         return False
-    if matrix.dtype == torch.float32:
-        if not upper or torch.version.hip:
-            return False
-        if 576 <= n <= 1024 and n % 64 == 0:
-            return True
-        return blackwell and n % 32 == 0 and (96 <= n <= 256 or 352 <= n <= 512)
+    batch = math.prod(matrix.shape[:-2])
+    if not 1 <= batch <= 128:
+        return False
+    if blackwell and check_errors and n > 38:
+        return False
+    if matrix.dtype == torch.float64:
+        return torch.version.hip is not None or n <= 44
     if torch.version.hip:
-        return (160 <= n <= 1024 and n % 32 == 0) or (1088 <= n <= 2048 and n % 64 == 0)
-    if blackwell and upper and check_errors and n <= 512:
-        return False
-    return (96 <= n <= 512 and n % 32 == 0) or (576 <= n <= 2048 and n % 64 == 0)
+        return n <= 40 or (n <= 48 and batch >= 64)
+    if blackwell:
+        return n <= 40 and batch >= 64
+    return n <= 48 and batch >= 3
 
 
 def cholesky_ex_supported(
-    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False,
+    matrix: torch.Tensor,
+    *,
+    upper: bool = False,
+    check_errors: bool = False,
     out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> bool:
     """Check the operand envelope for :func:`cholesky_ex`."""
@@ -72,7 +108,10 @@ def cholesky_ex_supported(
 
 
 def _unchecked_cholesky_ex(
-    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False,
+    matrix: torch.Tensor,
+    *,
+    upper: bool = False,
+    check_errors: bool = False,
     out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     factor, info = load_kernel("cholesky", matrix.device).factor(matrix, upper)
