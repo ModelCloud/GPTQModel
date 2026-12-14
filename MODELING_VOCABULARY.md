@@ -284,7 +284,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | Module | Released runtime names | Canonical target |
 | --- | --- | --- |
 | `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /

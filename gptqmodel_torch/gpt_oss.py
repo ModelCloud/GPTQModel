@@ -47,7 +47,7 @@ class _GptOssExpert(nn.Module):
         self.native = is_native_gpt_oss(config)
         width, inner = config["hidden_size"], config["intermediate_size"]
         if self.native:
-            self.gate_up_proj = E8M0Linear(width, 2 * inner)
+            self.fused_gate_up = E8M0Linear(width, 2 * inner)
             self.down = E8M0Linear(inner, width)
         else:
             self.gate = packed_linear(config, width, inner, group, True)
@@ -56,7 +56,7 @@ class _GptOssExpert(nn.Module):
 
     def forward(self, tokens):
         if self.native:
-            gate, up = self.gate_up_proj(tokens).unflatten(-1, (-1, 2)).unbind(-1)
+            gate, up = self.fused_gate_up(tokens).unflatten(-1, (-1, 2)).unbind(-1)
         else:
             gate, up = self.gate(tokens), self.up(tokens)
         gate = gate.clamp_max(self.limit)
