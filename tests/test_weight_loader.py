@@ -154,6 +154,62 @@ def test_load_accepts_a_rule_that_names_a_tensor(tmp_path):
     assert model.layers[0].proj.weight.device.type == "cpu"
 
 
+class _TensorSplit(nn.Module):
+    """A module whose own parameter and child resolve to different devices."""
+
+    def __init__(self, dim=4):
+        super().__init__()
+        self.w = nn.Parameter(torch.ones(dim))
+        self.child = nn.Linear(dim, dim)
+
+    def forward(self, x):
+        return self.child(x * self.w)
+
+
+def test_tensor_level_placement_survives_dispatch(tmp_path):
+    """A tensor rule outranks the module/root rule during dispatch too (#9683)."""
+
+    torch.manual_seed(0)
+    reference = _TensorSplit()
+    save_file(
+        {key: value.contiguous() for key, value in reference.state_dict().items()},
+        str(tmp_path / "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+    with init_empty_weights():
+        model = _TensorSplit()
+
+    placement = Placement({"": "cpu", "w": "cuda:0", "child": "cuda:1"})
+    loader = WeightLoader(placement)
+    loader.load(model, str(tmp_path))
+    loader.dispatch(model)
+
+    assert model.w.device == torch.device("cuda:0")
+    assert model.child.weight.device == torch.device("cuda:1")
+    assert model.child.bias.device == torch.device("cuda:1")
+    x = torch.randn(2, 4)
+    torch.testing.assert_close(model(x), reference(x))
+
+
+def test_dispatch_rejects_tensor_rules_that_split_one_module(tmp_path):
+    """One module cannot execute on two devices; fail instead of collapsing."""
+
+    torch.manual_seed(0)
+    reference = nn.Linear(4, 4)
+    save_file(
+        {key: value.contiguous() for key, value in reference.state_dict().items()},
+        str(tmp_path / "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+    with init_empty_weights():
+        model = nn.Linear(4, 4)
+
+    loader = WeightLoader(Placement({"": "cpu", "weight": "cuda:0", "bias": "cuda:1"}))
+    loader.load(model, str(tmp_path))
+    with pytest.raises(PlacementError, match="different targets"):
+        loader.dispatch(model)
+
+
 def test_split_is_contiguous_and_even():
     placement = Placement.split("layers", 10, ["cuda:0", "cuda:1", "cuda:2"], overrides={"head": "cuda:2"})
     owners = [placement.resolve(f"layers.{i}.w").execution.index for i in range(10)]

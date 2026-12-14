@@ -504,9 +504,18 @@ class WeightLoader:
                 targets.setdefault(child_name, root)
 
         root_rule = placement.rules.get("")
-        # Outputs return to the input device; the root hook itself only needs
-        # a device for module-level tensors, which the root rule names.
-        root_exec = (root_rule or next(iter(placement.rules.values()))).execution
+        # Outputs return to the input device; the root hook itself only moves
+        # the root module's own tensors. A tensor-level rule on one of them is
+        # more specific than the root rule, so use the same resolution as a
+        # non-root module instead of letting the root hook undo it.
+        root_has_tensors = any(True for _ in model.named_parameters(recurse=False)) or any(
+            True for _ in model.named_buffers(recurse=False)
+        )
+        if root_has_tensors:
+            root_target = placement.module_target(model, "")
+        else:
+            root_target = root_rule or next(iter(placement.rules.values()))
+        root_exec = root_target.execution
         add_hook_to_module(model, AlignDevicesHook(execution_device=root_exec, io_same_device=True, skip_keys=skip_keys))
 
         def visit(name: str, module: nn.Module) -> None:
@@ -551,7 +560,17 @@ class WeightLoader:
             if any(True for _ in module.named_parameters(recurse=False)) or any(
                 True for _ in module.named_buffers(recurse=False)
             ):
-                own = placement.resolve(name)
+                # A tensor-level rule is more specific than this module's (or
+                # the root) rule, so it decides where the module's own tensors
+                # execute. ``module_target`` raises when the module's tensors
+                # disagree instead of silently collapsing them onto the root.
+                own = placement.module_target(model, name)
+                if own.offloaded:
+                    raise PlacementError(
+                        f"`{name}` has an offloaded target ({own}) but a child with a "
+                        "different target; a mixed offloaded subtree is not representable. "
+                        "Give the whole subtree one target."
+                    )
                 add_hook_to_module(
                     module,
                     AlignDevicesHook(execution_device=own.execution, skip_keys=skip_keys),

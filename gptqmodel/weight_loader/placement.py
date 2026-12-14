@@ -369,6 +369,35 @@ class Placement:
             )
         return rule.target
 
+    def _direct_tensor_targets(self, model: nn.Module, name: str) -> List[Target]:
+        module = model if not name else model.get_submodule(name)
+        targets = []
+        for tensor_name, _ in module.named_parameters(recurse=False):
+            targets.append(self.resolve(f"{name}.{tensor_name}" if name else tensor_name))
+        for tensor_name, _ in module.named_buffers(recurse=False):
+            targets.append(self.resolve(f"{name}.{tensor_name}" if name else tensor_name))
+        return targets
+
+    def module_target(self, model: nn.Module, name: str) -> Target:
+        """Most specific target for a module's own tensors.
+
+        Tensor rules outrank the module and root rules, exactly as they do
+        during ``WeightLoader.load``. A module can execute on only one device,
+        so if its own tensors resolve to different targets the placement cannot
+        be honoured and this raises instead of silently picking one.
+        """
+
+        targets = self._direct_tensor_targets(model, name)
+        if not targets:
+            return self.resolve(name)
+        unique = list(dict.fromkeys(targets))
+        if len(unique) > 1:
+            raise PlacementError(
+                f"`{name}` has its own tensors placed on different targets "
+                f"({', '.join(str(target) for target in unique)}); a module executes on one device."
+            )
+        return unique[0]
+
     @property
     def is_bound(self) -> bool:
         """``False`` while any rule is a policy (``accel:auto`` or a budget)."""
