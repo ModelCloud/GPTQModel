@@ -6,15 +6,20 @@ from model_test import ModelTest
 
 
 # |--------------------------------|----------|
-# | arc_challenge :: acc,none      |   0.6092 |
-# | arc_challenge :: acc_norm,none |   0.6143 |
+# | arc_challenge :: acc,none      |   0.5418 |
+# | arc_challenge :: acc_norm,none |   0.5358 |
 # | mmlu_stem :: acc,none          |   0.8461 |
 class TestQwen3_5(ModelTest):
     NATIVE_MODEL_ID = "/monster/data/model/Qwen3.5-9B-text-only" # principled-intelligence/Qwen3.5-9B-text-only
     EVAL_TASKS_SLOW = {
+        # Zero-shot ARC-Challenge reference measured from the unquantized
+        # checkpoint with the current evaluation suite, which scores each option
+        # as a plain log-likelihood continuation. The previously recorded values
+        # predate this suite and no longer match what any current implementation
+        # produces.
         "arc_challenge": {
-            "acc": {"value": 0.6092, "floor_pct": 0.04},
-            "acc_norm": {"value": 0.6143, "floor_pct": 0.04},
+            "acc": {"value": 0.5418, "floor_pct": 0.04},
+            "acc_norm": {"value": 0.5358, "floor_pct": 0.04},
         },
         ######################################################################
         # ⚠️  IMPORTANT NOTE (GSM8K_PLATINUM_COT)
