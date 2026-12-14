@@ -15,6 +15,7 @@ from gptqmodel.quantization.protocol import (
     compile_protocol,
     compile_protocol_yaml_text,
 )
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 LAYER0_ONLY_NEGATIVE_MATCH = r".*layers\.(?:[1-9]|[12][0-9]|3[0-2])\..*"
@@ -75,8 +76,8 @@ stages:
 
 class _BaseLlama3_2GPTQProtocol(ModelTest):
     pytestmark = pytest.mark.skipif(
-        not __import__("torch").cuda.is_available(),
-        reason="CUDA is required for protocol GPTQ integration tests",
+        not requires_nvidia_cuda(),
+        reason="The protocol GPTQ integration tests require NVIDIA CUDA for Marlin",
     )
 
     NATIVE_MODEL_ID = "/monster/data/model/Llama-3.2-1B-Instruct"
