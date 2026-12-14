@@ -7,7 +7,7 @@ from hashlib import sha256
 from logging import getLogger
 from pathlib import Path
 from shutil import copyfile
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from tokenizers import AddedToken
 from transformers.convert_slow_tokenizer import bytes_to_unicode
@@ -214,26 +214,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
                     ))
 
         return t
-
-    def decode(self, token_ids: Union[int, List[int]], **kwargs) -> str:
-        """
-        Decodes a list of token IDs into a string.
-
-        Args:
-            token_ids (List[int]): The list of token IDs to be decoded.
-
-        Returns:
-            str: The decoded string.
-        """
-        # If there are other args, we should call super().decode because there are a lot of code
-        # to handle those args. supper().encode finally will call convert_tokens_to_string and _convert_id_to_token.
-        if len(kwargs) > 0:
-            return super().decode(token_ids, **kwargs)
-
-        if type(token_ids) is int:
-            token_ids = [token_ids]
-
-        return self.model.decode(cast(List[int], token_ids))
 
     def pre_tokenizer_process(self, text: str) -> List[str]:
         """
