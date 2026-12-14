@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import subprocess
@@ -1021,10 +1022,21 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             global_norm = try_gpu("vector_norm", x)
             rows = torch.full((128, 6144), norm_thread.value, device="cuda", dtype=torch.float32)
             row_norm = try_gpu("vector_norm", rows, ord=float("inf"), dim=-1)
-            if global_norm is None or row_norm is None:
+            feature_matrix = torch.full(
+                (12288, 128), norm_thread.value, device="cuda", dtype=torch.float16
+            )
+            feature_norm = try_gpu(
+                "vector_norm",
+                feature_matrix,
+                ord=2,
+                dim=0,
+                dtype=torch.float32,
+            )
+            if global_norm is None or row_norm is None or feature_norm is None:
                 raise AssertionError("native vector norm did not dispatch")
             actual_global = global_norm.cpu()
             actual_row = row_norm.cpu()
+            actual_feature = feature_norm.cpu()
             padded = torch.full((16384, 137), norm_thread.value, device="cuda", dtype=torch.float32)
             operand = padded[:, 3:-3].mT
             operand[0].zero_()
@@ -1033,6 +1045,16 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         norm_thread.stream.synchronize()
         torch.testing.assert_close(actual_global, torch.tensor(norm_thread.value * 4096.0), rtol=0, atol=0)
         torch.testing.assert_close(actual_row, torch.full((128,), float(norm_thread.value)), rtol=0, atol=0)
+        torch.testing.assert_close(
+            actual_feature,
+            torch.full(
+                (128,),
+                norm_thread.value * math.sqrt(12288),
+                dtype=torch.float32,
+            ),
+            rtol=1e-6,
+            atol=1e-6,
+        )
         expected = torch.full((131,), 128.0 * norm_thread.value, dtype=torch.float64)
         expected[0] = 2.0**70
         torch.testing.assert_close(actual_transposed, expected, rtol=0, atol=0)

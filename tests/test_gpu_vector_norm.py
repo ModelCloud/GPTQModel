@@ -61,7 +61,7 @@ def test_range_safe_norm_preserves_mixed_subnormal_square_energy(device, dtype, 
     else:
         padding = 5 if layout == "padded_columns" else 0
         backing = torch.empty((width, rows + 2 * padding), device=device, dtype=dtype)
-        operand = backing[:, padding:padding + rows].mT
+        operand = backing[:, padding : padding + rows].mT
         operand.copy_(values)
     result = range_safe_vector_norm_rows(operand)
     assert result.dtype == torch.float64 and result.device == device
@@ -96,8 +96,9 @@ def test_global_norm_interleaved_tiles(device, dtype):
     actual = try_gpu("vector_norm", x, keepdim=True, dtype=torch.float32)
     assert actual is not None
     assert actual.shape == (1, 1)
-    torch.testing.assert_close(actual, torch.linalg.vector_norm(x, keepdim=True, dtype=torch.float32),
-                               rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(
+        actual, torch.linalg.vector_norm(x, keepdim=True, dtype=torch.float32), rtol=1e-6, atol=1e-6
+    )
     reference = torch.linalg.vector_norm(x.to(device="cpu", dtype=torch.float64), keepdim=True)
     torch.testing.assert_close(actual.cpu(), reference.float(), rtol=1e-6, atol=1e-6)
 
@@ -112,8 +113,7 @@ def test_nonfinite_zero_and_end_of_row(device, ord):
     x[3, -1] = -1e-12
     x[4, -1] = 1e24
     norm = vector_norm(x, ord=ord, dim=1)
-    torch.testing.assert_close(norm, torch.linalg.vector_norm(x, ord=ord, dim=1),
-                               rtol=1e-6, atol=0, equal_nan=True)
+    torch.testing.assert_close(norm, torch.linalg.vector_norm(x, ord=ord, dim=1), rtol=1e-6, atol=0, equal_nan=True)
     assert not torch.signbit(norm[2]).item()
 
 
@@ -156,12 +156,15 @@ def test_graph_replay_and_autocast_on_current_stream(device):
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("shape,dtype", [
-    ((170, 6144), torch.float32),
-    ((341, 6144), torch.float16),
-    ((768, 12288), torch.float32),
-    ((1536, 14336), torch.bfloat16),
-])
+@pytest.mark.parametrize(
+    "shape,dtype",
+    [
+        ((170, 6144), torch.float32),
+        ((341, 6144), torch.float16),
+        ((768, 12288), torch.float32),
+        ((1536, 14336), torch.bfloat16),
+    ],
+)
 @pytest.mark.parametrize("order", [2, math.inf])
 def test_swept_row_norm_shapes_use_native_dispatch(device, shape, dtype, order):
     x = torch.randn(shape, device=device, dtype=dtype)
@@ -170,6 +173,35 @@ def test_swept_row_norm_shapes_use_native_dispatch(device, shape, dtype, order):
     assert actual is not None
     expected = torch.linalg.vector_norm(x.double(), ord=order, dim=-1, keepdim=True)
     torch.testing.assert_close(actual, expected.to(actual.dtype), rtol=1e-6, atol=1e-6)
+
+
+def test_new_swept_row_norm_regions_use_native_dispatch(device):
+    properties = torch.cuda.get_device_properties(device)
+    if torch.version.hip:
+        shape, dtype, order = (64, 6144), torch.bfloat16, 2
+    elif properties.major == 12:
+        shape, dtype, order = (170, 5120), torch.float16, 2
+    else:
+        shape, dtype, order = (170, 5120), torch.float16, 2
+    x = torch.randn(shape, device=device, dtype=dtype)
+    kwargs = {"ord": order, "dim": -1, "keepdim": True, "dtype": torch.float32}
+    assert try_gpu("vector_norm", x, **kwargs) is not None
+    expected = torch.linalg.vector_norm(x.double(), ord=order, dim=-1, keepdim=True)
+    actual = linalg_dispatch("vector_norm", x, **kwargs)
+    torch.testing.assert_close(actual, expected.float(), rtol=1e-6, atol=1e-6)
+
+
+def test_blackwell_rejected_row_regressions_fall_back(device):
+    if torch.version.hip or torch.cuda.get_device_capability(device)[0] != 12:
+        pytest.skip("requires an RTX 5090")
+    for shape, dtype in (((1536, 6144), torch.float16), ((1536, 8192), torch.bfloat16)):
+        x = torch.randn(shape, device=device, dtype=dtype)
+        kwargs = {"ord": 2, "dim": -1, "dtype": torch.float32}
+        assert try_gpu("vector_norm", x, **kwargs) is None
+        torch.testing.assert_close(
+            linalg_dispatch("vector_norm", x, **kwargs),
+            torch.linalg.vector_norm(x, **kwargs),
+        )
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
@@ -251,6 +283,67 @@ def test_vector_norm_uses_input_device_in_mixed_cuda_process(device, monkeypatch
         operand = backing[:, 2:-2].mT
         with torch.cuda.device(devices[current]):
             actual = range_safe_vector_norm_rows(operand)
+            feature_backing = torch.full((16384, 128), 2.0, device=ordinal, dtype=torch.float16)
+            feature = linalg_dispatch(
+                "vector_norm",
+                feature_backing,
+                ord=2,
+                dim=0,
+                dtype=torch.float32,
+            )
             assert torch.cuda.current_device() == devices[current]
         assert actual.device == ordinal
-        torch.testing.assert_close(actual.cpu(), torch.full((69,), 256., dtype=torch.float64), rtol=0, atol=0)
+        assert feature.device == ordinal
+        torch.testing.assert_close(actual.cpu(), torch.full((69,), 256.0, dtype=torch.float64), rtol=0, atol=0)
+        torch.testing.assert_close(feature.cpu(), torch.full((128,), 256.0, dtype=torch.float32), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("padding", [0, 5])
+@pytest.mark.parametrize("keepdim", [False, True])
+def test_feature_axis_l2_uses_native_dispatch(device, dtype, padding, keepdim):
+    rows, width = 512, 1024
+    backing = torch.randn((width, rows + 2 * padding), device=device, dtype=dtype)
+    x = backing[:, padding : padding + rows]
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        actual = linalg_dispatch("vector_norm", x, ord=2, dim=0, keepdim=keepdim, dtype=torch.float32)
+    stream.synchronize()
+    expected = torch.linalg.vector_norm(x.double(), ord=2, dim=0, keepdim=keepdim).float()
+    assert actual.dtype == torch.float32
+    assert actual.device == device
+    assert actual.shape == expected.shape
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_feature_axis_l2_boundaries(device, dtype):
+    x = torch.ones((1024, 32), device=device, dtype=dtype)
+    if dtype == torch.float16:
+        x[0, 0] = torch.finfo(dtype).max
+        x[1].fill_(torch.finfo(dtype).tiny)
+        x[2].fill_(0)
+        x[2, 0] = -0.0
+        x[3, 0] = float("inf")
+        x[4, 0] = float("nan")
+        x[5, -1] = 2.0**-24
+    else:
+        x[0].zero_()
+        x[0, 0] = -0.0
+        x[1, 0] = float("inf")
+        x[2, -1] = float("nan")
+        x[3, -1] = -2.0
+    expected = torch.linalg.vector_norm(x.double(), dim=0).float()
+    actual = linalg_dispatch("vector_norm", x, ord=2, dim=0, keepdim=False, dtype=torch.float32)
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=0, equal_nan=True)
+    if dtype == torch.float16:
+        assert not torch.signbit(actual[2]).item()
+
+
+def test_feature_axis_l2_rejects_unmeasured_rows(device):
+    x = torch.randn((1024, 4097), device=device, dtype=torch.float16)
+    assert not vector_norm_supported(x, ord=2, dim=0, dtype=torch.float32)
+    actual = linalg_dispatch("vector_norm", x, ord=2, dim=0, dtype=torch.float32)
+    expected = torch.linalg.vector_norm(x, ord=2, dim=0, dtype=torch.float32)
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)

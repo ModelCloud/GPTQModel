@@ -269,6 +269,90 @@ void launch_split_norm(const at::Tensor& x, at::Tensor& out, int rows, int width
       partial.const_data_ptr<float>(), tiles);
 }
 
+// Feature-major calibration tensors expose one contiguous output value per
+// column. Adjacent lanes load adjacent columns, so one team reduces each
+// column while the CTA covers RowsPerBlock columns at once.
+template <typename T, int RowsPerBlock, int Threads>
+__global__ void column_major_norm(
+    const T* input, float* output, int rows, int width, int64_t column_stride) {
+  constexpr int Partitions = Threads / RowsPerBlock;
+  __shared__ float partial[Partitions][RowsPerBlock];
+  const int local_row = threadIdx.x % RowsPerBlock;
+  const int partition = threadIdx.x / RowsPerBlock;
+  const int row = blockIdx.x * RowsPerBlock + local_row;
+  const bool active = row < rows;
+  const T* data = input + (active ? row : 0);
+  partial[partition][local_row] = accumulate_column_major<T, float, Partitions>(
+      data, width, column_stride, partition, active);
+  __syncthreads();
+  if (partition == 0 && active) {
+    float sum = 0;
+#pragma unroll
+    for (int p = 0; p < Partitions; ++p) {
+      sum += partial[p][local_row];
+    }
+    output[row] = sqrt(sum);
+  }
+}
+
+template <typename T>
+void launch_column_major_norm(
+    const at::Tensor& x, at::Tensor& out, cudaStream_t stream) {
+  constexpr int kRowsPerBlock = 8;
+  constexpr int kColumnThreads = 256;
+  const int rows = x.size(1);
+  const int width = x.size(0);
+  column_major_norm<T, kRowsPerBlock, kColumnThreads>
+      <<<1 + (rows - 1) / kRowsPerBlock, kColumnThreads, 0, stream>>>(
+          x.const_data_ptr<T>(), out.mutable_data_ptr<float>(), rows, width, x.stride(0));
+}
+
+template <int RowsPerBlock, int Threads>
+__global__ void finish_feature_norm(
+    const float* partial, float* output, int rows, int tiles) {
+  constexpr int Partitions = Threads / RowsPerBlock;
+  __shared__ float shared[Partitions][RowsPerBlock];
+  const int local_row = threadIdx.x % RowsPerBlock;
+  const int partition = threadIdx.x / RowsPerBlock;
+  const int row = blockIdx.x * RowsPerBlock + local_row;
+  const bool active = row < rows;
+  float sum = 0;
+  if (active) {
+    for (int tile = partition; tile < tiles; tile += Partitions) {
+      sum += partial[static_cast<int64_t>(tile) * rows + row];
+    }
+  }
+  shared[partition][local_row] = sum;
+  __syncthreads();
+  if (partition == 0 && active) {
+    sum = 0;
+#pragma unroll
+    for (int p = 0; p < Partitions; ++p) {
+      sum += shared[p][local_row];
+    }
+    output[row] = sqrt(sum);
+  }
+}
+
+template <typename T>
+void launch_split_feature_norm(
+    const at::Tensor& x, at::Tensor& out, cudaStream_t stream) {
+  constexpr int kRowsPerBlock = 8;
+  constexpr int kTile = 256;
+  constexpr int kFinishThreads = 256;
+  const int rows = x.size(1);
+  const int width = x.size(0);
+  const int tiles = 1 + (width - 1) / kTile;
+  auto partial = at::empty({tiles, rows}, x.options().dtype(at::kFloat));
+  split_column_major_norm<T, kRowsPerBlock, kTile>
+      <<<dim3(1 + (rows - 1) / kRowsPerBlock, tiles), kThreads, 0, stream>>>(
+          x.const_data_ptr<T>(), partial.mutable_data_ptr<float>(), rows, width, x.stride(0));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  finish_feature_norm<kRowsPerBlock, kFinishThreads>
+      <<<1 + (rows - 1) / kRowsPerBlock, kFinishThreads, 0, stream>>>(
+          partial.const_data_ptr<float>(), out.mutable_data_ptr<float>(), rows, tiles);
+}
+
 template <bool Max, typename T, typename Acc>
 __global__ void partial_norm(const T* input, Acc* partial, int vectors) {
   const auto* data = reinterpret_cast<const Vector<T>*>(input);
@@ -396,6 +480,42 @@ at::Tensor vector_norm(const at::Tensor& x, bool global, bool max, bool keepdim,
   return output;
 }
 
+at::Tensor feature_norm(const at::Tensor& x, bool keepdim) {
+  const auto input_dtype = x.scalar_type();
+  TORCH_CHECK(x.is_cuda() && x.dim() == 2 && x.size(0) > 0 && x.size(1) > 0 && !x.is_neg(),
+              "feature_norm expects a nonempty real CUDA/ROCm matrix");
+  TORCH_CHECK(x.stride(1) == 1 && x.stride(0) >= x.size(1),
+              "feature_norm expects contiguous feature-major columns");
+  TORCH_CHECK(input_dtype == at::kHalf || input_dtype == at::kBFloat16,
+              "feature_norm expects FP16 or BF16 input");
+  TORCH_CHECK(x.size(0) <= INT32_MAX && x.size(1) <= INT32_MAX,
+              "feature_norm expects dimensions in the supported size range");
+  const c10::cuda::CUDAGuard guard(x.device());
+  std::vector<int64_t> shape{x.size(1)};
+  if (keepdim) {
+    shape = {1, x.size(1)};
+  }
+  auto output = at::empty(shape, x.options().dtype(at::kFloat));
+  auto stream = at::cuda::getCurrentCUDAStream();
+  AT_DISPATCH_SWITCH(input_dtype, "feature_norm",
+      AT_DISPATCH_CASE(at::kHalf, [&] {
+        if (x.size(0) > 8192) {
+          launch_split_feature_norm<at::Half>(x, output, stream);
+        } else {
+          launch_column_major_norm<at::Half>(x, output, stream);
+        }
+      })
+      AT_DISPATCH_CASE(at::kBFloat16, [&] {
+        if (x.size(0) > 8192) {
+          launch_split_feature_norm<at::BFloat16>(x, output, stream);
+        } else {
+          launch_column_major_norm<at::BFloat16>(x, output, stream);
+        }
+      }));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return output;
+}
+
 template <typename T, int RowsPerBlock, int Threads>
 void launch_column_norm(const T* input, double* output, int rows, int width,
                         int64_t column_stride, cudaStream_t stream) {
@@ -502,5 +622,6 @@ at::Tensor range_safe_vector_norm_rows(const at::Tensor& x) {
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module, pybind11::mod_gil_not_used()) {
   module.def("vector_norm", &vector_norm);
+  module.def("feature_norm", &feature_norm);
   module.def("range_safe_vector_norm_rows", &range_safe_vector_norm_rows);
 }
