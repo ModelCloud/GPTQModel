@@ -2,6 +2,9 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
+import pytest
+import torch
+
 from model_test import ModelTest
 
 from gptqmodel.quantization.config import ExpertsRoutingOverride, Fallback, MoEConfig, VramStrategy
@@ -32,9 +35,16 @@ class TestQwen3_5Moe(ModelTest):
     # Keep the dense serial path on the first visible GPU and spread experts across the rest.
     DENSE_VRAM_STRATEGY_DEVICES = ["cuda:0"]
     MOE_VRAM_STRATEGY = VramStrategy.BALANCED
-    MOE_VRAM_STRATEGY_DEVICES = ["cuda:1", "cuda:2", "cuda:3", "cuda:4", "cuda:5"]
+    MOE_VRAM_STRATEGY_DEVICES = None
     # Route every calibration token through every expert so MoE quant sees full coverage.
     MOE_CONFIG = MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok="all"))
 
     def test_qwen3_5_moe(self):
+        if torch.cuda.device_count() < 2:
+            pytest.skip("Qwen3.5-MoE needs at least two visible accelerators")
+        # Spread experts over every visible accelerator beyond the dense owner
+        # instead of assuming a fixed multi-device host.
+        self.MOE_VRAM_STRATEGY_DEVICES = [
+            f"cuda:{index}" for index in range(1, torch.cuda.device_count())
+        ] or None
         self.quantize_and_evaluate()

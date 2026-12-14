@@ -5,6 +5,8 @@
 
 import os.path
 
+import pytest
+
 from model_test import ModelTest
 
 
@@ -15,6 +17,8 @@ class TestInternS1(ModelTest):
     MODEL_COMPAT_FAST_LAYER_POSITION = "first"
 
     def test_interns1(self):
+        if not os.path.isdir(self.NATIVE_MODEL_ID):
+            pytest.skip(f"local Intern-S1 fixture is missing: {self.NATIVE_MODEL_ID}")
         with self.model_compat_test_context():
             model, tokenizer, processor = self.quantModel(
                 self.NATIVE_MODEL_ID,

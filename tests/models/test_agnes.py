@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+import torch
+
 from model_test import ModelTest
 
 
@@ -25,6 +28,8 @@ class TestAgnes(ModelTest):
     EVAL_SINGLE_GPU = False
 
     def test_agnes(self):
+        if torch.cuda.device_count() < 2:
+            pytest.skip("Agnes needs at least two visible accelerators")
         self.quantize_and_evaluate()
 
 
