@@ -22,6 +22,7 @@ scored with the closed-form best-response scale of the affected group, while
 the other groups enter the score through the full Hessian.
 """
 
+import threading
 import time
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -248,6 +249,156 @@ def _row_objectives(
     return out
 
 
+#: Search iterations fused into one block. The block keeps the stall decision
+#: on the device, so the host synchronizes once per block instead of twice per
+#: iteration. 16 keeps the wasted tail after convergence small relative to the
+#: saved launch and synchronization overhead.
+_INTEGER_SEARCH_BLOCK = 16
+
+_integer_search_compiled = None
+_integer_search_compile_unavailable = False
+_integer_search_compile_lock = threading.Lock()
+
+
+def _integer_search_step(
+    codes: torch.Tensor,
+    beta: torch.Tensor,
+    gamma: torch.Tensor,
+    kappa: torch.Tensor,
+    cache: torch.Tensor,
+    group_energy: torch.Tensor,
+    diag: torch.Tensor,
+    hessian_block: torch.Tensor,
+    max_code: int,
+    tolerance: float,
+    stall_fraction: float,
+    stopped: torch.Tensor,
+):
+    """Run one ``+-1`` best-improvement round, entirely on the device.
+
+    The stall and no-move decisions accumulate into ``stopped`` so the caller
+    can defer its host synchronization. Once ``stopped`` is set, later rounds
+    change no code, which reproduces the original early exit exactly.
+    """
+
+    beta_plus = beta.unsqueeze(1) + group_energy
+    gamma_plus = gamma.unsqueeze(1) + 2.0 * cache + diag.unsqueeze(0)
+    ok_plus = (codes < max_code) & (gamma_plus > tolerance)
+    kappa_plus = torch.where(
+        ok_plus,
+        beta_plus.square() / gamma_plus.clamp_min(tolerance),
+        torch.zeros_like(beta_plus),
+    )
+    beta_minus = beta.unsqueeze(1) - group_energy
+    gamma_minus = gamma.unsqueeze(1) - 2.0 * cache + diag.unsqueeze(0)
+    ok_minus = (codes > 0) & (gamma_minus > tolerance)
+    kappa_minus = torch.where(
+        ok_minus,
+        beta_minus.square() / gamma_minus.clamp_min(tolerance),
+        torch.zeros_like(beta_minus),
+    )
+    best_plus, index_plus = kappa_plus.max(dim=1)
+    best_minus, index_minus = kappa_minus.max(dim=1)
+    # Ties prefer the +1 move, as Algorithm 2 does.
+    take_plus = best_plus >= best_minus
+    best = torch.where(take_plus, best_plus, best_minus)
+    improvement = best - kappa
+    move = improvement > tolerance
+    stalled = (improvement < tolerance).sum() > stall_fraction * codes.shape[0]
+    stopped = stopped | stalled | (~move.any())
+    move = move & ~stopped
+    index = torch.where(take_plus, index_plus, index_minus)
+    step = torch.where(
+        take_plus, torch.ones_like(index), -torch.ones_like(index)
+    ) * move.to(index.dtype)
+    # A dense scatter keeps the update shape-static, so torch.compile can fuse
+    # the round without re-tracing on the number of rows that actually move.
+    codes = codes + torch.zeros_like(codes).scatter(
+        1, index.unsqueeze(1), step.unsqueeze(1)
+    )
+    chosen_beta = torch.where(
+        take_plus,
+        beta_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
+        beta_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
+    )
+    chosen_gamma = torch.where(
+        take_plus,
+        gamma_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
+        gamma_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
+    )
+    chosen_kappa = torch.where(
+        take_plus,
+        kappa_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
+        kappa_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
+    )
+    beta = torch.where(move, chosen_beta, beta)
+    gamma = torch.where(move, chosen_gamma, gamma)
+    kappa = torch.where(move, chosen_kappa, kappa)
+    # This is the original per-row update ``delta * H[:, index].T``, evaluated
+    # for every row with a zero step for rows that do not move. Selecting the
+    # column (not the row) keeps the arithmetic identical for a Hessian block
+    # that is not exactly symmetric in floating point.
+    cache = cache + step.to(cache.dtype).unsqueeze(1) * hessian_block.index_select(
+        1, index
+    ).T
+    return codes, beta, gamma, kappa, cache, stopped
+
+
+def _integer_search_block_body(
+    codes: torch.Tensor,
+    beta: torch.Tensor,
+    gamma: torch.Tensor,
+    kappa: torch.Tensor,
+    cache: torch.Tensor,
+    group_energy: torch.Tensor,
+    diag: torch.Tensor,
+    hessian_block: torch.Tensor,
+    max_code: int,
+    tolerance: float,
+    stall_fraction: float,
+    stopped: torch.Tensor,
+):
+    """Run ``_INTEGER_SEARCH_BLOCK`` rounds with no host synchronization."""
+
+    for _ in range(_INTEGER_SEARCH_BLOCK):
+        codes, beta, gamma, kappa, cache, stopped = _integer_search_step(
+            codes,
+            beta,
+            gamma,
+            kappa,
+            cache,
+            group_energy,
+            diag,
+            hessian_block,
+            max_code,
+            tolerance,
+            stall_fraction,
+            stopped,
+        )
+    return codes, beta, gamma, kappa, cache, stopped
+
+
+def _integer_search_block():
+    """Return the compiled block, or ``None`` when compilation is unavailable."""
+
+    global _integer_search_compiled, _integer_search_compile_unavailable
+    if _integer_search_compile_unavailable:
+        return None
+    if _integer_search_compiled is None:
+        with _integer_search_compile_lock:
+            if _integer_search_compiled is None:
+                try:
+                    from ..utils.torch import torch_compile
+
+                    _integer_search_compiled = torch_compile(
+                        _integer_search_block_body
+                    )
+                except Exception:
+                    _integer_search_compile_unavailable = True
+                    return None
+    return _integer_search_compiled
+
+
 def _integer_search(
     group_energy: torch.Tensor,
     codes: torch.Tensor,
@@ -266,10 +417,15 @@ def _integer_search(
     of ``H (w - w_hat) + H_t w_hat`` during the layer search, or ``H_t w`` for
     the group-local warm start. Every candidate move is scored with the
     closed-form best-response scale of the group.
+
+    The search is latency-bound on accelerators: reading the stall decision
+    back to the host every round stalls the device pipeline. Rounds are fused
+    into blocks and the decision stays on the device, so the host synchronizes
+    once per block instead of twice per round. Results are unchanged.
     """
 
     dtype = group_energy.dtype
-    rows = codes.shape[0]
+    device = group_energy.device
     size = codes.shape[1]
     work = codes.to(dtype) - zero
     cache = work @ hessian_block
@@ -278,60 +434,50 @@ def _integer_search(
     kappa = torch.where(gamma > tolerance, beta.square() / gamma, torch.zeros_like(beta))
     diag = hessian_block.diagonal()
     cap = int(iteration_cap) if iteration_cap else 10 * size
-    for _ in range(cap):
-        beta_plus = beta.unsqueeze(1) + group_energy
-        gamma_plus = gamma.unsqueeze(1) + 2.0 * cache + diag.unsqueeze(0)
-        ok_plus = (codes < max_code) & (gamma_plus > tolerance)
-        kappa_plus = torch.where(
-            ok_plus,
-            beta_plus.square() / gamma_plus.clamp_min(tolerance),
-            torch.zeros_like(beta_plus),
-        )
-        beta_minus = beta.unsqueeze(1) - group_energy
-        gamma_minus = gamma.unsqueeze(1) - 2.0 * cache + diag.unsqueeze(0)
-        ok_minus = (codes > 0) & (gamma_minus > tolerance)
-        kappa_minus = torch.where(
-            ok_minus,
-            beta_minus.square() / gamma_minus.clamp_min(tolerance),
-            torch.zeros_like(beta_minus),
-        )
-        best_plus, index_plus = kappa_plus.max(dim=1)
-        best_minus, index_minus = kappa_minus.max(dim=1)
-        # Ties prefer the +1 move, as Algorithm 2 does.
-        take_plus = best_plus >= best_minus
-        best = torch.where(take_plus, best_plus, best_minus)
-        improvement = best - kappa
-        if int((improvement < tolerance).sum()) > stall_fraction * rows:
-            break
-        move = improvement > tolerance
-        if not bool(move.any()):
-            break
-        move_rows = move.nonzero(as_tuple=False).squeeze(1)
-        index = torch.where(take_plus, index_plus, index_minus).index_select(0, move_rows)
-        delta = torch.where(take_plus, 1, -1).to(torch.int64).index_select(0, move_rows)
-        codes[move_rows, index] += delta
-        chosen_beta = torch.where(
-            take_plus,
-            beta_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
-            beta_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
-        )
-        chosen_gamma = torch.where(
-            take_plus,
-            gamma_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
-            gamma_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
-        )
-        chosen_kappa = torch.where(
-            take_plus,
-            kappa_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
-            kappa_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
-        )
-        beta[move_rows] = chosen_beta.index_select(0, move_rows)
-        gamma[move_rows] = chosen_gamma.index_select(0, move_rows)
-        kappa[move_rows] = chosen_kappa.index_select(0, move_rows)
-        cache[move_rows] += (
-            delta.to(dtype).unsqueeze(1)
-            * hessian_block.index_select(1, index).T
-        )
+    stopped = torch.zeros((), dtype=torch.bool, device=device)
+    block = None
+    if device.type == "cuda":
+        # The compiled path fuses floating-point operations, which is exact
+        # for the default float64 solver but can reorder float32 rounding.
+        # Keep float32 and other dtypes on the eager block.
+        if dtype == torch.float64:
+            block = _integer_search_block()
+        if block is None:
+            block = _integer_search_block_body
+    iteration = 0
+    while iteration < cap and not bool(stopped):
+        if block is not None and iteration + _INTEGER_SEARCH_BLOCK <= cap:
+            codes, beta, gamma, kappa, cache, stopped = block(
+                codes,
+                beta,
+                gamma,
+                kappa,
+                cache,
+                group_energy,
+                diag,
+                hessian_block,
+                max_code,
+                tolerance,
+                stall_fraction,
+                stopped,
+            )
+            iteration += _INTEGER_SEARCH_BLOCK
+        else:
+            codes, beta, gamma, kappa, cache, stopped = _integer_search_step(
+                codes,
+                beta,
+                gamma,
+                kappa,
+                cache,
+                group_energy,
+                diag,
+                hessian_block,
+                max_code,
+                tolerance,
+                stall_fraction,
+                stopped,
+            )
+            iteration += 1
     # Recompute the accumulated scalars from the final integers, as the paper
     # does, so incremental rounding cannot drift the returned scale.
     work = codes.to(dtype) - zero
