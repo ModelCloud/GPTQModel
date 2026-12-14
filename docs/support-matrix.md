@@ -24,6 +24,7 @@ reference inventories, not a promise that every combination works on every devic
 | VPTQ                      | ✅          | x | x | x | x             |
 | [LLVQ](llvq.md)            | ✅          | x | x | x | x             |
 | [Tetra](tetra.md)          | ✅          | x | x | x | x             |
+| [FITQ](fitq.md)            | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |

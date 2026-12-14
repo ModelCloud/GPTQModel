@@ -150,11 +150,11 @@ def test_local_brumby_runs_without_legacy_default_rope_init(monkeypatch):
     torch.testing.assert_close(actual, expected[:, 3:], rtol=1e-4, atol=1e-5)
 
 
-def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypatch, caplog, tmp_path):
+def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypatch, tmp_path):
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     # A MODEL_MAP type (e.g. phi3) is owned by its LocalModelLoader and returns
     # before the Transformers probe; use a native type GPT-QModel does not define.
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "biogpt"}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "compat_remote_fixture"}))
     hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
     monkeypatch.setattr(
         hf_utils,
@@ -162,14 +162,14 @@ def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypa
         lambda model_id_or_path: (True, "biogpt", "BioGptForCausalLM"),
     )
 
-    # The warning is emitted through the library logger, whose sink is a logbar
-    # handler bound at import time; ``caplog`` observes the record, ``capsys``
-    # does not see that handler's stream.
-    with caplog.at_level("WARNING"):
+    # The warning is emitted through the library logger, which routes messages
+    # through logbar rather than the stdlib ``logging`` handlers ``caplog``
+    # observes. ``capture_log`` records both paths, so the assertion is real.
+    with capture_log() as logs:
         resolved = resolve_trust_remote_code(str(tmp_path), trust_remote_code=True)
 
     assert resolved is False
-    assert "overriding trust_remote_code=True to False" in caplog.text
+    assert "overriding trust_remote_code=True to False" in logs.text
 
 
 def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch, tmp_path):

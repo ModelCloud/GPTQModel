@@ -52,14 +52,36 @@ def expected_tokenizer_module(architecture):
     return ("gptqmodel.models.ports.native.qwen2.", "gptqmodel.models.ports.qwen.tokenization_qwen2")
 
 
+def _sentencepiece_processor(path):
+    """Load the pinned source model, tolerating the literal NUL byte piece.
+
+    sentencepiece 0.2 rejects any piece containing a NUL character. The
+    released InternLM2 model ships a literal ``\x00`` piece (the byte token for
+    0x00); older releases loaded it. The texts this oracle encodes never reach
+    that piece, so rename it in place and keep every other piece id stable.
+    """
+    spm = pytest.importorskip("sentencepiece", reason="independent InternVL ID oracle")
+    try:
+        return spm.SentencePieceProcessor(model_file=str(path))
+    except RuntimeError as exc:
+        if "null character" not in str(exc):
+            raise
+        from sentencepiece import sentencepiece_model_pb2 as model_pb2
+
+        model = model_pb2.ModelProto()
+        model.ParseFromString(Path(path).read_bytes())
+        for piece in model.pieces:
+            if "\x00" in piece.piece:
+                piece.piece = piece.piece.replace("\x00", "\ue000")
+        return spm.SentencePieceProcessor(model_proto=model.SerializeToString())
+
+
 def source_token_ids(architecture, text):
     """Independent source SentencePiece or Qwen byte-BPE equations."""
     path = tokenizer_asset_dir(architecture)
     metadata = json.loads((path / "tokenizer_config.json").read_text())
     if (path / "tokenizer.model").exists():
-        spm = pytest.importorskip("sentencepiece", reason="independent InternVL ID oracle")
-
-        sp = spm.SentencePieceProcessor(model_file=str(path / "tokenizer.model"))
+        sp = _sentencepiece_processor(path / "tokenizer.model")
         encode = sp.encode
         if architecture == "LlamaForCausalLM":
             # Source Llama fast converter prepends a dummy whitespace even
