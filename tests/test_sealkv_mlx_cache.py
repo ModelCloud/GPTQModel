@@ -217,6 +217,39 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
         np.testing.assert_array_equal(np.array(observed.astype(mx.float32)), np.array(ref.astype(mx.float32)))
 
 
+def test_mlx_sealkv_packed_attention_does_not_commit_failed_evaluation(monkeypatch):
+    from gptqmodel.utils import sealkv_mlx_cache
+
+    cache = SealKVMlxCache(
+        SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"),
+        128,
+        dtype=mx.bfloat16,
+    )
+    keys, values = (
+        mx.random.normal((1, 1, 4096, 128), dtype=mx.bfloat16)
+        for _ in range(2)
+    )
+    cache.update_and_fetch(keys, values)
+    mx.eval(*cache.state)
+    chunks = cache._chunks
+    offset = cache.offset
+    query = mx.zeros((1, 4, 1, 128), dtype=mx.bfloat16)
+    key, value = (
+        mx.zeros((1, 1, 1, 128), dtype=mx.bfloat16)
+        for _ in range(2)
+    )
+
+    def fail_evaluation(*arrays):
+        raise RuntimeError("injected Metal evaluation failure")
+
+    monkeypatch.setattr(sealkv_mlx_cache.mx, "eval", fail_evaluation)
+    with pytest.raises(RuntimeError, match="injected Metal evaluation failure"):
+        cache.attend_packed(query, key, value, 128**-0.5)
+
+    assert cache._chunks is chunks
+    assert cache.offset == offset
+
+
 @pytest.mark.parametrize(
     "dtype,group,packed_tokens,key_bits,expected",
     [
