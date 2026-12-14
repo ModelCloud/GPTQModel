@@ -42,6 +42,11 @@ def _nll(model: BaseQModel, batch) -> float:
     input_ids, attention_mask = batch
     labels = input_ids.clone()
     labels[attention_mask == 0] = -100
+    # A target is scoreable only when its source position is also real. Masking
+    # the target alone still scores the padding-to-first-token step of a
+    # left-padded row (the same rule the measure NLL applies in
+    # `gptqmodel/measure/metrics.py`).
+    labels[:, 1:].masked_fill_(attention_mask[:, :-1] == 0, -100)
     total_loss = 0.0
     total_tokens = 0
     with torch.no_grad():
@@ -310,7 +315,8 @@ class TwlaProcessor(GPTQProcessor):
             mask = None if mask is None else torch.as_tensor(mask, dtype=torch.long)
             if ids.ndim == 1:
                 ids = ids.unsqueeze(0)
-                mask = None if mask is None or mask.ndim == 1 else mask
+                if mask is not None and mask.ndim == 1:
+                    mask = mask.unsqueeze(0)
             for index in range(ids.shape[0]):
                 if len(rows) >= limit:
                     break
