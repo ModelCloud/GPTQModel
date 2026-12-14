@@ -3,11 +3,7 @@
 """Owned native reconstruction for bounded vendored Llama vocabularies."""
 
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
-from gptqmodel_torch.tokenization.owned_byte_fallback import (
-    _byte_fallback_descriptor,
-    _native_decoder_builders,
-    _OwnedByteFallbackDecode,
-)
+from gptqmodel_torch.tokenization.owned_byte_fallback import owned_byte_fallback_decode
 from gptqmodel_torch.tokenization.owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode
 
 from .native.llama.tokenization_llama import LlamaTokenizer as _VendoredLlamaTokenizer
@@ -28,8 +24,7 @@ def enable_owned_llama_decode(tokenizer, options):
         or options.get("use_fast") is False
     ):
         return
-    backend = tokenizer._tokenizer
-    if _byte_fallback_descriptor(backend) is not None and (builders := _native_decoder_builders()) is not None:
+    if (state := owned_byte_fallback_decode(tokenizer._tokenizer)) is not None:
         # The checkpoint provider and Tokenicer normalization are complete.
         object.__setattr__(tokenizer, "__class__", LlamaTokenizer)
-        tokenizer._owned_decode = _OwnedByteFallbackDecode(backend, *builders)
+        tokenizer._owned_decode = state
