@@ -96,6 +96,28 @@ for _alias, _canonical in _ALIAS_TO_CANONICAL.items():
     _CANONICAL_TO_ALIASES.setdefault(_canonical, []).append(_alias)
 _CANONICAL_TO_ALIASES = {canonical: tuple(aliases) for canonical, aliases in _CANONICAL_TO_ALIASES.items()}
 
+# Expert banks publish their bias under the checkpoint's projection spelling.
+# Keep the aliases explicit so a generic suffix match cannot capture an
+# unrelated key such as ``qkv_bias`` or ``o_proj_bias``.
+EXPERT_BIAS_ALIASES = {
+    "gate": ("gate_proj_bias",),
+    "up": ("up_proj_bias",),
+    "down": ("down_proj_bias",),
+    "fused_gate_up": ("gate_up_proj_bias",),
+}
+
+
+def expert_projection_bias_candidates(projection: str) -> tuple[str, ...]:
+    """Return checkpoint bias leaves for one canonical expert projection.
+
+    The runtime spelling is tried first, followed by the explicit aliases.
+    """
+
+    primary = f"{projection}_bias"
+    aliases = EXPERT_BIAS_ALIASES.get(projection, ())
+    return (primary, *(alias for alias in aliases if alias != primary))
+
+
 _FFN_CONTAINERS = {
     "block_sparse_moe",
     "experts",

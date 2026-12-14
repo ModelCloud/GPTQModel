@@ -15,6 +15,7 @@ import torch
 from logbar import LogBar
 from torch import nn
 
+from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
 from gptqmodel_torch.defusing import DEBUG_ON
 from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG, PATCH
 from gptqmodel_torch.defusing.modeling.runtime_defusion import _ExpertContainer, _install_compact_expert_repr
@@ -321,6 +322,16 @@ def _get_registered_tensor(module: nn.Module, name: str) -> torch.Tensor | None:
     return None
 
 
+def _resolve_expert_bias(module: nn.Module, proj_name: str) -> tuple[str | None, torch.Tensor | None]:
+    """Resolve the registered bias for one expert projection, including aliases."""
+
+    for bias_name in expert_projection_bias_candidates(proj_name):
+        bias = _get_registered_tensor(module, bias_name)
+        if isinstance(bias, torch.Tensor):
+            return bias_name, bias
+    return None, None
+
+
 def _set_registered_tensor_like(module: nn.Module, name: str, tensor: torch.Tensor, source: torch.Tensor) -> None:
     """Register ``tensor`` using the same parameter-vs-buffer kind as ``source``."""
 
@@ -410,8 +421,7 @@ def _unfuse_single_projection(
     in_features, out_features = _infer_dimensions(param, config, is_transposed)
 
     # Check for bias
-    bias_name = f"{proj_name}_bias"
-    bias_param = _get_registered_tensor(module, bias_name)
+    bias_name, bias_param = _resolve_expert_bias(module, proj_name)
     has_bias = isinstance(bias_param, torch.Tensor)
 
     source_device = param.device
@@ -566,9 +576,8 @@ def _unfuse_experts_weights_inplace(
             else:
                 split_params = (param[:, ::2, :], param[:, 1::2, :])
 
-        # Also split bias if present (e.g., gate_up_proj_bias -> gate_proj_bias + up_proj_bias)
-        bias_name = f"{proj_name}_bias"
-        bias_param = _get_registered_tensor(module, bias_name)
+        # Also split bias if present (e.g., gate_up_proj_bias -> gate_bias + up_bias)
+        bias_name, bias_param = _resolve_expert_bias(module, proj_name)
         bias_splits = None
         if isinstance(bias_param, torch.Tensor) and bias_param.dim() == 2:
             if is_concatenated:
@@ -603,8 +612,8 @@ def _unfuse_experts_weights_inplace(
         if linears is not None:
             delattr(module, proj_name)
             # Also remove the bias parameter if it exists (already absorbed into Linear.bias)
-            bias_name = f"{proj_name}_bias"
-            if hasattr(module, bias_name):
+            bias_name, _ = _resolve_expert_bias(module, proj_name)
+            if bias_name is not None:
                 delattr(module, bias_name)
             proj_linears[proj_name] = linears
 
