@@ -64,6 +64,11 @@ to define the comparison's BPW denominator and account for metadata.
   `_load_blockfloat_payload` in `tt_blockfloat_quant.py`. Keep old
   `.pt`/`.bin`/`.pth` checkpoints readable; do not remove a reader without
   user direction or add a pickle writer for symmetry.
+- When a canonical dispatch field and a legacy alias share a payload, the
+  canonical field wins regardless of mapping iteration order. Test both
+  insertion orders, the real serialized sidecar through the public loader, and
+  a valid legacy-only payload as the control. A precedence decision must not
+  depend on JSON formatting.
 - **Only on explicit user request** add a named writer option defaulting to
   `format="safetensors"`, never an environment switch. Cite the request,
   reject unknown formats without fallback, let readers detect the payload,

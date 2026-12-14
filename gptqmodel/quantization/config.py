@@ -8152,6 +8152,13 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             isinstance(key, str) and key.lower() == SYMMETRIC_FIELD_CODE
             for key in quantize_cfg
         )
+        # AutoAWQ's legacy `version` key aliases the canonical `format`.
+        # Resolve this before iteration so a stale alias cannot overwrite the
+        # canonical format based on JSON member order.
+        canonical_format_present = any(
+            isinstance(key, str) and key.lower() == FORMAT_FIELD_CODE
+            for key in quantize_cfg
+        )
 
         normalized = {
             METHOD_FIELD_CODE: METHOD.GPTQ,
@@ -8208,6 +8215,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 continue
 
             if key in QUANT_CONFIG_ARG_SYNONYMS and QUANT_CONFIG_ARG_SYNONYMS[key] in field_names:
+                if source_key == "version" and canonical_format_present:
+                    continue
                 key = QUANT_CONFIG_ARG_SYNONYMS[key]
             elif key in QUANT_CONFIG_ARG_SYNONYMS_NEGATED and QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key] in field_names:
                 key = QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key]

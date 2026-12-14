@@ -300,6 +300,64 @@ flowchart TD
 | `tests/qcfg/test_zero_point.py::test_awq_checkpoint_config_json_round_trips_through_the_loader` | the sorted `config.json` copy reloads as symmetric |
 | `tests/qcfg/test_zero_point.py::test_awq_default_config_is_zero_point_for_transformers` | `transformers.AwqConfig` sees `zero_point=True` |
 
+## Canonical `format` precedence over legacy `version`
+
+AutoAWQ checkpoints use `version` as a legacy name for the checkpoint format,
+and `QUANT_CONFIG_ARG_SYNONYMS` maps it to the canonical `format` field. The
+parent `from_quant_config()` loop assigned both names to the same normalized
+key, so the last member in mapping order won. That made equivalent JSON
+payloads select different classes and kernels after formatting changed their
+member order.
+
+The old path is at `gptqmodel/quantization/config.py:8218` on the parent
+commit. The new path detects the canonical key before entering the loop at
+`gptqmodel/quantization/config.py:8155`, skips `version` while canonical
+`format` exists, and preserves the legacy fallback when it does not.
+
+```mermaid
+flowchart TD
+    A["quantize_config payload"] --> B["iterate members in JSON order"]
+    B --> C["map version to format<br/>QUANT_CONFIG_ARG_SYNONYMS"]
+    C --> D["assign normalized format<br/>config.py parent:8218"]
+    D --> E{"more members?"}
+    E -->|"yes"| B
+    E -->|"no"| F["resolve config class and pack dtype"]
+    F -.->|"sorted JSON puts version last"| X["AWQ GEMM int32<br/>canonical GPTQ v2 lost"]:::fail
+
+    classDef fail fill:#ffdddd,stroke:#cc0000,color:#660000
+```
+
+```mermaid
+flowchart TD
+    A["quantize_config payload"] --> B{"canonical format present?<br/>config.py:8155"}
+    B -->|"yes"| C["skip legacy version<br/>config.py:8218"]
+    B -->|"no"| D["map legacy version to format"]
+    C --> E["resolve method and format"]
+    D --> E
+    E --> F["concrete QuantizeConfig<br/>and checkpoint pack dtype"]
+    E -.->|"invalid or incompatible canonical value"| X["normal validation error<br/>no legacy fallback"]:::fail
+
+    classDef fail fill:#ffdddd,stroke:#cc0000,color:#660000
+```
+
+| Payload | Before | After |
+| --- | --- | --- |
+| `format=gptq_v2`, `version=gemm`, sorted JSON | `AWQConfig`, `GEMM`, int32 | `GPTQConfig`, `GPTQ_V2`, int32 |
+| `format=gemv_fast`, `version=gemm`, sorted JSON | `AWQConfig`, `GEMM`, int32 | `AWQConfig`, `GEMV_FAST`, int16 |
+| `version=gemm`, no canonical `format` | `AWQConfig`, `GEMM`, int32 | unchanged legacy AutoAWQ behavior |
+| canonical `format` invalid or incompatible | order-dependent result | normal class or option validation error |
+
+Canonical `format` now controls checkpoint family and pack dtype independent of
+mapping order. A valid payload that only has the AutoAWQ `version` spelling
+continues through the legacy branch. `from_quant_config()` and its public
+`from_pretrained()` sidecar path share the same decision.
+
+| Test | Invariant |
+| --- | --- |
+| `tests/qcfg/test_config_dispatch.py::test_canonical_format_wins_legacy_version_regardless_of_key_order[gptq_v2]` | GPTQ v2 remains selected with both insertion orders and a sorted sidecar |
+| `tests/qcfg/test_config_dispatch.py::test_canonical_format_wins_legacy_version_regardless_of_key_order[gemv_fast]` | GEMV_FAST retains its int16 packed layout with both insertion orders and a sorted sidecar |
+| `tests/qcfg/test_config_dispatch.py::test_autoawq_version_defaults_the_layout_pack_dtype` | legacy-only AutoAWQ payloads continue to select GEMM, GEMV, and GEMV_FAST |
+
 ## Not in scope
 
 `QuantizeConfig(method="gptq", format="gemm")` still auto-selects AWQ with a
