@@ -298,7 +298,11 @@ def matmul_fp32_reduce(
             # epilogue is narrowed too (a BF16 bias can overflow as FP16).
             # Keep the original expression, where the standalone addition
             # retains the promoted range.
-            output = torch.matmul(x, weight)
+            # The product must still use the module's activation dtype: a
+            # BF16 autocast context would otherwise return BF16 for an FP16
+            # module, violating the forward-dtype contract.
+            with fp32_epilogue_context(x.device.type):
+                output = torch.matmul(x, weight)
             return output + bias if bias is not None else output
         # FP32 output also keeps split reductions wide, while retaining low-precision
         # tensor-core operands. No expanded FP32 weight copy is needed.

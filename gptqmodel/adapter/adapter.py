@@ -5,6 +5,7 @@
 
 import numbers
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Dict, Hashable, Iterable, List, Optional, Tuple, Union
 
@@ -28,6 +29,24 @@ HF_ADAPTER_WEIGHT_KEY_PREFIX = "base_model.model."
 # The narrowest activation dtype a model can hand ``Lora.apply()``. The fold
 # must survive the cast to it, not only the adapter's storage dtype (#5501).
 LORA_FOLD_COMPUTE_DTYPE = torch.float16
+
+
+def _autocast_disabled(device_type: str):
+    """Return a context that keeps adapter math in the activation dtype.
+
+    The quantized kernels disable ambient autocast so a fixed-precision module
+    cannot return a different dtype. The adapter is part of that forward, so it
+    must follow the same rule instead of promoting its product through
+    autocast.
+    """
+
+    try:
+        active = torch.is_autocast_enabled(device_type)
+    except TypeError:  # torch < 2.4 takes no device argument
+        active = torch.is_autocast_enabled()
+    if not active:
+        return nullcontext()
+    return torch.autocast(device_type=device_type, enabled=False)
 
 
 def _local_adapter_generation(path) -> Optional[Tuple]:
@@ -388,12 +407,13 @@ class Lora(Adapter):
 
         self._align_forward_dtype(x)
 
-        update = (x @ self.lora_A) @ self.lora_B
-        if not self._lora_scale_folded:
-            # Folding overflowed (or flushed a value) in the adapter dtype, so
-            # the raw B stays stored and the effective scale is applied to the
-            # product, which is the PEFT order (#5426).
-            update = update * self.lora_scale
+        with _autocast_disabled(x.device.type):
+            update = (x @ self.lora_A) @ self.lora_B
+            if not self._lora_scale_folded:
+                # Folding overflowed (or flushed a value) in the adapter dtype, so
+                # the raw B stays stored and the effective scale is applied to the
+                # product, which is the PEFT order (#5426).
+                update = update * self.lora_scale
 
         # Align the flattened adapter update with the base output. TorchLinear
         # flattens the activation but restores the output rank before LoRA, so
