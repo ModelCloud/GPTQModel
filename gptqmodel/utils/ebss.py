@@ -34,6 +34,7 @@ import torch
 from torch import nn
 
 from ..quantization.config import EBSSConfig
+from .deterministic_order import deterministic_topk
 from .logger import setup_logger
 from .model import (
     MOE_TOPK_FIELD_NAMES,
@@ -743,7 +744,9 @@ def _sample_ebss_sequences(
                             )
                         scores = torch.cat(flat_scores)
                         # Eqs. 9–10 minimize the joint perplexity and imbalance cost.
-                        top_indices = torch.topk(scores, width, largest=False).indices
+                        top_indices = deterministic_topk(
+                            scores, width, largest=False
+                        )[1]
                         flat_indices = top_indices.tolist()
 
                         if batched_cache is not None:

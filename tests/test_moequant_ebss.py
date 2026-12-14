@@ -225,6 +225,41 @@ class _FixedLogitMoE(torch.nn.Module):
         )
 
 
+class _UniformLogitMoE(torch.nn.Module):
+    """Equal likelihoods and routing make every beam score tie exactly."""
+
+    def __init__(self):
+        super().__init__()
+        self.config = SimpleNamespace(vocab_size=3, max_position_embeddings=16)
+        self.embedding = torch.nn.Embedding(3, 1)
+        self.router = _FixedRouter()
+
+    def forward(self, input_ids, use_cache, past_key_values=None):
+        assert use_cache
+        self.router(torch.zeros_like(input_ids))
+        return SimpleNamespace(
+            logits=torch.zeros((input_ids.shape[0], 1, 3)),
+            past_key_values=SimpleNamespace(),
+        )
+
+
+def test_ebss_resolves_equal_beam_scores_by_position():
+    model = _UniformLogitMoE()
+    config = EBSSConfig(
+        num_sentences=1,
+        seq_len=4,
+        width=3,
+        temperature=1.0,
+        seed=0,
+    )
+
+    [sentence] = generate_ebss_calibration(model, config)
+
+    # At each expansion, a stable ascending sort selects flat positions 0, 1,
+    # then 2. Raw torch.topk selects a backend-defined subset of equal values.
+    assert sentence == [2, 0, 0, 0]
+
+
 @pytest.mark.parametrize(
     ("width", "seq_len", "temperature", "expected_tail"),
     [
