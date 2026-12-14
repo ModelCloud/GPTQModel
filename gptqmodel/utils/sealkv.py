@@ -5,6 +5,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from itertools import groupby
+from typing import Literal
 
 import torch
 
@@ -27,6 +28,9 @@ _CPTC_TAPS = {
     "cptc-rate3": (0x8A80, 0x9540),
 }
 
+_ValueScaleFit = Literal["per-token", "four-token"]
+_TwoDirectionFit = bool | _ValueScaleFit
+
 
 @dataclass(frozen=True)
 class KVBitsConfig:
@@ -47,8 +51,8 @@ class SealKVConfig:
     seed: int = 0
     codebook: str = "cptc"
     balance: bool = False
-    two_direction_fit: bool = False
-    dynamic: dict[str, dict[str, bool]] | None = None
+    two_direction_fit: _TwoDirectionFit = False
+    dynamic: dict[str, dict[str, _TwoDirectionFit]] | None = None
 
     def for_module(self, name):
         if self.dynamic is None:
@@ -76,15 +80,21 @@ class SealKVConfig:
         return cls(bits=KVBitsConfig(4, 4), seed=seed, codebook="cptc", balance=True)
 
     @classmethod
-    def value_contrast_rate2(cls, *, seed=0):
-        """Qubitium's experimental two-direction key-scale fit for MLX K2V2."""
-        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", two_direction_fit=True)
+    def value_contrast_rate2(cls, *, seed=0, value_scales: _ValueScaleFit | None = None):
+        """Qubitium's MLX K2V2 fit, optionally with per-token or four-token value scales."""
+        if value_scales is not None and value_scales not in ("per-token", "four-token"):
+            raise ValueError('value_scales must be "per-token", "four-token", or None')
+        fit = True if value_scales is None else value_scales
+        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", two_direction_fit=fit)
 
     def __post_init__(self):
         if not isinstance(self.bits, KVBitsConfig):
             raise TypeError("bits must be a KVBitsConfig")
-        if type(self.balance) is not bool or type(self.two_direction_fit) is not bool:
-            raise TypeError("balance and two_direction_fit must be boolean")
+        if type(self.balance) is not bool:
+            raise TypeError("balance must be boolean")
+        fit = self.two_direction_fit
+        if not isinstance(fit, bool) and (not isinstance(fit, str) or fit not in ("per-token", "four-token")):
+            raise ValueError('two_direction_fit must be boolean, "per-token", or "four-token"')
         if self.dynamic is not None:
             if not isinstance(self.dynamic, dict) or not all(isinstance(key, str) for key in self.dynamic):
                 raise TypeError("dynamic must map module patterns to feature overrides")

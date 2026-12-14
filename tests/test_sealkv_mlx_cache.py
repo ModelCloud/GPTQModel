@@ -594,7 +594,8 @@ def test_mlx_qwen3_generate_sealkv(monkeypatch, config, bits, book):
     assert source_attention.k_norm.weight is original_gain
 
 
-def test_value_contrast_scale_matches_double_precision_fit():
+@pytest.mark.parametrize('fit,strength,damping', [(True, 4, 1), ("per-token", 8, 0.25), ("four-token", 8, 1)])
+def test_value_contrast_scale_matches_double_precision_fit(fit, strength, damping):
     from gptqmodel.utils.sealkv_mlx import _window_codes
     from gptqmodel.utils.sealkv_mlx_cache import _value_contrast_scale
 
@@ -602,23 +603,92 @@ def test_value_contrast_scale_matches_double_precision_fit():
     packed = mx.array(rng.integers(0, 256, (2, 16, 64), dtype=np.uint8))
     cache = SealKVMlxCache(SealKVConfig.value_contrast_rate2(), 256, mx.bfloat16)
     residual, values = [rng.normal(size=(2, 16, 256)).astype("float32") for _ in range(2)]
+    values[..., :2] *= 5  # Separate the two leading modes from the noise floor.
     scale = mx.full((2, 16, 1), 0.5, dtype=mx.bfloat16)
-    actual = _value_contrast_scale(mx.array(residual), packed, scale, mx.array(values), cache.book)
+    actual = _value_contrast_scale(mx.array(residual), packed, scale, mx.array(values), cache.book, fit)
     codes = np.array(cache.book[_window_codes(packed, 2, 256) & 1023]).astype("float64")
     centered = values.astype("float64") - values.astype("float64").mean(axis=1, keepdims=True)
     basis = np.linalg.eigh(centered @ centered.transpose(0, 2, 1)).eigenvectors[:, :, -2:]
-    metric = np.eye(16) + 4 * (basis @ basis.transpose(0, 2, 1))
-    system = metric * (codes @ codes.transpose(0, 2, 1)) + np.eye(16) * (codes**2).sum(-1, keepdims=True)
+    metric = np.eye(16) + strength * (basis @ basis.transpose(0, 2, 1))
+    system = metric * (codes @ codes.transpose(0, 2, 1)) + damping * np.eye(16) * (codes**2).sum(-1, keepdims=True)
     rhs = ((metric @ (residual - 0.5 * codes)) * codes).sum(-1, keepdims=True)
     expected = np.maximum(0, 0.5 + np.linalg.solve(system, rhs))
-    # Metal Gram products and the CPU eigensolver can shift the rounded
-    # scale across a BF16 rounding boundary. Allow one BF16 spacing.
+    # A small final scale can be the difference of two terms near 0.5.
+    # Bound absolute error at the starting scale's BF16 precision as well.
     fitted = np.array(actual.astype(mx.float32))
-    np.testing.assert_allclose(fitted, expected, rtol=2**-7, atol=1e-7)
+    np.testing.assert_allclose(fitted, expected, rtol=2**-7, atol=2**-9)
     error = residual - fitted * codes
     initial = residual - 0.5 * codes
-    objective = (error * (metric @ error) + ((fitted - 0.5) * codes)**2).sum((1, 2))
+    objective = (error * (metric @ error) + damping * ((fitted - 0.5) * codes)**2).sum((1, 2))
     assert np.all(objective <= (initial * (metric @ initial)).sum((1, 2)))
+
+
+def _reference_value_scales(residual, codes, grouped):
+    width = residual.shape[-1]
+    if grouped:
+        codes = codes.reshape(-1, 4, width)
+        residual = residual.reshape(codes.shape)
+        gram = codes @ codes.swapaxes(-1, -2)
+        metric = np.eye(4) + np.ones((4, 4))
+        rhs = np.sum(codes * (metric @ residual), axis=-1, keepdims=True)
+        return np.maximum(np.linalg.solve(metric * gram, rhs), 0)
+    return np.maximum(np.sum(residual * codes, axis=-1, keepdims=True) / np.sum(codes**2, axis=-1, keepdims=True), 0)
+
+
+@pytest.mark.parametrize('mode,width', [("per-token", 256), ("four-token", 256), ("four-token", 16)])
+def test_value_scale_presets_seal_prefill_and_decode(mode, width):
+    from gptqmodel.utils.sealkv_mlx import _window_codes, center, unrotate
+
+    config = SealKVConfig.value_contrast_rate2(value_scales=mode)
+    cache = SealKVMlxCache(config, width, dtype=mx.bfloat16)
+    current = SealKVMlxCache(SealKVConfig.value_contrast_rate2(), width, dtype=mx.bfloat16)
+    rng = np.random.default_rng(713)
+    k, v = (mx.array(rng.normal(size=(1, 2, 417, width)).astype("float32")).astype(mx.bfloat16) for _ in range(2))
+
+    for start, end, block_start, block_end in [(0, 416, 128, 160), (416, 417, 160, 176)]:
+        for obj in (cache, current):
+            mx.eval(obj.update_and_fetch(k[..., start:end, :], v[..., start:end, :]))
+        record, control = cache._chunks[-2], current._chunks[-2]
+        assert cache.nbytes == current.nbytes
+        assert cache.offset == current.offset == end
+        for field in set(control) - {"k_scale", "v_scale"}:
+            assert mx.array_equal(record[field], control[field]).item()
+        packed = record["v_codes"]
+        rows = v[..., block_start:block_end, :].reshape(1, 2, -1, 16, width)
+        residual, _, _ = center(unrotate(rows, cache.signs))
+        codes = np.array(cache.book[_window_codes(packed, 2, width)]).astype("float64")
+        expected = _reference_value_scales(np.array(residual).astype("float64"), codes, mode == "four-token")
+        actual = record["v_scale"]
+        assert actual.dtype == mx.bfloat16
+        assert not mx.array_equal(actual, control["v_scale"]).item()
+        replayed = cache.keys_and_values()[1]
+        assert replayed.shape[-2] == end and replayed.dtype == mx.bfloat16
+        np.testing.assert_allclose(np.array(actual.astype(mx.float32)), expected.reshape(actual.shape), rtol=2**-7, atol=1e-7)
+
+
+@pytest.mark.parametrize("device", [mx.cpu, mx.gpu])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_value_scale_fit_zero_codes_and_cpu_parity(device, grouped):
+    from gptqmodel.utils.sealkv_mlx import _window_codes
+    from gptqmodel.utils.sealkv_mlx_fit import fit_value_scales
+
+    if not mx.is_available(device):
+        pytest.skip(f"MLX {device} unavailable")
+    rng = np.random.default_rng(82)
+    residual = mx.array(rng.normal(size=(2, 16, 128)).astype("float32"))
+    packed = mx.array(rng.integers(0, 256, (2, 16, 32), dtype=np.uint8))
+    book = mx.array(rng.normal(size=1024).astype("float32"))
+    codes = np.array(book[_window_codes(packed, 2, 128)]).astype("float64")
+    expected = _reference_value_scales(np.array(residual).astype("float64"), codes, grouped)
+    original = mx.default_device()
+    try:
+        mx.set_default_device(device)
+        actual = fit_value_scales(residual, packed, book, grouped=grouped)
+        zero = fit_value_scales(residual, packed, mx.zeros_like(book), grouped=grouped)
+        assert mx.array_equal(zero, mx.zeros_like(zero)).item()
+        np.testing.assert_allclose(np.array(actual.astype(mx.float32)), expected.reshape(actual.shape), rtol=2**-7, atol=1e-7)
+    finally:
+        mx.set_default_device(original)
 
 
 def test_value_contrast_hybrid_preserves_recurrent_caches():
@@ -633,14 +703,15 @@ def test_value_contrast_hybrid_preserves_recurrent_caches():
         "linear_value_head_dim": 16,
     }))
     config = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", dynamic={
-        r"+:language_model\.model\.layers\.(3|7)\.self_attn$": {"two_direction_fit": True},
+        r"+:language_model\.model\.layers\.3\.self_attn$": {"two_direction_fit": "per-token"},
+        r"+:language_model\.model\.layers\.7\.self_attn$": {"two_direction_fit": "four-token"},
     })
     caches = make_sealkv_mlx_cache(model, config, mx.float32)
     assert len(caches) == 12
     for i, cache in enumerate(caches):
         if i % 4 == 3:
             assert isinstance(cache, SealKVMlxCache)
-            assert cache.config.two_direction_fit == (i in (3, 7))
+            assert cache.config.two_direction_fit == {3: "per-token", 7: "four-token"}.get(i, False)
         else:
             assert isinstance(cache, ArraysCache)
     tokens = mx.zeros((1, 400), dtype=mx.int32)

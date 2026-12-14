@@ -23,8 +23,13 @@ def main():
     writer = csv.writer(sys.stdout)
     writer.writerow(("context", "rep", "encoder", "prefill_cache_ms", "decode_steps", "decode_ms"))
     mx.random.seed(36)
-    configs = (("stock", SealKVConfig(bits=KVBitsConfig(2, 2))), ("shared", SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2")),
-               ("value_contrast", SealKVConfig.value_contrast_rate2()))
+    configs = (
+        ("stock", SealKVConfig(bits=KVBitsConfig(2, 2))),
+        ("shared", SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2")),
+        ("value_contrast", SealKVConfig.value_contrast_rate2()),
+        ("per_token", SealKVConfig.value_contrast_rate2(value_scales="per-token")),
+        ("four_token", SealKVConfig.value_contrast_rate2(value_scales="four-token")),
+    )
     for context in args.contexts:
         def states(heads, tokens):
             return mx.random.normal((1, heads, tokens, 256), dtype=mx.bfloat16)
@@ -32,7 +37,8 @@ def main():
         tokens = [(states(16, 1), states(2, 1), states(2, 1)) for _ in range(args.steps)]
         mx.eval(k, v, tokens)
         for rep in range(-1, args.repeats):
-            order = configs[rep % 3:] + configs[:rep % 3]
+            offset = rep % len(configs)
+            order = configs[offset:] + configs[:offset]
             for label, config in order:
                 cache = SealKVMlxCache(config, 256, mx.bfloat16)
                 mx.eval(cache.signs, cache.book)
