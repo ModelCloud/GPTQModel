@@ -22,9 +22,8 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
-from safetensors.torch import load_file
-
 from native_parity_naming import assert_tensor_close, canonical_name, load_oracle_state
+from safetensors.torch import load_file
 
 
 @pytest.fixture(autouse=True)

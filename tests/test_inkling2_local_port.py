@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 import torch
+from native_parity_naming import load_oracle_state
 from transformers import Inkling2Config as ReferenceConfig
 from transformers import Inkling2ForConditionalGeneration as ReferenceModel
-
-from native_parity_naming import load_oracle_state
 
 from gptqmodel.models.definitions.inkling2 import Inkling2QModel
 from gptqmodel.models.ports.inkling2 import Inkling2Config, Inkling2TextConfig, Inkling2VisionConfig

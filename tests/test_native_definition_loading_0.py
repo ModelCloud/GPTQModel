@@ -15,12 +15,11 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
+from native_parity_naming import canonical_name, module_items, parameter_items
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-
-from native_parity_naming import canonical_name, module_items, parameter_items
 
 
 @pytest.fixture(autouse=True)

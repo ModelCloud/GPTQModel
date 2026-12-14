@@ -16,12 +16,11 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
+from native_parity_naming import assert_tensor_close
 from safetensors.torch import load_file
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.local import LocalModelLoader, _local_class
-
-from native_parity_naming import assert_tensor_close
 
 
 @pytest.fixture(autouse=True)
