@@ -293,12 +293,14 @@ class SealKVLayer(TurboQuantLayer):
         key_bits, value_bits = self.state.config.bits.key, self.state.config.bits.value
         keys, values = block["k"], block["v"]
         paired = None
+        stacked = None
         if (
             self.cuda_backend and keys.numel() and keys.shape == values.shape
             and keys.dtype == values.dtype and keys.device == values.device
             and keys.stride() == values.stride()
         ):
-            paired = self.cuda_backend.rotate_pair_for_sealing(keys, values, self.signs)
+            stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(keys, values, self.signs)
+            paired = (stacked[0], stacked[1])
         rotated = {}
         for index, (name, rows) in enumerate((("k", keys), ("v", values))):
             rotated[name] = paired[index] if paired is not None else (
@@ -306,7 +308,13 @@ class SealKVLayer(TurboQuantLayer):
                 if self.cuda_backend and rows.numel()
                 else _unrotate(rows.float(), self.signs)
             )
-        means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
+        if stacked is not None:
+            # One reduction covers both operands; each slice reduces exactly
+            # like the separate call it replaces.
+            combined = stacked.mean(-2, keepdim=True)
+            means = {"k": combined[0], "v": combined[1]}
+        else:
+            means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
         encoded = None
         if (
             paired is not None
