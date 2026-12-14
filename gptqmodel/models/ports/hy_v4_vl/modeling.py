@@ -7,7 +7,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import DynamicCache, GenerationMixin, PreTrainedModel
+from transformers import DynamicCache, GenerationMixin
 from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
@@ -32,6 +32,7 @@ from ..runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
 )
+from ..runtime._framework_io import load_pretrained_model
 from .checkpoint import checkpoint_mapping
 from .configuration import HYV4VLConfig, HYV4VLTextConfig, HYV4VLVisionConfig
 
@@ -520,7 +521,7 @@ class HYV4VLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
         rules = checkpoint_mapping() + list(load_config.weight_mapping or ())
-        return PreTrainedModel._load_pretrained_model(
+        return load_pretrained_model(
             model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules), expected_keys
         )
 

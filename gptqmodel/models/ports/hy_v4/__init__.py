@@ -2,7 +2,6 @@
 from dataclasses import replace
 
 from torch import nn
-from transformers import PreTrainedModel
 from transformers.utils import can_return_tuple
 
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
@@ -13,6 +12,7 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32PreTrainedModel,
     DeepseekV32RotaryEmbedding,
 )
+from ..runtime._framework_io import load_pretrained_model
 
 
 class HYV4Config(HYV4VLTextConfig):
@@ -60,7 +60,7 @@ class HYV4ForCausalLM(DeepseekV32ForCausalLM):
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
         rules = checkpoint_mapping(multimodal=False) + list(load_config.weight_mapping or ())
-        return PreTrainedModel._load_pretrained_model(
+        return load_pretrained_model(
             model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules), expected_keys
         )
 
