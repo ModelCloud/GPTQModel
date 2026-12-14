@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """OLMo decoder alternating gated delta recurrence and post-normalized attention."""
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from gptqmodel_torch.olmo_hybrid import OlmoGatedDeltaNet
 

@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from ...runtime import initialization as init
-from transformers.cache_utils import DynamicCache
+from ...runtime import DynamicCache
 from ...runtime import create_masks_for_generate
 
 from ...runtime import (

@@ -3,7 +3,6 @@
 """Japanese GPT-NeoX decoder with bias-free projections and final attention bias."""
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -17,7 +16,7 @@ from ..native.gpt_neox.modeling_gpt_neox import (
     GPTNeoXRotaryEmbedding,
 )
 from ..native.llama.modeling_llama import LlamaForCausalLM
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import GenerationMixin, GradientCheckpointingLayer
 
 
 class GPTNeoXJapaneseConfig(GPTNeoXConfig):

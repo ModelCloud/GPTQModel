@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
@@ -14,6 +13,7 @@ from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPooling,
+    GenerationMixin,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     OutputRecorder,

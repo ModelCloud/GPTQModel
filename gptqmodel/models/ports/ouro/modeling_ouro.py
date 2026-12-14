@@ -8,8 +8,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache, DynamicLayer
-from transformers.generation import GenerationMixin
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -24,6 +22,9 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    DynamicLayer,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,

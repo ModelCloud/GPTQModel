@@ -28,13 +28,18 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
-from transformers import LogitsProcessor, TopKLogitsWarper, TopPLogitsWarper
-from transformers.cache_utils import DynamicCache
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.configuration_llama import LlamaConfig
-from ..runtime import BaseModelOutputWithPast, ModelOutput
+from ..runtime import (
+    BaseModelOutputWithPast,
+    DynamicCache,
+    LogitsProcessor,
+    ModelOutput,
+    TopKLogitsWarper,
+    TopPLogitsWarper,
+)
 from .cache import cache_from_pairs, cache_pairs
 from .native import LlamaModel
 

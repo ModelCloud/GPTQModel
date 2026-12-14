@@ -3,7 +3,6 @@
 """FlexOlmo's independently trained experts with an OLMo 2 post-norm decoder."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ..native.olmo2.modeling_olmo2 import Olmo2Attention, Olmo2DecoderLayer, Olmo2RMSNorm, Olmo2RotaryEmbedding
 from ..native.olmoe.configuration_olmoe import OlmoeConfig
@@ -14,7 +13,7 @@ from ..native.olmoe.modeling_olmoe import (
     OlmoeSparseMoeBlock,
     OlmoeTopKRouter,
 )
-from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import GenerationMixin, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class FlexOlmoConfig(OlmoeConfig):

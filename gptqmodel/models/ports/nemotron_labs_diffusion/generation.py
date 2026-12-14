@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 import torch.nn.functional as F
-from transformers.cache_utils import DynamicCache
 
+from ..runtime import DynamicCache
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .modeling_ministral import Ministral3Model
 

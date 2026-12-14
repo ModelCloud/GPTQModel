@@ -6,7 +6,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 import torch
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.deepseek_v41.backbone import (
     V41Backbone,
@@ -22,7 +21,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
 )
 
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
+from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple, deprecate_kwarg
 from .configuration import DeepSeekV41FlashConfig
 
 

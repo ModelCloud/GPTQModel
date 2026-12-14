@@ -13,7 +13,6 @@ from functools import wraps
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache, DynamicLayer
 
 from ..native.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2Attention,
@@ -41,7 +40,7 @@ from ..native.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2TopkRouter as NativeDeepseekV2TopkRouter,
 )
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
-from ..runtime import GradientCheckpointingLayer, deprecate_kwarg
+from ..runtime import DynamicCache, DynamicLayer, GradientCheckpointingLayer, deprecate_kwarg
 from .configuration_deepseek_v2 import DeepseekV2Config
 
 

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Autoregressive stack for GPT decoders with absolute position embeddings."""
 import torch
-from transformers.cache_utils import DynamicCache
 
 from .runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
+    DynamicCache,
     capture_outputs,
     create_causal_mask,
     merge_with_config_defaults,

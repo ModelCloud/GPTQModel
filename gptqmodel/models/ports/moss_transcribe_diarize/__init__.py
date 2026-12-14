@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -15,7 +14,13 @@ from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.whisper.configuration_whisper import WhisperConfig
 from ..native.whisper.modeling_whisper import WhisperEncoder
-from ..runtime import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast, can_return_tuple
+from ..runtime import (
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    CausalLMOutputWithPast,
+    GenerationMixin,
+    can_return_tuple,
+)
 
 
 class MossTranscribeDiarizeAudioConfig(WhisperConfig):

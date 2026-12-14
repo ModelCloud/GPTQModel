@@ -6,8 +6,6 @@ from dataclasses import replace
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
@@ -18,6 +16,8 @@ from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
     PreTrainedModel,

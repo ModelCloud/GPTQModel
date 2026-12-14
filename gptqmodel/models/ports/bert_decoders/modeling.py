@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
@@ -13,6 +11,9 @@ from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder,
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,

@@ -25,13 +25,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-from transformers.cache_utils import (
-    Cache,
-    DynamicCache,
-    QuantizedCache,
-    StaticCache,
-)
-from transformers.generation import (
+from ...runtime import Cache, DynamicCache, QuantizedCache, StaticCache
+from ...runtime import (
     EosTokenCriteria,
     GenerationConfig,
     LogitsProcessor,
@@ -39,13 +34,13 @@ from transformers.generation import (
     MaxLengthCriteria,
     StoppingCriteriaList,
 )
-from transformers.generation.configuration_utils import (
+from ...runtime import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
     DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
     STATIC_CACHE_IMPLEMENTATIONS,
 )
-from transformers.generation.streamers import BaseStreamer
+from ...runtime import BaseStreamer
 from transformers.utils import logging
 
 from ...runtime import ModelOutput, deprecate_kwarg

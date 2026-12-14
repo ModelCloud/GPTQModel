@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer

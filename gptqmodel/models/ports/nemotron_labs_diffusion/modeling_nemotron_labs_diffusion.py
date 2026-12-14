@@ -9,9 +9,8 @@ from typing import Optional
 import torch
 from torch import nn
 from torch.nn import CrossEntropyLoss
-from transformers.cache_utils import Cache
 
-from ..runtime import BaseModelOutput, ModelOutput, can_return_tuple, deprecate_kwarg
+from ..runtime import BaseModelOutput, Cache, ModelOutput, can_return_tuple, deprecate_kwarg
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .generation import DiffusionGenerationMixin
 from .modeling_ministral import Ministral3Model, Ministral3PreTrainedModel

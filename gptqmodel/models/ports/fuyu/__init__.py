@@ -2,12 +2,11 @@
 """Adept Fuyu projects flattened RGB patches directly into the Persimmon decoder."""
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ..configuration import ModelingConfig
 from ..native.llama.modeling_llama import LlamaPreTrainedModel
 from ..persimmon import PersimmonConfig, PersimmonModel
-from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, GenerationMixin, can_return_tuple
 
 
 class FuyuConfig(ModelingConfig):

@@ -7,10 +7,9 @@ import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import deprecate_kwarg
+from ..runtime import GenerationMixin, deprecate_kwarg
 from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from .modeling_deepseek import DeepseekV2ForCausalLM
 from .siglip_vit import VisionTransformer

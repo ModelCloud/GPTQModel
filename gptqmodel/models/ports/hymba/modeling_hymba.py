@@ -14,8 +14,6 @@ from contextlib import contextmanager, nullcontext
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
-from transformers.generation import GenerationMixin
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
@@ -24,7 +22,11 @@ from gptqmodel_torch.paged_stream import append_stream, read_stream
 
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
+    Cache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LinearAttentionAndFullAttentionLayer,
+    LinearAttentionLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,

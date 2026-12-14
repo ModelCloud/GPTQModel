@@ -13,8 +13,6 @@ mutable position caches, or first-forward weight normalization are used.
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin
-from transformers.cache_utils import Cache, DynamicCache
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.baichuan_layers import (
@@ -28,7 +26,14 @@ from gptqmodel_torch.baichuan_layers import (
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, deprecate_kwarg
+from ..runtime import (
+    BaseModelOutputWithPast,
+    Cache,
+    CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
+    deprecate_kwarg,
+)
 from .configuration_baichuan import BaichuanConfig
 
 

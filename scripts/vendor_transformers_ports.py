@@ -345,6 +345,14 @@ RUNTIME_MOVES = {
     ),
     "transformers.integrations.moe": (None, "runtime"),
     "transformers.integrations": ({"use_experts_implementation"}, "runtime"),
+    "transformers.cache_utils": (None, "runtime"),
+    "transformers.generation": (None, "runtime"),
+    "transformers.generation.configuration_utils": (None, "runtime"),
+    "transformers.generation.continuous_batching.cache": (None, "runtime"),
+    "transformers.generation.logits_process": (None, "runtime"),
+    "transformers.generation.stopping_criteria": (None, "runtime"),
+    "transformers.generation.streamers": (None, "runtime"),
+    "transformers.generation.utils": (None, "runtime"),
     "transformers.masking_utils": (None, "runtime"),
     "transformers.vision_utils": (None, "runtime"),
     "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
@@ -353,7 +361,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

@@ -10,8 +10,6 @@ from typing import Any
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary as _rotate
@@ -22,6 +20,8 @@ from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,

@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
+from ...runtime import DynamicCache
 from ...runtime import use_experts_implementation
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 

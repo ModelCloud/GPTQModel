@@ -7,11 +7,11 @@ from math import isqrt
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import LogitsProcessor
 
 from gptqmodel_torch.molmo3_vision import angular_positions
 
 from ..native.qwen3.modeling_qwen3 import Qwen3RMSNorm, rotate_half
+from ..runtime import LogitsProcessor
 
 
 def patch_grid(features):

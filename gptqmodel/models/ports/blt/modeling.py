@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from transformers import GenerationMixin
 
 from gptqmodel_torch.attention import normalize_empty_attention_queries
 from gptqmodel_torch.blt_ops import (
@@ -39,7 +38,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
     eager_attention_forward,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 from .configuration import (
     BltConfig,
     BltGlobalTransformerConfig,

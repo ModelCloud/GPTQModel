@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
+from ...runtime import DynamicCache
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...rotary import PatternRotaryEmbedding

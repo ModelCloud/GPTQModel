@@ -23,17 +23,7 @@ from typing import TypedDict
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.generation import GenerationConfig, GenerationMixin
-from transformers.generation.logits_process import (
-    MinPLogitsWarper,
-    RepetitionPenaltyLogitsProcessor,
-    TemperatureLogitsWarper,
-    TopKLogitsWarper,
-    TopPLogitsWarper,
-)
-from transformers.generation.streamers import BaseStreamer
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
@@ -43,9 +33,19 @@ from ..model_entry import TypedPreTrainedModel
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
 from ..runtime import (
     BaseModelOutputWithPast,
+    BaseStreamer,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationConfig,
+    GenerationMixin,
+    MinPLogitsWarper,
     ModelOutput,
+    RepetitionPenaltyLogitsProcessor,
+    TemperatureLogitsWarper,
     TensorType,
+    TopKLogitsWarper,
+    TopPLogitsWarper,
     TransformersKwargs,
     Unpack,
     can_return_tuple,

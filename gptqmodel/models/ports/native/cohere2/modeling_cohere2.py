@@ -3,7 +3,7 @@
 """Command R decoder with alternating global and sliding-window attention."""
 
 import torch
-from transformers.cache_utils import DynamicCache
+from ...runtime import DynamicCache
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...runtime import (

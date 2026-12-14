@@ -26,7 +26,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import torch
 from torch import nn
-from transformers.cache_utils import KVSharingDict
+
+from gptqmodel.models.ports.runtime import KVSharingDict
 
 from ...utils.model import get_module_by_name_prefix
 

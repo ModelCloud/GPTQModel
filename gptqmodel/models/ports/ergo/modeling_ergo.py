@@ -5,8 +5,6 @@ from dataclasses import replace
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
 
@@ -16,6 +14,8 @@ from ..native.gptj.modeling_gptj import rotate_every_two
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,

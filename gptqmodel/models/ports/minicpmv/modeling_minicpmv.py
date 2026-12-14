@@ -11,13 +11,13 @@ from copy import deepcopy
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ....utils.dependency import require_timm_version
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+from ..runtime import GenerationMixin
 from .configuration_minicpm import MiniCPMVConfig
 from .legacy_decoder import MiniCPMForCausalLM
 from .resampler import Resampler

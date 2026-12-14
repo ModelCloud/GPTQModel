@@ -6,8 +6,6 @@ from math import isqrt
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
 
 from ..native.auto import NativePreTrainedModel
 from ..native.granite.modeling_granite import GraniteModel
@@ -15,6 +13,8 @@ from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,

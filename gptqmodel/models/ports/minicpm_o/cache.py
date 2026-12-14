@@ -6,7 +6,7 @@ Upstream streaming code edits KV tensors directly (sliding windows, RoPE reindex
 dropping). These helpers express those edits through ``Cache.layers`` instead of tuple caches.
 """
 
-from transformers.cache_utils import DynamicCache
+from ..runtime import DynamicCache
 
 
 def cache_length(cache) -> int:

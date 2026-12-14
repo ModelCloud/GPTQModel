@@ -6,8 +6,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache, DynamicCompressedLayer, LinearAttentionLayer
-from transformers.generation import GenerationMixin, GenerationMode
 
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
@@ -30,7 +28,12 @@ from ..native._qwen4_components import (
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    DynamicCompressedLayer,
+    GenerationMixin,
+    GenerationMode,
     GradientCheckpointingLayer,
+    LinearAttentionLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,

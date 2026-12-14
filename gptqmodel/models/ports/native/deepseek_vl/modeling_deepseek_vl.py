@@ -3,7 +3,7 @@
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
 from ..auto import AutoModel, NativePreTrainedModel

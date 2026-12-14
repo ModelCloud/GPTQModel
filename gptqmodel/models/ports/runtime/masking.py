@@ -20,15 +20,15 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
-from transformers.cache_utils import ALL_COMPRESSED_CACHES, Cache
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.generation.continuous_batching.cache import PagedAttentionCache
 from transformers.utils import is_torch_xpu_available, logging
 from transformers.utils.generic import GeneralInterface
 from transformers.utils.import_utils import is_torch_flex_attn_available, is_torchdynamo_exporting
 
+from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .decorators import deprecate_kwarg
+from .generation import PagedAttentionCache
 from .generic import is_flash_attention_requested
 
 

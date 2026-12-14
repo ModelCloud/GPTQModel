@@ -151,6 +151,8 @@ Modeling code imports framework primitives from
 | `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |
 | `runtime.masking` | `create_causal_mask`, `create_sliding_window_causal_mask`, `create_bidirectional_mask`, `create_chunked_causal_mask`, `create_recurrent_attention_mask`, `create_compression_mask`, `create_masks_for_generate` |
 | `runtime.moe` | `use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS` |
+| `runtime.cache` | the key/value cache classes (`Cache`, `DynamicCache`, `EncoderDecoderCache`, the static and compressed layers) — re-exports, see below |
+| `runtime.generation` | `GenerationMixin`, `GenerationConfig`, `GenerationMode`, the logits processors and warpers, stopping criteria, streamers — re-exports, see below |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
 `PreTrainedAudioTokenizerBase`) that every port inherits. The framework loader
@@ -176,7 +178,8 @@ class identity and break `isinstance` against values the framework creates.
 
 | Module | Why it must stay the framework's class |
 | --- | --- |
-| `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. |
+| `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. Re-exported through `runtime.cache`. |
+| `transformers.generation` | the mixin constructs those caches and owns the decode loop. Re-exported through `runtime.generation`. |
 
 Vendoring one of these is only correct **after** the counterpart entry point
 is package-owned. For `cache_utils` that means owning generation

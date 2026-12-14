@@ -3,7 +3,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import DynamicCache, GenerationMixin
 
 from ..native.auto import NativePreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts, DeepseekV3MLP
@@ -15,6 +14,8 @@ from ..native.qwen3.modeling_qwen3 import (
 )
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,

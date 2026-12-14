@@ -11,13 +11,14 @@ layers read and write a ``DynamicCache`` in Transformers' batch/head/sequence ax
 
 import torch
 from torch import nn
-from transformers import GenerationMixin
-from transformers.cache_utils import Cache, DynamicCache
 
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,

@@ -3,7 +3,7 @@
 """Qwen3 Omni text, multilayer speech codes and waveform generation."""
 
 import torch
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from .._qwen_omni_generation import OmniGeneration
 from .configuration_qwen3_omni_moe import (  # noqa: F401 (configuration exports)
     Qwen3OmniMoeAudioEncoderConfig,

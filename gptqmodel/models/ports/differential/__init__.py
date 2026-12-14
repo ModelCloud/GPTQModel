@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin
 
 from gptqmodel_torch.bitnet_ops import bitnet_input, normalize_online_source, ternary_weights
 from gptqmodel_torch.diffllama_attention import DifferentialMaps
@@ -23,7 +22,7 @@ from ..native.llama.modeling_llama import (
     apply_rotary_pos_emb,
     eager_attention_forward,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class DiffLlamaConfig(LlamaConfig):

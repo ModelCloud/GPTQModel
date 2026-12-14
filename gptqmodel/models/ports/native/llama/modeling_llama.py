@@ -3,7 +3,7 @@
 """Native PyTorch decoder and prediction heads for Llama checkpoints."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward

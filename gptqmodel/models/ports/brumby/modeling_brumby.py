@@ -13,8 +13,6 @@ Triton/CUDA kernels are not qualified.
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache, CacheLayerMixin
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.power_retention import exponential_retention
 from gptqmodel_torch.power_retention import power_retention as power_retention
@@ -27,7 +25,10 @@ from ..native.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding as BrumbyRotaryEm
 from ..native.qwen3.modeling_qwen3 import apply_rotary_pos_emb
 from ..runtime import (
     BaseModelOutputWithPast,
+    Cache,
+    CacheLayerMixin,
     CausalLMOutputWithPast,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
