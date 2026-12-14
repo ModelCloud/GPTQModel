@@ -3,7 +3,6 @@
 
 import pytest
 import torch
-
 from model_test import ModelTest
 
 

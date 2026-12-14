@@ -6,7 +6,6 @@
 import os.path
 
 import pytest
-
 from model_test import ModelTest
 
 
