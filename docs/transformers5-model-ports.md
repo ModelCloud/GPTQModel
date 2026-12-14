@@ -111,8 +111,10 @@ its usual fold assumes the dense targets execute their module forwards.
 - **Framework infrastructure only.** Ports may import Transformers' framework
   layer (`PreTrainedModel`, configs, `cache_utils`, `masking_utils`, the
   attention-function registry, RoPE utilities, `GradientCheckpointingLayer`,
-  `GenerationMixin`, outputs, initialization, processing/tokenization base
-  classes, utils). They never import `transformers.models.*`.
+  `GenerationMixin`, outputs, processing/tokenization base classes, utils).
+  The guarded weight initializers live in
+  `gptqmodel/models/ports/runtime/initialization.py`, not in the framework.
+  They never import `transformers.models.*`.
 - **No backward compatibility.** Ports are written to the 5.26 conventions:
   no `cache_position`, no tuple or legacy caches, no `rope_scaling` reads, no
   `return_dict` tuple plumbing, no version checks or import fallbacks for

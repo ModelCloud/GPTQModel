@@ -280,6 +280,18 @@ def closure(families):
 FRAMEWORK = pcre.compile(r"(^|\n)(\s*)from \.\.\.(?=[A-Za-z_])")
 FRAMEWORK_BARE = pcre.compile(r"(^|\n)(\s*)from \.\.\. import")
 AUTO = pcre.compile(r"from \.\.auto(?:\.[a-z_]+)? import")
+INITIALIZATION_IMPORT = pcre.compile(
+    r"(?m)^([ \t]*)from transformers(?: import initialization(?: as ([A-Za-z_][A-Za-z0-9_]*))?"
+    r"|\.initialization import ([^\n]+))[ \t]*$"
+)
+
+
+def _rewrite_initialization_import(match):
+    """Route the framework initializers to the package module, keeping the alias or names."""
+    indent, alias, names = match.group(1), match.group(2), match.group(3)
+    if names is None:
+        return f"{indent}from ...runtime import initialization" + (f" as {alias}" if alias else "")
+    return f"{indent}from ...runtime.initialization import {names}"
 
 
 ABSOLUTE_MODELS = pcre.compile(r"\btransformers\.models\.([a-z0-9_]+)\.")
@@ -436,6 +448,7 @@ def rewrite(text):
             text,
             count=1,
         )
+    text = INITIALIZATION_IMPORT.sub(_rewrite_initialization_import, text)
     text = _move_runtime_imports(text)
     return text
 

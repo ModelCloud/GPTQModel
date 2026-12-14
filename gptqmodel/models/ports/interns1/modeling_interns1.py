@@ -21,7 +21,6 @@ from typing import Callable, Optional, Union
 import numpy as np
 import torch
 import torch.nn as nn
-from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
@@ -46,6 +45,7 @@ from ..runtime import (
     merge_with_config_defaults,
     torch_int,
 )
+from ..runtime import initialization as init
 from .configuration_interns1 import InternS1Config, InternS1VisionConfig
 from .text_interns1 import InternS1MoeModel
 

@@ -11,7 +11,6 @@ import PIL.Image
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
@@ -24,6 +23,7 @@ from ..model_entry import TypedPreTrainedModel
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import BaseModelOutputWithNoAttention, GradientCheckpointingLayer, can_return_tuple
+from ..runtime import initialization as init
 from .configuration_ovis2_5 import Siglip2NavitConfig
 
 

@@ -26,7 +26,6 @@ from typing import ClassVar, Unpack
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -70,6 +69,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from .configuration_raon1_mini import Raon1MiniConfig
 from .configuration_raon1_mini import normalize_presence_penalty as normalize_presence_penalty
 
@@ -235,7 +235,7 @@ class Raon1MiniPreTrainedModel(TypedPreTrainedModel):
 
     @torch.no_grad()
     def _init_weights(self, module: nn.Module) -> None:
-        # Go through transformers.initialization: those initialisers are no-ops for parameters that
+        # Go through runtime.initialization: those initialisers are no-ops for parameters that
         # from_pretrained already loaded, so a plain in-place normal_() here would clobber checkpoints.
         if isinstance(module, Raon1MiniRoutedLinear) and module.weight.dtype == torch.float8_e4m3fn:
             init.zeros_(module.weight)

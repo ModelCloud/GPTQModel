@@ -6,12 +6,11 @@
 
 from __future__ import annotations
 
-from transformers import initialization as init
-
 from gptqmodel_torch.inkling2_vision import Inkling2LoopVisionRotary, Inkling2VisionCore
 
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import BaseModelOutputWithPooling
+from ..runtime import initialization as init
 from .configuration import Inkling2LoopVisionConfig
 
 

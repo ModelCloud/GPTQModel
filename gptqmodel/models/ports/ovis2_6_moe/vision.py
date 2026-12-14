@@ -11,7 +11,6 @@ import PIL.Image
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
 
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
@@ -28,6 +27,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
 )
+from ..runtime import initialization as init
 from .configuration_ovis2_6 import Siglip2NavitConfig
 
 

@@ -3,7 +3,7 @@
 
 import torch
 from torch import nn
-from transformers import initialization as init
+from ...runtime import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask

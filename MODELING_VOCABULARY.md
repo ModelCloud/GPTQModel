@@ -144,7 +144,8 @@ output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs`
 dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
 `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), the
 `torch.compile` helpers (`is_torchdynamo_compiling`, `is_tracing`, `torch_int`,
-`torch_compilable_check`), and the generic task heads. It never imports
+`torch_compilable_check`), the guarded initializers
+(`runtime.initialization`, imported as `init`), and the generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
 that every port inherits. The framework loader and saver are confined to
@@ -155,6 +156,11 @@ A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the
 framework's `TRANSFORMERS_DISABLE_TORCH_CHECK` environment variable: disabling
 checks silently changes results, so it is not a package option.
+
+Initialization inside a port uses `runtime.initialization` (imported as `init`)
+rather than `torch.nn.init` directly. Each initializer skips a tensor the
+loader already filled (`_is_hf_initialized`), so `_init_weights` stays safe to
+run after a checkpoint load.
 
 ### Shared runtime contracts
 

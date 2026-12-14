@@ -16,7 +16,6 @@ from typing import Dict, List, Optional, Tuple, Union
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -41,6 +40,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_nanbeige import NanbeigeConfig
 
 
@@ -1082,7 +1082,7 @@ class NanbeigePreTrainedModel(TypedPreTrainedModel):
 
     @torch.no_grad()
     def _init_weights(self, module):
-        # transformers.initialization skips tensors already loaded from the checkpoint, so a
+        # runtime.initialization skips tensors already loaded from the checkpoint, so a
         # partially missing module never re-initializes its loaded siblings.
         std = self.config.initializer_range
         if isinstance(module, nn.Linear):

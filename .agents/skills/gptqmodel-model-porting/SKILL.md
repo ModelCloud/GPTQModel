@@ -56,7 +56,8 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
      `gptqmodel/models/ports/rotary.py`; declare `layout` and override
      `compute_frequencies` only, never re-register buffers or rebuild the
      cos/sin phase;
-   - weight init through `transformers.initialization`;
+   - weight init through `gptqmodel/models/ports/runtime/initialization.py`
+     (`from ...runtime import initialization as init`); never `transformers.initialization`;
    - no `_supports_cache_class` / `_supports_static_cache` /
      `_supports_quantized_cache` / `_supports_flash_attn_2`, no version
      checks, no `try/except ImportError` around Transformers symbols.
