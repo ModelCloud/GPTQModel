@@ -27,6 +27,8 @@ from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM 
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.hf import load_model_config
+from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_projection
+from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 from tests.port_assets import read_port_asset
 
 
@@ -156,6 +158,25 @@ def tiny_config(**overrides):
     return config
 
 
+def assert_released_state_matches(source, runtime):
+    """Every released tensor equals the runtime tensor the loader maps it to.
+
+    The native port stores canonical leaves (``token_embedding``, ``q``,
+    ``gate``...) while the pinned Transformers oracle publishes ``embed_tokens``
+    and ``*_proj``. Compare through the same rename table the loader applies, and
+    assert the mapping covers both state dicts so no tensor is skipped.
+    """
+    released = source.state_dict()
+    state = runtime.state_dict()
+    mapping = runtime_checkpoint_key_map(runtime, released)
+    assert set(mapping) == set(released)
+    assert set(mapping.values()) == set(state)
+    for key, value in released.items():
+        actual = state[mapping[key]]
+        assert actual.shape == value.shape, key
+        torch.testing.assert_close(actual, value, rtol=0, atol=0)
+
+
 def test_definition_owns_exact_native_qwen3():
     assert isinstance(Qwen3QModel.loader, LocalModelLoader)
     model = Qwen3QModel.loader.from_config(VendoredQwen3Config.from_dict(tiny_config().to_dict()))
@@ -219,8 +240,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
     if family == "qwen3":
         messages = [{"role": "user", "content": "Hello 你好"}]
         assert loaded.tokenizer.apply_chat_template(messages) == safe_tokenizer.apply_chat_template(messages)
-    for key, value in source.state_dict().items():
-        torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
+    assert_released_state_matches(source, loaded.model)
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, source(ids).logits, rtol=0, atol=0)
         for beams in [1, 3]:
@@ -250,8 +270,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
         ]:
             assert getattr(loaded.model.generation_config, name) == getattr(source.generation_config, name)
         assert loaded.tokenizer.encode("Marin and Qwen: café 你好!") == ids[0].tolist()
-        for key, value in source.state_dict().items():
-            torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
+        assert_released_state_matches(source, loaded.model)
         assert list(target.glob("*.safetensors"))
         assert not list(target.glob("*.bin"))
     assert not marker.exists()
@@ -279,8 +298,7 @@ def test_raw_marin_public_fail_repair_retry_same_checkpoint(tmp_path, monkeypatc
         trust_remote_code=trust,
         attn_implementation="eager",
     )
-    for key, value in source.state_dict().items():
-        torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
+    assert_released_state_matches(source, loaded.model)
     ids = loaded.tokenizer("retry café", return_tensors="pt").input_ids
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, source(ids).logits, rtol=0, atol=0)
@@ -300,11 +318,12 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
         dtype=torch.float16,
         attn_implementation="eager",
     )
+    released = source.state_dict()
     dense = {
-        key: value.detach().to(torch.float16).clone()
-        for key, value in source.state_dict().items()
+        runtime_key: released[released_key].detach().to(torch.float16).clone()
+        for released_key, runtime_key in runtime_checkpoint_key_map(loaded.model, released).items()
         if not any(
-            f".{projection}." in key
+            f".{projection}." in released_key
             for projection in ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
         )
     }
@@ -354,17 +373,20 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
 
 def independent_decoder(model, ids, positions):
     """Explicit float64 equations; never call native norm/attention/RoPE helpers."""
-    state = {key: value.detach().double() for key, value in model.state_dict().items()}
     config = model.config
     head_dim = config.head_dim
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
+    body = model.model
+    # Reach weights through the port's role resolvers so the oracle stays
+    # independent of whether a decoder registers ``q_proj`` or the canonical ``q``.
+    embedding = body.get_submodule(resolve_embedding_name(body))
 
-    def linear(x, path):
-        bias = state.get(path + ".bias", 0)
-        return x @ state[path + ".weight"].T + bias
+    def linear(x, projection):
+        bias = 0 if projection.bias is None else projection.bias.detach().double()
+        return x @ projection.weight.detach().double().T + bias
 
-    def norm(x, path):
-        return x * (x.square().mean(-1, keepdim=True) + config.rms_norm_eps).rsqrt() * state[path + ".weight"]
+    def norm(x, module):
+        return x * (x.square().mean(-1, keepdim=True) + config.rms_norm_eps).rsqrt() * module.weight.detach().double()
 
     rope = config.rope_parameters
     freq = rope["rope_theta"] ** (-torch.arange(0, head_dim, 2, dtype=torch.float64) / head_dim)
@@ -384,17 +406,18 @@ def independent_decoder(model, ids, positions):
         left, right = x.chunk(2, dim=-1)
         return x * angles.cos() + torch.cat([-right, left], dim=-1) * angles.sin()
 
-    x = state["model.embed_tokens.weight"][ids]
+    x = embedding.weight.detach().double()[ids]
     length = ids.shape[1]
     row = torch.arange(length)
     for index in range(config.num_hidden_layers):
-        root = f"model.layers.{index}."
-        y = norm(x, root + "input_layernorm")
-        queries = linear(y, root + "self_attn.q_proj").view(*ids.shape, heads, head_dim)
-        keys = linear(y, root + "self_attn.k_proj").view(*ids.shape, kv_heads, head_dim)
-        values = linear(y, root + "self_attn.v_proj").view(*ids.shape, kv_heads, head_dim).transpose(1, 2)
-        queries = rotate(norm(queries, root + "self_attn.q_norm").transpose(1, 2))
-        keys = rotate(norm(keys, root + "self_attn.k_norm").transpose(1, 2))
+        layer = body.layers[index]
+        attention = layer.self_attn
+        y = norm(x, layer.input_layernorm)
+        queries = linear(y, resolve_projection(attention, "q")).view(*ids.shape, heads, head_dim)
+        keys = linear(y, resolve_projection(attention, "k")).view(*ids.shape, kv_heads, head_dim)
+        values = linear(y, resolve_projection(attention, "v")).view(*ids.shape, kv_heads, head_dim).transpose(1, 2)
+        queries = rotate(norm(queries, attention.q_norm).transpose(1, 2))
+        keys = rotate(norm(keys, attention.k_norm).transpose(1, 2))
         keys = keys.repeat_interleave(heads // kv_heads, dim=1)
         values = values.repeat_interleave(heads // kv_heads, dim=1)
         scores = queries @ keys.transpose(-1, -2) / head_dim**0.5
@@ -403,11 +426,12 @@ def independent_decoder(model, ids, positions):
             permitted &= row[None, :] > row[:, None] - config.sliding_window
         scores = scores.masked_fill(~permitted, -torch.inf).softmax(-1)
         context = (scores @ values).transpose(1, 2).reshape(*ids.shape, heads * head_dim)
-        x = x + linear(context, root + "self_attn.o_proj")
-        y = norm(x, root + "post_attention_layernorm")
-        gate = linear(y, root + "mlp.gate_proj")
-        x = x + linear(gate.sigmoid() * gate * linear(y, root + "mlp.up_proj"), root + "mlp.down_proj")
-    return linear(norm(x, "model.norm"), "lm_head")
+        x = x + linear(context, resolve_projection(attention, "out"))
+        y = norm(x, layer.post_attention_layernorm)
+        mlp = layer.mlp
+        gate = linear(y, resolve_projection(mlp, "gate"))
+        x = x + linear(gate.sigmoid() * gate * linear(y, resolve_projection(mlp, "up")), resolve_projection(mlp, "down"))
+    return linear(norm(x, body.norm), model.lm_head)
 
 
 @pytest.mark.parametrize(
@@ -511,5 +535,4 @@ def test_subfolder_selection_and_corrupt_safetensors_repair_retry(tmp_path):
         attn_implementation="eager",
     )
     assert type(loaded.model) is VendoredQwen3ForCausalLM
-    for key, value in model.state_dict().items():
-        torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
+    assert_released_state_matches(model, loaded.model)
