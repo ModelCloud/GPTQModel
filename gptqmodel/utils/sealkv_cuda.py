@@ -884,9 +884,12 @@ if tl is not None:
             valid = t < blocks * 16
             record = (t // 16).to(tl.int64) * BH + kvrow
             # K2V2 and K3V2 benefit from gathering the 2-bit words.
-            direct_words: tl.constexpr = KB == 4 or VB != 2
-            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, direct_words)
-            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, direct_words)
+            # Gather the 2-bit words for a 4/2 value tile; the mixed tile pays
+            # for fewer aligned word transactions than direct loads. K keeps
+            # its existing schedule because 2-bit keys prefer direct loads
+            # when the value trellis is wider than two bits.
+            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, KB == 4 or VB != 2)
+            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4)
         if WIDE_DOT:
             score = tl.dot(q, tl.trans(_round_tf32(k)), input_precision="tf32") * SCALE
         elif G > 1:
