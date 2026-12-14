@@ -11,8 +11,218 @@ modeling forward path touches this module.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import torch
+from transformers.core_model_loading import (
+    Concatenate,
+    MergeModulelist,
+    Transpose,
+    WeightConverter,
+)
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as _framework_attention
 from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
+
+
+_GATED_BANKS = ("gate_up_proj", "fused_gate_up")
+_SINGLE_BANKS = (
+    ("down_proj", ("down", "down_proj", "w2"), ("down_proj_bias",)),
+    ("down", ("down", "down_proj", "w2"), ("down_bias", "down_proj_bias")),
+    ("up", ("up", "up_proj"), ("up_bias", "up_proj_bias")),
+    ("up_proj", ("up", "up_proj"), ("up_proj_bias",)),
+)
+_GATED_SPLIT_PAIRS = (("gate", "up"), ("gate_proj", "up_proj"), ("w1", "w3"))
+
+
+def _collect_checkpoint_keys(state_dict, checkpoint_files) -> set[str]:
+    if state_dict is not None:
+        return set(state_dict.keys())
+    keys: set[str] = set()
+    for file in checkpoint_files or ():
+        path = str(file)
+        if path.endswith(".safetensors"):
+            from gptqmodel.weight_loader import safe_open
+
+            with safe_open(path, framework="pt") as handle:
+                keys.update(handle.keys())
+        elif path.endswith((".bin", ".pt", ".pth")):
+            loaded = torch.load(path, map_location="meta", weights_only=True)
+            if isinstance(loaded, dict):
+                keys.update(loaded.keys())
+    return keys
+
+
+def _existing_converter_matches(existing, target_key: str, source_suffixes: tuple[str, ...]) -> bool:
+    for transform in existing or ():
+        if not isinstance(transform, WeightConverter):
+            continue
+        targets = transform.target_patterns
+        if isinstance(targets, str):
+            targets = [targets]
+        if not any(target_key == pat or target_key.endswith(f".{pat}") or target_key.endswith(pat) for pat in targets):
+            continue
+        sources = transform.source_patterns
+        if isinstance(sources, str):
+            sources = [sources]
+        if len(sources) == len(source_suffixes) and all(
+            src.endswith(suffix) for src, suffix in zip(sources, source_suffixes)
+        ):
+            return True
+    return False
+
+
+def _candidate_prefixes(prefix: str, base_prefix: str) -> tuple[str, ...]:
+    if base_prefix and prefix.startswith(f"{base_prefix}."):
+        return (prefix, prefix[len(base_prefix) + 1 :])
+    return (prefix,)
+
+
+def _split_expert_weight_converters(model, state_dict, checkpoint_files, existing_mapping):
+    """Build WeightConverters to pack defused/split per-expert checkpoints into fused MoE banks."""
+    fused_modules = []
+    for prefix, module in model.named_modules():
+        if not prefix:
+            continue
+        params = dict(module.named_parameters(recurse=False))
+        if any(
+            name in params and params[name].dim() == 3
+            for name in (*_GATED_BANKS, *(entry[0] for entry in _SINGLE_BANKS))
+        ):
+            fused_modules.append((prefix, module, params))
+    if not fused_modules:
+        return []
+
+    checkpoint_keys = _collect_checkpoint_keys(state_dict, checkpoint_files)
+    if not checkpoint_keys:
+        return []
+
+    base_prefix = getattr(model, "base_model_prefix", "") or ""
+    converters = []
+    for prefix, module, params in fused_modules:
+        is_transposed = bool(getattr(module, "is_transposed", False))
+        prefixes = _candidate_prefixes(prefix, base_prefix)
+
+        # 1. Gated fused banks (gate_up_proj / fused_gate_up) + optional 2D bias.
+        for bank_name in _GATED_BANKS:
+            bank = params.get(bank_name)
+            if bank is None or bank.dim() != 3:
+                continue
+            target_key = f"{prefix}.{bank_name}"
+            if any(f"{cand}.{bank_name}" in checkpoint_keys for cand in prefixes):
+                continue
+            num_experts = bank.shape[0]
+            matched_pair = None
+            matched_prefix = None
+            for cand in prefixes:
+                for gate_leaf, up_leaf in _GATED_SPLIT_PAIRS:
+                    if all(
+                        f"{cand}.{i}.{gate_leaf}.weight" in checkpoint_keys
+                        and f"{cand}.{i}.{up_leaf}.weight" in checkpoint_keys
+                        for i in range(num_experts)
+                    ):
+                        matched_pair = (gate_leaf, up_leaf)
+                        matched_prefix = cand
+                        break
+                if matched_pair is not None:
+                    break
+            if matched_pair is None:
+                continue
+            gate_leaf, up_leaf = matched_pair
+            if not _existing_converter_matches(
+                existing_mapping, target_key, (f".{gate_leaf}.weight", f".{up_leaf}.weight")
+            ):
+                ops = [MergeModulelist(dim=0), Concatenate(dim=1)]
+                if is_transposed:
+                    ops.append(Transpose(dim0=1, dim1=2))
+                converters.append(
+                    WeightConverter(
+                        source_patterns=[
+                            f"{matched_prefix}.*.{gate_leaf}.weight",
+                            f"{matched_prefix}.*.{up_leaf}.weight",
+                        ],
+                        target_patterns=target_key,
+                        operations=ops,
+                    )
+                )
+            bias_name = f"{bank_name}_bias"
+            bias_param = params.get(bias_name)
+            if (
+                bias_param is not None
+                and bias_param.dim() == 2
+                and not any(f"{cand}.{bias_name}" in checkpoint_keys for cand in prefixes)
+                and all(
+                    f"{matched_prefix}.{i}.{gate_leaf}.bias" in checkpoint_keys
+                    and f"{matched_prefix}.{i}.{up_leaf}.bias" in checkpoint_keys
+                    for i in range(num_experts)
+                )
+            ):
+                bias_target = f"{prefix}.{bias_name}"
+                if not _existing_converter_matches(
+                    existing_mapping, bias_target, (f".{gate_leaf}.bias", f".{up_leaf}.bias")
+                ):
+                    converters.append(
+                        WeightConverter(
+                            source_patterns=[
+                                f"{matched_prefix}.*.{gate_leaf}.bias",
+                                f"{matched_prefix}.*.{up_leaf}.bias",
+                            ],
+                            target_patterns=bias_target,
+                            operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
+                        )
+                    )
+
+        # 2. Single-projection 3D banks (down_proj / down / up / up_proj) + optional 2D bias.
+        for bank_name, leaf_candidates, bias_names in _SINGLE_BANKS:
+            bank = params.get(bank_name)
+            if bank is None or bank.dim() != 3:
+                continue
+            target_key = f"{prefix}.{bank_name}"
+            if any(f"{cand}.{bank_name}" in checkpoint_keys for cand in prefixes):
+                continue
+            num_experts = bank.shape[0]
+            matched_leaf = None
+            matched_prefix = None
+            for cand in prefixes:
+                for leaf in leaf_candidates:
+                    if all(f"{cand}.{i}.{leaf}.weight" in checkpoint_keys for i in range(num_experts)):
+                        matched_leaf = leaf
+                        matched_prefix = cand
+                        break
+                if matched_leaf is not None:
+                    break
+            if matched_leaf is None:
+                continue
+            if not _existing_converter_matches(existing_mapping, target_key, (f".{matched_leaf}.weight",)):
+                ops = [MergeModulelist(dim=0)]
+                if is_transposed:
+                    ops.append(Transpose(dim0=1, dim1=2))
+                converters.append(
+                    WeightConverter(
+                        source_patterns=f"{matched_prefix}.*.{matched_leaf}.weight",
+                        target_patterns=target_key,
+                        operations=ops,
+                    )
+                )
+            for bias_name in bias_names:
+                bias_param = params.get(bias_name)
+                if (
+                    bias_param is not None
+                    and bias_param.dim() == 2
+                    and not any(f"{cand}.{bias_name}" in checkpoint_keys for cand in prefixes)
+                    and all(f"{matched_prefix}.{i}.{matched_leaf}.bias" in checkpoint_keys for i in range(num_experts))
+                ):
+                    bias_target = f"{prefix}.{bias_name}"
+                    if not _existing_converter_matches(existing_mapping, bias_target, (f".{matched_leaf}.bias",)):
+                        converters.append(
+                            WeightConverter(
+                                source_patterns=f"{matched_prefix}.*.{matched_leaf}.bias",
+                                target_patterns=bias_target,
+                                operations=[MergeModulelist(dim=0)],
+                            )
+                        )
+                    break
+
+    return converters
 
 
 def get_framework_attention_interface(name, default):
@@ -64,6 +274,14 @@ def resize_token_embeddings(model, *args, **kwargs):
 
 
 def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    extra_converters = _split_expert_weight_converters(
+        model, state_dict, checkpoint_files, getattr(load_config, "weight_mapping", None)
+    )
+    if extra_converters:
+        load_config = replace(
+            load_config,
+            weight_mapping=[*(load_config.weight_mapping or ()), *extra_converters],
+        )
     return _FrameworkModel._load_pretrained_model(
         model, state_dict, checkpoint_files, load_config, expected_keys
     )
