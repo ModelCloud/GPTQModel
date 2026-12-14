@@ -20,6 +20,16 @@ _SIMDS = 8
 _MATRIX_MIN_PACKED_TOKENS = 32768 - 384
 
 
+def _packed_tile_mode(dtype, group, tokens, key_bits):
+    """Select the packed-attention tile from its staged-value representation."""
+    matrix = dtype == mx.bfloat16 and group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS
+    if not matrix:
+        return False, _SCALAR_TILE
+    if tokens < 65536 - 384:
+        return True, _MATRIX_TILE_K2_32K if key_bits == 2 else _MATRIX_TILE_K3_32K
+    return True, _MATRIX_TILE_LONG
+
+
 @lru_cache(maxsize=16)
 def _packed_tile_kernel(matrix, storage_tile):
     if matrix:
@@ -283,13 +293,9 @@ def packed_attention(query, chunks, book, signs, key_bits, scale):
         tokens = span["k_codes"].shape[-3] * 16
         # Include each dense region once, including with fragmented packed histories.
         lengths = (tokens, sink["k"].shape[-2], tail["k"].shape[-2]) if index == 0 else (tokens, 0, 0)
-        matrix = group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS
-        if not matrix:
-            tile = _SCALAR_TILE
-        elif tokens < 65536 - 384:
-            tile = _MATRIX_TILE_K2_32K if key_bits == 2 else _MATRIX_TILE_K3_32K
-        else:
-            tile = _MATRIX_TILE_LONG
+        # Both rotated protected values and reconstructed packed values can
+        # exceed FP16 range. Only the scalar tile keeps those values in FP32.
+        matrix, tile = _packed_tile_mode(query.dtype, group, tokens, key_bits)
         splits = sum((length + tile - 1) // tile for length in lengths)
         if matrix:
             geometry_inputs = []

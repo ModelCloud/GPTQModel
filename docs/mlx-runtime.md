@@ -619,6 +619,54 @@ widths 32, 64, 128 and 256, the Metal cache replay writes the protected and
 packed spans directly into the attention tensors. Each SIMD group reconstructs
 one row, including the full Hadamard transform. See the
 [direct replay implementation](../gptqmodel/utils/sealkv_mlx_cache.py).
+Single-token attention can instead read the packed cache directly. The matrix
+tile stages reconstructed values in BF16 before its FP32 accumulation. FP16
+cache values can rotate beyond the FP16 range even when the final attention
+result fits, so FP16 uses the 48-token scalar tile with FP32 value scratch.
+
+The pre-fix predicate at
+[`gptqmodel/utils/sealkv_mlx_attention.py:282`](https://github.com/ModelCloud/GPTQModel/blob/921a2853b89ab611c99c1a20ac041f202e246b9f/gptqmodel/utils/sealkv_mlx_attention.py#L282)
+was `matrix = group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS`. It admitted
+FP16 caches to a kernel whose `values_half` staging is typed as the activation
+dtype. The regression's finite rotated value of 92,681.9 then became `inf`.
+The current
+`_packed_tile_mode` predicate adds the activation-dtype requirement before
+choosing a tile.
+
+| Packed-attention condition | Before | After |
+| --- | --- | --- |
+| BF16, group 4, at least 32,384 packed tokens | matrix tile, BF16 staging | matrix tile, BF16 staging |
+| FP16, group 4, at least 32,384 packed tokens | matrix tile, FP16 staging, possible `inf` | scalar tile, FP32 staging |
+| Any dtype, group 1 or 2 | scalar tile, FP32 staging | scalar tile, FP32 staging |
+
+The scalar kernel writes FP32 partial outputs and normalizers. The merge and
+inverse rotation remain FP32 and round once to `query.dtype`. This keeps the
+overflow out of the transient value staging while preserving the visible FP16
+output contract.
+
+```mermaid
+flowchart TD
+    A["packed_attention"] --> B{"BF16, four query heads per KV head, and at least 32,384 packed tokens?"}
+    B -->|Yes| C["96-token matrix tile"]
+    B -->|No| D["48-token scalar tile with FP32 value scratch"]
+    C --> E["FP32 merge of tile outputs and normalizers"]
+    D --> E
+```
+
+The native paired timing probe is reproducible with:
+
+```sh
+BASE_CHECKOUT=/tmp/gptqmodel-sealkv-prefix-f5ef10bc
+git worktree add --detach "$BASE_CHECKOUT" f5ef10bc23aff79d448aefd96cc9d016390588fb
+PYTHONPATH=. python scripts/benchmark_sealkv_mlx_attention.py \
+  "$BASE_CHECKOUT/gptqmodel/utils/sealkv_mlx_attention.py"
+```
+
+The probe compares 32K and 64K contexts with resident operands, five warmups,
+and 31 alternating synchronized runs. BF16 changed only within run noise
+because both sides use the same BF16 dispatch. The native Metal validation
+records the FP16 penalty and final fixed-run timings in pull request #9365.
+
 The tested FP32 cache outputs match the Torch
 `SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
 codebooks. Sliding-window models are rejected because the SealKV window
