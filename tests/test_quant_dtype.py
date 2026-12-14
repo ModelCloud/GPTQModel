@@ -4,6 +4,7 @@
 import gc
 import os
 import statistics
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -335,6 +336,68 @@ def _force_cuda_runtime(monkeypatch):
 def test_device_dtype_support_reports_arch_mapping(monkeypatch):
     _DTYPE_SUPPORT_CACHE.clear()
     _force_cuda_runtime(monkeypatch)
+
+
+@pytest.mark.timeout(20)
+def test_indexless_cuda_support_cache_is_per_current_device(monkeypatch):
+    """An indexless ``cuda`` device belongs to the calling thread's GPU.
+
+    Two workers on different GPUs must not share one capability entry (#9608).
+    The second thread waits for the first to publish its cache entry, so a
+    cache keyed only by ``device.type`` deterministically returns the first
+    thread's capability.
+    """
+
+    _DTYPE_SUPPORT_CACHE.clear()
+    _force_cuda_runtime(monkeypatch)
+    capabilities = {0: (8, 9), 4: (12, 0)}
+    state = threading.local()
+
+    def current_device():
+        return getattr(state, "device", 0)
+
+    def device_capability(device=None):
+        index = (
+            device.index
+            if device is not None and device.index is not None
+            else current_device()
+        )
+        return capabilities[index]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", current_device)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", device_capability)
+
+    first_done = threading.Event()
+    results = {}
+    errors = []
+
+    def worker(index, wait_for_first):
+        try:
+            state.device = index
+            if wait_for_first and not first_done.wait(timeout=10):
+                raise TimeoutError("the first thread never published its entry")
+            support = get_device_dtype_support(torch.device("cuda"))
+            results[index] = (support.device, support.capability)
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            errors.append(exc)
+        finally:
+            if not wait_for_first:
+                first_done.set()
+
+    first = threading.Thread(target=worker, args=(0, False), daemon=True)
+    second = threading.Thread(target=worker, args=(4, True), daemon=True)
+    first.start()
+    second.start()
+    first.join(timeout=10)
+    second.join(timeout=10)
+
+    assert not first.is_alive() and not second.is_alive(), "worker thread hung"
+    assert not errors, errors
+    assert results == {
+        0: (torch.device("cuda", 0), (8, 9)),
+        4: (torch.device("cuda", 4), (12, 0)),
+    }
 
 
 @pytest.mark.skipif(not hasattr(torch, "float8_e4m3fn"), reason="float8 dtype not available")
