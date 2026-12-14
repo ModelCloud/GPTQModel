@@ -1616,13 +1616,10 @@ def resolve_resave_format_conversion(quantize_config: QuantizeConfig) -> Optiona
     writer emits a mislabelled checkpoint.
     """
 
-    source_format = getattr(quantize_config, "_checkpoint_format_on_disk", None)
-    if source_format is None:
-        return None
-    target_format = resolve_quant_format(quantize_config.format, quantize_config.method)
-    if source_format == target_format:
-        return None
-
+    # Validate every layout field before the format fast path. A caller that
+    # only flips `sym` or `desc_act` keeps the same format, but the packed
+    # weights no longer match the new config; the old early return let that
+    # write a mislabelled checkpoint (or one its own loader rejects).
     snapshot = getattr(quantize_config, "_checkpoint_layout_snapshot", None) or {}
     changed = [
         field
@@ -1636,6 +1633,14 @@ def resolve_resave_format_conversion(quantize_config: QuantizeConfig) -> Optiona
             + " while re-saving a loaded checkpoint: the packed weights would no longer "
             "match the config. Re-quantize from the dense source instead."
         )
+
+    source_format = getattr(quantize_config, "_checkpoint_format_on_disk", None)
+    if source_format is None:
+        return None
+    target_format = resolve_quant_format(quantize_config.format, quantize_config.method)
+    if source_format == target_format:
+        return None
+
     if (
         source_format in _RESAVE_CONVERTIBLE_GPTQ_FORMATS
         and target_format in _RESAVE_CONVERTIBLE_GPTQ_FORMATS
