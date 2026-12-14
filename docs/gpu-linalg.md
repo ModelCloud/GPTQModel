@@ -395,6 +395,38 @@ their input dtype with autocast disabled.
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
 ```
 
+## Feature-axis norms for FP16 and BF16 calibration
+
+GPTAQ and FOEM can reduce the feature axis of a `[features, tokens]`
+calibration matrix. FP16 and BF16 requests with FP32 output now use a
+column-major native kernel. Adjacent lanes load adjacent tokens, which avoids
+the strided access pattern of a per-token reduction over the feature axis.
+Wide matrices use a split first pass and a second pass that combines column
+tiles and writes the final FP32 norm.
+
+The dispatch envelope is selected separately for each target GPU. It covers
+projection widths from 512 through 16,384 and row counts from 16 through
+4,096, with row limits chosen from measured non-regressing regions. Padded
+column strides are supported. Empty matrices, unsupported dtypes, gradient
+inputs, and shapes outside the measured envelope continue to use Torch.
+
+The sweep includes the natural row counts from 1 Mi-element and 2 Mi-element
+calibration chunks, both low-precision dtypes, and keeps inputs resident.
+
+| Device | Qualified cases | Minimum | Median | Maximum | Maximum relative error vs FP64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 5090 | 154 | 1.05× | 1.16× | 1.71× | 2.45e-7 |
+| RTX 4090 | 38 | 1.13× | 1.26× | 1.53× | 2.31e-7 |
+| Radeon AI PRO R9700 | 130 | 1.03× | 1.36× | 2.74× | 2.49e-7 |
+
+Measurements use warmed public `linalg_dispatch`, resident inputs, rotating
+Torch/native timing order, and the median of nine samples. Cases that did not
+remain above parity across repeated sweeps stay on Torch.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-feature-axis
+```
+
 ## Range-safe norms of transposed calibration rows
 
 GPTAQ and FOEM can pass a feature-major capture to the sink-row cap. The

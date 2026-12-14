@@ -50,6 +50,29 @@ def _implementation(name: str):
 def try_gpu(name: str, *args, **kwargs):
     """Run a validated forward kernel or return ``None`` for Torch fallback."""
 
+    if name == "vector_norm" and args:
+        # Its predicate validates the input tensor, device, gradient mode and
+        # shape envelope. Avoid repeating those tensor checks in the generic
+        # multi-operand validation below.
+        if (
+            torch.compiler.is_compiling()
+            or torch.autograd.forward_ad._current_level >= 0
+            or torch._C._are_functorch_transforms_active()
+            or type(args[0]) is not torch.Tensor
+            or args[0].is_conj()
+        ):
+            return None
+        implementation = _implementation(name)
+        if implementation is None:
+            return None
+        op, supported = implementation
+        try:
+            if supported(*args, **kwargs):
+                return op(*args, **kwargs)
+        except KernelBuildError:
+            pass
+        return None
+
     if torch.compiler.is_compiling() or not supported_device(args[0], kernel=_MODULES.get(name)):
         return None
     if torch.autograd.forward_ad._current_level >= 0 or torch._C._are_functorch_transforms_active():

@@ -62,10 +62,86 @@ _RDNA4_LOW_PRECISION_WIDTHS = {
 }
 
 
+def _feature_norm_rows_supported(rows: int, width: int, target: str) -> bool:
+    """Return the measured feature-axis FP16/BF16 L2 envelope."""
+    if target == "sm_120":
+        if width == 512:
+            return 128 <= rows <= 4096
+        if width == 1024:
+            return 64 <= rows <= 4096
+        if width == 1536:
+            return 64 <= rows <= 2048
+        if width == 2048:
+            return 32 <= rows <= 2048
+        if width == 3072:
+            return 32 <= rows <= 2048
+        if width == 4096:
+            return 16 <= rows <= 1536
+        if width == 5120:
+            return 16 <= rows <= 1536
+        if width == 6144:
+            return 128 <= rows <= 1024
+        if width == 8192:
+            return 128 <= rows <= 1024
+        if width == 11008:
+            return 128 <= rows <= 1024
+        if width in (12288, 14336, 16384):
+            return 128 <= rows <= 512
+        return False
+    if target == "sm_89":
+        limits = {
+            5120: 512,
+            6144: 512,
+            8192: 512,
+            11008: 512,
+            12288: 512,
+            14336: 512,
+            16384: 512,
+        }
+        minimums = {
+            5120: 256,
+            6144: 128,
+            8192: 128,
+            11008: 256,
+            12288: 128,
+            14336: 128,
+            16384: 128,
+        }
+        return minimums.get(width, 0) <= rows <= limits.get(width, 0)
+    if target == "gfx1201":
+        if width == 512:
+            return 64 <= rows <= 1536
+        if width == 1024:
+            return 32 <= rows <= 4096
+        if width == 1536:
+            return 32 <= rows <= 4096
+        if width == 2048:
+            return 16 <= rows <= 4096
+        if width == 3072:
+            return 384 <= rows <= 1536
+        if width == 4096:
+            return 384 <= rows <= 2048
+        if width in (5120, 6144):
+            return 768 <= rows <= 2048
+        if width == 11008:
+            return 16 <= rows <= 384
+        if width in (12288, 14336):
+            return 16 <= rows and rows <= 192
+        if width == 16384:
+            return 16 <= rows and rows <= 32
+    return False
+
+
 def _blackwell_rows_supported(rows: int, width: int, fp32: bool) -> bool:
     if width == 6144:
-        return 32 <= rows <= (1536 if fp32 else 4096)
-    if width not in (8192, 11008, 12288, 14336):
+        return 32 <= rows <= (1536 if fp32 else 4096) and not (not fp32 and rows == 1536)
+    if width == 5120:
+        return (16 <= rows <= 2048) if fp32 else (63 <= rows <= 3072)
+    if width == 8192:
+        return (1024 <= rows <= 1536) if fp32 else (2048 <= rows <= 4096)
+    if width == 16384:
+        return (512 <= rows <= 1536) if fp32 else (1024 <= rows <= 3072)
+    if width not in (11008, 12288, 14336):
         return False
     if fp32:
         return (1024 if width == 8192 else 768) <= rows <= 1536
@@ -74,6 +150,15 @@ def _blackwell_rows_supported(rows: int, width: int, fp32: bool) -> bool:
 
 def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dtype=None, out=None) -> bool:
     """Check the validated envelope without compilation or synchronization."""
+    feature_axis = (
+        type(x) is torch.Tensor
+        and type(dim) is int
+        and x.dim() == 2
+        and dim in (0, -2)
+        and x.dtype in _LOW_PRECISION
+        and ord == 2
+        and dtype == torch.float32
+    )
     if (
         out is not None
         or type(x) is not torch.Tensor
@@ -82,12 +167,17 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dt
         or torch.autograd.forward_ad._current_level >= 0
         or x.is_neg()
         or x.dim() == 0
-        or not x.is_contiguous()
-        or x.storage_offset() % 4
         or type(ord) not in (int, float)
         or ord not in (2, math.inf)
         or type(keepdim) is not bool
     ):
+        return False
+    if feature_axis:
+        if x.shape[0] <= 0 or x.shape[1] <= 0 or x.stride(1) != 1 or x.stride(0) < x.shape[1]:
+            return False
+        target = _device_target(x.device)
+        return target is not None and _feature_norm_rows_supported(x.shape[1], x.shape[0], target)
+    if not x.is_contiguous() or x.storage_offset() % 4:
         return False
     fp32 = x.dtype == torch.float32
     if fp32:
@@ -124,9 +214,15 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dt
         if not supported and (fp32 or ord == 2 or dtype != torch.float32):
             if torch.version.hip:
                 row_counts = _RDNA4_FP32_WIDTHS if fp32 else _RDNA4_LOW_PRECISION_WIDTHS
+                if width == 5120 and not fp32:
+                    supported = 16 <= shape[0] <= 256
+                elif width == 6144:
+                    supported = 16 <= shape[0] <= 64
+                elif width == 16384:
+                    supported = 128 <= shape[0] <= 384 if fp32 else 223 <= shape[0] <= 384
             else:
                 row_counts = _ADA_FP32_WIDTHS if fp32 else _ADA_LOW_PRECISION_WIDTHS
-            supported = shape[0] in row_counts.get(width, ())
+            supported = supported or shape[0] in row_counts.get(width, ())
     else:
         return False
     return supported
@@ -146,7 +242,10 @@ def _unchecked_vector_norm(x, ord=2, dim=None, keepdim=False, *, dtype=None, out
         dtype = x.dtype
         if dtype in _LOW_PRECISION and torch.is_autocast_enabled("cuda"):
             dtype = torch.float32
-    return load_kernel("vector_norm", x.device).vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
+    kernel = load_kernel("vector_norm", x.device)
+    if x.dim() == 2 and dim in (0, -2):
+        return kernel.feature_norm(x, keepdim)
+    return kernel.vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
 
 
 def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:
