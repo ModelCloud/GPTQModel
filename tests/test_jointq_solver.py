@@ -20,6 +20,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, JointQConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.jointq import (
+    _INTEGER_SEARCH_BLOCK,
     JointQ,
     _build_group_plan,
     _clip_candidate,
@@ -750,3 +751,160 @@ def test_jointq_retry_checks_solver_precision_once(device):
     assert task.jointq_diagnostics["retried"]
     assert torch.isfinite(result[0]).all()
     assert probes == [layer.weight.device]
+
+
+def _integer_search_reference(
+    group_energy,
+    codes,
+    hessian_block,
+    *,
+    zero,
+    max_code,
+    tolerance,
+    stall_fraction,
+    iteration_cap,
+):
+    """The pre-optimization loop, kept as an independent expected result."""
+
+    dtype = group_energy.dtype
+    rows = codes.shape[0]
+    size = codes.shape[1]
+    work = codes.to(dtype) - zero
+    cache = work @ hessian_block
+    beta = (work * group_energy).sum(dim=1)
+    gamma = (work * cache).sum(dim=1)
+    kappa = torch.where(gamma > tolerance, beta.square() / gamma, torch.zeros_like(beta))
+    diag = hessian_block.diagonal()
+    cap = int(iteration_cap) if iteration_cap else 10 * size
+    iterations = 0
+    for _ in range(cap):
+        iterations += 1
+        beta_plus = beta.unsqueeze(1) + group_energy
+        gamma_plus = gamma.unsqueeze(1) + 2.0 * cache + diag.unsqueeze(0)
+        ok_plus = (codes < max_code) & (gamma_plus > tolerance)
+        kappa_plus = torch.where(
+            ok_plus,
+            beta_plus.square() / gamma_plus.clamp_min(tolerance),
+            torch.zeros_like(beta_plus),
+        )
+        beta_minus = beta.unsqueeze(1) - group_energy
+        gamma_minus = gamma.unsqueeze(1) - 2.0 * cache + diag.unsqueeze(0)
+        ok_minus = (codes > 0) & (gamma_minus > tolerance)
+        kappa_minus = torch.where(
+            ok_minus,
+            beta_minus.square() / gamma_minus.clamp_min(tolerance),
+            torch.zeros_like(beta_minus),
+        )
+        best_plus, index_plus = kappa_plus.max(dim=1)
+        best_minus, index_minus = kappa_minus.max(dim=1)
+        take_plus = best_plus >= best_minus
+        best = torch.where(take_plus, best_plus, best_minus)
+        improvement = best - kappa
+        if int((improvement < tolerance).sum()) > stall_fraction * rows:
+            break
+        move = improvement > tolerance
+        if not bool(move.any()):
+            break
+        move_rows = move.nonzero(as_tuple=False).squeeze(1)
+        index = torch.where(take_plus, index_plus, index_minus).index_select(0, move_rows)
+        delta = torch.where(take_plus, 1, -1).to(torch.int64).index_select(0, move_rows)
+        codes[move_rows, index] += delta
+        chosen_beta = torch.where(
+            take_plus,
+            beta_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
+            beta_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
+        )
+        chosen_gamma = torch.where(
+            take_plus,
+            gamma_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
+            gamma_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
+        )
+        chosen_kappa = torch.where(
+            take_plus,
+            kappa_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
+            kappa_minus.gather(1, index_minus.unsqueeze(1)).squeeze(1),
+        )
+        beta[move_rows] = chosen_beta.index_select(0, move_rows)
+        gamma[move_rows] = chosen_gamma.index_select(0, move_rows)
+        kappa[move_rows] = chosen_kappa.index_select(0, move_rows)
+        cache[move_rows] += (
+            delta.to(dtype).unsqueeze(1) * hessian_block.index_select(1, index).T
+        )
+    work = codes.to(dtype) - zero
+    cache = work @ hessian_block
+    beta = (work * group_energy).sum(dim=1)
+    gamma = (work * cache).sum(dim=1)
+    sigma = torch.where(gamma > tolerance, beta / gamma, torch.zeros_like(beta))
+    return codes, sigma, iterations
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("size,rows", [(7, 1), (32, 5), (128, 64)])
+def test_integer_search_matches_the_reference_loop(device, dtype, size, rows):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    torch.manual_seed(20261214 + size)
+    energy = torch.randn(rows, size, device=device, dtype=dtype)
+    codes = torch.randint(0, 16, (rows, size), device=device, dtype=torch.int64)
+    hessian = torch.randn(size, size, device=device, dtype=dtype)
+    hessian = hessian @ hessian.T / size
+    kwargs = {
+        "zero": 8.0,
+        "max_code": 15,
+        "tolerance": 1e-12,
+        "stall_fraction": 0.1,
+        "iteration_cap": 10 * size,
+    }
+
+    expected_codes, expected_sigma, _ = _integer_search_reference(
+        energy, codes.clone(), hessian, **kwargs
+    )
+    actual_codes, actual_sigma = _integer_search(
+        energy, codes.clone(), hessian, **kwargs
+    )
+
+    assert torch.equal(actual_codes, expected_codes)
+    assert torch.equal(actual_sigma, expected_sigma)
+
+
+def test_integer_search_batches_host_synchronization(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    torch.manual_seed(20261214)
+    rows, size = 256, 128
+    energy = torch.randn(rows, size, device="cuda", dtype=torch.float64)
+    codes = torch.randint(0, 16, (rows, size), device="cuda", dtype=torch.int64)
+    hessian = torch.randn(size, size, device="cuda", dtype=torch.float64)
+    hessian = hessian @ hessian.T / size
+    kwargs = {
+        "zero": 8.0,
+        "max_code": 15,
+        "tolerance": 1e-12,
+        "stall_fraction": 0.1,
+        "iteration_cap": 10 * size,
+    }
+
+    # Warm the compiled block before counting the host decisions.
+    _integer_search(energy, codes.clone(), hessian, **kwargs)
+    _, _, iterations = _integer_search_reference(
+        energy, codes.clone(), hessian, **kwargs
+    )
+    assert iterations > 100
+
+    calls = {"count": 0}
+    original = torch.Tensor.__bool__
+
+    def counted(self):
+        calls["count"] += 1
+        return original(self)
+
+    monkeypatch.setattr(torch.Tensor, "__bool__", counted)
+    _integer_search(energy, codes.clone(), hessian, **kwargs)
+    monkeypatch.undo()
+
+    # One host decision per block, not one (or two) per iteration.
+    assert calls["count"] <= (10 * size) // _INTEGER_SEARCH_BLOCK + 2
+    assert calls["count"] * 4 < iterations
