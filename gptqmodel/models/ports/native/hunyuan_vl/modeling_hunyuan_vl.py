@@ -88,7 +88,11 @@ class HunYuanVLVisionPatchEmbed(nn.Module):
         self.config = config
         p = config.patch_grid.patch_edge
         self.patch_embedding = nn.Conv2d(config.channels, config.hidden_size, p, stride=p)
-        self.position_embedding = nn.Embedding(config.max_vit_seq_len + 1, config.hidden_size)
+        # The position table covers the largest image the tower accepts, not the
+        # (possibly larger) patch budget: 2048 / 16 -> 128 x 128 + 1. Checkpoints
+        # ship this geometry even when max_vit_seq_len is 65536.
+        num_positions = (config.max_image_size // p) ** 2 + 1
+        self.position_embedding = nn.Embedding(num_positions, config.hidden_size)
 
     def forward(self, pixel_values, grid_thw):
         layer = self.patch_embedding
