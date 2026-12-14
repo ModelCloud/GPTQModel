@@ -132,9 +132,9 @@ def test_load_enables_runtime_policy(loaded_models):
     pytest.param("cuda", 4, 2, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
 ])
 def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key_bits, value_bits):
-    from gptqmodel import SealKVConfig
+    from gptqmodel import KVBitsConfig, SealKVConfig
 
-    model = GPTQModel.load(source, device=device, dtype=torch.float32, kv=SealKVConfig(key_bits, value_bits))
+    model = GPTQModel.load(source, device=device, dtype=torch.float32, kv=SealKVConfig(bits=KVBitsConfig(key_bits, value_bits)))
     ids = _ids(batch=1, length=384)
     output = model.generate(ids.to(device), min_new_tokens=3, max_new_tokens=3, return_dict_in_generate=True)
     dense, _ = loaded_models

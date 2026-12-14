@@ -1246,13 +1246,9 @@ def mlx_generate(model, tokenizer, **kwargs,):
         if isinstance(kv, SealKVConfig):
             from ..models.ports.qwen3.mlx_attention import with_sealkv_attention
 
-            model = with_sealkv_attention(model, kv)
-            if kv.balance_first_layer:
-                from dataclasses import replace
-
-                # The generation view has folded the scales into the norm weights.
-                kv = replace(kv, balance_first_layer=False)
-            sampling_params["prompt_cache"] = make_sealkv_mlx_cache(model, kv)
+            source = model
+            model = with_sealkv_attention(source, kv)
+            sampling_params["prompt_cache"] = make_sealkv_mlx_cache(model, kv, balance_applied=model is not source)
         elif isinstance(kv, TurboQuantConfig):
             sampling_params["prompt_cache"] = make_turboquant_mlx_cache(model, kv)
         else:

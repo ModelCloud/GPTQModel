@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from transformers import LlamaConfig
 
-from gptqmodel import SealKVConfig
+from gptqmodel import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_cuda import _packed_attention
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
@@ -39,7 +39,7 @@ def median_ms(fn, repeats, *, cuda_graph=False):
 
 @torch.inference_mode()
 def run(batch, length, policy, repeats, strips, cuda_graph, decode_step=False):
-    kb, vb = policy.key_bits, policy.value_bits
+    kb, vb = policy.bits.key, policy.bits.value
     dim, qheads, kvheads = 128, 32, 8
     blocks = (length - 384) // 16
     kw = {"device": "cuda", "dtype": torch.bfloat16}
@@ -104,7 +104,7 @@ def run(batch, length, policy, repeats, strips, cuda_graph, decode_step=False):
 
 @torch.inference_mode()
 def seal_latency(batch, policy, repeats):
-    kb, vb = policy.key_bits, policy.value_bits
+    kb, vb = policy.bits.key, policy.bits.value
     dim, heads = 128, 8
     cfg = LlamaConfig(head_dim=dim, num_attention_heads=32, num_key_value_heads=heads, num_hidden_layers=1)
     keys, values = (torch.randn(batch, heads, 657, dim, device="cuda", dtype=torch.bfloat16) for _ in range(2))
@@ -127,7 +127,7 @@ def seal_latency(batch, policy, repeats):
 
 @torch.inference_mode()
 def prefill_seal_latency(batch, length, policy, repeats):
-    kb, vb = policy.key_bits, policy.value_bits
+    kb, vb = policy.bits.key, policy.bits.value
     dim, heads = 128, 8
     cfg = LlamaConfig(head_dim=dim, num_attention_heads=32, num_key_value_heads=heads, num_hidden_layers=1)
     layer = make_kv_quant_cache(cfg, policy).layers[0]
@@ -139,7 +139,7 @@ def prefill_seal_latency(batch, length, policy, repeats):
 
 @torch.inference_mode()
 def materialize_latency(batch, length, policy, repeats):
-    kb, vb = policy.key_bits, policy.value_bits
+    kb, vb = policy.bits.key, policy.bits.value
     dim, heads = 128, 8
     cfg = LlamaConfig(head_dim=dim, num_attention_heads=32, num_key_value_heads=heads, num_hidden_layers=1)
     layer = make_kv_quant_cache(cfg, policy).layers[0]
@@ -155,7 +155,7 @@ def materialize_latency(batch, length, policy, repeats):
 @torch.inference_mode()
 def cache_size(batch, length, policy):
     """Measure a live Qwen3-8B-shaped layer after prefill and one fused decode."""
-    kb, vb = policy.key_bits, policy.value_bits
+    kb, vb = policy.bits.key, policy.bits.value
     dim, heads = 128, 8
     cfg = LlamaConfig(head_dim=dim, num_attention_heads=32, num_key_value_heads=heads, num_hidden_layers=1)
     layer = make_kv_quant_cache(cfg, policy).layers[0]
@@ -204,7 +204,7 @@ if __name__ == "__main__":
         settings = [(bits, bits) for bits in widths]
         if 4 in widths and 2 in widths:
             settings.append((4, 2))
-    policies = [SealKVConfig(kb, vb, codebook=args.codebook) for kb, vb in settings]
+    policies = [SealKVConfig(bits=KVBitsConfig(kb, vb), codebook=args.codebook) for kb, vb in settings]
     if args.seal_latency:
         print("batch,key_bits,value_bits,append_ms,append_and_first_seal_ms,append_and_steady_seal_ms")
         for batch in args.batch:

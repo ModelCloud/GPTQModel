@@ -96,7 +96,9 @@ class SealKVMlxCache:
     def __init__(self, config: SealKVConfig, head_dim: int, dtype=mx.float16):
         if not isinstance(config, SealKVConfig):
             raise TypeError("SealKVMlxCache requires a SealKVConfig")
-        if config.balance_first_layer:
+        if config.dynamic:
+            raise ValueError("Resolve SealKV dynamic rules for a module before constructing a layer cache")
+        if config.balance:
             raise ValueError("SealKV QK-Balanced Rate requires the Qwen3 MLX generation view")
         self.config = config
         self.head_dim = int(head_dim)
@@ -109,10 +111,10 @@ class SealKVMlxCache:
 
     # -- codec ---------------------------------------------------------
     def _seal(self, block):
-        if self.config.fit_value_contrast and mx.default_device() == mx.gpu:
+        if self.config.two_direction_fit and mx.default_device() == mx.gpu:
             return _metal_contrast_seal(block, self.signs, self.book)
         return _seal_block(
-            block, self.signs, self.book, self.config.key_bits, self.config.value_bits, self.config.fit_value_contrast,
+            block, self.signs, self.book, self.config.bits.key, self.config.bits.value, self.config.two_direction_fit,
         )
 
     def _read(self, chunk, name, bits):
@@ -135,14 +137,14 @@ class SealKVMlxCache:
     def _materialize(self, chunks):
         if len(chunks) <= _REPLAY_SPANS + 2 and self._can_replay_spans(chunks):
             return replay_cache(
-                chunks, self.book, self.signs, self.config.key_bits, self.config.value_bits,
+                chunks, self.book, self.signs, self.config.bits.key, self.config.bits.value,
             )
         return tuple(
             mx.concatenate(
                 [self._read(chunk, name, bits) for chunk in chunks], axis=-2,
             )
             for name, bits in (
-                ("k", self.config.key_bits), ("v", self.config.value_bits),
+                ("k", self.config.bits.key), ("v", self.config.bits.value),
             )
         )
 
@@ -235,8 +237,8 @@ class SealKVMlxCache:
     def can_attend_packed(self, attention_heads, key_value_heads, dtype):
         return (
             self.head_dim == 128
-            and self.config.key_bits in (2, 3)
-            and self.config.value_bits == 2
+            and self.config.bits.key in (2, 3)
+            and self.config.bits.value == 2
             and self.offset + 1 >= 4096
             and dtype == self.dtype
             and dtype in (mx.bfloat16, mx.float16)
@@ -261,7 +263,7 @@ class SealKVMlxCache:
         ):
             raise ValueError("Unsupported geometry or cache state for packed Metal attention")
         chunks = self._stage_update(key, value)
-        output = packed_attention(query, chunks, self.book, self.signs, self.config.key_bits, scale)
+        output = packed_attention(query, chunks, self.book, self.signs, self.config.bits.key, scale)
         self._chunks = chunks
         self.offset += 1
         return output
@@ -334,25 +336,29 @@ def _model_dtype(model):
     return mx.float16
 
 
-def make_sealkv_mlx_cache(model, config: SealKVConfig, dtype=None):
+def make_sealkv_mlx_cache(model, config: SealKVConfig, dtype=None, *, balance_applied=False):
     """Build one :class:`SealKVMlxCache` per decoder layer."""
 
     if not isinstance(config, SealKVConfig):
         raise TypeError("SealKV MLX generation requires a SealKVConfig")
-    if config.fit_value_contrast:
+    def layer_cache(path, width):
         from dataclasses import replace
 
+        policy = config.for_module(path)
+        if policy.balance and balance_applied:
+            policy = replace(policy, balance=False)
+        return SealKVMlxCache(policy, int(width), dtype)
+
+    if config.two_direction_fit or config.dynamic:
         from mlx_lm.models.qwen3_5_moe import Model as Qwen35Moe
 
         if type(model) is Qwen35Moe:
             language = model.language_model
-            width = language.args.head_dim
             dtype = dtype or _model_dtype(model)
-            shared = replace(config, fit_value_contrast=False)
-            # Keep recurrent state for DeltaNet. Only layers 3 and 7 have
-            # paired quality measurements for the 35B hybrid checkpoint.
             return [
-                original if layer.is_linear else SealKVMlxCache(config if i in (3, 7) else shared, width, dtype)
+                original if layer.is_linear else layer_cache(
+                    f"language_model.model.layers.{i}.self_attn", language.args.head_dim,
+                )
                 for i, (layer, original) in enumerate(zip(language.layers, language.make_cache(), strict=True))
             ]
     layers = getattr(model, "layers", None)
@@ -376,7 +382,7 @@ def make_sealkv_mlx_cache(model, config: SealKVConfig, dtype=None):
             raise ValueError("SealKV MLX generation cannot resolve the head dimension")
         head_dim = hidden_size // num_heads
     dtype = dtype or _model_dtype(model)
-    return [SealKVMlxCache(config, int(head_dim), dtype) for _ in layers]
+    return [layer_cache(f"model.layers.{i}.self_attn", head_dim) for i in range(len(layers))]
 
 
 __all__ = ["SealKVMlxCache", "make_sealkv_mlx_cache"]
