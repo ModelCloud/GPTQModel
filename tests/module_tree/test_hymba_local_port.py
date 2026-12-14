@@ -146,3 +146,21 @@ def test_registered_module_plan_blocks():
         ["moe.experts.{expert_index}.gate", "moe.experts.{expert_index}.up"],
         ["moe.experts.{expert_index}.down"],
     ]
+
+
+def test_explicit_position_ids_expand_across_inserted_memory_tokens():
+    """Calibration derives ids for user tokens; memory insertion grows the sequence.
+
+    The reference Hymba forward rebuilds sequential ids when the explicit ones
+    do not cover the expanded layout. The port must accept that same input
+    instead of rejecting the calibration batch (#5090).
+    """
+    torch.manual_seed(0)
+    model = HymbaForCausalLM(_config()).eval()
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    mask = torch.ones_like(ids)
+    positions = torch.arange(ids.shape[1])[None]
+    with torch.no_grad():
+        explicit = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
+        default = model(ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(explicit, default)
