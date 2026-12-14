@@ -18,6 +18,12 @@ tests:
     py: '3.13' # quoted: YAML would read 3.13 as a float
 
 tests/models:
+  test_agnes:
+    gpu: 2
+
+  test_qwen3_5_moe:
+    gpu: 2
+
   test_llama3_2_fp8:
     sm: '12.0'
 
