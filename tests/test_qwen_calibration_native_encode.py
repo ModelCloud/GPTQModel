@@ -13,7 +13,7 @@ from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.models.ports.qwen4 import tokenization_qwen4
 from gptqmodel.utils.calibration import tokenize_calibration_text
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
-from gptqmodel_torch.tokenization import owned_bytelevel, qwen_calibration
+from gptqmodel_torch.tokenization import owned_bytelevel, qwen_calibration, saved_graph_encode
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 
 
@@ -110,3 +110,33 @@ def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(
     reference.add_tokens(["ab a"])
     compare(text)
     assert calls == ["build", text]
+
+
+@pytest.mark.parametrize("model_type, tokenizer_class", [
+    ("qwen2", "Qwen2Tokenizer"),
+    ("qwen3_5", "Qwen3_5Tokenizer"),
+    ("qwen4_moe", "Qwen4Tokenizer"),
+])
+def test_qwen_plain_encode_uses_the_saved_graph(tmp_path, monkeypatch, model_type, tokenizer_class):
+    path = _write_qwen_bpe(tmp_path / "checkpoint", model_type, tokenizer_class)
+    if model_type == "qwen4_moe":
+        checkpoint = Path(path)
+        compat = checkpoint / "tokenizer-compat"
+        compat.mkdir()
+        shutil.copyfile(checkpoint / "tokenizer.json", compat / "tokenizer.json")
+        settings = (checkpoint / "tokenizer_config.json").read_text(encoding="utf-8")
+        (compat / "tokenizer_config.json").write_text(
+            settings.replace("Qwen4Tokenizer", "TokenizersBackend"), encoding="utf-8",
+        )
+    config = load_model_config(path)
+    tokenizer = load_hf_tokenizer(path, model_config=config)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.0)
+
+    text = "ab a" * 300
+    expected = list(tokenizer._tokenizer.encode(text, add_special_tokens=False).ids)
+    assert tokenizer.encode(text, add_special_tokens=False) == expected
+    assert saved_graph_encode._cache[tokenizer].graph is not None
+    assert tokenizer.encode(text) == list(
+        tokenizer._tokenizer.encode(text, add_special_tokens=True).ids
+    )
