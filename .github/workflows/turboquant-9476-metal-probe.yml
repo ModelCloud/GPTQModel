@@ -68,29 +68,59 @@ jobs:
         if: success() || failure()
         run: |
           set +e
-          (
-            cd "$RUNNER_TEMP/turboquant-base"
-            PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
-              --output "$RUNNER_TEMP/turboquant-before.json"
-          )
-          before_status=$?
-          (
-            cd "$RUNNER_TEMP/turboquant-fixed"
-            PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
-              --output "$RUNNER_TEMP/turboquant-after.json"
-          )
-          after_status=$?
+          run_case() {
+            label=$1
+            round=$2
+            (
+              cd "$RUNNER_TEMP/turboquant-$label"
+              PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
+                --output "$RUNNER_TEMP/turboquant-$label-$round.json"
+            )
+          }
+          before_status=0
+          after_status=0
+          for round in 1 2 3 4 5; do
+            if [ $((round % 2)) -eq 1 ]; then
+              run_case base "$round" || before_status=$?
+              run_case fixed "$round" || after_status=$?
+            else
+              run_case fixed "$round" || after_status=$?
+              run_case base "$round" || before_status=$?
+            fi
+          done
           set -e
           test "$before_status" -eq 0
           test "$after_status" -eq 0
           python - <<'PY'
           import json
           import os
+          import statistics
 
           root = os.environ["RUNNER_TEMP"]
-          with open(os.path.join(root, "turboquant-before.json")) as handle:
-              before = json.load(handle)
-          with open(os.path.join(root, "turboquant-after.json")) as handle:
-              after = json.load(handle)
-          print(json.dumps({"before": before, "after": after}, indent=2))
+          def load(label):
+              runs = []
+              for round in range(1, 6):
+                  path = os.path.join(root, f"turboquant-{label}-{round}.json")
+                  with open(path) as handle:
+                      runs.append(json.load(handle))
+              return {
+                  "prefill_runs_ms": [run["prefill_400_median_ms"] for run in runs],
+                  "decode_runs_ms": [run["decode_128_median_ms"] for run in runs],
+              }
+
+          before = load("base")
+          after = load("fixed")
+          summary = {
+              "before": before,
+              "after": after,
+              "prefill_median_ms": {
+                  "before": statistics.median(before["prefill_runs_ms"]),
+                  "after": statistics.median(after["prefill_runs_ms"]),
+              },
+              "decode_median_ms": {
+                  "before": statistics.median(before["decode_runs_ms"]),
+                  "after": statistics.median(after["decode_runs_ms"]),
+              },
+          }
+          print(json.dumps(summary, indent=2))
           PY
