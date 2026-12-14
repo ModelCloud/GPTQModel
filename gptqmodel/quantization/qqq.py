@@ -50,6 +50,7 @@ from .gptq import (
     _is_memory_allocation_failure,
     _move_static_groups,
     _propagate_block_error,
+    _rank_one_outer,
     _uniform_column_group,
     gather_symmetric_permutation,
     get_number_of_rows_and_cols,
@@ -1444,9 +1445,7 @@ class QQQ:
                             Losses1[:, i] = (w - q) ** 2 / d ** 2
 
                             err1 = (w - q) / d
-                            W1[:, i:] -= err1.unsqueeze(1).matmul(
-                                Hinv1[i, i:].unsqueeze(0)
-                            )
+                            W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:])
                             Err1[:, i] = err1
 
                 Losses1.div_(2)
