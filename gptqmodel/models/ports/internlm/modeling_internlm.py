@@ -11,8 +11,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -22,6 +20,8 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
+    can_return_tuple,
+    deprecate_kwarg,
 )
 from .configuration_internlm import InternLMConfig
 

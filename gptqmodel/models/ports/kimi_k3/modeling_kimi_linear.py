@@ -31,8 +31,6 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicLayer
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
@@ -46,7 +44,15 @@ from ....utils.leapquant import (
 from ..model_entry import TypedPreTrainedModel
 from ..native.kimi_linear.modeling_kimi_linear import KimiLinearRMSNorm as KimiRMSNorm
 from ..native.kimi_linear.modeling_kimi_linear import eager_attention_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, CausalLMOutputWithPast, FlashAttentionKwargs
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    FlashAttentionKwargs,
+    TransformersKwargs,
+    can_return_tuple,
+    deprecate_kwarg,
+)
 from .checkpoint import ActiveKDAHeads, KimiCheckpointMixin
 from .configuration_kimi_k3 import KimiLinearConfig
 from .eager_kda import FusedRMSNormGated, ShortConvolution, kda_forward

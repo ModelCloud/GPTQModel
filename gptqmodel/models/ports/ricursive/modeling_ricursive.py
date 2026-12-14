@@ -11,8 +11,6 @@ import torch.nn.functional as F
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -22,7 +20,13 @@ from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, clamped_glu
 from gptqmodel_torch.ricursive import ripple_attention_gate, ripple_rotary, ripple_value_input
 
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer
+from ..runtime import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    can_return_tuple,
+    deprecate_kwarg,
+)
 
 
 def _new_default_cache(config: RicursiveConfig) -> DynamicCache:

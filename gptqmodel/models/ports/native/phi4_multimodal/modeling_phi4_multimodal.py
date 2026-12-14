@@ -9,10 +9,9 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import capture_outputs
 
-from ...runtime import BaseModelOutputWithPooling
+from ...runtime import BaseModelOutputWithPooling, deprecate_kwarg
 from ..clip.modeling_clip import eager_attention_forward as simple_eager_attention_forward
 from ..phi3.modeling_phi3 import (
     Phi3Attention as Phi4MultimodalAttention,

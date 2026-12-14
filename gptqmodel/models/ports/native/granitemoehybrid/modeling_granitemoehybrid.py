@@ -7,13 +7,12 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast
+from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, deprecate_kwarg
 from ..granitemoe import modeling_granitemoe as granite
 from ..zamba2.modeling_zamba2 import Zamba2MambaMixer, Zamba2RMSNormGated
 from .configuration_granitemoehybrid import GraniteMoeHybridConfig

@@ -20,8 +20,6 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -34,6 +32,9 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
+    TransformersKwargs,
+    can_return_tuple,
+    deprecate_kwarg,
 )
 from .configuration_instella import InstellaConfig
 

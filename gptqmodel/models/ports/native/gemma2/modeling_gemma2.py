@@ -5,9 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, can_return_tuple, deprecate_kwarg
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward

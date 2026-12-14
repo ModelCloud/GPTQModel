@@ -8,16 +8,10 @@ import torch
 from torch import nn
 from transformers import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
+from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ...runtime import (
-    BaseModelOutput,
-    BaseModelOutputWithPooling,
-    MultimodalMoeBaseModelOutputWithPast,
-    MultimodalMoeCausalLMOutputWithPast,
-    slice_logits_to_keep,
-)
+from ...runtime import BaseModelOutput, BaseModelOutputWithPooling, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
 from ..auto import NativePreTrainedModel
 from ..deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe, DeepseekV2TopkRouter
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Model, DeepseekV3PreTrainedModel

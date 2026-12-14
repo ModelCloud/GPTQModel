@@ -7,13 +7,7 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-)
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, can_return_tuple, deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 
 from gptqmodel_torch.activations import ACT2FN

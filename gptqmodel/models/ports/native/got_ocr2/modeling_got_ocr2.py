@@ -6,17 +6,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
+from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import (
-    BaseModelOutputWithPooling,
-    GradientCheckpointingLayer,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-)
+from ...runtime import BaseModelOutputWithPooling, GradientCheckpointingLayer, MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple
 from ..auto import AutoModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
 from .configuration_got_ocr2 import GotOcr2Config, GotOcr2VisionConfig

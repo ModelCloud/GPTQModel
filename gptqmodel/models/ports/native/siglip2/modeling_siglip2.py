@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass
 
-from transformers.utils.generic import can_return_tuple
+from ...runtime import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.siglip2 import Siglip2VisionEmbeddings

@@ -7,8 +7,7 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 

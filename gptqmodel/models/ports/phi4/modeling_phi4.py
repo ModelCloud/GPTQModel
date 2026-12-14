@@ -9,9 +9,9 @@ from contextvars import ContextVar
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.phi4_multimodal import modeling_phi4_multimodal as native
+from ..runtime import deprecate_kwarg
 from .configuration_phi4 import Phi4MMConfig
 
 

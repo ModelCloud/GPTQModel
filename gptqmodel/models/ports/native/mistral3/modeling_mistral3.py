@@ -8,11 +8,10 @@ import torch
 from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.utils import torch_compilable_check
-from transformers.utils.generic import can_return_tuple
 
 from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
 
-from ...runtime import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast, slice_logits_to_keep
+from ...runtime import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
 from ..auto import AutoModel, NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRMSNorm
 from .configuration_mistral3 import Mistral3Config

@@ -39,15 +39,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.processing_utils import Unpack
-from transformers.utils import (
-    ModelOutput,
-    TensorType,
-    TransformersKwargs,
-    auto_docstring,
-    can_return_tuple,
-    torch_compilable_check,
-)
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import ModelOutput, TensorType, auto_docstring, torch_compilable_check
 from transformers.utils.import_utils import is_tracing
 
 from gptqmodel_torch.activations import ACT2FN
@@ -55,7 +47,13 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
+from ..runtime import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    TransformersKwargs,
+    can_return_tuple,
+    deprecate_kwarg,
+)
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
 from .modeling_lfm3 import Lfm3Model, create_masks_by_layer_type
 from .modeling_lfm3_vl import Lfm3VlVisionModel

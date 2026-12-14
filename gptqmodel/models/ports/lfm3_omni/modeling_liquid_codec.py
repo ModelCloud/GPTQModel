@@ -22,10 +22,10 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
-from transformers.utils import ModelOutput, auto_docstring, can_return_tuple, torch_compilable_check
+from transformers.utils import ModelOutput, auto_docstring, torch_compilable_check
 from transformers.utils.import_utils import is_tracing
 
-from ..runtime import PreTrainedAudioTokenizerBase
+from ..runtime import PreTrainedAudioTokenizerBase, can_return_tuple
 from .configuration_liquid_codec import LiquidCodecConfig
 from .modeling_lfm3 import Lfm3Model
 

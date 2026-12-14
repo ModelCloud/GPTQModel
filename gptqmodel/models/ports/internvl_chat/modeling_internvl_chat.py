@@ -7,7 +7,6 @@ import warnings
 import torch
 from torch import nn
 from transformers import GenerationMixin
-from transformers.utils.deprecation import deprecate_kwarg
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
@@ -15,6 +14,7 @@ from ..native.phi3.modeling_phi3 import Phi3ForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+from ..runtime import deprecate_kwarg
 from .configuration_internvl_chat import InternVLChatConfig
 from .conversation import get_conv_template
 from .modeling_intern_vit import InternVisionModel

@@ -29,8 +29,7 @@ from torch.nn import CrossEntropyLoss
 from transformers import initialization as init
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple, logging
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import logging
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -40,7 +39,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
 from .configuration_longllama import LongLlamaConfig
 from .longllama_utils import LongLlamaMemCache, LongLlamaMemConfig, mem_apply_update
 

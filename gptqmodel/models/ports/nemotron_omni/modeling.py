@@ -8,14 +8,13 @@ passes a Tensor to torch.cat. Encode and prune once, before LM generation.
 """
 
 import torch
-from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.vision_patches import compute_retention_mask
 
 from ..native.nemotron_h_omni.modeling_nemotron_h_omni import (
     NemotronH_Omni_Reasoning_V3 as NativeOmni,
 )
-from ..runtime import BaseModelOutputWithPooling
+from ..runtime import BaseModelOutputWithPooling, can_return_tuple
 from .configuration import NemotronOmniConfig
 
 

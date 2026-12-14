@@ -10,11 +10,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import CausalLMOutputWithPast
+from ..runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
 from .generate_utils import handle_pattern, select_multi_position
 from .modeling_decoder import LocateAnythingQwen2ForCausalLM, LocateAnythingQwen3ForCausalLM

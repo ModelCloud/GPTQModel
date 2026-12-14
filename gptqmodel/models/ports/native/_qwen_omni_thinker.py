@@ -4,7 +4,7 @@
 
 import torch
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import can_return_tuple
+from ..runtime import can_return_tuple
 
 from ._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .configuration_omni_geometry import generation_spatial_merge_size

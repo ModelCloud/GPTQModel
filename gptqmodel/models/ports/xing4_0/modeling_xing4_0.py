@@ -13,8 +13,7 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import auto_docstring
 from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -36,6 +35,9 @@ from ..runtime import (
     CausalLMOutputWithPast,
     FlashAttentionKwargs,
     GradientCheckpointingLayer,
+    TransformersKwargs,
+    can_return_tuple,
+    deprecate_kwarg,
     slice_logits_to_keep,
 )
 from .configuration_xing4_0 import Xing4_0Config

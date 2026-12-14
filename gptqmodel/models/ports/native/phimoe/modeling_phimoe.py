@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import deprecate_kwarg
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.nn import rotary_cos_sin

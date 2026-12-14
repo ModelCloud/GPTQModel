@@ -28,8 +28,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, torch_compilable_check
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import auto_docstring, torch_compilable_check
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.import_utils import is_tracing
 from transformers.utils.output_capturing import capture_outputs
@@ -43,7 +42,13 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from ..model_entry import TypedPreTrainedModel
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ..rotary import PatternRotaryEmbedding
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    GradientCheckpointingLayer,
+    TransformersKwargs,
+    deprecate_kwarg,
+)
 from .configuration_lfm3 import Lfm3Config
 
 

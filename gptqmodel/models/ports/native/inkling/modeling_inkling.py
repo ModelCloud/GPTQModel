@@ -10,8 +10,6 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.inkling_ops import (
@@ -23,15 +21,7 @@ from gptqmodel_torch.inkling_ops import (
     inkling_image_layers,
 )
 
-from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
-    BaseModelOutputWithPooling,
-    GradientCheckpointingLayer,
-    MoeModelOutputWithPast,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-    slice_logits_to_keep,
-)
+from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer, MoeModelOutputWithPast, MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts
 from ..llama.modeling_llama import LlamaPreTrainedModel, LlamaRMSNorm, repeat_kv
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP

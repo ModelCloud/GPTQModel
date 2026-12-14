@@ -18,14 +18,13 @@ from transformers.conversion_mapping import (
     register_checkpoint_conversion_mapping,
 )
 from transformers.generation import GenerationMixin
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
 from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, deprecate_kwarg
 from .configuration_moss import MossConfig
 
 

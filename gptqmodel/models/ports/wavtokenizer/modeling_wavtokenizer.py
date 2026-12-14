@@ -8,10 +8,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from transformers.utils import ModelOutput, can_return_tuple
+from transformers.utils import ModelOutput
 
 from ..apertus.configuration_wavtokenizer import WavTokenizerConfig
 from ..apertus.modeling_wavtokenizer import WavTokenizerEncoderModel, WavTokenizerPreTrainedModel
+from ..runtime import can_return_tuple
 
 
 @dataclass

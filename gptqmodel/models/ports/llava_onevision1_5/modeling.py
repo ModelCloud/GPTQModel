@@ -3,7 +3,6 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple
 from transformers.vision_utils import get_vision_position_ids
 
 from ..native.auto import NativePreTrainedModel
@@ -18,6 +17,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
 )
 from .configuration import LlavaOnevision15Config, LlavaOnevision15VisionConfig
 

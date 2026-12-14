@@ -9,8 +9,7 @@ from transformers import initialization as init
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_compression_mask
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
+from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
@@ -18,15 +17,7 @@ from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_c
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
-from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
-    BaseModelOutputWithPooling,
-    GradientCheckpointingLayer,
-    MoeModelOutputWithPast,
-    MultimodalMoeBaseModelOutputWithPast,
-    MultimodalMoeCausalLMOutputWithPast,
-    slice_logits_to_keep,
-)
+from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from ..deepseek_v3 import modeling_deepseek_v3 as core

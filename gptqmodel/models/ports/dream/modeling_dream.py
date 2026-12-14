@@ -27,8 +27,7 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, can_return_tuple, logging
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import logging
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -49,6 +48,9 @@ from ..runtime import (
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     MaskedLMOutput,
+    TransformersKwargs,
+    can_return_tuple,
+    deprecate_kwarg,
     slice_logits_to_keep,
 )
 from .configuration_dream import DreamConfig

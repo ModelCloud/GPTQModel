@@ -5,12 +5,7 @@
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-)
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel

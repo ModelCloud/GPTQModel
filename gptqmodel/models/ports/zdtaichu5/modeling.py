@@ -12,12 +12,12 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.utils import logging
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
+from ..runtime import deprecate_kwarg
 from .configuration import ZDTaichu5_0_Config
 
 

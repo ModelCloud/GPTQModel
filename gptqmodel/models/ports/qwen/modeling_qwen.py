@@ -15,13 +15,12 @@ from transformers import GenerationMixin
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import LogitsProcessor, LogitsProcessorList
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, deprecate_kwarg
 from .configuration_qwen import QWenConfig
 
 

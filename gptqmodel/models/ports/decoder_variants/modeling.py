@@ -5,7 +5,6 @@
 from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
-from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
@@ -46,7 +45,7 @@ from ..native.llama.modeling_llama import (
 )
 from ..native.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2Model
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
-from ..runtime import CausalLMOutputWithPast, GradientCheckpointingLayer
+from ..runtime import CausalLMOutputWithPast, GradientCheckpointingLayer, can_return_tuple
 from .configuration import (
     ArceeConfig,
     AXK1Config,

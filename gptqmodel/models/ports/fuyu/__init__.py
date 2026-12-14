@@ -3,12 +3,11 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple
 
 from ..configuration import ModelingConfig
 from ..native.llama.modeling_llama import LlamaPreTrainedModel
 from ..persimmon import PersimmonConfig, PersimmonModel
-from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast
+from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, can_return_tuple
 
 
 class FuyuConfig(ModelingConfig):
