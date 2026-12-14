@@ -19,6 +19,7 @@ from ...utils.exllamav2 import (
     exllamav2_awq_runtime_available,
     exllamav2_awq_runtime_error,
     exllamav2_free_q_matrix,
+    next_multiple,
 )
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
@@ -338,8 +339,4 @@ class AwqExllamaV2Linear(AWQuantLinear):
         return self.temp_dq_size() + self.temp_fwd_size(max_input_len, max_batch_size)
 
 
-def next_multiple(x, multiple):
-    return ((x + multiple - 1) // multiple) * multiple
-
-
-__all__ = ["AwqExllamaV2Linear"]
+__all__ = ["AwqExllamaV2Linear", "next_multiple"]

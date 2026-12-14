@@ -19,6 +19,7 @@ from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ..looper.named_module import NamedModule
 from ..models._const import DEVICE, normalize_device
+from ..utils.mlx_runtime import to_mx as _to_mx
 from .config import FORMAT, Fallback, FallbackStrategy, RTNConfig, SmoothMSE
 from .fallback_smooth import (
     element_saliency_weights,
@@ -66,12 +67,6 @@ def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
     from gptqmodel_torch.linalg._bridge import array_to_torch
 
     return array_to_torch(value, device=device).contiguous()
-
-
-def _to_mx(tensor: torch.Tensor):
-    from gptqmodel_torch.linalg._bridge import to_mx as convert
-
-    return convert(tensor)
 
 
 def _quantize_rtn_weight_mlx_to_torch(

@@ -25,6 +25,7 @@ import triton.language as tl
 
 from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.kernel import get_kernel_config
+from gptqmodel.utils.triton_device import get_same_device_cm
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 
@@ -139,12 +140,6 @@ def paro_gemm_launch_config(
     # Without a row count keep the label's tile; the label itself already means
     # "decode rows" vs "prefill rows".
     return table[kind]
-
-
-def get_same_device_cm(t):
-    if t.device.type == "xpu":
-        return torch.xpu.device(t.device.index)
-    return torch.cuda.device(t.device.index)
 
 
 @triton_jit

@@ -16,6 +16,7 @@ from ...utils.attn_mask import position_ids_from_mask
 from ...utils.deterministic_order import deterministic_topk
 from ...utils.logger import setup_logger
 from ..config import OST_TEACHER_CACHE_MODES
+from .common import extract_logits as _extract_logits
 from .optim import OstOptimizer, orthogonal_parameters, scaling_parameters
 from .state import OstState, effective_outer_parameters, streamed_layer_parameters
 
@@ -27,15 +28,6 @@ _TEACHER_CACHE_INDEX_BYTES = 4
 _TEACHER_CACHE_ROW_OVERHEAD_BYTES = 64
 # Boundary ties can require full-vocabulary integer keys for a chunk.
 _TEACHER_TOPK_CHUNK_ELEMENTS = 4 * 1024 * 1024
-
-
-def _extract_logits(outputs) -> torch.Tensor:
-    logits = getattr(outputs, "logits", None)
-    if logits is None and isinstance(outputs, (tuple, list)):
-        logits = outputs[0]
-    if not isinstance(logits, torch.Tensor):
-        raise TypeError("OSTQuant: the model forward did not return logits.")
-    return logits
 
 
 def _teacher_topk(

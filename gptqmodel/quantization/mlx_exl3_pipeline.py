@@ -15,6 +15,7 @@ from functools import lru_cache
 
 import torch
 
+from ..utils.mlx_runtime import to_mx as _to_mx
 from ..utils.quant_metrics import relative_error_from_energies
 from .mlx_exl3 import exl3_pack_trellis_mlx
 from .mlx_exl3_fallback import exl3_fallback_quantize_mlx
@@ -44,12 +45,6 @@ def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
     from gptqmodel_torch.linalg._bridge import array_to_torch
 
     return array_to_torch(value, device=device).contiguous()
-
-
-def _to_mx(tensor: torch.Tensor):
-    from gptqmodel_torch.linalg._bridge import to_mx as convert
-
-    return convert(tensor)
 
 
 def exl3_quantize_weight_mlx_to_torch(

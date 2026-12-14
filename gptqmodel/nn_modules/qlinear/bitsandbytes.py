@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import platform
 import sys
 from functools import lru_cache
 from typing import Dict, Optional, Tuple
@@ -11,9 +10,6 @@ from typing import Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 from packaging import version
-from torch.nn.modules.conv import _ConvNd
-
-from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -26,6 +22,9 @@ from ...utils.cpu_features import cpu_bf16x3_matmul, has_avx512_bf16
 from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
+from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization_available
+from ...utils.mlx_runtime import to_mx as _to_mx
+from ...utils.tensor import _weight_to_matrix
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, linear_wide_bias, needs_wide_bias_epilogue, tensor_device_context
@@ -233,17 +232,6 @@ def _cpu_packed_kernels():
 
 
 @lru_cache(maxsize=1)
-def _mlx_quantization_available() -> bool:
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        return False
-    try:
-        import mlx.core  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-@lru_cache(maxsize=1)
 def _triton_backend():
     """Load the RDNA Triton 4-bit kernels lazily; ``None`` when unavailable."""
 
@@ -260,12 +248,6 @@ def _mlx_array_to_cpu_tensor(value) -> torch.Tensor:
     from gptqmodel_torch.linalg._bridge import array_to_torch
 
     return array_to_torch(value).contiguous()
-
-
-def _to_mx(tensor: torch.Tensor):
-    from gptqmodel_torch.linalg._bridge import to_mx as convert
-
-    return convert(tensor)
 
 
 def _quantize_4bit_weight_mlx_to_torch(
@@ -535,15 +517,6 @@ def _cpu_int8_dense_should_use(
     if in_features != _CPU_INT8_DENSE_SQUARE or out_features != _CPU_INT8_DENSE_SQUARE:
         return False
     return in_features * out_features <= _CPU_INT8_DENSE_MAX_WEIGHT_ELEMENTS
-
-
-def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
-    weight = linear.weight.detach()
-    if isinstance(linear, _ConvNd):
-        weight = weight.flatten(1)
-    if is_transformers_conv1d(linear):
-        weight = weight.T
-    return weight
 
 
 def _packed_state_key_to_buffer_name(key: str) -> str:

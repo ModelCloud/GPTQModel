@@ -46,6 +46,8 @@ import torch
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
 from gptqmodel_torch.mla_config import LatentProjectionConfig
 
+from .dtype_names import dtype_name as _dtype_name
+
 
 _DTYPE_ITEMSIZE = {
     torch.float16: 2,
@@ -437,10 +439,6 @@ class KVCacheEstimate:
         if self.partial:
             parts.append(f"partial: {', '.join(self.partial)}")
         return " | ".join(parts)
-
-
-def _dtype_name(dtype: torch.dtype) -> str:
-    return str(dtype).replace("torch.", "")
 
 
 def human_tokens(tokens: int) -> str:

@@ -18,6 +18,7 @@ from pathlib import Path
 import torch
 
 from ..nn_modules.qlinear._checkpoint_layout import TensorRule, torch_dtype
+from ..utils.dtype_names import dtype_name as _dtype_name
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_store import CheckpointError
 
@@ -45,10 +46,6 @@ _SAFETENSORS_DTYPES = {
     "F8_E5M2FNUZ": torch.float8_e5m2fnuz,
     "F8_E8M0": torch.float8_e8m0fnu,
 }
-
-
-def _dtype_name(dtype: torch.dtype) -> str:
-    return str(dtype).removeprefix("torch.")
 
 
 def capture_tensor_schema(module) -> dict | None:

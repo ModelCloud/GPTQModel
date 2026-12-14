@@ -23,6 +23,7 @@ from typing import Dict, Iterator, Optional
 
 import torch
 
+from ..utils.dtype_names import dtype_name as _dtype_name
 from ..utils.host import to_cpu
 
 
@@ -41,10 +42,6 @@ INDEX_FILE = "index.json"
 _WORD_DTYPES = {
     "bfloat16": torch.int16,
 }
-
-
-def _dtype_name(dtype: torch.dtype) -> str:
-    return str(dtype).split(".", 1)[1]
 
 
 def _storage_dtype(name: str) -> torch.dtype:

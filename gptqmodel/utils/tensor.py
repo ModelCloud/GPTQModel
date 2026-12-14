@@ -7,8 +7,21 @@ import ctypes
 import math
 
 import torch
+from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from .host import to_cpu
+
+
+def _weight_to_matrix(linear) -> torch.Tensor:
+    """Return a linear's weight as an ``[out_features, in_features]`` matrix."""
+    weight = linear.weight.detach()
+    if isinstance(linear, _ConvNd):
+        weight = weight.flatten(1)
+    if is_transformers_conv1d(linear):
+        weight = weight.T
+    return weight
 
 
 def tensor_buffer(tensor: torch.Tensor):

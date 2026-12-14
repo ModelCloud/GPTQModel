@@ -31,6 +31,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from ...utils.paro import (
+    _normalize_group_size,
     apply_paro_rotation,
     apply_paro_rotation_autograd,
     build_identity_rotation_buffers,
@@ -533,20 +534,6 @@ def _sym_quant_dequant_ste_fused(
             if fused is not None:
                 return fused
     return None
-
-
-def _normalize_group_size(group_size: int, in_features: int) -> int:
-    """Validate and normalize a Paro group size for a given hidden width."""
-    normalized = in_features if group_size == -1 else int(group_size)
-    if normalized <= 0:
-        raise ValueError(f"Paro optimization: invalid group_size `{group_size}` for in_features={in_features}.")
-    if in_features % normalized != 0:
-        raise ValueError(
-            f"Paro optimization: in_features ({in_features}) must be divisible by group_size ({normalized})."
-        )
-    if normalized % 2 != 0:
-        raise ValueError(f"Paro optimization: group_size ({normalized}) must be even.")
-    return normalized
 
 
 def _require_paro_sym(sym: bool) -> None:

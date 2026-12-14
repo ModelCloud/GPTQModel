@@ -15,6 +15,7 @@ from functools import lru_cache, partial
 
 import mlx.core as mx
 
+from .mlx_runtime import model_dtype as _model_dtype
 from .sealkv import KVBitsConfig, SealKVConfig, _codec_tables
 from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unrotate
 from .sealkv_mlx_attention import packed_attention
@@ -323,20 +324,6 @@ class SealKVMlxCache:
 
     def to_quantized(self, group_size=64, bits=4):
         return self
-
-
-def _model_dtype(model):
-    from mlx.utils import tree_flatten
-
-    parameters = getattr(model, "parameters", None)
-    if not callable(parameters):
-        return mx.float16
-    for _, value in tree_flatten(parameters()):
-        if isinstance(value, mx.array) and value.dtype in (
-            mx.float16, mx.bfloat16, mx.float32,
-        ):
-            return value.dtype
-    return mx.float16
 
 
 def make_sealkv_mlx_cache(model, config: SealKVConfig, dtype=None, *, balance_applied=False):

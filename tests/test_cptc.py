@@ -764,9 +764,11 @@ def test_config_format_resolution_and_architecture(monkeypatch):
     assert kernel is CPTCLinear
 
     fake_arches = {0: "gfx942", 1: "gfx1201"}
-    monkeypatch.setattr(cptc, "normalize_device", lambda _: DEVICE.ROCM)
+    from gptqmodel.utils import native_support
+
+    monkeypatch.setattr(native_support, "normalize_device", lambda _: DEVICE.ROCM)
     monkeypatch.setattr(cptc.torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(cptc, "rocm_arch", lambda device: fake_arches[device.index])
+    monkeypatch.setattr(native_support, "rocm_arch", lambda device: fake_arches[device.index])
     arch.clear_arch_cache()
     assert not cptc.native_supported(torch.device("cpu"))
     assert not cptc.native_supported(torch.device("cuda:0"))

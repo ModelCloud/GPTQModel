@@ -9,9 +9,6 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-from torch.nn.modules.conv import _ConvNd
-
-from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -38,6 +35,7 @@ from ...utils.fp8_block_triton import (
 from ...utils.host import to_cpu
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
+from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
@@ -397,15 +395,6 @@ def _normalize_linear_scale_semantics(value: Optional[str]) -> str:
     return normalized
 def _fp8_dtype_from_name(fmt: str) -> torch.dtype:
     return getattr(torch, _normalize_fp8_fmt(fmt))
-
-
-def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
-    weight = linear.weight.detach()
-    if isinstance(linear, _ConvNd):
-        weight = weight.flatten(1)
-    if is_transformers_conv1d(linear):
-        weight = weight.T
-    return weight
 
 
 def _compute_scale_inv(abs_max: torch.Tensor, fp8_max: float) -> torch.Tensor:
