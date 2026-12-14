@@ -4,6 +4,8 @@ import torch
 from transformers import Inkling2Config as ReferenceConfig
 from transformers import Inkling2ForConditionalGeneration as ReferenceModel
 
+from native_parity_naming import load_oracle_state
+
 from gptqmodel.models.definitions.inkling2 import Inkling2QModel
 from gptqmodel.models.ports.inkling2 import Inkling2Config, Inkling2TextConfig, Inkling2VisionConfig
 
@@ -52,7 +54,7 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
         reference = ReferenceModel(ReferenceConfig(**tiny_config(), attn_implementation="eager")).eval()
         config = Inkling2Config(**tiny_config())
         model = Inkling2QModel.loader.from_config(config, attn_implementation="eager").eval()
-        model.load_state_dict(reference.state_dict(), strict=True)
+        load_oracle_state(model, reference.state_dict())
         assert isinstance(config.text_config, Inkling2TextConfig)
         assert isinstance(config.vision_config, Inkling2VisionConfig)
         assert not any("message_input" in name for name, _ in model.named_parameters())
@@ -72,7 +74,11 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
             torch.testing.assert_close(next_logits, expected_logits, atol=3e-6, rtol=2e-5)
             model.save_pretrained(tmp_path)
             restored = Inkling2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
-            torch.testing.assert_close(restored(ids, **media).logits, actual.logits, atol=0, rtol=0)
+            # The reload must preserve every tensor bit for bit. The forward is
+            # a fresh CPU matmul graph, so compare its logits with the same
+            # rounding tolerance used for the oracle above.
+            torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
+            torch.testing.assert_close(restored(ids, **media).logits, actual.logits, atol=3e-6, rtol=2e-5)
 
 
 @pytest.mark.parametrize("original", [True, False])
