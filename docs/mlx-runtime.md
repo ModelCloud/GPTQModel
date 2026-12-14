@@ -628,7 +628,8 @@ The pre-fix predicate at
 [`gptqmodel/utils/sealkv_mlx_attention.py:282`](https://github.com/ModelCloud/GPTQModel/blob/921a2853b89ab611c99c1a20ac041f202e246b9f/gptqmodel/utils/sealkv_mlx_attention.py#L282)
 was `matrix = group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS`. It admitted
 FP16 caches to a kernel whose `values_half` staging is typed as the activation
-dtype. A finite rotated value above 65,504 then became `inf`. The current
+dtype. The regression's finite rotated value of 92,681.9 then became `inf`.
+The current
 `_packed_tile_mode` predicate adds the activation-dtype requirement before
 choosing a tile.
 
