@@ -2463,6 +2463,68 @@ def _split_cpu_offload_entries(model: nn.Module, entries: Dict[str, "Target"]) -
     return split
 
 
+def _store_resident_disk_buffers(disk_entries, module_names, offload_dir: str) -> None:
+    """Write persistent buffers a ``disk>`` placement must serve from disk.
+
+    Packed quantized weights are buffers, so the parameter-only offload the
+    checkpoint loader used to perform left them resident. A module can also
+    register a persistent buffer that is not in the checkpoint (for example
+    ``qzeros_format``); the hook materializes every persistent buffer from the
+    store, so those construction-time buffers need an entry too.
+    """
+
+    import json
+
+    from ..weight_loader import offload_weight, save_offload_index
+
+    index_path = os.path.join(offload_dir, "index.json")
+    stored = set()
+    if os.path.isfile(index_path):
+        with open(index_path, encoding="utf-8") as handle:
+            stored = set(json.load(handle))
+
+    pending = {}
+    for name, _target in disk_entries:
+        module = module_names.get(name)
+        if module is None:
+            continue
+        for sub_name, submodule in module.named_modules():
+            prefix = f"{name}.{sub_name}" if name and sub_name else (name or sub_name)
+            for buffer_name, buffer in submodule.named_buffers(recurse=False):
+                if buffer is None or buffer.is_meta:
+                    continue
+                if buffer_name in submodule._non_persistent_buffers_set:
+                    continue
+                full = f"{prefix}.{buffer_name}" if prefix else buffer_name
+                if full in stored or full in pending:
+                    continue
+                pending[full] = buffer
+    if not pending:
+        return
+
+    os.makedirs(offload_dir, exist_ok=True)
+    index = {}
+    for full, buffer in pending.items():
+        offload_weight(buffer, full, offload_dir, index=index)
+    save_offload_index(index, offload_dir)
+
+
+def _supports_disk_buffer_offload(module) -> bool:
+    """Whether every packed kernel under ``module`` can reload from the store.
+
+    A kernel that rewrites its packed tensors in ``post_init`` (for example the
+    CPU ATen/AVX512 kernels) cannot have them replaced by an older on-disk
+    snapshot, so its buffers must stay resident. Kernels that declare
+    ``SUPPORTS_CPU_OFFLOAD`` materialize, run ``post_init`` and return to meta
+    without changing the stored words.
+    """
+
+    from ..nn_modules.qlinear import BaseQuantLinear
+
+    packed = [sub for sub in module.modules() if isinstance(sub, BaseQuantLinear)]
+    return all(getattr(type(sub), "SUPPORTS_CPU_OFFLOAD", False) for sub in packed)
+
+
 def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None):
     """Attach the execution hooks a concrete :class:`Placement` asks for.
 
@@ -2530,13 +2592,30 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     if disk_entries:
         if offload_dir is None:
             raise PlacementError("A `disk>` placement needs the `offload_dir` the checkpoint was offloaded to.")
-        weights_map = OffloadedWeightsLoader(save_folder=offload_dir, tied_groups=tied_params)
+        buffer_offload = {
+            name: module_names.get(name) is not None
+            and _supports_disk_buffer_offload(module_names.get(name))
+            for name, _target in disk_entries
+        }
+        _store_resident_disk_buffers(
+            [(name, target) for name, target in disk_entries if buffer_offload[name]],
+            module_names,
+            offload_dir,
+        )
+        weights_map = None
+        if any(buffer_offload.values()) or os.path.isfile(
+            os.path.join(offload_dir, "index.json")
+        ):
+            weights_map = OffloadedWeightsLoader(
+                save_folder=offload_dir, tied_groups=tied_params
+            )
         for name, target in disk_entries:
             module = module_names.get(name)
             if module is not None:
                 attach_align_device_hook(
                     module, execution_device=target.execution, offload=True,
-                    weights_map=weights_map, module_name=name, io_same_device=True,
+                    weights_map=weights_map, offload_buffers=buffer_offload[name],
+                    module_name=name, io_same_device=True,
                 )
 
     # `CpuOffload` drives whole modules; a parameterless structural module

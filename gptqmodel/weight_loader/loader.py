@@ -449,6 +449,11 @@ class WeightLoader:
         placement.check(model)
         tied = find_tied_parameters(model)
         buffer_names = {name for name, _ in model.named_buffers()}
+        non_persistent = {
+            f"{prefix}.{name}" if prefix else name
+            for prefix, module in model.named_modules()
+            for name in module._non_persistent_buffers_set
+        }
         if self.offload_dir is not None:
             os.makedirs(self.offload_dir, exist_ok=True)
         disk_index: Dict[str, dict] = {}
@@ -456,7 +461,15 @@ class WeightLoader:
         tensors = list(model.named_parameters()) + list(model.named_buffers())
         for name, tensor in tensors:
             target = placement.resolve(name)
-            if target.on_disk and (self.offload_buffers or name not in buffer_names):
+            # Runtime scratch buffers (rotary caches, workspaces) are not
+            # checkpoint state and have no offload-store entry to reload. A
+            # CPU execution target keeps packed buffers resident: kernels such
+            # as ``TorchCpuAvx512Linear`` transform them in ``post_init`` and
+            # do not declare ``SUPPORTS_CPU_OFFLOAD``.
+            buffer_can_offload = not (
+                name in buffer_names and target.execution.type == "cpu"
+            )
+            if target.on_disk and name not in non_persistent and buffer_can_offload:
                 offload_weight(tensor, name, self.offload_dir, index=disk_index)
                 set_module_tensor_to_device(model, name, "meta")
             else:
@@ -541,7 +554,12 @@ class WeightLoader:
                     execution_device=target.execution,
                     offload=True,
                     weights_map=disk_map if target.on_disk else None,
-                    offload_buffers=self.offload_buffers,
+                    # A ``disk>`` target stores packed buffers too, unless the
+                    # execution device is CPU: the CPU ATen/AVX512 kernels
+                    # rewrite their packed tensors in ``post_init`` and do not
+                    # declare ``SUPPORTS_CPU_OFFLOAD``.
+                    offload_buffers=self.offload_buffers
+                    or (target.on_disk and target.execution.type != "cpu"),
                     module_name=name,
                     skip_keys=skip_keys,
                 )

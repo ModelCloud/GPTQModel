@@ -335,7 +335,15 @@ class AlignDevicesHook(ModuleHook):
     def _onload_weights(self, module):
         self.tied_pointers_to_remove = set()
         device = normalize_device(self.execution_device)
-        for name, _ in self._tensors(module, include_buffers=self.offload_buffers, remove_non_persistent=True):
+        for name, _tensor in self._tensors(module, include_buffers=self.offload_buffers, remove_non_persistent=True):
+            # A buffer registered after ``init_hook`` (for example the
+            # ``qzeros_format`` runtime marker added during ``post_init``) has
+            # no entry in the offload store. Keep it where it is instead of
+            # requiring a store entry it cannot have. A name that *is* in the
+            # store is always re-read: the map is authoritative for an
+            # offloaded module, including a CPU snapshot refreshed in place.
+            if name not in self.weights_map:
+                continue
             value = self.weights_map[name]
             if name in self.tied_params_names and value.data_ptr() not in self.tied_params_map:
                 self.tied_params_map[value.data_ptr()] = {}
@@ -351,6 +359,8 @@ class AlignDevicesHook(ModuleHook):
     @_compiler_disable
     def _offload_weights(self, module):
         for name, _ in self._tensors(module, include_buffers=self.offload_buffers, remove_non_persistent=True):
+            if name not in self.weights_map:
+                continue
             set_module_tensor_to_device(module, name, "meta")
         for pointer, device in self.tied_pointers_to_remove:
             placed = self.tied_params_map.get(pointer) if self.tied_params_map is not None else None
