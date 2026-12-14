@@ -22,6 +22,7 @@ from gptqmodel_torch.checkpoint_keys import (
     canonicalize_container_key,
 )
 
+
 _ACTIVATION_SUFFIX = "Activation"
 
 
