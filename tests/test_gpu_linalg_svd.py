@@ -138,7 +138,9 @@ def test_pinv_unsupported_and_empty_batch(device):
     torch.testing.assert_close(_gpu_svd.pinv(empty), torch.linalg.pinv(empty))
 
 
-@pytest.mark.parametrize("shape", [(48, 16), (3, 24, 56), (4, 32, 96), (7, 128, 32)])
+@pytest.mark.parametrize(
+    "shape", [(33, 3), (3, 13, 67), (2, 2, 111, 16), (7, 11, 128), (48, 16), (3, 24, 56), (4, 32, 96), (7, 128, 32)],
+)
 def test_small_batch_rectangular_dispatch_matches_wide_oracles(device, shape):
     generator = torch.Generator().manual_seed(625)
     matrix = torch.randn(shape, generator=generator)
@@ -148,11 +150,11 @@ def test_small_batch_rectangular_dispatch_matches_wide_oracles(device, shape):
     else:
         matrix[..., -1, :] = 2 * matrix[..., 0, :]
     source = matrix.to(device)
-    factors = try_gpu("svd", source, full_matrices=False)
-    assert factors is not None
+    assert try_gpu("svd", source, full_matrices=False) is not None
+    factors = linalg_dispatch("svd", source, full_matrices=False)
     _check_factors(matrix, factors)
-    inverse = try_gpu("pinv", source)
-    assert inverse is not None
+    assert try_gpu("pinv", source) is not None
+    inverse = linalg_dispatch("pinv", source)
     expected = torch.linalg.pinv(matrix.double(), rtol=max(shape[-2:]) * torch.finfo(matrix.dtype).eps)
     torch.testing.assert_close(inverse.cpu().double(), expected, rtol=1e-6, atol=1e-7)
 
@@ -164,7 +166,7 @@ def test_small_batch_rectangular_floor_and_full_matrix_fallback(device):
     assert not _gpu_svd.pinv_supported(matrix, hermitian=True)
 
 
-@pytest.mark.parametrize("shape", [(18, 17), (4, 23, 12), (2, 4, 32, 32)])
+@pytest.mark.parametrize("shape", [(18, 17), (4, 23, 12), (2, 4, 32, 32), (34, 17), (3, 22, 75), (7, 31, 127)])
 def test_small_rocm_batches_dispatch_with_wide_oracles(device, shape):
     rng = torch.Generator().manual_seed(159)
     matrix = torch.randn(shape, generator=rng)
@@ -180,6 +182,39 @@ def test_small_rocm_batches_dispatch_with_wide_oracles(device, shape):
     threshold = max(shape[-2:]) * torch.finfo(matrix.dtype).eps
     expected = torch.linalg.pinv(matrix.double(), rtol=threshold)
     torch.testing.assert_close(inverse.cpu().double(), expected, atol=1e-7, rtol=1e-6)
+
+
+def test_narrow_rectangular_dispatch_keeps_layout_and_batch_boundaries(device):
+    generator = torch.Generator().manual_seed(177)
+    contiguous = torch.randn((8, 33, 16), generator=generator).to(device)
+    for source in (contiguous[:1], contiguous[:7], contiguous):
+        assert try_gpu("svd", source, full_matrices=False) is not None
+        assert try_gpu("pinv", source) is not None
+
+    for source in (contiguous[:0], contiguous[:1].mT, contiguous[:1, :, ::2]):
+        assert try_gpu("svd", source, full_matrices=False) is None
+        assert try_gpu("pinv", source) is None
+        torch.testing.assert_close(
+            linalg_dispatch("svd", source, full_matrices=False),
+            torch.linalg.svd(source, full_matrices=False),
+        )
+        torch.testing.assert_close(linalg_dispatch("pinv", source), torch.linalg.pinv(source))
+
+
+def test_narrow_rectangular_pinv_uses_torch_near_the_cutoff(device):
+    atol = 0.125
+    just_above = torch.nextafter(torch.tensor(atol), torch.tensor(1.0))
+    matrix = torch.zeros((33, 8))
+    matrix[:8] = torch.diag(torch.tensor([1.0, 0.75, 0.5, 0.25, just_above.item(), atol, 0.0625, 0.0]))
+    matrix = matrix.to(device)
+
+    assert _gpu_svd.pinv_supported(matrix, atol=atol)
+    with pytest.raises(torch.linalg.LinAlgError):
+        _gpu_svd.pinv(matrix, atol=atol)
+    assert try_gpu("pinv", matrix, atol=atol) is None
+    expected = torch.linalg.pinv(matrix, atol=atol)
+    assert expected[4, 4] > 0 and expected[5, 5] == 0
+    torch.testing.assert_close(linalg_dispatch("pinv", matrix, atol=atol), expected, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("shape", [(137, 12), (3, 16, 207), (7, 239, 24), (8, 32, 256)])
@@ -217,7 +252,8 @@ def test_square_jacobi_batch_floor(device, order):
     assert _gpu_svd.svd_supported(matrix[:11], full_matrices=False) is (torch.version.hip is not None)
 
 
-def test_native_svd_and_pinv_on_noncurrent_device(device):
+@pytest.mark.parametrize("shape", [(3, 4, 64, 64), (2, 51, 16)])
+def test_native_svd_and_pinv_on_noncurrent_device(device, shape):
     other = next((
         torch.device("cuda", index) for index in range(torch.cuda.device_count())
         if index != device.index
@@ -228,8 +264,8 @@ def test_native_svd_and_pinv_on_noncurrent_device(device):
 
     stream = torch.cuda.Stream(device=other)
     generator = torch.Generator().manual_seed(687)
-    matrix = torch.randn((3, 4, 64, 64), generator=generator)
-    matrix += 16 * torch.eye(64)
+    matrix = torch.randn(shape, generator=generator)
+    matrix += 16 * torch.eye(*shape[-2:])
     with torch.cuda.stream(stream):
         source = matrix.to(other)
         with torch.cuda.device(device):
@@ -241,7 +277,10 @@ def test_native_svd_and_pinv_on_noncurrent_device(device):
     assert factors is not None and all(factor.device == other for factor in factors)
     assert inverse is not None and inverse.device == other
     _check_factors(matrix, factors)
-    torch.testing.assert_close(inverse.cpu().double(), torch.linalg.inv(matrix.double()), rtol=1e-6, atol=1e-7)
+    threshold = max(shape[-2:]) * torch.finfo(matrix.dtype).eps
+    torch.testing.assert_close(
+        inverse.cpu().double(), torch.linalg.pinv(matrix.double(), rtol=threshold), rtol=1e-6, atol=1e-7,
+    )
 
 
 def test_native_svd_and_pinv_keep_torch_output_and_driver_options(device):

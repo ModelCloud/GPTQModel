@@ -12,7 +12,7 @@ from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
 _RECTANGULAR_ROWS = (48, 49, 56, 64, 72, 80, 96, 112, 128)
-_CUDA_RECTANGULAR_BATCH_FLOORS = {16: 1, 24: 2, 32: 4}
+_CUDA_RECTANGULAR_BATCH_FLOORS = {24: 2, 32: 4}
 
 
 def svd_supported(
@@ -56,9 +56,10 @@ def svd_supported(
     # benefits from the native solver through order 32 at these batch sizes.
     if rows <= 32:
         return torch.version.hip is not None and 1 <= count <= 128
+    if cols <= (32 if torch.version.hip else 16):
+        return count >= 1
     if rows in _RECTANGULAR_ROWS and cols in _CUDA_RECTANGULAR_BATCH_FLOORS:
-        floor = 1 if torch.version.hip else _CUDA_RECTANGULAR_BATCH_FLOORS[cols]
-        return count >= floor
+        return count >= _CUDA_RECTANGULAR_BATCH_FLOORS[cols]
     if cols <= 64:
         if torch.version.hip is None and 49 <= cols == rows:
             # Square CUDA inputs with a wide singular spectrum need a larger

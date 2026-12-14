@@ -1078,6 +1078,31 @@ PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batch
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
 ```
 
+### Narrow rectangles with a long dimension of 33–128
+
+Both orientations of contiguous FP32 input can use the native reduced SVD
+and pseudoinverse from a single matrix through larger batches. The expanded
+envelope covers a short dimension of 1–16 on CUDA and 1–32 on ROCm.
+
+| Input | Previous eligibility | Expanded eligibility |
+| --- | --- | --- |
+| CUDA, long dimension 33–128 and short dimension 1–16 | Batch 8 or larger, with single-matrix support for selected width-16 shapes | Any nonempty batch and unbatched input |
+| ROCm, long dimension 33–128 and short dimension 1–32 | Batch 8 or larger, with single-matrix support for selected widths 16, 24, and 32 | Any nonempty batch and unbatched input |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{"svd_supported or pinv_supported"}
+    G -- Eligible --> J[FP64 Jacobi on the input device and current stream]
+    J -- Converged and cutoff resolved --> R[Return FP32 factors or inverse]
+    J -- Nonconvergence or ambiguous cutoff --> T[PyTorch]
+    G -- Other options or shapes --> T
+```
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-narrow-rectangular --iterations 2
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-narrow-rectangular --iterations 2
+```
+
 ## Inverse of strided EXL3 blocks
 
 EXL3 supplies diagonal Cholesky blocks as a strided batch. For each
