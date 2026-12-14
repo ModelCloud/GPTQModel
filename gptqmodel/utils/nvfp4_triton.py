@@ -72,8 +72,13 @@ def scaled_wxa16_available(device=None) -> bool:
         return False
     if target.type != "cuda":
         return False
-    if target.index is not None and not 0 <= target.index < torch.cuda.device_count():
-        return False
+    # Dynamo cannot trace the non-Tensor ``device_count()`` result. Only an
+    # indexed device needs that bounds check, and a CUDA tensor's own device is
+    # already valid while tracing. Keep the check for direct eager callers that
+    # may pass an invalid device index explicitly.
+    if target.index is not None and not torch.compiler.is_compiling():
+        if not 0 <= target.index < torch.cuda.device_count():
+            return False
     return True
 
 

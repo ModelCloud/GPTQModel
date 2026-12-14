@@ -408,3 +408,15 @@ def test_scaled_wxa16_available_rejects_non_cuda():
         pytest.skip("Triton is not installed")
     assert scaled_wxa16_available(torch.device("cpu")) is False
     assert scaled_wxa16_available("meta") is False
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+def test_scaled_wxa16_available_is_fullgraph_safe():
+    x = torch.ones((1,), device="cuda")
+    assert scaled_wxa16_available(torch.device("cuda", torch.cuda.device_count())) is False
+
+    @torch.compile(backend="eager", fullgraph=True)
+    def probe(activation):
+        return activation + scaled_wxa16_available(activation.device)
+
+    torch.testing.assert_close(probe(x), x + 1)
