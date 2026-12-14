@@ -10,7 +10,7 @@ from ...runtime import DynamicCache
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -41,8 +41,9 @@ class MuseGlimmerRMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(size)) if with_scale else None
 
     def forward(self, x):
-        y = rms_norm(x, self.eps)
-        return y if self.weight is None else y * self.weight
+        if self.weight is None:
+            return rms_norm(x, self.eps)
+        return rms_norm_with_float32_gain(x, self.weight, self.eps)
 
 
 class MuseGlimmerTextNormedEmbedding(nn.Embedding):
