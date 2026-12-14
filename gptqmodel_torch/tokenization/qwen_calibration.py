@@ -8,6 +8,7 @@ from threading import Lock
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from .owned_bytelevel import _UNSET, OwnedByteLevelDecode, _OwnedDecode
+from .saved_graph_encode import SavedGraphEncodeMixin
 
 
 _MIN_ROW_BYTES = 1024
@@ -93,7 +94,7 @@ class OwnedQwenDecode(_OwnedDecode):
         return encode(text)
 
 
-class OwnedQwenTokenizer(OwnedByteLevelDecode):
+class OwnedQwenTokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode):
     _calibration_build_after_bytes = None
 
     def _enable_owned_decode(self, builder):
