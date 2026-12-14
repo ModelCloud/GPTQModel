@@ -1723,7 +1723,10 @@ class GPTQ:
             )
             clone = torch.cat((clone, pad), dim=1)
 
-        return clone.float()
+        # Fused block updates require contiguous columns; a Conv1D/embedding
+        # transpose (or a preserved-stride dtype cast) leaves the clone
+        # non-contiguous and the kernel rejects it.
+        return clone.float().contiguous()
 
     @staticmethod
     def truncate_last_dim(tensor: torch.Tensor, length: int) -> torch.Tensor:
