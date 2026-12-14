@@ -109,7 +109,7 @@ def test_row_count_and_token_estimate_come_from_the_dataset():
 class _WordTokenizer:
     """One token per whitespace-separated word."""
 
-    def __call__(self, text):
+    def __call__(self, text, add_special_tokens=True):
         return {"input_ids": list(range(len(text.split())))}
 
 
@@ -324,7 +324,7 @@ class _ChatTokenizer:
             text += " " + " ".join(["schema"] * (10 * len(tools)))
         return text
 
-    def __call__(self, text):
+    def __call__(self, text, add_special_tokens=True):
         return {"input_ids": list(range(len(text.split())))}
 
 
@@ -431,3 +431,53 @@ def test_auto_batch_width_respects_model_position_budget(monkeypatch, nested_tex
     assert len(batches) == 4
     assert torch.cat([batch["input_ids"] for batch in batches]).tolist() == [document[:128]] * 16
     assert all(bool(batch["attention_mask"].all()) for batch in batches)
+
+
+def test_chat_row_estimate_matches_prepared_ids_without_extra_special_tokens():
+    """The estimator must tokenize a rendered chat row like preparation (#9672)."""
+
+    from gptqmodel.utils.calibration import (
+        _chat_calibration_row_tokens,
+        prepare_calibration_dataset,
+    )
+
+    class _ChatTokenizer:
+        chat_template = "{{ messages }}"
+        pad_token_id = 0
+        padding_side = "right"
+        truncation_side = "right"
+
+        def apply_chat_template(
+            self, messages, tokenize=False, add_generation_prompt=False, **kwargs
+        ):
+            text = "".join(message["content"] for message in messages)
+            if tokenize:
+                return self(text, add_special_tokens=False)
+            return text
+
+        def __call__(self, text, add_special_tokens=True, return_tensors=None):
+            ids = [ord(character) for character in text]
+            if add_special_tokens:
+                ids = [1, *ids]
+            if return_tensors == "pt":
+                return {
+                    "input_ids": torch.tensor([ids], dtype=torch.long),
+                    "attention_mask": torch.ones((1, len(ids)), dtype=torch.long),
+                }
+            return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+
+    tokenizer = _ChatTokenizer()
+    row = {"messages": [{"role": "user", "content": "hello"}]}
+    qmodel = types.SimpleNamespace(
+        tokenizer=tokenizer,
+        support_batch_quantize=True,
+        model=types.SimpleNamespace(
+            config=types.SimpleNamespace(max_position_embeddings=128)
+        ),
+    )
+
+    prepared = prepare_calibration_dataset(
+        qmodel, [row], batch_size=1, calibration_data_min_length=0
+    )
+
+    assert _chat_calibration_row_tokens(qmodel, row) == len(prepared[0]["input_ids"][0])

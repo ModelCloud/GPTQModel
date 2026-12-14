@@ -461,7 +461,18 @@ def _is_single_tool_definition(value: Any) -> bool:
     )
 
 
-def _normalize_template_input_value(value: Any) -> Any:
+_JSON_SCHEMA_NULL_KEYS = frozenset({"default", "const"})
+
+# Maps keyed by user-chosen names. Arrow unifies the struct schema across rows,
+# so a name that only one row declares appears in the others with a ``None``
+# value. A property literally named ``default``/``const`` is padding there, not
+# a JSON-Schema value keyword.
+_SCHEMA_NAME_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"}
+)
+
+
+def _normalize_template_input_value(value: Any, *, parent_key: Optional[str] = None) -> Any:
     """Return a ``tools``/``documents`` value a chat template can render.
 
     Function-calling datasets on the Hub store these columns in two layouts
@@ -476,11 +487,14 @@ def _normalize_template_input_value(value: Any) -> Any:
       ``"properties": {"city": {...}, "tz": null}``. The rendered tool block
       then silently differs from what inference sends.
 
-    Decode a JSON string and drop dict entries whose value is ``None``. A real
-    JSON-schema ``null`` is the string ``"null"`` (``{"type": "null"}``), so it
-    survives; a ``None`` element inside a list is a legitimate JSON value and
-    is kept as well. The walk copies every container, so the caller's rows are
-    never mutated.
+    Decode a JSON string and drop dict entries whose value is ``None``, except
+    for the JSON-Schema value keywords ``default`` and ``const``. Those are
+    legitimate explicit ``null`` values (for example the ``"default": null``
+    that Pydantic emits for an optional parameter), while Arrow's padding only
+    injects ``None`` into name-keyed maps such as ``properties``/``$defs``. A
+    ``None`` element inside a list is a legitimate JSON value and is kept as
+    well. The walk copies every container, so the caller's rows are never
+    mutated.
     """
 
     if isinstance(value, (bytes, bytearray)):
@@ -500,15 +514,19 @@ def _normalize_template_input_value(value: Any) -> Any:
         # text happens to read as a JSON scalar stays text.
         if not isinstance(decoded, (Mapping, list, tuple)):
             return value
-        return _normalize_template_input_value(decoded)
+        return _normalize_template_input_value(decoded, parent_key=parent_key)
     # An object-dtype ndarray (`dataset.with_format("numpy")[:]`) holds one
     # entry per row; unwrap it so the walk sees python containers.
     value = _unwrap_object_array(value)
     if isinstance(value, Mapping):
         return {
-            key: _normalize_template_input_value(item)
+            key: _normalize_template_input_value(item, parent_key=key)
             for key, item in value.items()
             if item is not None
+            or (
+                key in _JSON_SCHEMA_NULL_KEYS
+                and parent_key not in _SCHEMA_NAME_MAPS
+            )
         }
     if isinstance(value, (list, tuple)):
         return [_normalize_template_input_value(item) for item in value]
@@ -997,7 +1015,10 @@ def _chat_calibration_row_tokens(qmodel, row) -> int:
         if out is None:
             return 0
         if isinstance(out, str):
-            return len(tokenizer(out)["input_ids"])
+            # The rendered template already carries its own special tokens;
+            # preparation tokenizes it with ``add_special_tokens=False``. Use
+            # the same setting so the estimate matches the prepared row.
+            return len(tokenizer(out, add_special_tokens=False)["input_ids"])
         if hasattr(out, "get"):
             ids = out.get("input_ids")
             if ids is not None:
