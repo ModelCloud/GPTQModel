@@ -646,3 +646,17 @@ def test_siglip_uses_tokenicer_after_save_reload_and_pickle(tmp_path):
         assert isinstance(candidate.sp_model, SentencePieceProcessor)
         assert candidate.encode("CCO") == expected
         assert candidate.decode(expected, skip_special_tokens=True) == "CCO"
+
+
+def test_every_definition_declares_a_package_owned_tokenizer():
+    """No model definition may fall back to a framework tokenizer class."""
+
+    offenders = sorted(
+        {
+            definition.loader.tokenizer_class
+            for definition in set(MODEL_MAP.values())
+            if definition.loader.tokenizer_class is not None
+            and not definition.loader.tokenizer_class.startswith("gptqmodel.")
+        }
+    )
+    assert offenders == []
