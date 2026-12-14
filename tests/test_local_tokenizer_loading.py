@@ -5,6 +5,7 @@
 import inspect
 import json
 import sys
+from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -23,7 +24,9 @@ from transformers import (
 )
 
 from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.models.auto import MODEL_MAP_CASEFOLD
+from gptqmodel.models import loader as model_loader
+from gptqmodel.models import local as model_local
+from gptqmodel.models.auto import MODEL_MAP, MODEL_MAP_CASEFOLD
 from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
@@ -135,6 +138,91 @@ def _reject_auto(*args, **kwargs):
 def _ban_auto(monkeypatch):
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", _reject_auto)
     monkeypatch.setattr(AutoConfig, "from_pretrained", _reject_auto)
+
+
+def test_every_registered_model_uses_the_central_tokenizer_loader(monkeypatch):
+    calls = []
+    sentinel = object()
+
+    def record(path, **kwargs):
+        calls.append((path, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(model_loader, "load_hf_tokenizer", record)
+
+    definitions = set(MODEL_MAP.values())
+    text_definitions = [definition for definition in definitions if model_loader._requires_tokenizer(definition)]
+    skipped_definitions = definitions.difference(text_definitions)
+    assert text_definitions
+    assert skipped_definitions
+
+    for definition in text_definitions:
+        for override in (None, object()):
+            calls.clear()
+            result = model_loader._load_tokenizer(
+                definition,
+                "checkpoint",
+                override,
+                config=object(),
+                trust_remote_code=False,
+                selection_kwargs={},
+            )
+            assert result is sentinel
+            assert len(calls) == 1
+            path, options = calls[0]
+            assert path == ("checkpoint" if override is None else override)
+            assert options["return_tokenicer"] is True
+            assert options["model_config"] is not None
+
+    for definition in skipped_definitions:
+        calls.clear()
+        assert model_loader._load_tokenizer(
+            definition,
+            "checkpoint",
+            None,
+            config=object(),
+            trust_remote_code=False,
+            selection_kwargs={},
+        ) is None
+        assert calls == []
+
+
+def test_every_definition_owned_tokenizer_uses_tokenicer_provider(monkeypatch):
+    definitions = set(MODEL_MAP.values())
+    expected = Counter(
+        definition.loader.tokenizer_class
+        for definition in definitions
+        if definition.loader.tokenizer_class is not None
+    )
+    calls = []
+    sentinel = object()
+
+    monkeypatch.setattr(
+        model_local,
+        "_local_class",
+        lambda path: path,
+    )
+    monkeypatch.setattr(
+        Tokenicer,
+        "prepare_load_kwargs",
+        staticmethod(lambda path, **kwargs: kwargs),
+    )
+
+    def record(provider, path, **kwargs):
+        calls.append((provider, path, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(Tokenicer, "load_provider", staticmethod(record))
+
+    for definition in definitions:
+        loader = definition.loader
+        if loader.tokenizer_class is None:
+            continue
+        assert loader.load_tokenizer("checkpoint") is sentinel
+
+    assert Counter(provider for provider, _, _ in calls) == expected
+    assert all(kwargs == {} for _, _, kwargs in calls)
+    assert all(path == "checkpoint" for _, path, _ in calls)
 
 
 @pytest.mark.parametrize("trust", [False, True])

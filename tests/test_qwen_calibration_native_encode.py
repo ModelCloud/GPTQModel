@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 import torch
+from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
+from transformers.convert_slow_tokenizer import bytes_to_unicode
 
 from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.models.ports.qwen4 import tokenization_qwen4
@@ -13,6 +15,39 @@ from gptqmodel.utils.calibration import tokenize_calibration_text
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 from gptqmodel_torch.tokenization import owned_bytelevel, qwen_calibration
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
+
+
+def test_saved_qwen_graph_uses_the_native_c_bpe(tmp_path):
+    vocab = {"<|endoftext|>": 0}
+    vocab.update({piece: token_id for token_id, piece in enumerate(bytes_to_unicode().values(), 1)})
+    vocab.update({"ab": len(vocab), "Ġa": len(vocab) + 1})
+    reference = Tokenizer(models.BPE(vocab, [("a", "b"), ("Ġ", "a")]))
+    reference.normalizer = normalizers.NFC()
+    reference.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(
+            Regex(
+                r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|"
+                r"[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|"
+                r"\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|"
+                r"\s*[\r\n]+|\s+(?!\S)|\s+"
+            ),
+            behavior="isolated",
+            invert=False,
+        ),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+    ])
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    snapshot = (tmp_path / "tokenizer.json").read_text(encoding="utf-8")
+    prepared = qwen_calibration._build_calibration_encoder(lambda: snapshot)
+    if prepared is None:
+        pytest.skip("TokeNicer's native C BPE engine is unavailable")
+
+    encode, markers = prepared
+    text = "ab a" * 300
+    assert encode(text) == reference.encode(text, add_special_tokens=False).ids
+    assert markers == ()
 
 
 @pytest.mark.parametrize("model_type, tokenizer_class, provider, builder_module", [
