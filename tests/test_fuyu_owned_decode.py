@@ -7,6 +7,7 @@ import pytest
 from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizer
 
+from gptqmodel.models.ports.ernie4_5_vl_moe.configuration_ernie_vl import ErnieVLConfig
 from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
 from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
 from gptqmodel.models.ports.persimmon import PersimmonConfig
@@ -206,6 +207,26 @@ def test_large_bpe_byte_fallback_waits_for_decode_volume(tmp_path, monkeypatch):
     assert rows == [reference.decode(row)] * 8
     assert tokenizer.decode(row, skip_special_tokens=True) == reference.decode(row, skip_special_tokens=True)
     assert tokenizer.decode(row[:-1], skip_special_tokens=True) == reference.decode(row[:-1], skip_special_tokens=True)
+    assert [call[0] for call in calls].count("build") == 1
+    assert ("decode", True) in calls
+
+
+def test_ernie_byte_fallback_attaches_after_media_token_normalization(tmp_path, monkeypatch):
+    _checkpoint(tmp_path, Phi3Config)
+    config = ErnieVLConfig()
+    calls = []
+    _test_builders(monkeypatch, calls, owned_byte_fallback)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    explicit = load_hf_tokenizer(
+        tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
+    )
+    assert type(explicit) is RustTokenizer
+    assert tokenizer.image_token_id == explicit.image_token_id
+    assert tokenizer.video_token_id == explicit.video_token_id
+
+    row = [1, tokenizer.image_token_id, 2, tokenizer.video_token_id] * 40
+    for skip in (True, False):
+        assert tokenizer.decode(row, skip_special_tokens=skip) == explicit.decode(row, skip_special_tokens=skip)
     assert [call[0] for call in calls].count("build") == 1
     assert ("decode", True) in calls
 

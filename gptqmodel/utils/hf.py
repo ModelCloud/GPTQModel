@@ -1346,6 +1346,12 @@ def load_hf_tokenizer(
         from ..models.ports.llama_byte_fallback import enable_owned_llama_decode
 
         enable_owned_llama_decode(tokenicer.tokenizer, tokenizer_kwargs)
+    elif checkpoint_path and getattr(tokenicer.tokenizer, "_tokenicer_native_ernie_vl", False):
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+        from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
+        enable_owned_serialized_decode(tokenicer.tokenizer, TokenizersBackend, tokenizer_kwargs)
     # Internal model loads retain the normalized wrapper through construction.
     # Direct callers keep the native-tokenizer return contract by default.
     return tokenicer if return_tokenicer else tokenicer.tokenizer

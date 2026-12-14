@@ -138,7 +138,7 @@ class _OwnedByteFallbackDecode(_OwnedDecode):
         return None
 
 
-def owned_serialized_byte_fallback_decode(backend):
+def owned_byte_fallback_decode(backend):
     descriptor = _byte_fallback_descriptor(backend, max_bpe_vocab_size=_MAX_AMORTIZED_BPE_VOCAB_SIZE)
     if descriptor is None or (builders := _native_decoder_builders()) is None:
         return None
