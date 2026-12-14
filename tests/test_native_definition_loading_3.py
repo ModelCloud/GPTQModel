@@ -21,6 +21,8 @@ from safetensors.torch import load_file
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.local import LocalModelLoader, _local_class
 
+from native_parity_naming import assert_tensor_close
+
 
 @pytest.fixture(autouse=True)
 def _pin_eager_torch_ssm_kernels():
@@ -84,7 +86,11 @@ def _mllama_case():
 def _qwen3_omni_case():
     spec, inputs = _fixture("qwen3_omni_moe")
     config_class = _vendored("qwen3_omni_moe", "configuration_qwen3_omni_moe", "Qwen3OmniMoeConfig")
-    config = config_class(thinker_config=dict(spec["config"]), enable_audio_output=False)
+    thinker = dict(spec["config"])
+    # The tester dump records ``head_dim: None``; leave the derived value to the
+    # config so the oracle can build the attention scaling.
+    thinker["text_config"] = {k: v for k, v in thinker["text_config"].items() if v is not None or k != "head_dim"}
+    config = config_class(thinker_config=thinker, enable_audio_output=False)
     # Text tokens only (ids 0..8 are audio/vision specials); tower parity is in test_native_port_parity.
     input_ids = torch.randint(9, config.thinker_config.text_config.vocab_size, inputs["input_ids"].shape,
                               generator=torch.Generator().manual_seed(0))
@@ -214,8 +220,6 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
 
     expected = _logits(oracle, inputs)
     actual = _logits(model, inputs)
-    if model_type == "longcat_flash":
-        # The independent FFN/kernel implementations can round reductions differently.
-        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-7)
-    else:
-        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The canonical runtime vocabulary fuses some released projections, so the
+    # two graphs can reduce in a different order; only rounding differs.
+    assert_tensor_close(actual, expected, message=f"{model_type}: logits differ")

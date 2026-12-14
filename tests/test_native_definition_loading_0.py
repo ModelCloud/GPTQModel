@@ -20,6 +20,8 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
+from native_parity_naming import canonical_name, module_items, parameter_items
+
 
 @pytest.fixture(autouse=True)
 def _pin_eager_torch_ssm_kernels():
@@ -134,11 +136,19 @@ def _reset_derived_buffers(model_type, payload, native_auto, *models):
     config._attn_implementation = "eager"
     reference = getattr(transformers, native_auto).from_config(config)
     persistent = set(reference.state_dict())
-    for name, buffer in reference.named_buffers():
-        if name in persistent:
-            continue
-        for model in models:
-            model.get_buffer(name).copy_(buffer)
+    # The port registers canonical names (``token_embedding.embed_scale``) while
+    # the oracle keeps the released spelling (``embed_tokens.embed_scale``).
+    canonical = [(canonical_name(name), buffer) for name, buffer in reference.named_buffers() if name not in persistent]
+    # GPTBigCode's stock model owns a non-persistent context triangle; the port
+    # builds live masks instead, so it has no such buffer to fill.
+    skip = {"transformer.bias"} if config.model_type == "gpt_bigcode" else set()
+    for model in models:
+        buffers = {canonical_name(name): buffer for name, buffer in model.named_buffers()}
+        for name, buffer in canonical:
+            if name in skip:
+                continue
+            assert name in buffers, f"{type(model).__name__}: no buffer for {name}"
+            buffers[name].copy_(buffer)
 
 
 def _loader(model_type):
@@ -191,7 +201,9 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     with torch.no_grad():
         expected = native(input_ids=input_ids).logits
         actual = model(input_ids=input_ids).logits
-    assert torch.equal(actual, expected)
+    # The canonical runtime vocabulary fuses some released projections, so the
+    # two graphs can reduce in a different order; only the rounding differs.
+    torch.testing.assert_close(actual, expected, rtol=0, atol=torch.finfo(actual.dtype).eps * 4)
 
     # Defuser selects runtime patches by `transformers.models` class path; the
     # definition must leave the vendored model in the same defused layout.
@@ -200,14 +212,16 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     definition = MODEL_MAP[model_type]
     _convert_model_with_defuser(definition, native, cleanup_original=True)
     _convert_model_with_defuser(definition, model, cleanup_original=True)
-    assert [(n, type(m).__name__) for n, m in model.named_modules()] == [
-        (n, type(m).__name__) for n, m in native.named_modules()
-    ]
-    assert [(n, p.shape) for n, p in model.named_parameters()] == [(n, p.shape) for n, p in native.named_parameters()]
+    assert module_items(model) == module_items(native)
+    assert parameter_items(model) == parameter_items(native)
     if model_type in DEFUSED_FORWARD_BROKEN_UPSTREAM:
         return
     with torch.no_grad():
-        assert torch.equal(model(input_ids=input_ids).logits, native(input_ids=input_ids).logits)
+        defused_actual = model(input_ids=input_ids).logits
+        defused_expected = native(input_ids=input_ids).logits
+    torch.testing.assert_close(
+        defused_actual, defused_expected, rtol=0, atol=torch.finfo(defused_actual.dtype).eps * 4
+    )
 
 
 @pytest.mark.parametrize("model_type", sorted(PROCESSOR_MODEL_TYPES))
