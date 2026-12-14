@@ -91,10 +91,22 @@ def test_slow_provider_gets_a_verified_native_graph(build_immediately):
 
 def test_fast_provider_keeps_its_own_path(monkeypatch):
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 3600.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 3600.0)
     provider = _Provider(_build_backend())
 
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
     assert saved_graph_encode._cache[provider].graph is None
+
+
+def test_accumulated_provider_time_triggers_the_build(monkeypatch):
+    # A provider that is fast per row but expensive across a dataset still
+    # reaches the graph once the accumulated cost passes the budget.
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 3600.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 1e-9)
+    provider = _Provider(_build_backend())
+
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is not None
+    assert saved_graph_encode._cache[provider].graph is not None
 
 
 def test_verification_failure_disables_the_native_path(build_immediately):

@@ -18,8 +18,10 @@ from weakref import WeakKeyDictionary
 
 _MIN_ROW_CHARS = 256
 # A provider row this slow is worth the one-time graph build and retained
-# memory. Faster providers keep their own path.
+# memory. Faster providers keep their own path until their measured cost adds
+# up to the same budget across rows.
 _BUILD_AFTER_ROW_SECONDS = 0.050
+_BUILD_AFTER_TOTAL_SECONDS = 0.500
 _PROBES = (
     "Hello, world!",
     "  spaced 中文 café ⚡ 1234",
@@ -31,13 +33,14 @@ _cache_lock = Lock()
 
 
 class _State:
-    __slots__ = ("lock", "graph", "vocab_size", "disabled")
+    __slots__ = ("lock", "graph", "vocab_size", "disabled", "provider_seconds")
 
     def __init__(self):
         self.lock = Lock()
         self.graph = None
         self.vocab_size = None
         self.disabled = False
+        self.provider_seconds = 0.0
 
 
 def _saved_graph(serialized):
@@ -120,7 +123,11 @@ def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed):
                 state.graph = None
                 state.disabled = True
             return state.graph
-        if elapsed < _BUILD_AFTER_ROW_SECONDS:
+        state.provider_seconds += elapsed
+        if (
+            elapsed < _BUILD_AFTER_ROW_SECONDS
+            and state.provider_seconds < _BUILD_AFTER_TOTAL_SECONDS
+        ):
             return None
         return _build(state, backend, text, text_ids, add_special_tokens)
 
