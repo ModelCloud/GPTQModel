@@ -599,6 +599,10 @@ Both presets improved all 60 head/layer/context comparisons against the key-only
 
 Select either preset with `SealKVConfig.value_contrast_rate2(value_scales=...)`. Both store one BF16 value scale per token in the existing K2V2 layout. [Configuration, method, and timing](sealkv-k2v2-research.md#value-scale-presets) · [Raw results](../research/sealkv_qwen4_value_scales.csv)
 
+#### Qwen4 comparison across five rates
+
+The five-rate replay compares K2V2, K3V2, K3V3, K4V3, and K4V4 against stock at each bit width. It covers three streams through 128K and all ten Qwen4-35B-A3B indexed-attention layers at 4K and 8K. The results include absolute attention-output error, paired reductions, and cache footprints. [Five-rate Qwen4 benchmark](sealkv-k2v2-research.md#qwen4-encoder-comparison-across-five-rates)
+
 ### SealKV codec on Metal
 
 The Torch `SealKVLayer` uses the MLX codec when its device is MPS. One Metal

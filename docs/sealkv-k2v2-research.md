@@ -43,6 +43,63 @@ All 36 head/layer/context pairs improved across the two streams. These measureme
 
 [Documentation stream CSV](../research/sealkv_qwen4_long_docs.csv) · [Source-code stream CSV](../research/sealkv_qwen4_long_code.csv)
 
+## Qwen4 encoder comparison across five rates
+
+The comparison covers **K2V2, K3V2, K3V3, K4V3, and K4V4** on the BF16 Qwen4-35B-A3B checkpoint (`849378c`). Each fit uses the same number of packed-cache bytes as stock at that rate. Stock uses `cptc`. The fitted encoders share `cptc-rate2` at K2V2, `cptc-rate3` at K3V2 and K3V3, and `cptc` at K4V3 and K4V4. The paired data also includes the codebook alone and the stronger key-only fit.
+
+Each cell reports the median paired reduction in attention-output NMSE and the number of head comparisons that improved. The long-context sweep covers 60 pairs per rate in layers 3 and 7, using documentation and code through 128K and prose through 32K. A second sweep covers 40 pairs per rate from all ten indexed-attention layers (3, 7, …, 39) at 4K and 8K on one documentation stream. Both sweeps use fixed activations and the checkpoint’s indexed mask. The higher-rate fits are experimental replay encoders. The shipped value-scale presets support K2V2.
+
+The 128K table gives absolute NMSE alongside relative improvements so rates with different starting errors can be compared directly. Cache size is for one layer with batch size one and two KV heads. It includes the packed records, BF16 scales, block means, and protected sink and tail, with rotation and codebook tables excluded. The benchmark measures attention-layer replay. End-to-end generation accuracy and higher-rate kernel throughput remain unmeasured.
+
+### Through 128K on three streams
+
+| Rate | Key-only fit vs stock | Per-token vs stock | Four-token vs stock | Per-token vs key-only | Four-token vs key-only |
+|---|---:|---:|---:|---:|---:|
+| K2V2 | 15.1% (59/60) | 23.3% (60/60) | 23.2% (60/60) | 9.0% (60/60) | 9.2% (60/60) |
+| K3V2 | 5.8% (51/60) | 9.5% (53/60) | 10.7% (58/60) | 4.4% (60/60) | 6.7% (60/60) |
+| K3V3 | 23.7% (60/60) | 27.1% (60/60) | 27.4% (60/60) | 5.7% (58/60) | 5.5% (60/60) |
+| K4V3 | 3.7% (60/60) | 9.3% (60/60) | 10.2% (60/60) | 5.5% (60/60) | 6.2% (60/60) |
+| K4V4 | 8.8% (60/60) | 10.3% (60/60) | 11.0% (60/60) | 2.3% (42/60) | 2.5% (49/60) |
+
+### At 128K
+
+| Rate | Cache per layer | Stock NMSE × 1,000 | Four-token NMSE × 1,000 | Per-token vs stock | Four-token vs stock | Four-token vs key-only |
+|---|---:|---:|---:|---:|---:|---:|
+| K2V2 | 37.7 MiB | 8.29 | 6.39 | 19.8% (8/8) | 21.5% (8/8) | 9.6% (8/8) |
+| K3V2 | 45.7 MiB | 4.75 | 4.02 | 9.5% (8/8) | 11.7% (8/8) | 6.2% (8/8) |
+| K3V3 | 53.7 MiB | 2.05 | 1.47 | 28.8% (8/8) | 28.2% (8/8) | 4.0% (8/8) |
+| K4V3 | 61.6 MiB | 1.12 | 1.01 | 6.9% (8/8) | 7.4% (8/8) | 4.2% (8/8) |
+| K4V4 | 69.6 MiB | 0.39 | 0.34 | 8.2% (8/8) | 8.3% (8/8) | 0.6% (5/8) |
+
+### All ten indexed-attention layers at 4K and 8K
+
+| Rate | Key-only fit vs stock | Per-token vs stock | Four-token vs stock | Per-token vs key-only | Four-token vs key-only |
+|---|---:|---:|---:|---:|---:|
+| K2V2 | 13.1% (38/40) | 17.3% (39/40) | 17.0% (39/40) | 4.5% (37/40) | 5.4% (39/40) |
+| K3V2 | 6.9% (39/40) | 9.1% (40/40) | 10.7% (40/40) | 3.2% (38/40) | 4.0% (38/40) |
+| K3V3 | 23.3% (40/40) | 25.8% (40/40) | 26.3% (40/40) | 2.9% (31/40) | 3.2% (34/40) |
+| K4V3 | 3.3% (40/40) | 6.9% (40/40) | 7.7% (40/40) | 3.6% (37/40) | 3.9% (39/40) |
+| K4V4 | 7.4% (39/40) | 8.4% (38/40) | 9.1% (39/40) | 0.3% (22/40) | 0.6% (27/40) |
+
+### Four-token fit vs stock by layer at 4K and 8K
+
+| Layer | K2V2 | K3V2 | K3V3 | K4V3 | K4V4 |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 16.2% (4/4) | 16.1% (4/4) | 34.3% (4/4) | 11.6% (4/4) | 12.5% (4/4) |
+| 7 | 21.3% (4/4) | 9.3% (4/4) | 26.5% (4/4) | 9.8% (4/4) | 9.7% (4/4) |
+| 11 | 29.1% (4/4) | 7.7% (4/4) | 20.7% (4/4) | 10.3% (4/4) | 12.2% (4/4) |
+| 15 | 17.7% (4/4) | 7.9% (4/4) | 19.1% (4/4) | 5.0% (4/4) | 4.3% (4/4) |
+| 19 | 20.0% (4/4) | 8.3% (4/4) | 26.3% (4/4) | 6.6% (4/4) | 6.3% (4/4) |
+| 23 | 16.2% (4/4) | 11.6% (4/4) | 27.1% (4/4) | 8.9% (4/4) | 6.6% (4/4) |
+| 27 | 23.9% (4/4) | 12.2% (4/4) | 31.9% (4/4) | 6.9% (4/4) | 7.1% (3/4) |
+| 31 | 16.0% (3/4) | 11.9% (4/4) | 22.4% (4/4) | 6.8% (4/4) | 6.3% (4/4) |
+| 35 | 10.5% (4/4) | 5.4% (4/4) | 18.8% (4/4) | 4.6% (4/4) | 5.6% (4/4) |
+| 39 | 16.1% (4/4) | 13.6% (4/4) | 32.4% (4/4) | 7.7% (4/4) | 11.5% (4/4) |
+
+The model forward used the BF16 checkpoint with native recurrent state and indexed attention history. MLX ran the expert and attention matrix operations. The replay used GPT-QModel revision `c292a725` and Transformers revision `c7dbc44b`. Replay evaluates the final 32 queries for each KV head. For the experimental higher-rate variants, the scale solve uses the decoded CPTC vectors at the selected key and value widths. The fits preserve the trellis codes and mean fields produced by the selected codebook. The same-rate key-only comparator uses weight 4 on the top two value directions. Both value-scale variants use weight 8. The per-token variant uses key damping 0.25, and the four-token variant keeps key damping 1.
+
+[Raw paired measurements](../research/sealkv_qwen4_five_rates.csv)
+
 ## Checkpoint-only balancing of RoPE pairs
 
 QK balancing uses the checkpoint's query and key normalization weights to identify rotary pairs where key quantization error has more influence on attention. It rescales each key pair and applies the reciprocal scale to the corresponding query pair. The two factors cancel in the unquantized dot product. Quantization then operates on the rescaled keys. This needs no calibration prompts.
