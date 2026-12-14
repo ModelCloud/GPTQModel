@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 from bisect import bisect_left
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Union
 
 import torch
 
@@ -37,12 +37,17 @@ SINGLE_NAME = "model.safetensors"
 class CheckpointSession:
     """Shard map and targeted reads for one safetensors checkpoint."""
 
-    def __init__(self, root: str, *, checkpoint_file: Optional[str] = None):
+    def __init__(
+        self,
+        root: Union[str, os.PathLike],
+        *,
+        checkpoint_file: Optional[Union[str, os.PathLike]] = None,
+    ):
         from ..utils.checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
         if checkpoint_file is None:
             checkpoint_file = self._discover(root)
-        checkpoint_file = os.path.abspath(checkpoint_file)
+        checkpoint_file = os.path.abspath(os.fspath(checkpoint_file))
         # The selected file's directory is the root every shard name is joined to.
         self.root: str = os.path.dirname(checkpoint_file)
         self.index_filename: Optional[str] = None
@@ -75,21 +80,10 @@ class CheckpointSession:
         self._indexes: Dict[str, CheckpointIndex] = {}
 
     @staticmethod
-    def _discover(root: str):
-        from ..utils.model import get_checkpoints
+    def _discover(root: Union[str, os.PathLike]) -> str:
+        from .loader import select_checkpoint_file
 
-        try:
-            _is_sharded, resolved, _ = get_checkpoints(
-                root,
-                extensions=[".safetensors"],
-                possible_model_basenames=["model", "pytorch_model"],
-            )
-        except FileNotFoundError:
-            raise UnsafeCheckpointError(
-                f"{root}: no safetensors weights. GPT-QModel does not load pickle "
-                "checkpoints (.bin/.pt/.pth/.ckpt); convert the checkpoint to safetensors first."
-            ) from None
-        return resolved
+        return select_checkpoint_file(root)
 
     # ------------------------------------------------------------------ lookup
     def has(self, name: str) -> bool:

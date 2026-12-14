@@ -57,6 +57,7 @@ from .loader import (
     load_into_existing,
     load_state_dict,
     read_checkpoint,
+    select_checkpoint_file,
 )
 from .placement import Placement, PlacementError, Target
 from .plan import TensorPlan, execute
@@ -148,6 +149,7 @@ __all__ = [
     "remove_hook_from_submodules",
     "retie_parameters",
     "save_offload_index",
+    "select_checkpoint_file",
     "send_to_device",
     "set_module_tensor_to_device",
     "validate_gguf",

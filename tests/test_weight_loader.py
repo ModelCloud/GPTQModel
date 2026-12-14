@@ -1200,3 +1200,77 @@ def test_inplace_validation_errors_preserve_existing_tensors(tmp_path, invalid_s
         load_into_existing(model, checkpoint, strict=True)
     for name, tensor in model.state_dict().items():
         assert torch.equal(tensor, before[name]), name
+
+
+def test_checkpoint_session_and_weight_loader_agree_when_single_and_index_coexist(tmp_path):
+    from gptqmodel.weight_loader import (
+        CheckpointSession,
+        checkpoint_files,
+        read_checkpoint,
+        select_checkpoint_file,
+    )
+
+    single = tmp_path / "model.safetensors"
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    index = tmp_path / "model.safetensors.index.json"
+    save_file({"weight": torch.tensor([1.0])}, str(single))
+    save_file({"weight": torch.tensor([2.0])}, str(shard))
+    index.write_text(json.dumps({"weight_map": {"weight": shard.name}}), encoding="utf-8")
+
+    assert select_checkpoint_file(tmp_path) == str(single)
+    assert checkpoint_files(tmp_path) == [str(single)]
+    assert read_checkpoint(tmp_path, ["weight"])["weight"].item() == 1.0
+
+    session = CheckpointSession(str(tmp_path))
+    assert session.index_filename is None
+    assert session.weight_map == {"weight": single.name}
+    assert session.read(["weight"])["weight"].item() == 1.0
+
+    # Explicit index and shard file paths remain honored by both readers.
+    assert read_checkpoint(index, ["weight"])["weight"].item() == 2.0
+    explicit_index = CheckpointSession(str(tmp_path), checkpoint_file=str(index))
+    assert explicit_index.index_filename == index.name
+    assert explicit_index.weight_map == {"weight": shard.name}
+    assert explicit_index.read(["weight"])["weight"].item() == 2.0
+    assert CheckpointSession(index).read(["weight"])["weight"].item() == 2.0
+    assert CheckpointSession(shard).read(["weight"])["weight"].item() == 2.0
+
+
+def test_checkpoint_selection_rejects_ambiguous_indexes_before_opening_shards(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import CheckpointSession, checkpoint_files, read_checkpoint
+    from gptqmodel.weight_loader import safety as wl_safety
+    from gptqmodel.weight_loader import session as wl_session
+
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"weight": "missing-a.safetensors"}}), encoding="utf-8"
+    )
+    (tmp_path / "pytorch_model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"weight": "missing-b.safetensors"}}), encoding="utf-8"
+    )
+
+    def _forbid_open(*_args, **_kwargs):
+        raise AssertionError("ambiguous index layout should fail before opening tensor files")
+
+    monkeypatch.setattr(wl_safety, "parse_safetensors", _forbid_open)
+    monkeypatch.setattr(wl_session, "parse_safetensors", _forbid_open)
+
+    with pytest.raises(ValueError, match="more than one `\\.index\\.json`"):
+        checkpoint_files(tmp_path)
+    with pytest.raises(ValueError, match="more than one `\\.index\\.json`"):
+        read_checkpoint(tmp_path, ["weight"])
+    with pytest.raises(ValueError, match="more than one `\\.index\\.json`"):
+        CheckpointSession(str(tmp_path))
+
+
+def test_checkpoint_session_and_weight_loader_support_legacy_single_safetensors(tmp_path):
+    from gptqmodel.weight_loader import CheckpointSession, checkpoint_files, read_checkpoint
+
+    legacy = tmp_path / "pytorch_model.safetensors"
+    save_file({"weight": torch.tensor([3.5])}, str(legacy))
+
+    assert checkpoint_files(tmp_path) == [str(legacy)]
+    assert read_checkpoint(tmp_path, ["weight"])["weight"].item() == 3.5
+    session = CheckpointSession(str(tmp_path))
+    assert session.index_filename is None
+    assert session.weight_map == {"weight": legacy.name}
+    assert session.read(["weight"])["weight"].item() == 3.5

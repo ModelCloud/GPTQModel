@@ -106,7 +106,9 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     writer: LlamaQModel, tmp_path: Path, indexed: bool
 ) -> None:
     source = Path(writer.model_local_path)
-    shard_name = "model.safetensors"
+    if indexed:
+        (source / "model.safetensors").unlink(missing_ok=True)
+    shard_name = "model-00001-of-00001.safetensors" if indexed else "model.safetensors"
     save_file(
         {"proj.weight": torch.ones(2, 2), "norm.weight": writer.model.norm.weight.detach()},
         source / shard_name,

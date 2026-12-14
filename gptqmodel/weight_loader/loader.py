@@ -59,10 +59,13 @@ __all__ = [
     "WeightLoader",
     "checkpoint_files",
     "load_state_dict",
+    "select_checkpoint_file",
 ]
 
 SAFE_WEIGHTS_NAME = "model.safetensors"
+LEGACY_SAFE_WEIGHTS_NAME = "pytorch_model.safetensors"
 WEIGHTS_NAME = "pytorch_model.bin"  # recognized only to refuse it
+_PICKLE_SUFFIXES = (".bin", ".bin.index.json", ".pt", ".pth", ".ckpt")
 
 KeyConverter = Callable[[str], Optional[str]]
 
@@ -82,41 +85,70 @@ def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
     return files
 
 
+def select_checkpoint_file(checkpoint: Union[str, os.PathLike]) -> str:
+    """Resolve a checkpoint file, shard index, or directory to one entry path.
+
+    Explicit file paths are returned unchanged. For a directory, single-file
+    ``model.safetensors`` takes precedence over ``.safetensors.index.json``
+    (matching Transformers and ``WeightLoader``), followed by a unique
+    ``.safetensors.index.json`` index, followed by legacy
+    ``pytorch_model.safetensors``. Multiple ``.safetensors.index.json`` files
+    are rejected before opening any tensor data.
+    """
+
+    checkpoint = os.fspath(checkpoint)
+    if os.path.isfile(checkpoint):
+        return checkpoint
+    if not os.path.isdir(checkpoint):
+        raise ValueError(
+            "`checkpoint` must be a state-dict file, a shard index, or a folder containing either; "
+            f"got {checkpoint}."
+        )
+
+    entries = os.listdir(checkpoint)
+    single_path = os.path.join(checkpoint, SAFE_WEIGHTS_NAME)
+    if SAFE_WEIGHTS_NAME in entries and os.path.isfile(single_path):
+        return single_path
+
+    indexes = sorted(
+        entry
+        for entry in entries
+        if entry.endswith(".safetensors.index.json")
+        and os.path.isfile(os.path.join(checkpoint, entry))
+    )
+    if len(indexes) > 1:
+        raise ValueError(f"{checkpoint} contains more than one `.index.json` file: {indexes}.")
+    if indexes:
+        return os.path.join(checkpoint, indexes[0])
+
+    legacy_path = os.path.join(checkpoint, LEGACY_SAFE_WEIGHTS_NAME)
+    if LEGACY_SAFE_WEIGHTS_NAME in entries and os.path.isfile(legacy_path):
+        return legacy_path
+
+    if WEIGHTS_NAME in entries or any(
+        entry.endswith(_PICKLE_SUFFIXES) and os.path.isfile(os.path.join(checkpoint, entry))
+        for entry in entries
+    ):
+        raise UnsafeCheckpointError(
+            f"{checkpoint} only has pickle-based weights; WeightLoader loads safetensors only "
+            "(convert the checkpoint to safetensors first)."
+        )
+
+    raise ValueError(f"{checkpoint} contains no `{SAFE_WEIGHTS_NAME}` or `.safetensors.index.json`.")
+
+
 def _checkpoint_selection(
     checkpoint: Union[str, os.PathLike],
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
     """Resolve physical files and, for an index, each declared tensor owner."""
 
-    checkpoint = os.fspath(checkpoint)
-    index_file = None
-    if os.path.isfile(checkpoint):
-        if checkpoint.endswith(".json"):
-            index_file = checkpoint
-        else:
-            return _safe([checkpoint]), None
-    elif os.path.isdir(checkpoint):
-        entries = os.listdir(checkpoint)
-        if SAFE_WEIGHTS_NAME in entries:
-            return _safe([os.path.join(checkpoint, SAFE_WEIGHTS_NAME)]), None
-        indexes = [entry for entry in entries if entry.endswith(".safetensors.index.json")]
-        if not indexes:
-            if WEIGHTS_NAME in entries or any(entry.endswith(".bin.index.json") for entry in entries):
-                raise UnsafeCheckpointError(
-                    f"{checkpoint} only has pickle-based weights; WeightLoader loads safetensors only."
-                )
-            raise ValueError(f"{checkpoint} contains no `{SAFE_WEIGHTS_NAME}` or `.safetensors.index.json`.")
-        if len(indexes) > 1:
-            raise ValueError(f"{checkpoint} contains more than one `.index.json` file: {sorted(indexes)}.")
-        index_file = os.path.join(checkpoint, indexes[0])
-    else:
-        raise ValueError(
-            "`checkpoint` must be a state-dict file, a shard index, or a folder containing either; "
-            f"got {checkpoint}."
-        )
-    with open(index_file, encoding="utf-8") as handle:
+    selected = select_checkpoint_file(checkpoint)
+    if not selected.endswith(".json"):
+        return _safe([selected]), None
+    with open(selected, encoding="utf-8") as handle:
         index = json.load(handle)
     weight_map = index.get("weight_map", index)
-    folder = os.path.dirname(index_file)
+    folder = os.path.dirname(selected)
     owners = {name: os.path.join(folder, shard) for name, shard in weight_map.items()}
     return _safe(sorted(set(owners.values()))), owners
 
