@@ -124,6 +124,40 @@ def _injects_role_on_phrase(branch):
     return False
 
 
+_BLOCK_SET_TAG = pcre.compile(
+    r"\{%-?\s*(?:(?:set\s+([A-Za-z_][A-Za-z0-9_]*))|(endset))\s*-?%\}"
+)
+
+
+def _block_sets_to_macros(source):
+    """Rewrite Jinja ``{% set name %}...{% endset %}`` blocks as macros.
+
+    Tokenicer's parser does not implement block assignments, so released
+    templates that use one (for example the Flint tool preamble) would be
+    rejected as unparseable. Rewriting the block as a macro keeps the body
+    verbatim and still parses every statement for the static safety walk; the
+    template is never rendered. Malformed or unbalanced input is returned
+    unchanged so the parser still rejects it.
+    """
+    parts, stack, last = [], [], 0
+    for match in _BLOCK_SET_TAG.finditer(source):
+        name, end = match.group(1), match.group(2)
+        parts.append(source[last:match.start()])
+        if end:
+            if not stack:
+                return source
+            stack.pop()
+            parts.append("{% endmacro %}")
+        else:
+            stack.append(name)
+            parts.append(f"{{% macro {name}() %}}")
+        last = match.end()
+    if stack:
+        return source
+    parts.append(source[last:])
+    return "".join(parts)
+
+
 def _inspect_template(source, origin):
     def reject(reason):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: {reason}")
@@ -143,7 +177,7 @@ def _inspect_template(source, origin):
     from tokenicer.chat_template import parse as parse_chat_template
 
     try:
-        tree = parse_chat_template(source)
+        tree = parse_chat_template(_block_sets_to_macros(source))
     except (TypeError, RecursionError, ValueError, OverflowError, Unsupported):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: cannot parse template") from None
     for node in _walk(tree):
@@ -163,7 +197,11 @@ def _inspect_template(source, origin):
         if kind == "filter" and node[2] == "attr":
             reject("indirect attribute access")
         if kind == "const" and type(node[1]) is str:
-            inspect_text(node[1])
+            # The parser decodes string escapes, so a literal "\x00" (as used
+            # to strip NUL bytes from user text) arrives as a real NUL. The
+            # raw source was already checked above; only the escape-decoded
+            # NUL is exempt, not hidden characters written literally.
+            inspect_text(node[1].replace("\x00", ""))
             if node[1].startswith("__") and node[1].endswith("__"):
                 reject("private attribute name")
 
