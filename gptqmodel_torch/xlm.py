@@ -119,7 +119,8 @@ class StandaloneXlm(_StandaloneDecoder):
         self.pred_layer = nn.Module()
         transformer.embeddings = nn.Embedding(vocab, width, padding_idx=self.pad_id)
         transformer.position_embeddings = nn.Embedding(config["max_position_embeddings"], width)
-        if config["use_lang_emb"] and config["n_langs"] > 1:
+        self.use_lang_emb = bool(config["use_lang_emb"] and config["n_langs"] > 1)
+        if self.use_lang_emb:
             transformer.lang_embeddings = nn.Embedding(config["n_langs"], width)
         transformer.layer_norm_emb = nn.LayerNorm(width, eps=epsilon)
         config_for_layers = dict(config, hidden_size=width, attention_heads=heads, n_inner=4 * width, scale_attn_weights=True)
@@ -175,7 +176,7 @@ class StandaloneXlm(_StandaloneDecoder):
         timeline = torch.arange(length, device=hidden.device)
         physical = timeline + past
         hidden = hidden + t.position_embeddings(physical if position_ids is None else position_ids)
-        if langs is not None and hasattr(t, "lang_embeddings"):
+        if langs is not None and self.use_lang_emb:
             hidden = hidden + t.lang_embeddings(langs)
         if token_type_ids is not None:
             hidden = hidden + t.embeddings(token_type_ids)
