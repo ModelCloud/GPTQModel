@@ -36,7 +36,7 @@ def test_instella_tree_uses_real_norm_names():
     )
     flat = {name for block in blocks for name in block}
 
-    assert "self_attn.q_proj" in flat
+    assert "self_attn.q" in flat
     assert "input_layernorm" not in flat
     assert "post_attention_layernorm" not in flat
 
@@ -48,10 +48,10 @@ def test_instella_attention_and_mlp_read_their_own_norm():
     )
     block_sets = [set(block) for block in blocks]
 
-    assert {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"} in block_sets
-    assert {"mlp.gate_proj", "mlp.up_proj"} in block_sets
-    assert ["self_attn.o_proj"] in blocks
-    assert ["mlp.down_proj"] in blocks
+    assert {"self_attn.q", "self_attn.k", "self_attn.v"} in block_sets
+    assert {"mlp.gate", "mlp.up"} in block_sets
+    assert ["self_attn.out"] in blocks
+    assert ["mlp.down"] in blocks
     # A definition that just reuses the Llama tree is the bug being pinned.
     assert InstellaQModel.module_tree != LlamaQModel.module_tree
 

@@ -14,7 +14,6 @@ import types
 import pytest
 import torch
 from torch import nn
-from transformers import Gemma2Config, Gemma2ForCausalLM
 from transformers.models.gemma.modeling_gemma import GemmaRMSNorm
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
@@ -24,6 +23,8 @@ from transformers.models.qwen3_next.modeling_qwen3_next import Qwen3NextRMSNorm
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.models.ports.native.gemma2.configuration_gemma2 import Gemma2Config
+from gptqmodel.models.ports.native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from gptqmodel.quantization.awq.fold_rules import OK, check_replay
 from gptqmodel.quantization.awq.quantize.scale import (
     UnresolvableGainOffset,
@@ -272,20 +273,20 @@ def test_gemma2_mlp_prev_op_is_pre_feedforward_layernorm():
     features = {
         name: torch.randn(4, hidden)
         for name in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
 
-    attention = next(node for node in nodes if any(module is layer.self_attn.q_proj for module in node["layers"]))
-    mlp = next(node for node in nodes if any(module is layer.mlp.gate_proj for module in node["layers"]))
+    attention = next(node for node in nodes if any(module is layer.self_attn.q for module in node["layers"]))
+    mlp = next(node for node in nodes if any(module is layer.mlp.gate for module in node["layers"]))
 
     assert attention["prev_op"] is layer.input_layernorm
     assert mlp["prev_op"] is layer.pre_feedforward_layernorm
@@ -300,17 +301,17 @@ def test_gemma2_mlp_scale_fold_is_output_neutral():
     features = {
         name: torch.randn(4, hidden)
         for name in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
-    mlp = next(node for node in nodes if any(module is layer.mlp.gate_proj for module in node["layers"]))
+    mlp = next(node for node in nodes if any(module is layer.mlp.gate for module in node["layers"]))
 
     x = torch.randn(4, hidden)
     scales = torch.rand(hidden) + 0.5
@@ -325,9 +326,9 @@ def test_gemma2_mlp_scale_fold_is_output_neutral():
 class _MoeExpert(nn.Module):
     def __init__(self):
         super().__init__()
-        self.gate_proj = nn.Linear(4, 2, bias=False)
-        self.up_proj = nn.Linear(4, 2, bias=False)
-        self.down_proj = nn.Linear(2, 4, bias=False)
+        self.gate = nn.Linear(4, 2, bias=False)
+        self.up = nn.Linear(4, 2, bias=False)
+        self.down = nn.Linear(2, 4, bias=False)
 
 
 class _MoeLayer(nn.Module):
@@ -337,11 +338,11 @@ class _MoeLayer(nn.Module):
         self.self_attn = nn.Module()
         self.self_attn.q_norm = nn.LayerNorm(4)
         self.self_attn.k_norm = nn.LayerNorm(4)
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        for name in ("q", "k", "v", "out"):
             setattr(self.self_attn, name, nn.Linear(4, 4, bias=False))
         self.post_attention_layernorm = nn.LayerNorm(4)
         self.mlp = nn.Module()
-        self.mlp.gate = nn.Linear(4, 2, bias=False)
+        self.mlp.router = nn.Linear(4, 2, bias=False)
         self.mlp.experts = nn.ModuleList([_MoeExpert(), _MoeExpert()])
 
 
@@ -355,19 +356,19 @@ def test_moe_router_is_not_selected_as_prev_op():
     layer = _MoeLayer()
     features = {
         name: torch.randn(1, 3, 4)
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj", "mlp")
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp")
     }
     for expert_index in range(2):
         prefix = f"mlp.experts.{expert_index}"
-        features[f"{prefix}.gate_proj"] = torch.randn(1, 3, 4)
-        features[f"{prefix}.up_proj"] = torch.randn(1, 3, 4)
-        features[f"{prefix}.down_proj"] = torch.randn(1, 3, 2)
+        features[f"{prefix}.gate"] = torch.randn(1, 3, 4)
+        features[f"{prefix}.up"] = torch.randn(1, 3, 4)
+        features[f"{prefix}.down"] = torch.randn(1, 3, 2)
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
     gate_up = next(node for node in nodes if len(node["layers"]) == 4)
 
     assert gate_up["prev_op"] is layer.post_attention_layernorm
-    assert gate_up["prev_op"] is not layer.mlp.gate
+    assert gate_up["prev_op"] is not layer.mlp.router
 
 
 class _Lfm3Conv(nn.Module):
