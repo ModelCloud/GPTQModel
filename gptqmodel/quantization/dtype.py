@@ -475,7 +475,13 @@ class DeviceDTypeSupport:
 
 
 def _normalize_device(device: Optional[torch.device]) -> torch.device:
-    """Resolve ``device`` into a concrete torch device."""
+    """Resolve ``device`` into a concrete torch device.
+
+    An indexless accelerator device means "the calling thread's current
+    device". Resolve it to that ordinal before the result becomes a cache key:
+    the current device is thread-local, so two threads on different GPUs must
+    not share one ``DeviceDTypeSupport`` entry (#9608).
+    """
 
     if device is None:
         if torch.cuda.is_available():
@@ -485,7 +491,20 @@ def _normalize_device(device: Optional[torch.device]) -> torch.device:
         if HAS_NPU:
             return torch.device("npu", torch.npu.current_device())
         return torch.device("cpu")
-    return torch.device(device)
+    resolved = torch.device(device)
+    if resolved.index is not None:
+        return resolved
+    if resolved.type == "cuda" and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    if (
+        resolved.type == "xpu"
+        and hasattr(torch, "xpu")
+        and torch.xpu.is_available()
+    ):
+        return torch.device("xpu", torch.xpu.current_device())
+    if resolved.type == "npu" and HAS_NPU:
+        return torch.device("npu", torch.npu.current_device())
+    return resolved
 
 
 def _cuda_capability(device: torch.device) -> Optional[tuple[int, int]]:
