@@ -207,6 +207,26 @@ def _fp32_kept(name: str, keep_in_fp32: Sequence[str]) -> bool:
     return False
 
 
+def validate_checkpoint_dtype(
+    runtime: str, source: str, path: str, stored: torch.dtype, expected: torch.dtype,
+) -> None:
+    """Reject a checkpoint tensor whose dtype cannot be converted losslessly.
+
+    A floating slot follows the requested model dtype (fp16 -> bf16 is the
+    documented load policy). Every other slot is stored verbatim: packed words
+    and index buffers have no lossless cross-dtype cast, and a silent int16 ->
+    int32 reinterpretation decodes a different layout.
+    """
+
+    if stored != expected and not (
+        stored.is_floating_point and expected.is_floating_point
+    ):
+        raise ValueError(
+            f"Cannot load checkpoint tensor {source!r} from {path!s} "
+            f"with dtype {stored} into {runtime!r} with dtype {expected}."
+        )
+
+
 def _validate_checkpoint_assignment(
     owners: Dict[str, str], runtime: str, ref: TensorRef, target: torch.Tensor,
 ) -> None:
@@ -218,9 +238,10 @@ def _validate_checkpoint_assignment(
         )
     if ref.shape != tuple(target.shape):
         raise ValueError(
-            f"Cannot load checkpoint tensor {ref.name!r} with shape {ref.shape} "
-            f"into {runtime!r} with shape {tuple(target.shape)}."
+            f"Cannot load checkpoint tensor {ref.name!r} from {ref.path!s} "
+            f"with shape {ref.shape} into {runtime!r} with shape {tuple(target.shape)}."
         )
+    validate_checkpoint_dtype(runtime, ref.name, ref.path, ref.dtype, target.dtype)
 
 
 class WeightLoader:

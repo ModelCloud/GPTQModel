@@ -223,6 +223,14 @@ A fixture that clears every scale at once cannot detect a swapped group or
 channel. For per-output factors, also try a singleton where one value per
 output is required. Broadcasting can hide a malformed shape.
 
+Corrupt one packed tensor's storage dtype independently of its shape: store an
+`int32` `qweight`/`qzeros` as `int16`, and a floating slot as an integer. The
+load must name the tensor, its file, and the stored and expected dtypes.
+Packed words and index buffers have no lossless cross-dtype cast, so accepting
+one and reinterpreting it silently changes the decoded weights. Keep a
+floating-slot control (`fp16` checkpoint into a requested `bf16` model) that
+still loads, because that cast is the documented load policy.
+
 Account for temporary storage during load validation. A small fixture can pass
 while every layer expands its packed weights. If codes are needed only for
 zero scales, verify the all-positive case skips unpacking, then put a zero in

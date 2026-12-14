@@ -57,6 +57,7 @@ from .loader import (
     load_into_existing,
     load_state_dict,
     read_checkpoint,
+    validate_checkpoint_dtype,
 )
 from .placement import Placement, PlacementError, Target
 from .plan import TensorPlan, execute
@@ -94,6 +95,7 @@ __all__ = [
     "TensorRef",
     "mapped_bytes",
     "read_checkpoint",
+    "validate_checkpoint_dtype",
     "ACCEL",
     "accelerator_count",
     "accelerator_device",

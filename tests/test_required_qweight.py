@@ -5,7 +5,7 @@ import json
 
 import pytest
 import torch
-from safetensors.torch import save_file
+from safetensors.torch import load_file, save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
@@ -130,6 +130,22 @@ def test_missing_qweight_is_rejected(tmp_path, format, sharded, stale_index):
         _load_checkpoint(tmp_path)
 
     assert QWEIGHT_KEY in str(exc.value)
+
+
+def test_wrong_qweight_dtype_is_rejected(tmp_path):
+    """A packed word stored as int16 must not replace an int32 runtime buffer."""
+
+    _save_checkpoint(tmp_path, FORMAT.GPTQ_V2, False)
+    checkpoint = tmp_path / "model.safetensors"
+    state = load_file(str(checkpoint))
+    state[QWEIGHT_KEY] = state[QWEIGHT_KEY].to(torch.int16)
+    save_file(state, str(checkpoint), metadata={"format": "pt"})
+
+    with pytest.raises(ValueError, match=r"qweight.*torch\.int16.*torch\.int32") as exc:
+        _load_checkpoint(tmp_path)
+
+    assert QWEIGHT_KEY in str(exc.value)
+    assert str(checkpoint) in str(exc.value)
 
 
 def test_shared_quantized_module_loads_through_saved_alias(tmp_path):
