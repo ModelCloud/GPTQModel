@@ -721,12 +721,12 @@ def _awq_symmetric_code_bound(
     # finiteness recheck is computed in the same float64 domain, then cast back.
     stored = scales.to(decode_dtype)
     wide_stored = wide_float64(stored)
-    limit = torch.tensor(
-        float(torch.finfo(decode_dtype).max), dtype=torch.float64, device=wide_stored.device
-    )
+    # A Python float divides as the same float64 scalar without allocating a
+    # device tensor for every candidate group.
+    limit = float(torch.finfo(decode_dtype).max)
     bound = torch.floor(limit / wide_stored).clamp(max=max_code)
     bound = torch.where(
-        torch.isfinite(bound.to(decode_dtype) * wide_stored.to(decode_dtype)), bound, bound - 1
+        torch.isfinite(bound.to(decode_dtype) * stored), bound, bound - 1
     )
     return bound.clamp_(min=0).to(device=scales.device, dtype=scales.dtype)
 
@@ -809,6 +809,39 @@ def _awq_repair_symmetric_scale(
     return torch.where(
         overflowing, _awq_symmetric_scale_limit(decode_dtype, factor), scales
     )
+
+
+def _awq_symmetric_bounds_are_safe(
+    master: torch.Tensor,
+    candidate_abs: torch.Tensor,
+    decode_dtype: torch.dtype,
+    *,
+    margin: float = 0.99,
+) -> bool:
+    """Whether every candidate keeps its top code inside ``decode_dtype``.
+
+    The symmetric staging guard repairs a scale whose top code overflows the
+    checkpoint decode dtype and then clamps the codes to the largest one that
+    still decodes. A group whose largest scaled weight stays below the dtype's
+    finite maximum can do neither, so the two per-candidate passes are pure
+    overhead there.
+
+    ``|W_ij * s_j|`` peaks at ``max_i |W_ij| * |s_j|``, so one per-input-column
+    reduction of the master gives the exact scaled maximum for every candidate
+    without another pass over the weight matrix. The ``margin`` absorbs the
+    one-ulp rounding between the source-dtype product and the decode-dtype
+    store; it is far larger than a single ulp and far below the overflow point.
+    """
+
+    if not master.numel() or not candidate_abs.numel():
+        return False
+    limit = float(torch.finfo(decode_dtype).max) * margin
+    column_max = master.detach().abs().amax(dim=0)
+    scaled_max = (
+        column_max.unsqueeze(0) * candidate_abs.to(device=column_max.device)
+    ).amax()
+    scaled_max = float(scaled_max)
+    return math.isfinite(scaled_max) and scaled_max <= limit
 
 
 #: Sentinel for "the root rotary has not been resolved yet". A resolved `None`
@@ -5986,6 +6019,7 @@ class AWQProcessor(LoopProcessor):
         format: Optional[FORMAT] = None,
         sym: Optional[bool] = None,
         range_is_safe: bool = False,
+        skip_symmetric_bounds: bool = False,
     ) -> None:
         """Writes pseudo-quantized values into a destination tensor without reallocating.
 
@@ -6040,24 +6074,26 @@ class AWQProcessor(LoopProcessor):
             max_val = max_val.clamp(min=1e-5)
             max_int = 2 ** (bits - 1) - 1
             scales = max_val / max_int
-            # Score the candidate on the same grid the packer writes. A scale
-            # whose top code decodes to `inf` in the checkpoint dtype would make
-            # the candidate look worse for a reason unrelated to the clipping
-            # decision, so apply the same per-group repair the staged weights
-            # get.
-            effective_format = self.qcfg.format if format is None else format
-            decode_dtype = _awq_symmetric_decode_dtype(
-                dst_view.dtype, effective_format
-            )
-            scales = _awq_repair_symmetric_scale(
-                scales, max_val, max_int, decode_dtype
-            )
+            if not skip_symmetric_bounds:
+                # Score the candidate on the same grid the packer writes. A scale
+                # whose top code decodes to `inf` in the checkpoint dtype would make
+                # the candidate look worse for a reason unrelated to the clipping
+                # decision, so apply the same per-group repair the staged weights
+                # get.
+                effective_format = self.qcfg.format if format is None else format
+                decode_dtype = _awq_symmetric_decode_dtype(
+                    dst_view.dtype, effective_format
+                )
+                scales = _awq_repair_symmetric_scale(
+                    scales, max_val, max_int, decode_dtype
+                )
 
             dst_view.copy_(_awq_round_quotient(src_view, scales))
-            # Cap the candidate's codes exactly like the staged grid, so a
-            # clipped `abs_max` scores the reconstruction the packer stores.
-            bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
-            torch.clamp(dst_view, -bound, bound, out=dst_view)
+            if not skip_symmetric_bounds:
+                # Cap the candidate's codes exactly like the staged grid, so a
+                # clipped `abs_max` scores the reconstruction the packer stores.
+                bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
+                torch.clamp(dst_view, -bound, bound, out=dst_view)
             dst_view.mul_(scales)
         if dst_view.dtype.is_floating_point:
             limits = torch.finfo(dst_view.dtype)
@@ -6211,6 +6247,45 @@ class AWQProcessor(LoopProcessor):
         # tensor-vs-tensor loss computation.
         use_chunked_scale_search = getattr(self.qcfg, "scale_search_chunked_activations", True)
 
+        # Materialize the small candidate grid once. The bound/repair guards in
+        # `_pseudo_quantize_tensor_into` exist for scales whose top code would
+        # overflow the checkpoint dtype. A group whose largest possible scaled
+        # weight stays well inside that dtype cannot trigger either guard, so it
+        # can skip both per-candidate passes.
+        candidates = list(
+            candidate_scales(x_mean, w_mean, duo_scaling=self.duo_scaling)
+        )
+        candidate_abs = (
+            torch.stack([candidate.detach().abs() for candidate in candidates])
+            if candidates
+            else None
+        )
+        safe_bounds = []
+        for fc, module_bits, module_format, module_sym in zip(
+            linears2scale, layer_bits, layer_formats, layer_syms
+        ):
+            if (
+                not module_sym
+                or module_bits not in (2, 3, 4)
+                or candidate_abs is None
+            ):
+                safe_bounds.append(False)
+                continue
+            # Mirror the format `_pseudo_quantize_tensor_into` will actually
+            # stage with: a non-default module format is passed explicitly,
+            # otherwise it falls back to the processor-level format.
+            effective_format = (
+                module_format if module_format != default_format else self.qcfg.format
+            )
+            decode_dtype = _awq_symmetric_decode_dtype(
+                fc.weight.dtype, effective_format
+            )
+            safe_bounds.append(
+                _awq_symmetric_bounds_are_safe(
+                    orig_weights[fc], candidate_abs, decode_dtype
+                )
+            )
+
         # Everything except the candidate scale is invariant across the grid: the
         # module scaffolding (kwargs device placement, position ids, rotary
         # embeddings) and the FP reference activations. Resolve them once instead of
@@ -6278,8 +6353,13 @@ class AWQProcessor(LoopProcessor):
             # `apply_scaled_weights` rebuilds the product from that master, so the
             # restore the previous iteration needed is folded into this step.
             apply_scaled_weights(scales_view)
-            for fc, module_bits, module_group_size, module_format, module_sym in zip(
-                linears2scale, layer_bits, layer_group_sizes, layer_formats, layer_syms
+            for fc, module_bits, module_group_size, module_format, module_sym, safe_bound in zip(
+                linears2scale,
+                layer_bits,
+                layer_group_sizes,
+                layer_formats,
+                layer_syms,
+                safe_bounds,
             ):
                 quantize_kwargs = {
                     "bits": module_bits,
@@ -6291,6 +6371,7 @@ class AWQProcessor(LoopProcessor):
                 self._pseudo_quantize_tensor_into(
                     fc.weight,
                     fc.weight,
+                    skip_symmetric_bounds=safe_bound,
                     **quantize_kwargs,
                 )
                 fc.weight.div_(scales_view.to(fc.weight.device))
@@ -6300,7 +6381,7 @@ class AWQProcessor(LoopProcessor):
         try:
             best_scales, best_error, _history = search(
                 objective,
-                candidate_scales(x_mean, w_mean, duo_scaling=self.duo_scaling),
+                candidates,
             )
         except ScaleSearchError as exc:
             log.debug([loss.item() for loss in exc.history])
