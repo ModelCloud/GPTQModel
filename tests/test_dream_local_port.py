@@ -482,3 +482,26 @@ def test_recorded_outputs_and_tuple_return():
         assert output.attentions[0].shape == (1, config.num_attention_heads, 4, 4)
         torch.testing.assert_close(model(ids, return_dict=False)[0], output.logits, atol=0, rtol=0)
         torch.testing.assert_close(model(ids, logits_to_keep=1).logits, output.logits[:, -1:], atol=1e-6, rtol=1e-6)
+
+
+def test_serialized_dream_tokenizer_uses_the_owned_backend(tmp_path):
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+    from gptqmodel.models.ports.dream.tokenization_dream import DreamTokenizer
+    from gptqmodel_torch.tokenization.owned_bytelevel import OwnedByteLevelDecode
+
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "DreamTokenizer", "unk_token": "<unk>"})
+    )
+    vocab = {"<unk>": 0, "a": 1, "b": 2, "ab": 3, "Ġ": 4, "Ġa": 5}
+    backend = Tokenizer(models.BPE(vocab, [("a", "b"), ("Ġ", "a")]))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = DreamTokenizer.from_pretrained(str(tmp_path))
+
+    assert isinstance(tokenizer, OwnedByteLevelDecode)
+    assert tokenizer.encode("ab a", add_special_tokens=False) == list(
+        tokenizer._tokenizer.encode("ab a", add_special_tokens=False).ids
+    )
