@@ -3,7 +3,7 @@
 
 import torch
 from torch import nn
-from transformers.masking_utils import create_bidirectional_mask
+from ...runtime import create_bidirectional_mask
 
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
 

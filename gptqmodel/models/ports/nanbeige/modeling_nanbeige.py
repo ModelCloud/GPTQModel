@@ -18,7 +18,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 from transformers.utils import logging
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
@@ -37,6 +36,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

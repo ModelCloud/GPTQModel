@@ -10,7 +10,8 @@ quantized module tree.
 """
 
 import torch
-from transformers.masking_utils import create_causal_mask
+
+from gptqmodel.models.ports.runtime import create_causal_mask
 
 from ...utils.attn_mask import normalize_seq_mask
 from ...utils.model import MODALITY

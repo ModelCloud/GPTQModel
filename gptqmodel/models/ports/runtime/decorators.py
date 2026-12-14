@@ -9,6 +9,7 @@ They used to come from ``transformers.utils``; keeping them here leaves the
 modeling path independent of the framework's version gates.
 """
 
+import inspect
 import logging
 import warnings
 from functools import wraps
@@ -48,8 +49,20 @@ def can_return_tuple(func):
     return wrapper
 
 
-def deprecate_kwarg(old_name, version=None, new_name=None, *, raise_if_both_names=False, additional_message=None):
-    """Rename a removed keyword argument and warn the caller once per call."""
+def deprecate_kwarg(
+    old_name,
+    version=None,
+    new_name=None,
+    *,
+    raise_if_both_names=False,
+    additional_message=None,
+    expose_in_signature=False,
+):
+    """Rename a removed keyword argument and warn the caller once per call.
+
+    ``expose_in_signature`` adds the deprecated name to the wrapped signature as a
+    keyword-only argument, so introspection still shows the accepted alias.
+    """
 
     def wrapper(func):
         @wraps(func)
@@ -77,6 +90,17 @@ def deprecate_kwarg(old_name, version=None, new_name=None, *, raise_if_both_name
                 if not torch.compiler.is_compiling():
                     warnings.warn(message, FutureWarning, stacklevel=2)
             return func(*args, **kwargs)
+
+        if expose_in_signature:
+            signature = inspect.signature(func)
+            if old_name not in signature.parameters:
+                parameters = list(signature.parameters.values())
+                deprecated = inspect.Parameter(old_name, inspect.Parameter.KEYWORD_ONLY, default=None)
+                if parameters and parameters[-1].kind is inspect.Parameter.VAR_KEYWORD:
+                    parameters.insert(-1, deprecated)
+                else:
+                    parameters.append(deprecated)
+                wrapped_func.__signature__ = signature.replace(parameters=parameters)
 
         return wrapped_func
 

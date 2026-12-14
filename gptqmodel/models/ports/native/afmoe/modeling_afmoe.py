@@ -6,9 +6,7 @@ import torch
 from torch import nn
 from ...runtime import initialization as init
 from transformers.cache_utils import DynamicCache
-from transformers.masking_utils import (
-    create_masks_for_generate,
-)
+from ...runtime import create_masks_for_generate
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,

@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Optional
 
 import torch
-from transformers.masking_utils import create_causal_mask
+
+from gptqmodel.models.ports.runtime import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, move_to

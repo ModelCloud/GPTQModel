@@ -3,9 +3,13 @@
 """Autoregressive stack for GPT decoders with absolute position embeddings."""
 import torch
 from transformers.cache_utils import DynamicCache
-from transformers.masking_utils import create_causal_mask
 
-from .runtime import BaseModelOutputWithPastAndCrossAttentions, capture_outputs, merge_with_config_defaults
+from .runtime import (
+    BaseModelOutputWithPastAndCrossAttentions,
+    capture_outputs,
+    create_causal_mask,
+    merge_with_config_defaults,
+)
 
 
 class AbsoluteDecoder:

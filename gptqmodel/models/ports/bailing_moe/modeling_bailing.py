@@ -24,7 +24,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -41,6 +40,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

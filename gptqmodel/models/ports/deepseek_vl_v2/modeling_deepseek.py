@@ -31,7 +31,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -45,6 +44,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

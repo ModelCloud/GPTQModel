@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_bidirectional_mask
+from ...runtime import create_bidirectional_mask
 
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 

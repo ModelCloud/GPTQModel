@@ -10,7 +10,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
@@ -35,6 +34,7 @@ from ..runtime import (
     TransformersKwargs,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     is_flash_attention_requested,
     merge_with_config_defaults,

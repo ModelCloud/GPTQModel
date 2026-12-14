@@ -16,7 +16,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation.utils import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 
 from gptqmodel_torch.nn import dbrx_topk
 
@@ -35,6 +34,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

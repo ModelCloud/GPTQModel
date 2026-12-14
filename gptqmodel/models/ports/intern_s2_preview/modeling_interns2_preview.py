@@ -24,7 +24,6 @@ import torch
 import torch.nn as nn
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring, logging
 
@@ -50,6 +49,7 @@ from ..runtime import (
     ModelOutput,
     TransformersKwargs,
     can_return_tuple,
+    create_causal_mask,
     deprecate_kwarg,
     torch_compilable_check,
 )

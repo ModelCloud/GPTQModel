@@ -308,7 +308,7 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4PreTrainedModel):
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, pixel_values, pixel_position_ids, **kwargs):
-        from transformers.masking_utils import create_bidirectional_mask
+        from ...runtime import create_bidirectional_mask
 
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result = self.encode_vision(

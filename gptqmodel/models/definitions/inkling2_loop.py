@@ -6,7 +6,8 @@
 from typing import Any, Dict, List, Optional
 
 import torch
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
+
+from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY, move_to
 from .._const import CPU

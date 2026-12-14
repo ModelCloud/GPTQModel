@@ -8,10 +8,7 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
-from transformers.masking_utils import (
-    create_compression_mask,
-    create_sliding_window_causal_mask,
-)
+from ...runtime import create_compression_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch import deepseek_v4_ops as ops
 from gptqmodel_torch.activations import ACT2FN

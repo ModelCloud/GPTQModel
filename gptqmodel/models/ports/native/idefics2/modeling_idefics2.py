@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from ...runtime import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_bidirectional_mask
+from ...runtime import create_bidirectional_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import patch_position_ids

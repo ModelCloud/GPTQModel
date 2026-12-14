@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.masking_utils import create_bidirectional_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,6 +15,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     OutputRecorder,
     capture_outputs,
+    create_bidirectional_mask,
     merge_with_config_defaults,
 )
 from .configuration import OmniASRAudioConfig

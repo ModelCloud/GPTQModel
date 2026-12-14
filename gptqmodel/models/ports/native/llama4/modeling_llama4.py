@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_chunked_causal_mask
+from ...runtime import create_causal_mask, create_chunked_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama4_layers import Llama4Router, Llama4TextMLP, apply_rotary_emb

@@ -4,7 +4,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ..native.auto import NativePreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts, DeepseekV3MLP
@@ -22,6 +21,8 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 from .configuration import Kolibri1_1Config

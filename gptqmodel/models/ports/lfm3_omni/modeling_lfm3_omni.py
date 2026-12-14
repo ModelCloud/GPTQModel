@@ -34,9 +34,6 @@ from transformers.generation.logits_process import (
     TopPLogitsWarper,
 )
 from transformers.generation.streamers import BaseStreamer
-from transformers.masking_utils import (
-    create_sliding_window_causal_mask,
-)
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
@@ -52,6 +49,7 @@ from ..runtime import (
     TensorType,
     TransformersKwargs,
     can_return_tuple,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     is_tracing,
     torch_compilable_check,

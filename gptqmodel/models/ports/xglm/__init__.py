@@ -7,7 +7,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
-from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -21,6 +20,8 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_bidirectional_mask,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
