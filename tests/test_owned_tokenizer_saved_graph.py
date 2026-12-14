@@ -13,6 +13,10 @@ from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixi
 
 TOKENIZERS = (
     ("gptqmodel.models.ports.ergo.tokenization_ergo", "ErgoTokenizer"),
+    ("gptqmodel.models.ports.gpt_bytelevel", "CodeGenTokenizer"),
+    ("gptqmodel.models.ports.gpt_bytelevel", "GPT2Tokenizer"),
+    ("gptqmodel.models.ports.gpt_bytelevel", "GPTNeoXTokenizer"),
+    ("gptqmodel.models.ports.gpt_bytelevel", "WhisperTokenizer"),
     ("gptqmodel.models.ports.minicpm_o.tokenization_minicpmo_fast", "MiniCPMOTokenizerFast"),
     ("gptqmodel.models.ports.moss.tokenization_moss", "MossTokenizer"),
     ("gptqmodel.models.ports.raon1_mini.tokenization_raon1_mini", "Raon1MiniTokenizer"),

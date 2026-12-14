@@ -10,6 +10,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     OwnedByteLevelDecode,
     _native_decoder_builder,
 )
+from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
 
 from .native.codegen.tokenization_codegen import CodeGenTokenizer as _VendoredCodeGenTokenizer
 from .native.gpt2.tokenization_gpt2 import GPT2Tokenizer as _VendoredGPT2Tokenizer
@@ -17,21 +18,21 @@ from .native.gpt_neox.tokenization_gpt_neox import GPTNeoXTokenizer as _Vendored
 from .native.whisper.tokenization_whisper import WhisperTokenizer as _VendoredWhisperTokenizer
 
 
-class CodeGenTokenizer(_VendoredCodeGenTokenizer, OwnedByteLevelDecode, TokenizersBackend):
+class CodeGenTokenizer(SavedGraphEncodeMixin, _VendoredCodeGenTokenizer, OwnedByteLevelDecode, TokenizersBackend):
     # The vendored public decode still applies truncate_before_pattern.
     __init__ = _VendoredCodeGenTokenizer.__init__
 
 
-class GPT2Tokenizer(OwnedByteLevelDecode, _VendoredGPT2Tokenizer):
+class GPT2Tokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode, _VendoredGPT2Tokenizer):
     # A class-local initializer preserves the framework's reconstruction policy.
     __init__ = _VendoredGPT2Tokenizer.__init__
 
 
-class GPTNeoXTokenizer(OwnedByteLevelDecode, _VendoredGPTNeoXTokenizer):
+class GPTNeoXTokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode, _VendoredGPTNeoXTokenizer):
     __init__ = _VendoredGPTNeoXTokenizer.__init__
 
 
-class WhisperTokenizer(_VendoredWhisperTokenizer, OwnedByteLevelDecode, TokenizersBackend):
+class WhisperTokenizer(SavedGraphEncodeMixin, _VendoredWhisperTokenizer, OwnedByteLevelDecode, TokenizersBackend):
     # Whisper's decode and normalization run first. Their super() calls
     # enter the owned ByteLevel mixin before the framework decoder.
     __init__ = _VendoredWhisperTokenizer.__init__
