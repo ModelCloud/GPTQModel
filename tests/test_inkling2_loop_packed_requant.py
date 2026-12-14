@@ -54,7 +54,7 @@ def test_text_model_initializes_dense_expert_weights():
 
     model = Inkling2LoopTextModel(_text_config(initializer_range=0.5))
     experts = next(module for module in model.modules() if isinstance(module, E.Inkling2LoopExperts))
-    assert 0.01 < experts.gate_up_proj.std().item() < 0.03
+    assert 0.01 < experts.fused_gate_up.std().item() < 0.03
 
 
 def _fill_nvfp4(container: E.Inkling2LoopPackedExperts, seed: int = 0) -> None:
@@ -144,7 +144,7 @@ def test_released_expert_gate_up_rows_follow_checkpoint_pair_order(fmt):
     raw = {name: tensor.detach().view(torch.uint8).clone() for name, tensor in container.named_parameters()}
     torch.testing.assert_close(container(x, expert, gamma), expected, rtol=0, atol=0)
     exported = container.dequantize()
-    assert exported.gate_up_proj[0, [0, 1, 32, 33], 0].tolist() == [1.0, -1.0, 2.0, 4.0]
+    assert exported.fused_gate_up[0, [0, 1, 32, 33], 0].tolist() == [1.0, -1.0, 2.0, 4.0]
     container.defuse()
     leaf = getattr(container, "0")
     assert leaf.gate_proj.dequantize_weight()[:2, 0].tolist() == [1.0, -1.0]
@@ -773,7 +773,7 @@ def test_defuser_leaves_a_packed_checkpoint_payload_untouched():
 
     # Dense container: Defuser expands it into per-expert linears.
     assert host.model.language_model.layers[1].mlp.experts is dense
-    assert getattr(dense, "gate_up_proj", None) is None
+    assert getattr(dense, "fused_gate_up", None) is None
     assert getattr(dense, "down_proj", None) is None
     for index in range(text_config.n_routed_experts):
         expert = getattr(dense, str(index))

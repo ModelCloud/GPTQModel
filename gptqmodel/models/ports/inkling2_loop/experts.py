@@ -7,7 +7,7 @@
 Two storage layouts are supported:
 
 ``Inkling2LoopExperts``
-    Dense ``gate_up_proj`` / ``down`` 3-D parameters, the layout Defuser
+    Dense ``fused_gate_up`` / ``down`` 3-D parameters, the layout Defuser
     expands into per-expert ``Linear`` modules before quantization.
 
 ``Inkling2LoopPackedExperts``
@@ -85,14 +85,14 @@ def _route(
 
 @use_experts_implementation
 class Inkling2LoopExperts(nn.Module):
-    """Dense routed experts: ``gate_up_proj`` of shape ``(E, 2 * I, H)``."""
+    """Dense routed experts: ``fused_gate_up`` of shape ``(E, 2 * I, H)``."""
 
     def __init__(self, config):
         super().__init__()
         self.num_experts = config.n_routed_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
-        self.gate_up_proj = nn.Parameter(
+        self.fused_gate_up = nn.Parameter(
             torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim)
         )
         self.down = nn.Parameter(
@@ -122,7 +122,7 @@ class Inkling2LoopExperts(nn.Module):
             routing_weight = top_k_weights[tokens, slots, None]
             expert = self._modules.get(str(expert_idx))
             if expert is None:
-                current = F.linear(current, self.gate_up_proj[expert_idx])
+                current = F.linear(current, self.fused_gate_up[expert_idx])
                 current = self._apply_gate(current, routing_weight)
                 current = F.linear(current, self.down[expert_idx])
             else:
@@ -614,7 +614,7 @@ class Inkling2LoopPackedExperts(nn.Module):
             # Dense experts use separate contiguous halves for Defuser.
             gate_up.append(torch.cat((interleaved[0::2], interleaved[1::2]), dim=0))
         dense = Inkling2LoopExperts(self.config)
-        dense.gate_up_proj = nn.Parameter(torch.stack(gate_up).to(torch.bfloat16))
+        dense.fused_gate_up = nn.Parameter(torch.stack(gate_up).to(torch.bfloat16))
         dense.down = nn.Parameter(torch.stack(down).to(torch.bfloat16))
         return dense
 

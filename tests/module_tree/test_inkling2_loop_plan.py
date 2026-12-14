@@ -3,7 +3,7 @@
 
 """Real-model module-tree contract for Inkling 2 Mini (``inkling2_loop``).
 
-The checkpoint stores routed experts as 3-D ``gate_up_proj`` / ``down_proj``
+The dense routed experts store 3-D ``fused_gate_up`` / ``down``
 parameters, attention projections inside wrappers (``q_proj.linear`` plus
 L2-clip children, a gated ``o_proj`` pair, short convolutions) and four decoder
 layer classes: sliding/full attention, each with a looped and a non-looped
@@ -242,9 +242,9 @@ def test_inkling2_defused_dense_experts_keep_bf16_routing_order():
     configuration, modeling = _inkling2_modules()
     model = modeling.Inkling2LoopForConditionalGeneration(_tiny_config(configuration))
     experts = model.model.language_model.layers[0].mlp.experts.to(torch.bfloat16)
-    half = experts.gate_up_proj.shape[1] // 2
-    experts.gate_up_proj.zero_()
-    experts.gate_up_proj[0, [0, 1, half, half + 1], 0] = torch.tensor([1, -1, 2, 4], dtype=torch.bfloat16)
+    half = experts.fused_gate_up.shape[1] // 2
+    experts.fused_gate_up.zero_()
+    experts.fused_gate_up[0, [0, 1, half, half + 1], 0] = torch.tensor([1, -1, 2, 4], dtype=torch.bfloat16)
     experts.down.zero_()
     experts.down[0, 0, :2] = torch.tensor([1, 0.5], dtype=torch.bfloat16)
 
