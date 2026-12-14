@@ -836,7 +836,7 @@ if tl is not None:
         level = ((mean.to(tl.int32) >> ((col % 2) * 4)[None, :]) & 15) - 8
         scale = tl.load(SCALES + record * 16 + token, valid, 0).to(tl.float32)
         step = tl.load(STEPS + record, valid, 0).to(tl.float32)
-        decoded = tl.load(BOOK + code)
+        decoded = tl.load(BOOK + code).to(tl.float32)
         return decoded * scale[:, None] + level * step[:, None]
 
     @jit
