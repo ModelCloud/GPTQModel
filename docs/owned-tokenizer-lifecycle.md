@@ -408,6 +408,13 @@ provider average and the graph is retired if it is not faster. Before this
 change, a dataset of short rows never triggered a build even when its provider
 cost far exceeded the budget.
 
+| Calibration set | Provider only | Accumulated budget | Change |
+| --- | ---: | ---: | ---: |
+| Fuyu, 2,000 rows of 128 characters | 32.9 ms | 33.3 ms | unchanged, budget not reached |
+| Persimmon, 200 rows of 128 characters | 2,990 ms | 840 ms | 3.56× |
+
+The Persimmon total includes its 0.8–1.1 s graph build.
+
 | Row length | Provider pipeline | Verified graph | Speedup |
 | ---: | ---: | ---: | ---: |
 | Fuyu 128 characters | 25.9 µs | 8.2 µs | 3.2× |
