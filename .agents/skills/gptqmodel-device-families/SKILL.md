@@ -107,6 +107,14 @@ must resolve to exactly one target. An unmatched rule is a typo, not an implicit
 fallback to the root rule; `WeightLoader.load` must raise before it moves any
 weight.
 
+Resolve placement with the same specificity in every consumer: a tensor rule
+outranks its module and the root rule during both load and dispatch, and a
+module whose own tensors resolve to different targets must raise instead of
+collapsing onto one device. When a placed model is moved with `.to()`, retarget
+every resident execution hook to the device the tensors actually landed on, and
+refuse the move before mutating anything when a hook keeps weights off the
+execution device (`cpu>` / `disk>`).
+
 For newly enabled inference paths, follow
 `../gptqmodel-torch-oracle-numerics/SKILL.md`, run on actual target hardware,
 and report exact hardware/runtime and any remaining gaps. Preserve packed

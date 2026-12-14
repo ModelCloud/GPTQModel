@@ -198,7 +198,7 @@ from ..utils.torch import (
     torch_compile,
     torch_empty_cache,
 )
-from ..weight_loader.hooks import resident_execution_device
+from ..weight_loader.hooks import resident_execution_device, retarget_hooks, validate_hook_move
 from ..weight_loader.session import CheckpointSession
 from ..weight_loader.source import (
     CheckpointSource,
@@ -5147,7 +5147,24 @@ class BaseQModel(nn.Module):
 
     def to(self, device: Union[str, torch.device]):
         if hasattr(self.model, "to"):
+            # Reject an offloaded model before moving a single tensor: its hooks
+            # onload to their own execution device, so a plain ``.to()`` would
+            # move the storage and leave the execution target stale.
+            validate_hook_move(self.model)
             self.model = self.model.to(device)
+            # A mixed placement has one resident hook per subtree; retarget all
+            # of them to the device the tensors actually landed on. ``device``
+            # may be indexless ("cuda"), so read the concrete device back.
+            actual = next(
+                (
+                    tensor.device
+                    for tensor in itertools.chain(self.model.parameters(), self.model.buffers())
+                    if tensor.device.type != "meta"
+                ),
+                None,
+            )
+            if actual is not None:
+                retarget_hooks(self.model, actual)
             return self
         else:
             raise NotImplementedError(

@@ -54,8 +54,10 @@ __all__ = [
     "has_offloaded_params",
     "iter_hooks",
     "module_hook",
+    "retarget_hooks",
     "remove_hook_from_module",
     "remove_hook_from_submodules",
+    "validate_hook_move",
 ]
 
 HOOK_ATTR = "_hf_hook"
@@ -441,6 +443,50 @@ class CpuOffload(ModuleHook):
         if self.io_same_device and self.input_device is not None:
             output = send_to_device(output, self.input_device)
         return output
+
+
+def validate_hook_move(model: nn.Module) -> None:
+    """Raise when ``model`` carries an offload hook that a plain ``.to()`` cannot move.
+
+    A resident ``AlignDevicesHook`` only records its execution device, so it can
+    be retargeted after the tensors move. ``CpuOffload`` and offloaded
+    ``AlignDevicesHook`` keep a storage/execution split (CPU or disk) and would
+    silently onload to their old device after a move. Reject the move before any
+    tensor changes device; the caller must reload with the new placement.
+    """
+
+    for module in model.modules():
+        for hook in iter_hooks(module_hook(module)):
+            if isinstance(hook, CpuOffload) or (
+                isinstance(hook, AlignDevicesHook) and hook.offload
+            ):
+                raise RuntimeError(
+                    "Cannot move a model that has cpu> / disk> execution hooks with .to(); "
+                    "its weights are kept off the execution device. Reload the model with "
+                    "the placement that names the target device instead."
+                )
+
+
+def retarget_hooks(model: nn.Module, device: DeviceLike) -> int:
+    """Point every resident execution hook at ``device``; return the count.
+
+    Only ``AlignDevicesHook(offload=False)`` records an execution device without
+    owning a storage tier. Call :func:`validate_hook_move` first (or use this
+    after a successful move), because an offloaded hook cannot be retargeted.
+    """
+
+    device = normalize_device(device)
+    updated = 0
+    for module in model.modules():
+        for hook in iter_hooks(module_hook(module)):
+            if (
+                isinstance(hook, AlignDevicesHook)
+                and not hook.offload
+                and hook.execution_device is not None
+            ):
+                hook.execution_device = device
+                updated += 1
+    return updated
 
 
 class UserCpuOffloadHook:
