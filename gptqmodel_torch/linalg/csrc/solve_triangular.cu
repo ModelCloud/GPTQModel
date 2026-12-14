@@ -145,8 +145,8 @@ torch::Tensor solve_triangular(const torch::Tensor& factor, const torch::Tensor&
   const auto rows = factor.size(-1);
   const auto width = rhs.size(-1);
   TORCH_CHECK((rows == 8 || rows == 16) && factor.size(-2) == rows && rhs.size(-2) == rows &&
-              width >= 512 && width <= 4096 && factor.size(0) * rows == width,
-              "expected 8 or 16 factor rows and batch × rows = RHS width within [512, 4096]");
+              width >= 256 && width <= 12288 && factor.size(0) * rows == width,
+              "expected 8 or 16 factor rows and batch × rows = RHS width within [256, 12288]");
   const bool interleaved = rhs.stride(0) == rows && rhs.stride(1) == 1 && rhs.stride(2) == width;
   TORCH_CHECK(interleaved || rhs.is_contiguous(), "expected contiguous or interleaved right-hand sides");
   const c10::cuda::CUDAGuard guard(factor.device());
@@ -391,8 +391,8 @@ torch::Tensor cptc_feedback(const torch::Tensor& factor, int64_t rows) {
               "expected a strided CUDA/HIP FP64 lower Cholesky factor");
   const int64_t width = factor.size(0);
   TORCH_CHECK((rows == 8 || rows == 16) && factor.size(1) == width &&
-              width >= 512 && width <= 4096 && width % rows == 0,
-              "expected a square factor of width 512 through 4096, divisible by 8 or 16");
+              width >= 256 && width <= 12288 && width % rows == 0,
+              "expected a square factor of width 256 through 12288, divisible by 8 or 16");
   TORCH_CHECK(factor.is_contiguous() || factor.transpose(0, 1).is_contiguous(),
               "expected a contiguous or column-major factor");
   const c10::cuda::CUDAGuard guard(factor.device());
