@@ -16,7 +16,8 @@ HEAD_DIM = 128
 
 def update(cache, key, value):
     output = cache.update_and_fetch(key, value)
-    mx.eval(*output)
+    if not hasattr(cache, "_stage_append"):
+        mx.eval(*output)
     return output
 
 
