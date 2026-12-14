@@ -11,10 +11,10 @@ normalization. This is class ownership, not a custom-class recovery heuristic.
 import json
 from pathlib import Path
 
-from transformers import TokenizersBackend
 from transformers.utils import cached_file
 
 from gptqmodel_torch.tokenization import Tokenicer
+from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as OwnedTokenizersBackend
 
 from ..native.llama.tokenization_llama import LlamaTokenizer
 from .configuration_minicpm import MiniCPMVConfig
@@ -44,4 +44,4 @@ class MiniCPMVTokenizer:
         # replace its pre-tokenizer/model/post-processor.
         if not asset:
             raise OSError("MiniCPM-V requires tokenizer.json")
-        return TokenizersBackend.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        return Tokenicer.load_provider(OwnedTokenizersBackend, pretrained_model_name_or_path, **kwargs)
