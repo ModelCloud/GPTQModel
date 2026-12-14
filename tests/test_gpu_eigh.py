@@ -85,14 +85,41 @@ def test_radeon_fp32_uses_the_full_48_row_kernel(gpu):
 
 
 def test_rank_four_eigh_envelope(gpu):
-    eligible = torch.version.hip is not None
-    for shape in ((1, 8, 8, 8), (4, 64, 12, 12), (2, 32, 32, 32)):
-        assert eigh_supported(torch.empty(shape, device=gpu)) == eligible
-    for shape in (
-        (1, 1, 1, 1), (4, 65, 8, 8), (1, 65, 13, 13), (1, 8, 33, 33), (0, 8, 8, 8), (1, 0, 8, 8)
+    if torch.version.hip:
+        eligible = ((1, 8, 8, 8), (4, 64, 12, 12), (2, 32, 32, 32))
+        rejected = ((4, 65, 8, 8), (1, 65, 13, 13))
+    elif torch.cuda.get_device_capability() == (8, 9):
+        eligible = ((1, 8, 4, 4), (4, 64, 6, 6), (2, 32, 2, 2))
+        rejected = ((1, 8, 7, 7),)
+    else:
+        eligible = ((1, 8, 2, 2), (4, 64, 2, 2), (2, 32, 2, 2))
+        rejected = ((1, 8, 3, 3), (1, 8, 5, 5))
+    for shape in eligible:
+        assert eigh_supported(torch.empty(shape, device=gpu))
+    for shape in rejected + (
+        (1, 1, 1, 1), (1, 257, 4, 4), (1, 8, 33, 33), (0, 8, 8, 8), (1, 0, 8, 8)
     ):
         assert not eigh_supported(torch.empty(shape, device=gpu))
-    assert not eigh_supported(torch.empty((2, 4, 8, 8), device=gpu, dtype=torch.float64))
+    assert not eigh_supported(torch.empty((2, 4, 4, 4), device=gpu, dtype=torch.float64))
+
+
+def test_rank_four_eigh_on_cuda_matches_torch(gpu):
+    if torch.version.hip:
+        pytest.skip("the HIP rank-four path has its own stride tests")
+    limit = 6 if torch.cuda.get_device_capability() == (8, 9) else 2
+    for rows in sorted({2, limit}):
+        total = 256
+        generator = torch.Generator().manual_seed(41 + rows)
+        samples = torch.randn(total, rows, rows, generator=generator, dtype=torch.float64)
+        symmetric = (samples + samples.mT).float().reshape(1, total, rows, rows).to(gpu)
+        expected = torch.linalg.eigvalsh(symmetric.double())
+        result = eigh(symmetric)
+        values = result.eigenvalues.double()
+        vectors = result.eigenvectors.double()
+        scale = symmetric.double().norm(dim=(-1, -2), keepdim=True)
+        assert ((values - expected).norm(dim=-1, keepdim=True) <= 1e-5 * scale).all()
+        reconstructed = (vectors * values.unsqueeze(-2)) @ vectors.mT
+        assert ((reconstructed - symmetric.double()).norm(dim=(-1, -2), keepdim=True) <= 1e-5 * scale).all()
 
 
 @pytest.mark.parametrize(("batch", "heads", "rows"), [(1, 8, 8), (3, 7, 9), (4, 64, 12), (2, 32, 32)])

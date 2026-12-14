@@ -1685,9 +1685,15 @@ their independent input strides, including broadcast strides.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
-| Rank-four FP32 eligibility | PyTorch eigensolve | Measured R9700 ranges use `eigh_supported` |
+| Rank-four FP32 eligibility | PyTorch eigensolve | Measured per-GPU ranges use `eigh_supported` |
 | Batch addressing | One native batch dimension | Two independent input batch strides and column-major eigenvector matrices |
 | Status collection | Up to 64 native flags | One caller-local read of up to 256 flags on the input stream |
+
+The rank-four envelope is measured per target: the R9700 accepts orders 2–32
+(through 256 systems below order 13), the RTX 4090 orders 2–6, and the RTX
+5090 order 2, all through 256 systems. Through public dispatch the newly
+enabled NVIDIA cases run 1.17–2.78× on the RTX 4090 and 1.35–1.39× on the RTX
+5090; higher orders stay on Torch.
 
 ```mermaid
 flowchart TD
