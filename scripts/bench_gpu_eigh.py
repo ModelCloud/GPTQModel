@@ -44,9 +44,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calls", type=int, default=40)
     parser.add_argument("--samples", type=int, default=7)
-    parser.add_argument("--sweep-batches", action="store_true", help="Include batched inputs through 64 systems")
+    batch_modes = parser.add_mutually_exclusive_group()
+    batch_modes.add_argument("--sweep-batches", action="store_true", help="Include batched inputs through 64 systems")
+    batch_modes.add_argument("--sweep-rank-four", action="store_true", help="Sweep independent batch and head dimensions")
     parser.add_argument("--triangle", choices=("L", "U"), default="L")
-    parser.add_argument("--matrix", choices=("all", "covariance", "symmetric", "diagonal", "clustered"), default="all")
+    parser.add_argument(
+        "--matrix", choices=("all", "covariance", "symmetric", "diagonal", "clustered", "rank-deficient"), default="all"
+    )
     parser.add_argument("--strided", action="store_true", help="Use padded views with a non-unit stride")
     args = parser.parse_args()
     if min(args.calls, args.samples) <= 0:
@@ -55,13 +59,20 @@ def main():
     stream = torch.cuda.current_stream(device)
     eigh = partial(linalg_dispatch, "eigh", UPLO=args.triangle)
     print(f"{torch.cuda.get_device_name(device)} | torch {torch.__version__}")
-    print("dtype  n  batch  input       torch(us)  native(us)  wall ratio  stream ratio")
-    batches = (0, 1, 2, 5, 8, 15, 16, 17, 32, 64) if args.sweep_batches else (0,)
-    for dtype in (torch.float32, torch.float64):
-        for rows in range(1, 49):
+    print("dtype  n  batch       input       torch(us)  native(us)  wall ratio  stream ratio")
+    if args.sweep_rank_four:
+        batch_shapes = ((1, 1), (1, 8), (1, 16), (1, 48), (2, 8), (2, 32), (3, 13), (4, 32), (4, 64), (8, 32))
+        dtypes = (torch.float32,)
+        sizes = range(2, 33)
+    else:
+        batch_shapes = ((), (1,), (2,), (5,), (8,), (15,), (16,), (17,), (32,), (64,)) if args.sweep_batches else ((),)
+        dtypes = (torch.float32, torch.float64)
+        sizes = range(1, 49)
+    for dtype in dtypes:
+        for rows in sizes:
             generator = torch.Generator().manual_seed(rows)
-            for batch in batches:
-                shape = (batch, rows, rows) if batch else (rows, rows)
+            for batch_shape in batch_shapes:
+                shape = (*batch_shape, rows, rows)
                 samples = torch.randn(shape, dtype=torch.float64, generator=generator)
                 if not eigh_supported(torch.empty(shape, dtype=dtype, device=device), UPLO=args.triangle):
                     continue
@@ -70,6 +81,9 @@ def main():
                     "symmetric": samples + samples.mT,
                     "diagonal": torch.diag_embed(samples.diagonal(dim1=-2, dim2=-1)),
                 }
+                if args.matrix in ("all", "rank-deficient"):
+                    low_rank = samples[..., :max(rows // 4, 1)]
+                    inputs["rank-deficient"] = low_rank @ low_rank.mT
                 if args.matrix in ("all", "clustered"):
                     basis = torch.linalg.qr(samples).Q
                     levels = torch.linspace(1e-7, 1.0, rows, dtype=torch.float64)
@@ -83,8 +97,13 @@ def main():
                     unused = unused.triu(1) if args.triangle == "L" else unused.tril(-1)
                     matrix.masked_fill_(unused, float("nan"))
                     if args.strided:
-                        storage = torch.empty((*shape[:-2], rows * 2, rows * 3), dtype=dtype, device=device)
-                        view = storage[..., ::2, ::3]
+                        if args.sweep_rank_four:
+                            batch, heads = batch_shape
+                            storage = torch.empty((batch * 2, heads * 3, rows * 2, rows * 3), dtype=dtype, device=device)
+                            view = storage[::2, ::3, ::2, ::3]
+                        else:
+                            storage = torch.empty((*batch_shape, rows * 2, rows * 3), dtype=dtype, device=device)
+                            view = storage[..., ::2, ::3]
                         view.copy_(matrix)
                         matrix = view
                     if try_gpu("eigh", matrix, UPLO=args.triangle) is None:
@@ -97,7 +116,7 @@ def main():
                         stream,
                     )
                     print(
-                        f"{str(dtype).split('.')[-1]:7} {rows:2} {batch:5}  {kind:10}"
+                        f"{str(dtype).split('.')[-1]:7} {rows:2} {str(batch_shape):11} {kind:14}"
                         f" {torch_wall:8.2f} {native_wall:10.2f}"
                         f" {torch_wall / native_wall:9.2f}x {torch_stream / native_stream:10.2f}x",
                         flush=True,

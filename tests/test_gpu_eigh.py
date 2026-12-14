@@ -57,13 +57,94 @@ def test_eigh_envelope(gpu, dtype):
     assert eigh_supported(torch.empty((8, 1, 1), dtype=dtype, device=gpu)) == (torch.version.hip is None)
     assert not eigh_supported(torch.empty((0, 4, 4), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((65, 2, 2), dtype=dtype, device=gpu))
-    assert not eigh_supported(torch.empty((2, 2, 4, 4), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=torch.complex64, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=dtype, device=gpu), UPLO="X")
     matrix = torch.empty((4, 4), dtype=dtype, device=gpu, requires_grad=True)
     assert not eigh_supported(matrix)
     with torch.no_grad():
         assert eigh_supported(matrix)
+
+
+def test_rank_four_eigh_envelope(gpu):
+    eligible = torch.version.hip is not None
+    for shape in ((1, 8, 8, 8), (4, 64, 12, 12), (2, 32, 32, 32)):
+        assert eigh_supported(torch.empty(shape, device=gpu)) == eligible
+    for shape in (
+        (1, 1, 1, 1), (4, 65, 8, 8), (1, 65, 13, 13), (1, 8, 33, 33), (0, 8, 8, 8), (1, 0, 8, 8)
+    ):
+        assert not eigh_supported(torch.empty(shape, device=gpu))
+    assert not eigh_supported(torch.empty((2, 4, 8, 8), device=gpu, dtype=torch.float64))
+
+
+@pytest.mark.parametrize(("batch", "heads", "rows"), [(1, 8, 8), (3, 7, 9), (4, 64, 12), (2, 32, 32)])
+@pytest.mark.parametrize("uplo", ["L", "U"])
+@pytest.mark.parametrize("layout", ["padded", "transpose_batch", "broadcast"])
+def test_rank_four_eigh_reads_batch_strides(gpu, batch, heads, rows, uplo, layout, monkeypatch):
+    if not torch.version.hip:
+        pytest.skip("rank-four eigh is qualified on R9700")
+
+    seed = torch.Generator().manual_seed(913)
+    samples = torch.randn(batch, heads, rows, rows // 2, generator=seed, dtype=torch.float64)
+    symmetric = (samples @ samples.mT).float()
+    if layout == "broadcast":
+        symmetric = symmetric[:, :1].expand_as(symmetric)
+    selected = torch.ones(rows, rows, dtype=torch.bool)
+    selected = selected.tril() if uplo == "L" else selected.triu()
+    triangle = symmetric.masked_fill(~selected, float("nan"))
+    expected = torch.linalg.eigvalsh(symmetric.double())
+
+    stream = torch.cuda.Stream(device=gpu)
+    with torch.cuda.stream(stream):
+        if layout == "padded":
+            operand = torch.empty((2 * batch, 3 * heads, 2 * rows, 3 * rows), device=gpu)[::2, ::3, ::2, ::3]
+            operand.copy_(triangle)
+        elif layout == "transpose_batch":
+            operand = triangle.transpose(0, 1).contiguous().to(gpu).transpose(0, 1)
+        else:
+            operand = triangle[:, :1].to(gpu).expand_as(triangle)
+
+        flattened = triangle.flatten(0, 1).to(gpu)
+        previous = [eigh(chunk, UPLO=uplo) for chunk in flattened.split(64)]
+        previous_values = torch.cat([result.eigenvalues for result in previous]).reshape(batch, heads, rows)
+        previous_vectors = torch.cat([result.eigenvectors for result in previous]).reshape(symmetric.shape)
+
+        def unexpected_fallback(*args, **kwargs):
+            pytest.fail("eigh left the native path for a finite supported rank-four batch")
+
+        monkeypatch.setattr(torch.linalg, "eigh", unexpected_fallback)
+        other = (gpu.index + 1) % torch.cuda.device_count()
+        with torch.cuda.device(other):
+            result = linalg_dispatch("eigh", operand, UPLO=uplo)
+            assert torch.cuda.current_device() == other
+        assert result.eigenvectors.stride() == (heads * rows * rows, rows * rows, 1, rows)
+        assert torch.equal(result.eigenvalues, previous_values)
+        assert torch.equal(result.eigenvectors, previous_vectors)
+        values, vectors = (tensor.cpu().double() for tensor in result)
+        torch.testing.assert_close(operand.cpu(), triangle, rtol=0, atol=0, equal_nan=True)
+
+    reconstructed = (vectors * values.unsqueeze(-2)) @ vectors.mT
+    applied = symmetric.double() @ vectors
+    scale = symmetric.double().norm(dim=(-1, -2))
+    assert ((reconstructed - symmetric).norm(dim=(-1, -2)) <= 2e-7 * scale).all()
+    assert ((applied - vectors * values.unsqueeze(-2)).norm(dim=(-1, -2)) <= 2e-7 * scale).all()
+    assert ((values - expected).norm(dim=-1) <= 1e-7 * scale).all()
+
+
+def test_rank_four_eigh_checks_the_last_system(gpu, monkeypatch):
+    if not torch.version.hip:
+        pytest.skip("rank-four eigh is qualified on R9700")
+
+    matrix = torch.eye(8, device=gpu).expand(4, 64, 8, 8).clone()
+    matrix[-1, -1, -1, -1] = float("nan")
+    expected = object()
+
+    def fallback(operand, *, UPLO):
+        assert operand is matrix
+        assert UPLO == "U"
+        return expected
+
+    monkeypatch.setattr(torch.linalg, "eigh", fallback)
+    assert eigh(matrix, UPLO="U") is expected
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

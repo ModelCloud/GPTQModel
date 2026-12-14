@@ -1398,7 +1398,7 @@ flowchart TD
 | RTX 5090 | 6 for a single system, or 2 otherwise | 22 |
 | Radeon AI PRO R9700 | 40 through seven systems, 44 through 15, or 48 with at least 16 | 48 |
 
-The native solver accepts up to 64 systems per call. Larger orders use Torch.
+A single batch dimension can hold up to 64 native systems. Larger orders use Torch.
 The benchmark sweeps dimensions and batches with several spectra and both
 memory layouts. It alternates the timing order to reduce clock and
 temperature effects.
@@ -1406,4 +1406,40 @@ temperature effects.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U --strided
+```
+
+### Two batch dimensions for LeapQuant
+
+LeapQuant fits its low-rank compensator from a covariance tensor shaped
+`[sequences, heads, order, order]`. The default rank of four and four
+oversampling columns produce order-eight covariance matrices.
+The native R9700 solver accepts these FP32 inputs through
+order 12 with at most 256 systems and through order 32 with at most 64
+systems. Each kernel block derives its sequence and head offsets from
+their independent input strides, including broadcast strides.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Rank-four FP32 eligibility | PyTorch eigensolve | Measured R9700 ranges use `eigh_supported` |
+| Batch addressing | One native batch dimension | Two independent input batch strides and column-major eigenvector matrices |
+| Status collection | Up to 64 native flags | One caller-local read of up to 256 flags on the input stream |
+
+```mermaid
+flowchart TD
+    L[LeapQuant covariance] --> D[linalg_dispatch]
+    D --> S{eigh_supported}
+    S -- Eligible --> E[symmetric_eigh uses both batch strides]
+    S -- Outside measured range --> T[torch.linalg.eigh]
+    E --> F{Any system failed?}
+    F -- Yes --> T
+    F -- No --> O[Return eigenpairs with both batch dimensions]
+```
+
+The benchmark crosses matrix orders, sequence counts, and head counts with
+dense symmetric, rank-deficient, and clustered spectra. It also tests
+covariance and diagonal inputs.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle L
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle U --strided
 ```

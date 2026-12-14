@@ -40,17 +40,27 @@ def eigh_supported(
         and matrix.layout == torch.strided
         and not matrix.is_neg()
         and matrix.dtype in (torch.float32, torch.float64)
-        and matrix.ndim in (2, 3)
+        and 2 <= matrix.ndim <= 4
         and torch.autograd.forward_ad._current_level < 0
         and (not torch.is_grad_enabled() or not matrix.requires_grad)
     ):
         return False
     rows = matrix.size(-1)
-    batch = matrix.size(0) if matrix.ndim == 3 else 1
+    if matrix.size(-2) != rows:
+        return False
     target = _device_target(matrix.device)
+    if matrix.ndim == 4:
+        max_batch = 256 if rows <= 12 else 64
+        return (
+            target == "gfx1201"
+            and matrix.dtype == torch.float32
+            and 2 <= rows <= 32
+            and 1 <= matrix.size(0) * matrix.size(1) <= max_batch
+        )
+
+    batch = matrix.size(0) if matrix.ndim == 3 else 1
     return (
-        matrix.size(-2) == rows
-        and 1 <= rows <= _max_rows(matrix.dtype, batch, target)
+        1 <= rows <= _max_rows(matrix.dtype, batch, target)
         and 1 <= batch <= 64
         and (target != "gfx1201" or rows > 1 or batch == 1)
     )
