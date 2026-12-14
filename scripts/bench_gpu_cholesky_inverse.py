@@ -38,7 +38,9 @@ def _median_us(call, device, repeats):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=torch.device, default=torch.device("cuda"))
-    parser.add_argument("--sizes", type=int, nargs="+")
+    shapes = parser.add_mutually_exclusive_group()
+    shapes.add_argument("--sizes", type=int, nargs="+")
+    shapes.add_argument("--merge-sweep", action="store_true", help="Sweep boundaries of the FP32 triangular merges")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--row-major", action="store_true", help="Use a contiguous row-major factor")
     parser.add_argument("--upper", action="store_true")
@@ -46,7 +48,34 @@ def main():
     args = parser.parse_args()
     dtype = getattr(torch, args.dtype)
     sizes = args.sizes
-    if sizes is None:
+    if args.merge_sweep:
+        if dtype != torch.float32:
+            parser.error("--merge-sweep requires --dtype float32")
+        sizes = (
+            512,
+            768,
+            1008,
+            1024,
+            1536,
+            1792,
+            2016,
+            2048,
+            2080,
+            2112,
+            2304,
+            2560,
+            3072,
+            3584,
+            4064,
+            4096,
+            4128,
+            5120,
+            6144,
+            7168,
+            8160,
+            8192,
+        )
+    elif sizes is None:
         if dtype == torch.float64:
             sizes = range(1, 65)
         else:
