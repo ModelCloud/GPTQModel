@@ -2,7 +2,6 @@
 from dataclasses import field
 
 from torch import nn
-from transformers import GenerationMixin
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
@@ -15,7 +14,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 from ..native.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2Model
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import GenerationMixin, GradientCheckpointingLayer
 
 
 class CwmConfig(LlamaConfig):

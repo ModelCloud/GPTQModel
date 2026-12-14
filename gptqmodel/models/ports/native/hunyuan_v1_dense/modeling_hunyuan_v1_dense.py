@@ -3,7 +3,7 @@
 """Native PyTorch decoder and prediction heads for HunYuanDenseV1 checkpoints."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, deprecate_kwarg
 
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk

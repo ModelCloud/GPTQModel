@@ -3,7 +3,7 @@
 """Native PyTorch decoder and prediction heads for Apertus."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.apertus_layers import ApertusMLP

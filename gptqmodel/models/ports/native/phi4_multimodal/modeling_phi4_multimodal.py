@@ -7,7 +7,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import create_bidirectional_mask
 
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, deprecate_kwarg

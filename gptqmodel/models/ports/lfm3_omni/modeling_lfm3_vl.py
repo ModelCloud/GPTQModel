@@ -17,7 +17,6 @@ from collections.abc import Callable
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
@@ -31,6 +30,7 @@ from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    Cache,
     GradientCheckpointingLayer,
     OutputRecorder,
     TransformersKwargs,

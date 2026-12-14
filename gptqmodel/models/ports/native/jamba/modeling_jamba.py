@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from ...runtime import initialization as init
-from transformers.cache_utils import DynamicCache
+from ...runtime import DynamicCache
 from ...runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel_torch.activations import ACT2FN

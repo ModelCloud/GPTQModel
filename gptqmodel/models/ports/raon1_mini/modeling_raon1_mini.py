@@ -26,8 +26,6 @@ from typing import ClassVar, Unpack
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
-from transformers.generation import GenerationMixin
 from transformers.utils import logging
 
 from gptqmodel.models.dispatch import is_dispatch_cache
@@ -58,8 +56,12 @@ from gptqmodel_torch.raon1_mini_ops import (
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicLayer,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LinearAttentionLayer,
     OutputRecorder,
     TransformersKwargs,
     can_return_tuple,

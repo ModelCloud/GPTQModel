@@ -7,8 +7,6 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -19,6 +17,9 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeRotaryEmbedding,
 )
 from ..runtime import (
+    Cache,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,

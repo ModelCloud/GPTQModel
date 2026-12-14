@@ -7,8 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
-from transformers.generation import GenerationMixin
+from ...runtime import DynamicCache, EncoderDecoderCache
+from ...runtime import GenerationMixin
 from ...runtime import create_bidirectional_mask, create_causal_mask
 from transformers.pytorch_utils import Conv1D
 from ...runtime import ModelOutput

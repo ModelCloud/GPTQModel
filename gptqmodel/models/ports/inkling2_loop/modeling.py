@@ -28,8 +28,6 @@ from typing import Any, Optional
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.inkling2_layers import (
     Inkling2DecoderLayer,
@@ -50,6 +48,9 @@ from gptqmodel_torch.inkling2_layers import (
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPooling,
+    Cache,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
     MoeModelOutputWithPast,

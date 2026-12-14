@@ -24,11 +24,11 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 import torch
 import torch.nn.functional as F
 import torch.nn.utils.parametrize as P
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ....utils.image import load_bytes_from_url, load_image_from_url
+from ..runtime import DynamicCache, EncoderDecoderCache
 from .cache import cache_from_pairs, cache_length, cache_pairs, set_layer_states
 
 

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from ...runtime import initialization as init
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import use_experts_implementation
 from ...runtime import create_compression_mask
 from ...runtime import get_vision_attention_seqlens, get_vision_position_ids

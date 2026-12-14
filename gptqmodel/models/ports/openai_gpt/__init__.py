@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Original OpenAI GPT decoder using post-residual layer normalization."""
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..native.gpt2.configuration_gpt2 import GPT2Config
 from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attention, GPT2LMHeadModel, GPT2PreTrainedModel
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import GenerationMixin, GradientCheckpointingLayer
 
 
 class OpenAIGPTConfig(GPT2Config):

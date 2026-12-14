@@ -3,13 +3,12 @@
 """Conditional Transformer Language Model with sinusoidal position encoding."""
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..configuration import ModelingConfig
 from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2PreTrainedModel
 from ..native.llama.modeling_llama import eager_attention_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class CTRLConfig(ModelingConfig):

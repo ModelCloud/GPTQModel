@@ -3,7 +3,7 @@
 """Native PyTorch decoder and prediction heads for Helium."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv

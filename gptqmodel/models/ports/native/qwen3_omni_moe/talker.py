@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func

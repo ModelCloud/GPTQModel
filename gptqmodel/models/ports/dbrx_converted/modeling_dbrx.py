@@ -14,8 +14,6 @@ from functools import partial
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
-from transformers.generation.utils import GenerationMixin
 
 from gptqmodel_torch.nn import dbrx_topk
 
@@ -28,6 +26,8 @@ from ..dbrx_ops import (
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,

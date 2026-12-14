@@ -4,13 +4,18 @@ from dataclasses import replace
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.core_model_loading import WeightRenaming
-from transformers.generation import GenerationMixin
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
-from ..runtime import CausalLMOutputWithPast, GradientCheckpointingLayer, PreTrainedModel, can_return_tuple
+from ..runtime import (
+    CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
+    GradientCheckpointingLayer,
+    PreTrainedModel,
+    can_return_tuple,
+)
 
 
 class XLMConfig(ModelingConfig):

@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache, KVSharingDict
-from transformers.generation import GenerationMixin
+from ...runtime import DynamicCache, KVSharingDict
+from ...runtime import GenerationMixin
 from ...runtime import create_causal_mask, create_masks_for_generate, create_sliding_window_causal_mask
 
 from ...runtime import (

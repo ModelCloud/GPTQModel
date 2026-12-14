@@ -22,16 +22,16 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import EncoderDecoderCache
-from transformers.generation import GenerationConfig, GenerationMixin
-from transformers.generation.logits_process import (
+from ...runtime import EncoderDecoderCache
+from ...runtime import GenerationConfig, GenerationMixin
+from ...runtime import (
     LogitsProcessorList,
     SuppressTokensAtBeginLogitsProcessor,
     SuppressTokensLogitsProcessor,
     WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
 )
-from transformers.generation.stopping_criteria import StoppingCriteriaList
+from ...runtime import StoppingCriteriaList
 from transformers.utils import logging
 
 from ...runtime import BaseModelOutput, deprecate_kwarg

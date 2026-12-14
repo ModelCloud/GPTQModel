@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
 
 from ..mellum import MellumPreTrainedModel
 from ..native.laguna.modeling_laguna import LagunaRotaryEmbedding
@@ -14,6 +13,7 @@ from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, ea
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,

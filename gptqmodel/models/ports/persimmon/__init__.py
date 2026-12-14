@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Persimmon causal decoder with per-head Q/K normalization and partial RoPE."""
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaPreTrainedModel, eager_attention_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class PersimmonConfig(LlamaConfig):

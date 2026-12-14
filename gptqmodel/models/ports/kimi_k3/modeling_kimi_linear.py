@@ -27,8 +27,6 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicLayer
-from transformers.generation import GenerationMixin
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
@@ -45,8 +43,11 @@ from ..native.kimi_linear.modeling_kimi_linear import eager_attention_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicLayer,
     FlashAttentionKwargs,
+    GenerationMixin,
     TransformersKwargs,
     Unpack,
     can_return_tuple,

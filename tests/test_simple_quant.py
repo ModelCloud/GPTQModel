@@ -7,9 +7,11 @@ import tempfile
 
 import pytest
 
-
 # Evaluation runs through the optional Evalution package (tests/eval.py).
-pytest.importorskip("evalution")
+from tests.eval_stack import require_eval_stack
+
+
+require_eval_stack()
 
 from logbar import LogBar
 

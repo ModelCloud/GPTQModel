@@ -3,7 +3,7 @@
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from gptqmodel_torch.vision_patches import merge_square_patches
 

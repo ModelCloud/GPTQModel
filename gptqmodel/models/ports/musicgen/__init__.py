@@ -4,8 +4,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
-from transformers.generation import ClassifierFreeGuidanceLogitsProcessor, GenerationMixin, LogitsProcessorList
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
@@ -16,7 +14,12 @@ from ..native.bart.modeling_bart import BartAttention
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    ClassifierFreeGuidanceLogitsProcessor,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LogitsProcessorList,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

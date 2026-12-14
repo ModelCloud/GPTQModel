@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
+from ...runtime import DynamicCache
+from ...runtime import GenerationMixin
 from ...runtime import create_causal_mask
 
 from gptqmodel_torch.attention import alibi_key_padding

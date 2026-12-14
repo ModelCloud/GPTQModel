@@ -3,7 +3,7 @@
 """Qwen2.5 Omni text and speech generation."""
 
 import torch
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from transformers.utils import cached_file
 from .._qwen_omni_generation import OmniGeneration
 from .configuration_qwen2_5_omni import (  # noqa: F401 (configuration exports)

@@ -27,8 +27,6 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
-from transformers.generation import GenerationMixin
 from transformers.utils import auto_docstring
 
 from ...dispatch import is_dispatch_cache
@@ -48,8 +46,12 @@ from ..native.qwen3_5.modeling_qwen3_5 import (
 from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicLayer,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LinearAttentionLayer,
     TransformersKwargs,
     Unpack,
     accepts_precomputed_kwargs,

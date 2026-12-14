@@ -25,7 +25,6 @@ from typing import Optional, Tuple, Union
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
 from transformers.utils import logging
 
 from ..model_entry import TypedPreTrainedModel
@@ -43,6 +42,8 @@ from ..native.qwen2.modeling_qwen2 import (
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
+    DynamicCache,
     GradientCheckpointingLayer,
     MaskedLMOutput,
     TransformersKwargs,

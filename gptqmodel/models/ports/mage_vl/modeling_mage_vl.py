@@ -9,8 +9,6 @@ from typing import Any, Optional, Union
 import torch
 import torch.nn as nn
 from torch.nn import LayerNorm
-from transformers.cache_utils import Cache
-from transformers.generation.utils import GenerationMixin
 from transformers.utils.auto_docstring import auto_docstring
 
 from gptqmodel_torch.attention import eager_attention as eager_attention_forward
@@ -23,6 +21,8 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    Cache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
     can_return_tuple,

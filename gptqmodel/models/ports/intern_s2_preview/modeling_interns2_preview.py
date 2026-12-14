@@ -22,8 +22,6 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-from transformers.cache_utils import Cache
-from transformers.generation import GenerationMixin
 from transformers.utils import auto_docstring, logging
 
 from gptqmodel_torch.activations import ACT2FN
@@ -44,6 +42,8 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    Cache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
     TransformersKwargs,

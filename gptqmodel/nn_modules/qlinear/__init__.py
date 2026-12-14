@@ -1051,6 +1051,9 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 # checkpoint loads as well as runtime ones.
                 materialize_fused_runtime_state(self, state_dict, prefix)
         super()._load_from_state_dict(*args, **kwargs)
+        # A state-dict load owns the packed buffers now; the deferred decode
+        # ranges may be reduced from the incoming scales.
+        self.__dict__.pop("_decode_range_pending", None)
         if layout == "runtime":
             # Invalidate derived metadata without restoring the snapshot that
             # a later checkpoint export still needs.
@@ -2204,6 +2207,11 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             self.register_buffer("bias", t.zeros(out_features, dtype=bias_dtype or t.float16))
         else:
             self.bias = None
+        # The buffers above are zero placeholders until a checkpoint load or
+        # the packer fills them. A range-safe decode answer derived from those
+        # zeros is thrown away at `post_init`, so defer the scale reduction
+        # until the payload exists (see `TorchLinear._refresh_decode_dtypes`).
+        self._decode_range_pending = True
 
     def _prepare_legacy_qzeros_state_dict(self, state_dict, prefix, local_metadata):
         """Translate a pre-#2983 floor-width ``qzeros`` to the current layout.

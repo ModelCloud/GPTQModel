@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import is_flash_attention_requested
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS

@@ -4,8 +4,8 @@
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
+from ...runtime import Cache, DynamicCache
+from ...runtime import GenerationMixin
 from ...runtime import create_causal_mask
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward

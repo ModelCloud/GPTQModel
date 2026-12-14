@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
-from transformers import GenerationMixin
 
 from gptqmodel_torch.ssd_config import BambaMixerConfig
 
@@ -16,7 +15,7 @@ from ..native.granitemoehybrid.modeling_granitemoehybrid import (
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaPreTrainedModel, LlamaRMSNorm
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
-from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 
 
 class BambaConfig(GroupedConfigMixin, LlamaConfig):

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN

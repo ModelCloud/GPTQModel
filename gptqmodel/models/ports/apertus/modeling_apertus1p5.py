@@ -17,8 +17,6 @@ from typing import Any
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache
-from transformers.generation import GenerationMixin
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
@@ -28,7 +26,9 @@ from ..native.apertus.modeling_apertus import ApertusModel, ApertusPreTrainedMod
 from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    Cache,
     CausalLMOutputWithPast,
+    GenerationMixin,
     ModelOutput,
     TransformersKwargs,
     Unpack,

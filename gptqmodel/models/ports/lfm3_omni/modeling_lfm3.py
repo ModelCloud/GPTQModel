@@ -19,7 +19,6 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.integrations.accelerate import force_accelerate_hooks
 from transformers.utils import auto_docstring
@@ -36,6 +35,8 @@ from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
+    DynamicCache,
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,

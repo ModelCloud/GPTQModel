@@ -240,7 +240,7 @@
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
-  "sha256": "dee1e5835c3e9f7c1a42882c63d8693be99251ea35669bd74b4f8ff390e3e582",
+  "sha256": "60650ebbb98765002970422727b685ee11d21c506546e8922d5be14d8a876d63",
   "status": "patched"
  },
  "dots1/__init__.py": {
@@ -1256,7 +1256,7 @@
   "status": "verbatim"
  },
  "parakeet/generation_parakeet.py": {
-  "sha256": "e7c960c30a9800308171e2edd5cdd63d0dca7f0badb35cfb20562c12f4a1e81b",
+  "sha256": "366be1b43e20b296599c6f21f99b4d7ca25f93ba1a304e3f704560ff11d1d136",
   "status": "patched"
  },
  "parakeet/processing_parakeet.py": {
@@ -1652,7 +1652,7 @@
   "status": "patched"
  },
  "unlimited_ocr/generation_unlimited_ocr.py": {
-  "sha256": "e216f5aab6ee3580ca8dbcef39f917583122be767484ecd52ad715100771fbf9",
+  "sha256": "55b68259b0e5705b8f25811a1d4a89bfaa2089be01c455f29112c842fa83c45c",
   "status": "verbatim"
  },
  "unlimited_ocr/image_processing_unlimited_ocr.py": {
@@ -1692,7 +1692,7 @@
   "status": "patched"
  },
  "whisper/generation_whisper.py": {
-  "sha256": "ab301df2512b2fe8f39830913b95855547a87f4f766b28a9ee3461214c899569",
+  "sha256": "60d39b0e3feec01d53e2b00ea5b911141a454c281ce3b4394a00651beaff6e35",
   "status": "patched"
  },
  "whisper/processing_whisper.py": {

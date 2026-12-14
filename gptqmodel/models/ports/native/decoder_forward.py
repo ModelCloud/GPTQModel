@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import torch
-from transformers.cache_utils import DynamicCache
+from ..runtime import DynamicCache
 from ..runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ..runtime import BaseModelOutputWithPast, capture_outputs, deprecate_kwarg, merge_with_config_defaults
