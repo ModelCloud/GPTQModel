@@ -11,13 +11,7 @@ modeling forward path touches this module.
 
 from __future__ import annotations
 
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as _framework_attention
 from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
-
-
-def get_framework_attention_interface(name, default):
-    """Resolve a backend registered or validated by the framework model base."""
-    return _framework_attention.get_interface(name, default)
 
 
 def _bridge(cls: type) -> type:

@@ -16,12 +16,6 @@ import torch
 from .model_base import PreTrainedModel
 
 
-def get_framework_attention_interface(name, default):
-    """Resolve the backend validated by the framework model base."""
-    from ._framework_io import get_framework_attention_interface as resolve
-
-    return resolve(name, default)
-
 class PreTrainedAudioTokenizerBase(PreTrainedModel):
     """Audio-tokenizer model base: encode raw audio and decode its codes."""
 
