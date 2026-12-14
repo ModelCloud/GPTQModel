@@ -1472,7 +1472,7 @@ single-RHS kernels keep their original launch and coverage.
 | Input | Previous native coverage | Current native coverage |
 | --- | --- | --- |
 | FP32 multiple RHS | Order ≤16, width ≤8 | Order ≤32, width ≤64 |
-| FP64 multiple RHS | Order ≤8, width ≤8 | Order ≤16, width ≤64 |
+| FP64 multiple RHS | Order ≤8, width ≤8 | Order ≤24 on NVIDIA, ≤16 on R9700, width ≤64 |
 | R9700 shared LU at orders 20–32 | Serial pivot scan | Subgroup reduction with the same pivot tie order |
 
 ```mermaid
@@ -1504,6 +1504,23 @@ formation of its operands, had a median 1.56× speedup on RTX 4090 and
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
 ```
+
+The dense-RHS bands were re-measured at widths 8, 16, 32 and 64 and batches
+1–256. FP64 extends to order 24 on both NVIDIA parts: orders through 20 win
+at every batch, and orders 21–24 win from batch two. The R9700 keeps FP64 at
+order 16 because its narrow widths lose from order 17, and its FP32 band now
+reaches batch 256 instead of 128. The RTX 5090 also admits FP32 orders 17–24
+at every batch.
+
+| Target | FP32 multi-RHS | FP64 multi-RHS |
+| --- | --- | --- |
+| RTX 4090 | Order ≤32, any batch | Order ≤20 any batch; 21–24 from batch 2 |
+| RTX 5090 | Order ≤24 any batch; 25–32 from batch 128 | Order ≤20 any batch; 21–24 from batch 2 |
+| R9700 | Order ≤16 any batch; 17–32 through batch 256 | Order ≤16 |
+
+A sweep of 192 NVIDIA and 120 R9700 dispatched combinations gave minimum
+speedups of 1.15× and 1.19×; the only sub-parity cell is the pre-existing
+RTX 5090 order-32 width-8 batch-256 case at 0.99×.
 
 ### Register LU for solves and inverses
 

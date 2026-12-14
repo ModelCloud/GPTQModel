@@ -213,6 +213,34 @@ def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
     assert not failed.info[:-1].any()
 
 
+def test_multi_rhs_envelope_matches_the_measured_bands(device):
+    from gptqmodel_torch.linalg._gpu_bridge import _device_target
+
+    def supported(n, batch, columns, dtype):
+        return native.solve_ex_supported(
+            torch.empty((batch, n, n), dtype=dtype, device=device),
+            torch.empty((batch, n, columns), dtype=dtype, device=device),
+        )
+
+    target = _device_target(device)
+    for columns in (8, 16, 32, 64):
+        # Orders through 16 are qualified everywhere and every width.
+        assert supported(16, 1, columns, torch.float64)
+        if target == "gfx1201":
+            assert not supported(20, 1, columns, torch.float64)
+            assert supported(32, 256, columns, torch.float32)
+            assert not supported(32, 512, columns, torch.float32)
+        else:
+            assert supported(20, 1, columns, torch.float64)
+            assert supported(24, 2, columns, torch.float64)
+            assert not supported(24, 1, columns, torch.float64)
+            assert not supported(28, 8, columns, torch.float64)
+    if target == "sm_120":
+        assert supported(24, 1, 8, torch.float32)
+        assert not supported(28, 64, 8, torch.float32)
+        assert supported(32, 128, 8, torch.float32)
+
+
 @pytest.mark.parametrize("n,batch,columns,dtype", [
     (9, 9, 17, torch.float32),
     (16, 3, 16, torch.float64),
