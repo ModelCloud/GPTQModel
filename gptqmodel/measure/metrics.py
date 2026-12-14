@@ -10,6 +10,13 @@ zeros, and a test that cannot express that is not measuring what it claims.
 The four metrics answer "did quantization change the computation", not "is the
 model good". End-to-end quality is a benchmark's job (Evalution); these are the
 fast numbers that catch a kernel or packing change moving the math.
+
+Input contract: every public entry point requires a non-empty batch. The
+next-token likelihood needs at least two token positions (one transition).
+The distribution metrics need at least one scored position; a one-token
+sequence has no next-token position, so it is rejected like an empty sequence.
+Invalid inputs raise ``ValueError`` with a documented message instead of
+returning ``NaN`` or ``inf``.
 """
 
 import math
@@ -30,9 +37,36 @@ __all__ = [
 ]
 
 
+#: A one-token sequence has no next-token position, so distribution metrics
+#: require one scored position and the NLL requires two token positions.
+_MIN_SCORED_POSITIONS = 1
+_MIN_NLL_POSITIONS = 2
+_SCORED_INPUT_MESSAGE = (
+    "measurement metrics need a non-empty batch and at least 1 scored position, "
+    "got batch={batch}, positions={positions}"
+)
+_NLL_INPUT_MESSAGE = (
+    "mean_negative_log_likelihood needs a non-empty batch and at least 2 token "
+    "positions (one next-token transition), got batch={batch}, positions={positions}"
+)
+
+
+def _require_metric_extent(
+    batch: int, positions: int, *, minimum: int, message: str
+) -> None:
+    if batch < 1 or positions < minimum:
+        raise ValueError(message.format(batch=batch, positions=positions))
+
+
 def _require_logits(tensor: torch.Tensor, name: str) -> None:
     if tensor.dim() != 3:
         raise ValueError(f"{name} must be [batch, sequence, vocab], got {tuple(tensor.shape)}")
+    _require_metric_extent(
+        tensor.shape[0],
+        tensor.shape[1],
+        minimum=_MIN_SCORED_POSITIONS,
+        message=_SCORED_INPUT_MESSAGE,
+    )
 
 
 def _shifted(logits: torch.Tensor, input_ids: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -50,8 +84,12 @@ def _shifted(logits: torch.Tensor, input_ids: torch.Tensor) -> Tuple[torch.Tenso
         raise ValueError(
             f"logits {tuple(logits.shape[:2])} and input_ids {tuple(input_ids.shape)} disagree"
         )
-    if logits.shape[1] < 2:
-        raise ValueError("need at least two positions to compare a next-token prediction")
+    _require_metric_extent(
+        logits.shape[0],
+        logits.shape[1],
+        minimum=_MIN_NLL_POSITIONS,
+        message=_NLL_INPUT_MESSAGE,
+    )
 
     return logits[:, :-1, :], input_ids[:, 1:]
 
@@ -106,8 +144,6 @@ def mean_negative_log_likelihood(
         )
 
     batch, sequence, vocab = shifted_logits.shape
-    if batch == 0:
-        return 0.0, 0
     row_budget = _nll_tile_rows(vocab)
     # Split the row budget across the batch so one tile never exceeds it.
     batch_step = min(batch, row_budget)
