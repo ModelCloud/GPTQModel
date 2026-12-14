@@ -5,7 +5,8 @@
 from dataclasses import dataclass
 
 import torch
-from transformers.utils import ModelOutput, requires_backends
+from transformers.utils import requires_backends
+from ...runtime import ModelOutput
 
 from ...runtime import ImageClassifierOutput, can_return_tuple
 from ..auto import NativePreTrainedModel

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils import ModelOutput
+from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 

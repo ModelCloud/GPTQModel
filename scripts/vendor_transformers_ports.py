@@ -316,6 +316,7 @@ RUNTIME_MOVES = {
     ),
     "transformers.utils": (
         {
+            "ModelOutput",
             "PaddingStrategy",
             "TensorType",
             "TransformersKwargs",
@@ -329,6 +330,7 @@ RUNTIME_MOVES = {
     ),
     "transformers.utils.generic": (
         {
+            "ModelOutput",
             "PaddingStrategy",
             "TensorType",
             "TransformersKwargs",

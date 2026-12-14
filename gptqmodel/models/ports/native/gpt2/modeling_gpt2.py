@@ -11,7 +11,7 @@ from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from transformers.pytorch_utils import Conv1D
-from transformers.utils import ModelOutput
+from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv

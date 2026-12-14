@@ -24,7 +24,6 @@ import torch.nn as nn
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
-from transformers.utils import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
@@ -38,6 +37,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     FlashAttentionKwargs,
     GradientCheckpointingLayer,
+    ModelOutput,
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,
