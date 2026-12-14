@@ -8,7 +8,7 @@ import math
 import torch
 from benchmark_turboquant_kv import _load_tokens
 
-from gptqmodel import GPTQModel, SealKVConfig
+from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
@@ -52,7 +52,7 @@ def main():
     print("context,policy,ppl,accuracy_pct,agreement_pct,kl_nats,retained_bytes", flush=True)
     for context in args.contexts:
         for bits in (None, (2, 2), (3, 3), (4, 2), (4, 4)):
-            policy = SealKVConfig(*bits) if bits else None
+            policy = SealKVConfig(bits=KVBitsConfig(*bits)) if bits else None
             logp, retained = score(wrapper.model, inputs, context, args.steps, policy)
             if bits is None:
                 reference = logp

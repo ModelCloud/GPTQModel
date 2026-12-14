@@ -8,7 +8,7 @@ from time import perf_counter_ns
 
 import mlx.core as mx
 
-from gptqmodel.utils.sealkv import SealKVConfig
+from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache
 
 
@@ -23,7 +23,7 @@ def main():
     writer = csv.writer(sys.stdout)
     writer.writerow(("context", "rep", "encoder", "prefill_cache_ms", "decode_steps", "decode_ms"))
     mx.random.seed(36)
-    configs = (("stock", SealKVConfig(2, 2)), ("shared", SealKVConfig(2, 2, codebook="cptc-rate2")),
+    configs = (("stock", SealKVConfig(bits=KVBitsConfig(2, 2))), ("shared", SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2")),
                ("value_contrast", SealKVConfig.value_contrast_rate2()))
     for context in args.contexts:
         def states(heads, tokens):

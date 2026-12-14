@@ -9,7 +9,7 @@ import torch
 
 mx = pytest.importorskip("mlx.core")
 
-from gptqmodel import SealKVConfig
+from gptqmodel import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv import _codec_tables, _encode
 from gptqmodel.utils.sealkv_mlx import encode, replay
 from gptqmodel.utils.turboquant import _rotate, _unpack_codes, make_kv_quant_cache
@@ -101,8 +101,8 @@ def test_sealkv_mps_cache_uses_mlx_backend():
         hidden_size=32, head_dim=32, num_attention_heads=1, num_hidden_layers=1,
     )
     x = torch.randn(1, 1, 401, 32, device="mps")
-    fused = make_kv_quant_cache(config, SealKVConfig(4, 2)).layers[0]
-    reference = make_kv_quant_cache(config, SealKVConfig(4, 2)).layers[0]
+    fused = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    reference = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
     reference.mlx_backend = None
     fused.update(x, -x)
     reference.update(x, -x)

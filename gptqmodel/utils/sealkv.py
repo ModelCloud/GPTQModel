@@ -3,7 +3,7 @@
 """SealKV reference cache for arXiv:2612.02036."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 
 import torch
@@ -29,49 +29,77 @@ _CPTC_TAPS = {
 
 
 @dataclass(frozen=True)
-class SealKVConfig:
-    """Payload widths and a shared K/V codebook. Means, scales and protected tokens are extra."""
+class KVBitsConfig:
+    key: int = 4
+    value: int = 4
 
-    key_bits: int = 4
-    value_bits: int = 4
+    def __post_init__(self):
+        for width in (self.key, self.value):
+            if type(width) is not int or width not in (2, 3, 4):
+                raise ValueError("SealKV key and value widths must be integers from 2 through 4")
+
+
+@dataclass(frozen=True, kw_only=True)
+class SealKVConfig:
+    """Shared cache settings and optional per-attention-module feature overrides."""
+
+    bits: KVBitsConfig = field(default_factory=KVBitsConfig)
     seed: int = 0
     codebook: str = "cptc"
+    balance: bool = False
+    two_direction_fit: bool = False
+    dynamic: dict[str, dict[str, bool]] | None = None
 
-    balance_first_layer: bool = False
-    fit_value_contrast: bool = False
+    def for_module(self, name):
+        if self.dynamic is None:
+            return self
+        from ..quantization.config import dynamic_get
+
+        features = dynamic_get(self.dynamic, name)
+        if features is False:
+            features = {"balance": False, "two_direction_fit": False}
+        return replace(self, dynamic=None, **(features or {}))
 
     @classmethod
     def qk_balanced_rate2(cls, *, seed=0):
-        """Qubitium's experimental Qwen3 MLX preset for layer-0 RoPE-pair balancing."""
-        return cls(key_bits=2, value_bits=2, seed=seed, codebook="cptc-rate2", balance_first_layer=True)
+        """Qubitium's experimental Qwen3 MLX preset for RoPE-pair balancing."""
+        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", balance=True)
 
     @classmethod
     def qk_balanced_rate3(cls, *, seed=0):
-        """Experimental K3V3 with the rate-3 CPTC table and layer-0 QK balancing."""
-        return cls(key_bits=3, value_bits=3, seed=seed, codebook="cptc-rate3", balance_first_layer=True)
+        """Experimental K3V3 with the rate-3 CPTC table and QK balancing."""
+        return cls(bits=KVBitsConfig(3, 3), seed=seed, codebook="cptc-rate3", balance=True)
 
     @classmethod
     def qk_balanced_rate4(cls, *, seed=0):
-        """Experimental K4V4 with the stock rate-4 CPTC table and layer-0 QK balancing."""
-        return cls(key_bits=4, value_bits=4, seed=seed, codebook="cptc", balance_first_layer=True)
+        """Experimental K4V4 with the stock rate-4 CPTC table and QK balancing."""
+        return cls(bits=KVBitsConfig(4, 4), seed=seed, codebook="cptc", balance=True)
 
     @classmethod
     def value_contrast_rate2(cls, *, seed=0):
         """Qubitium's experimental two-direction key-scale fit for MLX K2V2."""
-        return cls(key_bits=2, value_bits=2, seed=seed, codebook="cptc-rate2", fit_value_contrast=True)
+        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", two_direction_fit=True)
 
     def __post_init__(self):
-        if self.fit_value_contrast and (self.key_bits, self.value_bits, self.codebook) != (2, 2, "cptc-rate2"):
+        if not isinstance(self.bits, KVBitsConfig):
+            raise TypeError("bits must be a KVBitsConfig")
+        if type(self.balance) is not bool or type(self.two_direction_fit) is not bool:
+            raise TypeError("balance and two_direction_fit must be boolean")
+        if self.dynamic is not None:
+            if not isinstance(self.dynamic, dict) or not all(isinstance(key, str) for key in self.dynamic):
+                raise TypeError("dynamic must map module patterns to feature overrides")
+            for overrides in self.dynamic.values():
+                if not isinstance(overrides, dict) or overrides.keys() - {"balance", "two_direction_fit"}:
+                    raise ValueError("SealKV dynamic rules accept balance and two_direction_fit")
+                replace(self, dynamic=None, **overrides)
+        if self.two_direction_fit and (self.bits.key, self.bits.value, self.codebook) != (2, 2, "cptc-rate2"):
             raise ValueError("SealKV value contrast requires shared cptc-rate2 K2V2")
-        for bits in (self.key_bits, self.value_bits):
-            if type(bits) is not int or bits not in (2, 3, 4):
-                raise ValueError("SealKV key_bits and value_bits must be integers from 2 through 4")
         if self.codebook not in (*_CPTC_TAPS, "1mad"):
             raise ValueError("SealKV codebook must be cptc, cptc-rate2, cptc-rate3 or 1mad")
-        if self.balance_first_layer and (
-            self.key_bits != self.value_bits or self.codebook != {2: "cptc-rate2", 3: "cptc-rate3", 4: "cptc"}[self.key_bits]
+        if self.balance and (
+            self.bits.key != self.bits.value or self.codebook != {2: "cptc-rate2", 3: "cptc-rate3", 4: "cptc"}[self.bits.key]
         ):
-            raise ValueError("First-layer balancing requires matching K/V widths and the corresponding CPTC table")
+            raise ValueError("QK balancing requires matching K/V widths and the corresponding CPTC table")
         if type(self.seed) is not int:
             raise TypeError("SealKV seed must be an integer")
 
@@ -214,9 +242,11 @@ class _SealKVState(_TurboQuantState):
     """Immutable codec tensors and attention workspace owned by one cache."""
 
     def __init__(self, config):
-        if config.fit_value_contrast:
+        if config.dynamic:
+            raise ValueError("SealKV dynamic feature selection requires MLX generation")
+        if config.two_direction_fit:
             raise ValueError("SealKV value contrast requires an MLX cache")
-        if config.balance_first_layer:
+        if config.balance:
             raise ValueError("SealKV QK-Balanced Rate requires Qwen3 MLX generation")
         super().__init__(config)
         self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
@@ -260,7 +290,7 @@ class SealKVLayer(TurboQuantLayer):
 
     def _seal(self, block):
         record = {}
-        key_bits, value_bits = self.state.config.key_bits, self.state.config.value_bits
+        key_bits, value_bits = self.state.config.bits.key, self.state.config.bits.value
         keys, values = block["k"], block["v"]
         paired = None
         if (
@@ -339,7 +369,7 @@ class SealKVLayer(TurboQuantLayer):
         # Newly sealed blocks may still be in separate allocations.
         cached = self._arena_used if self._arena is not None else 0
         suffixes = ("_codes", "_mean", "_scale", "_step")
-        widths = (self.state.config.key_bits, self.state.config.value_bits)
+        widths = (self.state.config.bits.key, self.state.config.bits.value)
         output = []
         for name, bits in zip(("k", "v"), widths):
             dense = prefix[name].new_empty(shape)
@@ -390,7 +420,7 @@ class SealKVLayer(TurboQuantLayer):
             return self._materialize_cuda(chunks)
         return tuple(
             torch.cat([self._read(chunk, name, bits) for chunk in chunks], dim=-2)
-            for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits))
+            for name, bits in (("k", self.state.config.bits.key), ("v", self.state.config.bits.value))
         )
 
     def materialize(self):
@@ -678,8 +708,8 @@ class SealKVLayer(TurboQuantLayer):
             len(chunks) - 2,
             self.book,
             self.signs,
-            self.state.config.key_bits,
-            self.state.config.value_bits,
+            self.state.config.bits.key,
+            self.state.config.bits.value,
             mask,
             scale,
             workspace=self._attention_workspace,

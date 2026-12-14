@@ -10,7 +10,7 @@ from time import perf_counter_ns
 
 import mlx.core as mx
 
-from gptqmodel import SealKVConfig
+from gptqmodel import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache
 
 
@@ -49,7 +49,7 @@ def benchmark(args, rows):
 
     for key_bits in (2, 3):
         caches = [
-            SealKVMlxCache(SealKVConfig(key_bits, 2, codebook=name), WIDTH, dtype=DTYPE)
+            SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(key_bits, 2), codebook=name), WIDTH, dtype=DTYPE)
             for name in ("cptc", f"cptc-rate{key_bits}")
         ]
         for cache in caches:

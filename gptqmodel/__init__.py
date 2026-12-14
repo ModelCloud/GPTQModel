@@ -511,7 +511,7 @@ from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
-from .utils.sealkv import SealKVConfig
+from .utils.sealkv import KVBitsConfig, SealKVConfig
 from .utils.turboquant import TurboQuantConfig
 from .version import __version__
 

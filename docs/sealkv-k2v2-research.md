@@ -16,7 +16,7 @@ The Qwen3 long-context results use nested prefixes of one stream per checkpoint.
 
 QK balancing uses the checkpoint's query and key normalization weights to identify rotary pairs where key quantization error has more influence on attention. It rescales each key pair and applies the reciprocal scale to the corresponding query pair. The two factors cancel in the unquantized dot product. Quantization then operates on the rescaled keys. This needs no calibration prompts.
 
-The MLX Qwen3 preset balances layer 0 and uses the selected codebook throughout. On Qwen3-0.6B, layer 0 improved on both stock K2V2 and plain shared rate-2 in all 128 head/window comparisons across eight documents. At layer 27 only 31/128 improved on the better of those baselines. The table above reports K2V2 results. The K3V3 and K4V4 presets use the same balancing rule.
+The Qwen3 measurements used a layer-0 balance rule and one codebook throughout. On Qwen3-0.6B, layer 0 improved on both stock K2V2 and plain shared rate-2 in all 128 head/window comparisons across eight documents. At layer 27 only 31/128 improved on the better of those baselines. The table above reports K2V2 results. The K3V3 and K4V4 presets use the same balancing rule.
 
 ## Value-Contrast Rate-2
 
@@ -26,7 +26,7 @@ Choose `SealKVConfig.value_contrast_rate2()` for the **two-direction fit**. An e
 2. Subtract the block's mean value and find the two leading eigenvectors of its 16-by-16 token Gram matrix. These directions describe the strongest patterns of value variation across the tokens.
 3. Hold the key codes fixed and solve for the 16 key scales together. The fit gives extra weight to key reconstruction errors along those two directions and penalizes large scale adjustments. Clamp the scales to zero or above and store them in the existing BF16 fields.
 
-The fit uses the current block at sealing time and requires no training or calibration corpus. The decoder reads the shared rate-2 layout. On the MLX Qwen3.5-MoE model class used for Qwen3.6-35B-A3B, generation fits full-attention layers 3 and 7, uses shared rate-2 in other full-attention layers, and preserves recurrent state in linear-attention layers. A directly constructed MLX cache with this preset fits every block it seals. [Cache implementation](../gptqmodel/utils/sealkv_mlx_cache.py)
+The fit uses the current block at sealing time and requires no training or calibration corpus. The decoder reads the shared rate-2 layout. On the MLX Qwen3.5-MoE model class used for Qwen3.6-35B-A3B, dynamic rules select full-attention layers for fitting. Recurrent layers retain their original caches. The measured configuration enabled the fit at layers 3 and 7. A directly constructed MLX cache with this preset fits every block it seals. [Cache implementation](../gptqmodel/utils/sealkv_mlx_cache.py)
 
 ## Shared tables in the runtime
 
@@ -34,30 +34,38 @@ Pass a `SealKVConfig` instance as `kv=`. Its six constructor fields are listed b
 
 | Field | Default | Accepted values and effect |
 |---|---|---|
-| `key_bits` | `4` | Integer `2`, `3`, or `4`. Bits per packed key coordinate. |
-| `value_bits` | `4` | Integer `2`, `3`, or `4`. Selected independently for ordinary encoding. |
+| `bits` | `KVBitsConfig()` | Packed widths `key` and `value`, each independently 2, 3, or 4 (default 4). |
+| `dynamic` | `None` | Ordered GPT-QModel module patterns overriding `balance` and/or `two_direction_fit`. A negative match disables both features for that module. |
 | `seed` | `0` | Integer controlling the signed rotation. |
 | `codebook` | `"cptc"` | One lookup table shared by keys and values. Choices are `"cptc"`, `"cptc-rate2"`, `"cptc-rate3"`, and `"1mad"`. |
-| `balance_first_layer` | `False` | Enables layer-0 QK balancing on MLX Qwen3 with head dimension 128. Requires matching bit widths and the table for that rate. |
-| `fit_value_contrast` | `False` | Enables the MLX two-direction fit. Requires K2V2 and `"cptc-rate2"`. |
+| `balance` | `False` | Enables QK balancing on MLX Qwen3 with head dimension 128. Requires matching bit widths and the table for that rate. |
+| `two_direction_fit` | `False` | Enables the MLX two-direction fit. Requires K2V2 and `"cptc-rate2"`. |
 
 | Configuration | Key / value bits | Codebook | Enabled option |
 |---|---|---|---|
 | `SealKVConfig()` | 4 / 4 | `cptc` | Neither |
-| `SealKVConfig(key_bits=2, value_bits=2)` (stock K2V2 baseline) | 2 / 2 | `cptc` | Neither |
-| `SealKVConfig(2, 2, codebook="cptc-rate2")` | 2 / 2 | `cptc-rate2` | Neither |
-| `SealKVConfig(3, 2, codebook="cptc-rate3")` | 3 / 2 | `cptc-rate3` | Neither |
-| `SealKVConfig.qk_balanced_rate2()` | 2 / 2 | `cptc-rate2` | `balance_first_layer` |
-| `SealKVConfig.qk_balanced_rate3()` | 3 / 3 | `cptc-rate3` | `balance_first_layer` |
-| `SealKVConfig.qk_balanced_rate4()` | 4 / 4 | `cptc` | `balance_first_layer` |
-| `SealKVConfig.value_contrast_rate2()` | 2 / 2 | `cptc-rate2` | `fit_value_contrast` |
+| `SealKVConfig(bits=KVBitsConfig(2, 2))` (stock K2V2 baseline) | 2 / 2 | `cptc` | Neither |
+| `SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2")` | 2 / 2 | `cptc-rate2` | Neither |
+| `SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3")` | 3 / 2 | `cptc-rate3` | Neither |
+| `SealKVConfig.qk_balanced_rate2()` | 2 / 2 | `cptc-rate2` | `balance` |
+| `SealKVConfig.qk_balanced_rate3()` | 3 / 3 | `cptc-rate3` | `balance` |
+| `SealKVConfig.qk_balanced_rate4()` | 4 / 4 | `cptc` | `balance` |
+| `SealKVConfig.value_contrast_rate2()` | 2 / 2 | `cptc-rate2` | `two_direction_fit` |
 
-All four named presets accept the keyword argument `seed=`.
+The four named presets enable their feature across eligible attention modules. Use explicit dynamic rules to reproduce the layer-specific quality measurements.
 
 ```python
-from gptqmodel import GPTQModel, SealKVConfig
+from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
 
-model = GPTQModel.load(model_id, backend="mlx", kv=SealKVConfig.value_contrast_rate2())
+# Qwen3-0.6B: balance only the measured layer.
+kv = SealKVConfig(bits=KVBitsConfig(key=2, value=2), codebook="cptc-rate2",
+                  dynamic={r"+:model\.layers\.0\.self_attn$": {"balance": True}})
+model = GPTQModel.load(model_id, backend="mlx", kv=kv)
+
+# Qwen3.6 hybrid: fit only the measured full-attention modules.
+kv = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", dynamic={
+    r"+:language_model\.model\.layers\.(3|7)\.self_attn$": {"two_direction_fit": True},
+})
 ```
 
 Credit Qubitium for SealKV QK-Balanced Rate and the two-direction fit, alongside the [original SealKV paper](https://arxiv.org/abs/2612.02036).
