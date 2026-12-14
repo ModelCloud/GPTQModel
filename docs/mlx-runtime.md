@@ -571,6 +571,20 @@ stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
 Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
 [Tenstorrent block-float](tenstorrent.md#apple-silicon-mlxmetal).
 
+### SealKV encoder quality on Qwen models
+
+Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-Contrast Rate-2). The table reports median reductions in attention-output normalized mean squared error (NMSE) against **stock K2V2** on the same fixed activations. These measurements cover individual attention layers. End-to-end generation quality remains unmeasured.
+
+| Checkpoint | Encoder and layer | KV context | Output error reduction vs stock K2V2 |
+|---|---|---|---|
+| Qwen3-0.6B | QK-Balanced Rate-2, layer 0 | 32K / 64K / 128K | 85.8% / 81.0% / 88.4%. All eight KV heads improved at each length. |
+| Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
+| Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 6.3% at layer 3 and 3.0% at layer 7. At each layer, 7/12 document/head pairs improved. |
+
+The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. Qwen4 two-direction fit quality and Qwen4 long-context gains remain unmeasured.
+
+[QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit measurements](sealkv-k2v2-research.md#metal-two-direction-scale-fit) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
+
 ### SealKV codec on Metal
 
 The Torch `SealKVLayer` uses the MLX codec when its device is MPS. One Metal
@@ -635,19 +649,17 @@ flowchart LR
 Measured at head width 128, 2 KV heads, 4-bit keys and values. Sealing batches
 all 16-token blocks into one MLX encode pass instead of one launch per block.
 
-### SealKV encoder quality on Qwen models
+### Two-direction fit timing against native K2V2
 
-Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-Contrast Rate-2). The table reports median reductions in attention-output normalized mean squared error (NMSE) against **stock K2V2** on the same fixed activations. These measurements cover individual attention layers. End-to-end generation quality remains unmeasured.
+Warm per-layer medians on an Apple M5 Ultra, batch size 1. Cache build measures prompt encoding. Decode measures 128 subsequent one-token cache updates and attention calls, including incremental seals.
 
-| Checkpoint | Encoder and layer | KV context | Output error reduction vs stock K2V2 |
-|---|---|---|---|
-| Qwen3-0.6B | QK-Balanced Rate-2, layer 0 | 32K / 64K / 128K | 85.8% / 81.0% / 88.4%. All eight KV heads improved at each length. |
-| Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
-| Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 6.3% at layer 3 and 3.0% at layer 7. At each layer, 7/12 document/head pairs improved. |
+| KV context | Cache build, native → fit (ms) | 128 decode steps, native → fit (ms) |
+|---|---:|---:|
+| 32K | 15.78 → 17.25 | 47.59 → 47.57 |
+| 64K | 31.31 → 34.66 | 72.68 → 73.53 |
+| 128K | 62.57 → 69.31 | 119.40 → 121.36 |
 
-The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. Qwen4 two-direction fit quality and Qwen4 long-context gains remain unmeasured.
-
-[QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit measurements](sealkv-k2v2-research.md#metal-two-direction-scale-fit) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
+The fit added about 10–11% to cache construction. Decode totals ranged from roughly even to 1.6% higher. These timings apply to the two-direction fit on one layer. [Benchmark setup and results](https://github.com/ModelCloud/GPTQModel/pull/9416)
 
 ### TurboQuant cache on Metal
 
