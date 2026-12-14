@@ -1118,13 +1118,19 @@ flowchart TD
     L -- Measured matrix right-hand sides or inverse --> W[lu_solve_kernel with register factorization]
     L -- Other eligible matrix right-hand sides or inverse --> S[lu_solve_kernel]
     W --> P[Publish LU and permutation to shared memory]
-    P --> U[substitute]
+    P --> U[Forward and backward substitution]
     S --> U
     S -- Qualified lower-triangular inverse --> R[Return result and pivot status]
     V --> R
     U --> R
     R -- Checked call --> I[torch._linalg_check_errors]
 ```
+
+RTX 4090 FP64 inversion extends through order 32 for batches of at
+least eight. R9700 now accepts FP64 matrix right-hand sides through order
+16 with up to 512 systems. The RTX 5090 uses the measured FP32 and FP64
+ranges in `solve_ex_supported` and `inv_ex_supported`, including batches
+of single-RHS systems through order 64.
 
 The benchmark selects shapes through the production dispatcher and compares
 checked and unchecked calls with the corresponding PyTorch operation.
