@@ -55,7 +55,12 @@ from ..nn_modules.qlinear import (
     new_validation_error,
 )
 from ..quantization import FORMAT, METHOD
-from ..quantization.config import _normalize_quant_bits, quant_bits_width
+from ..quantization.config import (
+    _normalize_format,
+    _normalize_quant_bits,
+    _normalize_quant_method,
+    quant_bits_width,
+)
 from ..utils.env import env_flag
 from ..utils.logger import setup_logger
 from . import BACKEND
@@ -2270,16 +2275,6 @@ def hf_select_quant_linear_v2(
     # convert hf string backend to backend.enum
     backend = normalize_backend(backend, quant_method=quant_method)
 
-    def _normalize_enum(value, enum_cls, field: str):
-        if isinstance(value, enum_cls):
-            return value
-        if isinstance(value, str):
-            try:
-                return enum_cls(value.lower())
-            except ValueError as exc:
-                raise ValueError(f"Unsupported {field}: `{value}`") from exc
-        raise ValueError(f"{field} must be a string or `{enum_cls.__name__}`, got `{type(value)}`")
-
     def _normalize_dtype(value: Optional[Union[str, torch.dtype]], field: str) -> Optional[torch.dtype]:
         if value is None:
             return None
@@ -2292,8 +2287,8 @@ def hf_select_quant_linear_v2(
                 return candidate
         raise ValueError(f"Unsupported {field}: `{value}`")
 
-    method = _normalize_enum(quant_method, METHOD, "quant_method")
-    fmt = _normalize_enum(format, FORMAT, "format")
+    method = _normalize_quant_method(quant_method)
+    fmt = _normalize_format(format)
     normalized_dtype = _normalize_dtype(dtype, "dtype")
 
     pack_dtype_override = None

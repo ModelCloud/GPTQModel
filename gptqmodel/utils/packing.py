@@ -22,6 +22,8 @@ import torch.nn as nn
 from ..models._const import DEVICE, normalize_device
 from ..nn_modules.qlinear import AWQuantLinear, BaseQuantLinear, GPTQQuantLinear
 from ..quantization import FORMAT, METHOD, QuantizeConfig
+from ..quantization.config import _normalize_format as _canonical_format
+from ..quantization.config import _normalize_quant_method as _canonical_method
 from .backend import BACKEND, normalize_backend
 from .importer import (
     _as_selector_device,
@@ -65,21 +67,10 @@ _ABI_TRANSFORMING_QUANT_TYPES = frozenset({
 })
 
 
-def _normalize_enum(value, enum_cls, field: str):
-    if isinstance(value, enum_cls):
-        return value
-    if isinstance(value, str):
-        try:
-            return enum_cls(value.lower())
-        except ValueError as exc:
-            raise ValueError(f"Unsupported {field}: `{value}`") from exc
-    raise ValueError(f"{field} must be a string or `{enum_cls.__name__}`, got `{type(value)}`")
-
-
 def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
     if quant_method is None:
         return METHOD.GPTQ
-    method = _normalize_enum(quant_method, METHOD, "quant_method")
+    method = _canonical_method(quant_method)
     # ADMM-Q publishes ordinary GPTQ-packed tensors, so the packing helpers
     # read and write its artifacts with the GPTQ layout.
     if method == METHOD.ADMMQ:
@@ -94,7 +85,7 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
 def _normalize_format(format_value: Optional[Union[str, FORMAT]]) -> FORMAT:
     if format_value is None:
         return FORMAT.GPTQ
-    return _normalize_enum(format_value, FORMAT, "format")
+    return _canonical_format(format_value)
 
 
 def _resolve_pack_dtype(
