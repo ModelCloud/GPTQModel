@@ -845,6 +845,11 @@ def _is_integer_sequence(value: Any) -> bool:
 
 
 def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
+    encode_ids = getattr(tokenizer, "_encode_calibration_ids", None)
+    if callable(encode_ids) and (ids := encode_ids(text, add_special_tokens)) is not None:
+        tokenizer._eventual_warn_about_too_long_sequence(ids, max_length=None, verbose=True)
+        input_ids = torch.tensor([ids], dtype=torch.long)
+        return {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
     return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
 
 

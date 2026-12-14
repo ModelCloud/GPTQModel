@@ -5,17 +5,16 @@
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
-    OwnedByteLevelDecode,
     _native_decoder_builder,
 )
+from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
 
 from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as _VendoredQwen2Tokenizer
 
 
-class Qwen2Tokenizer(OwnedByteLevelDecode, _VendoredQwen2Tokenizer):
+class Qwen2Tokenizer(OwnedQwenTokenizer, _VendoredQwen2Tokenizer):
     # Transformers uses a class-local constructor to select JSON reconstruction.
     __init__ = _VendoredQwen2Tokenizer.__init__
-
 
 register_transformers_equivalent(Qwen2Tokenizer, "Qwen2Tokenizer")
 
