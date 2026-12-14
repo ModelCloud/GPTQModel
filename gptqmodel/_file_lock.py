@@ -17,12 +17,19 @@ if os.name == "nt":
     def _unlock(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 else:
-    import fcntl
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - POSIX hosts provide fcntl
+        fcntl = None
 
     def _try_lock(fd: int) -> None:
+        if fcntl is None:
+            raise OSError(errno.ENOSYS, "file locking requires the fcntl module")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def _unlock(fd: int) -> None:
+        if fcntl is None:
+            raise OSError(errno.ENOSYS, "file locking requires the fcntl module")
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 

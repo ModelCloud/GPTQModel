@@ -459,3 +459,15 @@ def test_file_lock_deadline_then_reacquire(tmp_path):
         original = path.stat()
     with contender:
         assert os.path.samestat(original, path.stat())
+
+
+def test_file_lock_defers_missing_fcntl_to_acquire(tmp_path, monkeypatch):
+    import gptqmodel._file_lock as file_lock
+
+    if not hasattr(file_lock, "fcntl"):
+        pytest.skip("the POSIX fcntl branch is not active on this host")
+    monkeypatch.setattr(file_lock, "fcntl", None)
+
+    with pytest.raises(OSError, match="fcntl"):
+        with file_lock.FileLock(tmp_path / "writer.lock", timeout=0):
+            pass
