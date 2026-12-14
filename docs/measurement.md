@@ -100,6 +100,21 @@ names (`metrics=Metric.PPL`), or a mix.
   store a 4-byte sample instead of a 2-byte one; BF16 and FP16 models are
   unchanged.
 
+### Metric input contract
+
+Every public metric entry point requires a non-empty batch. The next-token
+likelihood (`mean_negative_log_likelihood`) needs at least two token positions,
+because one position has no next-token transition. The distribution metrics
+(`kl_divergence`, `kl_divergence_sum`, `topk_overlap`, `topk_overlap_sum`,
+`logit_rmse`, `logit_rmse_sums`) need at least one scored position; a one-token
+sequence has zero such positions and is rejected like an empty sequence.
+
+Invalid inputs raise `ValueError` instead of returning `NaN` or raising
+`ZeroDivisionError`:
+
+- `mean_negative_log_likelihood`: `mean_negative_log_likelihood needs a non-empty batch and at least 2 token positions (one next-token transition), got batch=<batch>, positions=<positions>`
+- Distribution metrics: `measurement metrics need a non-empty batch and at least 1 scored position, got batch=<batch>, positions=<positions>`
+
 ## Grades
 
 Thresholds live on the metric config that owns them, and are written as

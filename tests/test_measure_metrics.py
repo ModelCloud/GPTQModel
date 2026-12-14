@@ -54,6 +54,104 @@ def _grades(pass_bound="<=0.02", warn_bound="<=0.05"):
     )
 
 
+_SCORED_INPUT_MESSAGE = (
+    "measurement metrics need a non-empty batch and at least 1 scored position, "
+    "got batch={batch}, positions={positions}"
+)
+_NLL_INPUT_MESSAGE = (
+    "mean_negative_log_likelihood needs a non-empty batch and at least 2 token "
+    "positions (one next-token transition), got batch={batch}, positions={positions}"
+)
+
+
+def _nll_call(logits):
+    return mean_negative_log_likelihood(
+        logits, torch.zeros(logits.shape[:2], dtype=torch.long)
+    )
+
+
+_METRIC_CALLS = (
+    ("mean_negative_log_likelihood", _nll_call),
+    ("kl_divergence", lambda logits: kl_divergence(logits, logits)),
+    ("kl_divergence_sum", lambda logits: kl_divergence_sum(logits, logits)),
+    ("topk_overlap", lambda logits: topk_overlap(logits, logits, k=1)),
+    ("topk_overlap_sum", lambda logits: topk_overlap_sum(logits, logits, k=1)),
+    ("logit_rmse", lambda logits: logit_rmse(logits, logits)),
+    ("logit_rmse_sums", lambda logits: logit_rmse_sums(logits, logits)),
+)
+
+
+def _expected_message(name, batch, positions):
+    message = _NLL_INPUT_MESSAGE if name == "mean_negative_log_likelihood" else _SCORED_INPUT_MESSAGE
+    return message.format(batch=batch, positions=positions)
+
+
+@pytest.mark.parametrize("name,call", _METRIC_CALLS, ids=[name for name, _ in _METRIC_CALLS])
+@pytest.mark.parametrize(
+    "batch,positions",
+    [(0, 2), (1, 0)],
+    ids=["empty_batch", "empty_sequence"],
+)
+def test_every_metric_rejects_an_empty_batch_or_sequence(name, call, batch, positions):
+    logits = torch.zeros(batch, positions, 4)
+
+    with pytest.raises(ValueError) as raised:
+        call(logits)
+
+    assert str(raised.value) == _expected_message(name, batch, positions)
+
+
+def test_nll_rejects_a_one_token_sequence():
+    logits = torch.zeros(1, 1, 4)
+    input_ids = torch.zeros(1, 1, dtype=torch.long)
+
+    with pytest.raises(ValueError) as raised:
+        mean_negative_log_likelihood(logits, input_ids)
+
+    assert str(raised.value) == _NLL_INPUT_MESSAGE.format(batch=1, positions=1)
+
+
+@pytest.mark.parametrize(
+    "name,call",
+    [case for case in _METRIC_CALLS if case[0] != "mean_negative_log_likelihood"],
+    ids=[name for name, _ in _METRIC_CALLS if name != "mean_negative_log_likelihood"],
+)
+def test_distribution_metrics_treat_a_one_token_sequence_as_zero_positions(name, call):
+    # A one-token token sequence has no next-token position, so the metric sees
+    # an empty position axis and raises the same message as an empty sequence.
+    logits = torch.zeros(1, 0, 4)
+
+    with pytest.raises(ValueError) as raised:
+        call(logits)
+
+    assert str(raised.value) == _SCORED_INPUT_MESSAGE.format(batch=1, positions=0)
+
+
+@pytest.mark.parametrize(
+    "name,call",
+    [case for case in _METRIC_CALLS if case[0] != "mean_negative_log_likelihood"],
+    ids=[name for name, _ in _METRIC_CALLS if name != "mean_negative_log_likelihood"],
+)
+def test_distribution_metrics_accept_one_position(name, call):
+    # A two-token sequence has exactly one scored next-token position.
+    value = call(torch.zeros(1, 1, 4))
+
+    if isinstance(value, tuple):
+        assert all(math.isfinite(float(item)) for item in value)
+    else:
+        assert math.isfinite(value)
+
+
+@pytest.mark.parametrize("name,call", _METRIC_CALLS, ids=[name for name, _ in _METRIC_CALLS])
+def test_every_metric_accepts_two_positions(name, call):
+    value = call(torch.zeros(1, 2, 4))
+
+    if isinstance(value, tuple):
+        assert all(math.isfinite(float(item)) for item in value)
+    else:
+        assert math.isfinite(value)
+
+
 def test_identity_is_exact():
     logits = _logits()
     assert kl_divergence(logits, logits.clone()) == 0.0
@@ -65,15 +163,15 @@ def test_identity_is_exact():
 def test_kl_divergence_ignores_masked_vocabulary_tokens():
     # A suppressed token has zero reference mass; ``-inf - -inf`` used to make
     # the identity case NaN (#7883).
-    x = torch.tensor([[[0.0, -float("inf"), 0.0]]])
+    x = torch.tensor([[[0.0, -float("inf"), 0.0], [0.0, -float("inf"), 0.0]]])
 
     assert kl_divergence(x, x) == 0.0
-    assert kl_divergence_sum(x, x) == (0.0, 1)
+    assert kl_divergence_sum(x, x) == (0.0, 2)
 
 
 def test_kl_divergence_keeps_infinite_divergence_for_missing_candidate_mass():
-    reference = torch.tensor([[[0.0, 0.0]]])
-    candidate = torch.tensor([[[0.0, -float("inf")]]])
+    reference = torch.tensor([[[0.0, 0.0], [0.0, 0.0]]])
+    candidate = torch.tensor([[[0.0, -float("inf")], [0.0, -float("inf")]]])
 
     assert kl_divergence(reference, candidate) == math.inf
 
@@ -282,8 +380,8 @@ def test_a_constant_shift_is_invisible_to_topk_but_not_to_rmse():
 
 
 def test_topk_overlap_counts_partial_matches():
-    reference = torch.tensor([[[5.0, 4.0, 3.0, 2.0, 1.0]]])
-    candidate = torch.tensor([[[4.0, 5.0, 3.0, 1.0, 2.0]]])
+    reference = torch.tensor([[[5.0, 4.0, 3.0, 2.0, 1.0], [5.0, 4.0, 3.0, 2.0, 1.0]]])
+    candidate = torch.tensor([[[4.0, 5.0, 3.0, 1.0, 2.0], [4.0, 5.0, 3.0, 1.0, 2.0]]])
 
     assert topk_overlap(reference, candidate, k=1) == 0.0
     assert topk_overlap(reference, candidate, k=3) == 1.0
@@ -302,7 +400,7 @@ def test_metric_guards():
         topk_overlap(reference, reference, k=0)
     with pytest.raises(ValueError, match="temperature"):
         kl_divergence(reference, reference, temperature=0.0)
-    with pytest.raises(ValueError, match="at least two positions"):
+    with pytest.raises(ValueError, match="at least 2 token positions"):
         mean_negative_log_likelihood(reference[:, :1, :], torch.zeros(2, 1, dtype=torch.long))
     with pytest.raises(ValueError, match="must be \\[batch, sequence, vocab\\]"):
         kl_divergence(reference[0], reference[0])

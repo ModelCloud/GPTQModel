@@ -128,7 +128,7 @@ def _measure_fixed_logits(candidate, reference):
     host.model = candidate
     return host.measure(MeasureConfig(
         metrics=(KLDConfig(), RMSEConfig(), TOPKConfig(k=(1,))),
-        dataset=[[0, 0]],
+        dataset=[[0, 0, 0]],
         reference=reference,
     )).values
 
@@ -342,10 +342,11 @@ class _FixedLogits(torch.nn.Module):
 
 
 def test_batch_size_does_not_change_sampled_positions_or_metrics():
-    # Ragged rows: lengths 2, 5 and 5. Batch 1/2/3 all read the same nine
-    # transitions; batch=2 and batch=3 exercise a short final batch.
+    # Ragged rows: lengths 3, 5 and 5. Batch 1/2/3 all read the same ten
+    # positions; batch=2 and batch=3 exercise a short final batch. The shortest
+    # row has two positions because a metric input needs at least two.
     rows = [
-        torch.tensor([[1, 0]]),
+        torch.tensor([[1, 0, 0]]),
         torch.tensor([[0, 0, 0, 0, 0]]),
         torch.tensor([[0, 0, 0, 0, 0]]),
     ]
@@ -368,12 +369,13 @@ def test_batch_size_does_not_change_sampled_positions_or_metrics():
             ),
         )
 
-    # 1 usable position in the length-2 row plus 4 in each length-5 row.
-    expected_kld = 2.0 * math.tanh(1.0) / 9.0
-    expected_rmse = math.sqrt(8.0 / 18.0)
-    expected_top1 = 8.0 / 9.0
+    # 2 usable positions in the length-3 row plus 4 in each length-5 row. The
+    # first row flips both of its positions, so 2 of 10 are wrong.
+    expected_kld = 4.0 * math.tanh(1.0) / 10.0
+    expected_rmse = math.sqrt(16.0 / 20.0)
+    expected_top1 = 8.0 / 10.0
     for batch, report in reports.items():
-        assert report.positions == 9, batch
+        assert report.positions == 10, batch
         assert report.values["KLD"] == pytest.approx(expected_kld, rel=1e-5), batch
         assert report.values["RMSE"] == pytest.approx(expected_rmse, rel=1e-5), batch
         assert report.values["TOP_K"][1] == pytest.approx(expected_top1, rel=1e-5), batch
