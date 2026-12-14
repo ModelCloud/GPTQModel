@@ -92,6 +92,56 @@ def test_mlx_sealkv_cache_head_dim_width():
     )
 
 
+def test_mlx_sealkv_update_does_not_commit_failed_evaluation(monkeypatch):
+    from gptqmodel.utils import sealkv_mlx_cache
+
+    cache = SealKVMlxCache(
+        SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"),
+        64,
+        dtype=mx.float32,
+    )
+    keys, values = (
+        mx.random.normal((1, 1, 8, 64), dtype=mx.float32)
+        for _ in range(2)
+    )
+
+    def fail_evaluation(*arrays):
+        raise RuntimeError("injected Metal evaluation failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sealkv_mlx_cache.mx, "eval", fail_evaluation)
+        with pytest.raises(RuntimeError, match="injected Metal evaluation failure"):
+            cache.update_and_fetch(keys, values)
+
+    assert cache._chunks == []
+    assert cache.offset == 0
+
+    actual = cache.update_and_fetch(keys, values)
+    mx.eval(*actual)
+    assert cache.size() == 8
+    assert len(cache._chunks) == 1
+    assert not cache.empty()
+
+    chunks = tuple(cache._chunks)
+    offset = cache.offset
+    key, value = (
+        mx.random.normal((1, 1, 1, 64), dtype=mx.float32)
+        for _ in range(2)
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sealkv_mlx_cache.mx, "eval", fail_evaluation)
+        with pytest.raises(RuntimeError, match="injected Metal evaluation failure"):
+            cache.update_and_fetch(key, value)
+
+    assert tuple(cache._chunks) == chunks
+    assert cache.offset == offset
+
+    actual = cache.update_and_fetch(key, value)
+    mx.eval(*actual)
+    assert cache.size() == 9
+    assert len(cache._chunks) == 1
+
+
 def test_mlx_sealkv_fused_seal_preserves_packed_fields():
     from gptqmodel.quantization.mlx_llvq import llvq_rotate_mlx
     from gptqmodel.utils.sealkv_mlx import encode

@@ -275,6 +275,9 @@ class SealKVMlxCache:
     def update_and_fetch(self, keys, values):
         chunks = self._stage_update(keys, values)
         output = self._materialize(chunks) if self.offset else (keys, values)
+        # MLX is lazy. Materialize before publishing the appended chunk so a
+        # compilation, allocation, or launch failure leaves the cache unchanged.
+        mx.eval(*output)
         self._chunks = chunks
         self.offset += keys.shape[-2]
         return output
