@@ -286,6 +286,65 @@ def test_fused_center_encode_preserves_exact_sealed_payload(key_bits, value_bits
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@torch.inference_mode()
+def test_cuda_paired_center_encode_matches_single_path_across_chunks(bits):
+    """A paired launch must reproduce the per-name encoder at every chunk size.
+
+    The batch spans several trellis chunks here, which the small-block payload
+    test never reaches. Both widths share one warp count so the row reductions
+    keep the same order and the packed payload stays identical.
+    """
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(20 + bits)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(bits, bits))).layers[0]
+    blocks = 512
+    probe = torch.randn(blocks, 1, 16, 128, device="cuda", dtype=torch.float32)
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(probe[:, :, :1, :], probe[:, :, :1, :])
+    for _ in range(6):
+        keys = torch.randn(blocks, 1, 16, 128, device="cuda", dtype=torch.float32)
+        values = torch.randn(blocks, 1, 16, 128, device="cuda", dtype=torch.float32)
+        means = {"k": keys.mean(-2, keepdim=True), "v": values.mean(-2, keepdim=True)}
+        paired = layer.cuda_backend.center_encode_pair(
+            keys, values, means["k"], means["v"], bits, bits, layer.book,
+        )
+        for index, (name, rows) in enumerate((("k", keys), ("v", values))):
+            single = layer.cuda_backend.center_encode(rows, means[name], bits, layer.book)
+            for actual, expected, field in zip(
+                paired[index], single, ("codes", "mean", "step", "scale"), strict=True,
+            ):
+                torch.testing.assert_close(actual, expected, rtol=0, atol=0, msg=field)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_cuda_paired_center_encode_rejects_unequal_widths():
+    """Mixed widths must use the per-name path: one launch cannot match both.
+
+    The per-name encoder picks its warp count from the width, and that count
+    fixes the row-reduction order. Pairing unequal widths therefore cannot
+    reproduce the packed payload bit for bit, so it is refused instead of
+    silently drifting.
+    """
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(7)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    rows = torch.randn(4, 1, 16, 128, device="cuda", dtype=torch.float32)
+    if not sealkv_cuda.supported(rows):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(rows[:, :, :1, :], rows[:, :, :1, :])
+    means = rows.mean(-2, keepdim=True)
+    with pytest.raises(ValueError, match="equal key and value widths"):
+        layer.cuda_backend.center_encode_pair(rows, rows, means, means, 4, 2, layer.book)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_cuda_paired_rotation_preserves_strided_rows():
     from gptqmodel.utils import sealkv_cuda
 

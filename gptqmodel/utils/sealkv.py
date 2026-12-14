@@ -317,7 +317,7 @@ class SealKVLayer(TurboQuantLayer):
             means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
         encoded = None
         if (
-            paired is not None
+            paired is not None and key_bits == value_bits
             and rotated["k"].shape[-2] == self.block_size
             and rotated["k"].numel() // self.head_dim <= 512
         ):

@@ -312,14 +312,19 @@ def center_encode(rotated, mean, bits, book):
 def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book):
     """Center and encode key and value blocks in one paired launch.
 
-    Key and value widths are independent, so every K2V2..K4V4 preset uses a
-    single fused launch per group.
+    Both operands must use the same width. The row reductions are ordered by
+    the warp count, and the per-name encoder picks that count from the width
+    (two warps for the 256-state two-bit trellis, one otherwise). A single
+    launch can only use one count, so pairing unequal widths would change the
+    reduction order and no longer reproduce the per-name payload exactly.
     """
     if (
         key_bits not in (2, 3, 4) or value_bits not in (2, 3, 4)
         or rotated_k.dtype != torch.float32 or not supported(rotated_k)
     ):
         raise ValueError("SealKV CUDA paired center-encode requires FP32 rows with supported geometry")
+    if key_bits != value_bits:
+        raise ValueError("SealKV CUDA paired center-encode requires equal key and value widths")
     if rotated_v.shape != rotated_k.shape or rotated_v.dtype != rotated_k.dtype or rotated_v.device != rotated_k.device:
         raise ValueError("SealKV CUDA paired center-encode requires matching key and value rows")
     if mean_v.shape != mean_k.shape or mean_v.dtype != mean_k.dtype or mean_v.device != mean_k.device:
@@ -371,10 +376,9 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
     normalized_v = rotated_k.new_empty((batch, width))
     back_k = rotated_k.new_empty((batch, width, trace_k), dtype=torch.uint8)
     back_v = rotated_k.new_empty((batch, width, trace_v), dtype=torch.uint8)
-    # A two-bit trellis carries 256 predecessor states and needs a second warp;
-    # the smaller equal-width trellises are fastest in a single warp, and mixed
-    # widths inherit the faster single-warp schedule.
-    warps = 2 if key_bits == 2 and value_bits == 2 else 1
+    # Match the per-name schedule: the 256-state two-bit trellis needs a second
+    # warp, and the warp count fixes the reduction order the payload depends on.
+    warps = 2 if key_bits == 2 else 1
     with torch.cuda.device(rotated_k.device):
         for start in range(0, len(flat_k), batch):
             count = min(batch, len(flat_k) - start)
