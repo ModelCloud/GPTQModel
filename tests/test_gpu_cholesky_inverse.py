@@ -9,7 +9,7 @@ import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
 from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
-from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 
 
 @pytest.fixture
@@ -99,7 +99,7 @@ def test_unsupported_inputs(device):
         torch.empty((0, 0), device=device),
         factor[:-1, :-1],
         factor.unsqueeze(0),
-        factor.double(),
+        factor.double()[::2, ::2],
         factor[::2, ::2],
         factor.requires_grad_(),
     ):
@@ -153,6 +153,80 @@ def test_small_fp64_inverse_preserves_dtype_and_inplace_output(device, order, up
     assert (result.cpu() - reference).norm() <= 1e-13 * reference.norm()
 
 
+@pytest.mark.parametrize("order,upper,column_major,storage", [
+    (65, False, False, "allocated"),
+    (97, True, True, "alias"),
+    (129, True, False, "out"),
+    (320, False, True, "alias"),
+    (1025, True, True, "out"),
+    (2048, False, False, "alias"),
+    (2112, False, True, "allocated"),
+    (4096, True, False, "alias"),
+])
+def test_blocked_fp64_inverse_on_current_stream(device, order, upper, column_major, storage):
+    generator = torch.Generator(device=device).manual_seed(917)
+    lower = torch.randn((order, order), generator=generator, device=device, dtype=torch.float64)
+    lower.tril_(-1).mul_(0.08 / order**0.5)
+    lower.diagonal().fill_(1.0)
+    lower.mul_(torch.logspace(-2, 2, order, device=device, dtype=torch.float64)[:, None])
+    probes = torch.randn((order, 7), generator=generator, device=device, dtype=torch.float64)
+    host_factor = lower.cpu()
+    whitened = torch.linalg.solve_triangular(host_factor, probes.cpu(), upper=False)
+    reference = torch.linalg.solve_triangular(host_factor.mT, whitened, upper=True).to(device)
+
+    clean = lower.mT if upper else lower
+    source = clean.mT.contiguous().mT if column_major else clean.contiguous()
+    factor = torch.empty_like(source)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(stream):
+        factor.copy_(source)
+        unused = torch.ones_like(factor, dtype=torch.bool)
+        unused = unused.tril(-1) if upper else unused.triu(1)
+        factor.masked_fill_(unused, float("nan"))
+        out = None
+        if storage == "alias":
+            out = factor
+        elif storage == "out":
+            out = torch.empty_like(factor.mT)
+        version = None if out is None else out._version
+        actual = try_gpu("cholesky_inverse", factor, upper=upper, out=out)
+        assert actual is not None
+        applied = actual @ probes
+    stream.synchronize()
+
+    assert actual.dtype == torch.float64 and actual.device == device
+    assert torch.isfinite(actual).all()
+    assert torch.equal(actual, actual.mT)
+    assert (applied - reference).norm() <= 1e-12 * reference.norm()
+    if out is not None:
+        assert actual is out and actual._version == version + 1
+    if storage != "alias":
+        assert factor[unused].isnan().all()
+        assert torch.equal(factor[~unused], source[~unused])
+
+
+@pytest.mark.parametrize("order,first_zero", [(97, 96), (1025, 92)])
+def test_blocked_fp64_inverse_reports_first_zero(device, order, first_zero):
+    factor = torch.eye(order, dtype=torch.float64, device=device).mT
+    factor[first_zero - 1, first_zero - 1] = -0.0
+    factor[-1, -1] = 0.0
+    with pytest.raises(torch.linalg.LinAlgError, match=f"diagonal element {first_zero} is zero"):
+        try_gpu("cholesky_inverse", factor, upper=True, out=factor)
+
+
+def test_blocked_fp64_inverse_fallback(device):
+    view = torch.eye(258, dtype=torch.float64, device=device)[::2, ::2]
+    assert try_gpu("cholesky_inverse", view) is None
+    assert torch.equal(linalg_dispatch("cholesky_inverse", view), torch.cholesky_inverse(view))
+    empty = torch.empty((0, 0), dtype=torch.float64, device=device)
+    assert try_gpu("cholesky_inverse", empty) is None
+    assert torch.equal(linalg_dispatch("cholesky_inverse", empty), torch.cholesky_inverse(empty))
+    for order in (2049, 4097):
+        factor = torch.empty((order, order), dtype=torch.float64, device=device)
+        assert not cholesky_inverse_supported(factor)
+
+
 def test_unaligned_output_uses_the_same_gram_arithmetic(device):
     order = 1568
     factor = _factor(device, order)
@@ -173,12 +247,13 @@ def test_small_inverse_shape_limits(device):
     assert (try_gpu("cholesky_inverse", f64) is not None) == cuda
     assert cholesky_inverse_supported(torch.eye(63, device=device))
     assert cholesky_inverse_supported(torch.eye(64, device=device)) == (not cuda)
-    assert not cholesky_inverse_supported(torch.eye(65, device=device, dtype=torch.float64))
+    assert cholesky_inverse_supported(torch.eye(65, device=device, dtype=torch.float64))
     assert not cholesky_inverse_supported(torch.empty((0, 0), device=device))
     assert not cholesky_inverse_supported(torch.eye(273, device=device))
 
 
-def test_cuda_inverse_uses_input_gpu_architecture():
+@pytest.mark.parametrize("dtype,order", [(torch.float32, 144), (torch.float64, 129)])
+def test_cuda_inverse_uses_input_gpu_architecture(dtype, order):
     if torch.version.hip or not torch.cuda.is_available():
         pytest.skip("Requires both RTX 4090 and RTX 5090 in one CUDA process")
     devices = {}
@@ -192,13 +267,13 @@ def test_cuda_inverse_uses_input_gpu_architecture():
 
     ada, blackwell = devices[(8, 9)], devices[(12, 0)]
     with torch.cuda.device(ada):
-        factor = torch.eye(144, device=blackwell)
+        factor = torch.eye(order, dtype=dtype, device=blackwell)
         inverse = try_gpu("cholesky_inverse", factor)
         assert inverse is not None and torch.equal(inverse, factor)
         assert try_gpu("cholesky", factor) is None
         assert torch.cuda.current_device() == ada.index
     with torch.cuda.device(blackwell):
-        factor = torch.eye(144, device=ada)
+        factor = torch.eye(order, dtype=dtype, device=ada)
         inverse = try_gpu("cholesky_inverse", factor)
         assert inverse is not None and torch.equal(inverse, factor)
         assert torch.cuda.current_device() == blackwell.index

@@ -742,6 +742,68 @@ PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --size
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 128 16 1536)
 ```
 
+## Blocked FP64 Cholesky inverse
+
+The native Cholesky inverse covers unbatched FP64 factors at orders 65–2048
+and multiples of 64 from 2112 through 4096 on the RTX 4090, RTX 5090, and
+Radeon AI PRO R9700. It accepts both dense layouts and both triangles,
+including a separate output buffer or the factor itself as `out=`.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| FP64 orders above 64 | Torch | `cholesky_inverse_supported` admits measured orders |
+| Blocked products | FP32 workspace and arithmetic | FP32 or FP64 as supplied by the factor |
+| FP64 products through order 2048 | Torch | 32-by-32 output tiles |
+| In-place output | Torch for FP64 orders above 64 | Write the symmetric result after the final read of the factor |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> S{cholesky_inverse_supported}
+    S -- Outside measured envelope --> T[torch.cholesky_inverse]
+    S -- Eligible --> K[load_kernel on the input GPU]
+    K -- Build unavailable --> T
+    K -- Ready --> N{Order above 64}
+    N -- No --> A[Small triangular inverse and Gram]
+    N -- Yes --> B[invert_blocked_factor]
+    B --> I[Invert 32-wide diagonal tiles]
+    I --> M[Merge diagonal blocks with products in the factor dtype]
+    M --> G[Write the symmetric Gram to the destination]
+    A --> C{First zero pivot}
+    G --> C
+    C -- Zero pivot reported --> E[Raise LinAlgError]
+    C -- Success --> O[Return the inverse]
+```
+
+Every stage uses the input GPU's current stream. The right-product scratch
+buffer is sized for the largest active level and reused across levels. The
+final Gram writes to the destination after the earlier launches finish
+reading the factor. Each triangular load checks its local tile bounds,
+including the shorter tile at the end of a partial pair. The symmetric Gram
+reads initialized lower-triangular elements of the workspace.
+
+The public dispatch sweep covered 111 matrix orders through 4096, both
+layouts and triangles, and allocated, separate, and in-place outputs.
+Times are warmed wall-clock medians. Orders with a low initial margin were
+repeated in an isolated GPU timing window. The previous public dispatch
+used Torch for these orders.
+
+| GPU | Cases | Median vs Torch | Minimum vs Torch | Median vs previous dispatch | Minimum vs previous dispatch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 1332 | 3.04× | 1.284× | 3.04× | 1.276× |
+| RTX 5090 | 1332 | 2.99× | 1.215× | 3.00× | 1.407× |
+| Radeon AI PRO R9700 | 1332 | 3.21× | 1.216× | 3.21× | 1.285× |
+
+The maximum normalized inverse application error against independent
+FP64 Torch triangular solves was `3.47e-15`. All 684 FP32 control results
+matched the previous kernels bit for bit. The VPTQ Hessian recovery
+sequence improved 1.76× at the median over 30 RTX 4090 cases with orders
+512–4096. Its final factor differed by at most `1.10e-15` in relative norm.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes 65 97 129 320 513 1025 2048 2112 3072 4096
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --upper --row-major --out --sizes 129 320 1025 2048 3072 4096
+```
+
 ## Cholesky batches and blocked FP64 factors
 
 On RTX 4090, measured FP32 orders 25–32 use native `cholesky_ex`, and checked
