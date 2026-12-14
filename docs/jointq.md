@@ -173,6 +173,60 @@ the GPTQ layout stores them as FP16 and applies them multiplicatively. The
 Torch, Marlin and TritonV2 kernels were exercised with a negative scale and
 match the same dequantized reference as with a positive scale.
 
+### Integer-search execution
+
+The best-improvement `+-1` search of Algorithm 2 is latency-bound on
+accelerators: each round is a small amount of arithmetic, so reading the stop
+decision back to the host dominates. `_integer_search` keeps that decision on
+the device and fuses rounds into blocks.
+
+| Area | Before | After |
+| --- | --- | --- |
+| Stop decision | Host reads `(improvement < tolerance).sum()` and `bool(move.any())` every round (`gptqmodel/quantization/jointq.py:304,307` at the base revision) | `_integer_search_step` accumulates a device-side `stopped` flag; the host reads it once per `_INTEGER_SEARCH_BLOCK` rounds (`:308`) |
+| Row update | `move.nonzero` selects the moving rows, so the update shape follows the data | Dense `scatter`/`where` updates keep the shape static (`:316`) |
+| Block execution | One round per Python iteration | `_integer_search_block_body` runs 16 rounds; CUDA FP64 runs it through `torch_compile` (`:347`, `:381`) |
+| Fallback | None | Compiled block unavailable, FP32, or non-CUDA: the eager block still batches the host read |
+| Results | - | Bit-identical; later rounds are no-ops once `stopped` is set |
+
+Old flow (one host round-trip per round):
+
+```mermaid
+flowchart TD
+    A["Round: score +1 and -1 candidates"] --> B["improvement = best - kappa"]
+    B --> C["Host reads (improvement < tolerance).sum()"]
+    C --> D{"stalled?"}
+    D -- Yes --> Z["Stop"]
+    D -- No --> E["move = improvement > tolerance"]
+    E --> F["Host reads bool(move.any())"]
+    F --> G{"any move?"}
+    G -- No --> Z
+    G -- Yes --> H["Scatter moving rows and update cache"]
+    H --> A
+```
+
+New flow (the stop flag stays on the device):
+
+```mermaid
+flowchart TD
+    A["_integer_search: stopped = device false"] --> B{"iteration < cap and not stopped?"}
+    B -- No --> Z["Recompute sigma from final codes"]
+    B -- Yes --> C{"CUDA and float64?"}
+    C -- No --> E["Eager block: 16 rounds"]
+    C -- Yes --> D["_integer_search_block"]
+    D --> D1{"compile available?"}
+    D1 -- Yes --> D2["Compiled block: 16 rounds"]
+    D1 -- No --> E
+    D2 --> F["_integer_search_step: stopped stays on device"]
+    E --> F
+    F --> G["Host reads stopped once per block"]
+    G --> B
+```
+
+The tail with fewer than `_INTEGER_SEARCH_BLOCK` rounds left runs
+`_integer_search_step` directly. A stalled or move-free round sets `stopped`
+and clears the round's moves, so the block returns the same codes, scale and
+cache as the original early exit.
+
 ## Flow
 
 The module looper passes the compiled projection roles to the JointQ task.
