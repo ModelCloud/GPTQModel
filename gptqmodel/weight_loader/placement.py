@@ -422,8 +422,14 @@ class Placement:
         _co_locate_ties(model, ordered, tied_groups)
         return Placement(ordered)
 
-    def check(self, model: nn.Module) -> None:
-        """Every rule must name a module of ``model``; every tensor must resolve."""
+    def check_rules(self, model: nn.Module) -> None:
+        """Every non-root rule must name a module, parameter or buffer of ``model``.
+
+        This is the typo check: a rule that matches nothing would otherwise be
+        silently ignored. It does not require every tensor to be covered, so a
+        partial ``WeightLoader.load(..., modules=[...])`` can validate the
+        rules it declares without demanding a complete placement.
+        """
 
         module_parts = [_split(name) for name, _ in model.named_modules()]
         tensor_parts = [_split(name) for name, _ in model.named_parameters(remove_duplicate=False)]
@@ -433,6 +439,11 @@ class Placement:
                 continue
             if not any(len(parts) >= rule.depth and rule.matches(parts) for parts in module_parts + tensor_parts):
                 raise PlacementError(f"Placement rule {rule.key!r} matches no module or tensor of the model.")
+
+    def check(self, model: nn.Module) -> None:
+        """Every rule must match ``model`` and every tensor must resolve."""
+
+        self.check_rules(model)
         for name, _ in model.named_parameters():
             self.resolve(name)
         for name, _ in model.named_buffers():
