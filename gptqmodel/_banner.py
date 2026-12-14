@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
+from pathlib import Path
 from typing import Iterable
 
 
@@ -56,9 +57,9 @@ def build_startup_banner(
 
 def _get_git_commit():
     """Return the ``+<commit>`` banner suffix, or "" when it is unknown."""
-    from ._build_info import resolve_commit
+    from gptqmodel._build_info import resolve_commit
 
-    commit = resolve_commit()
+    commit = resolve_commit(Path(__file__).resolve().parent)
     return f"+{commit}" if commit else ""
 
 def get_startup_banner(

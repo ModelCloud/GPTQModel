@@ -11,9 +11,9 @@ import pytest
 def _clear_commit_cache():
     from gptqmodel import _build_info
 
-    _build_info.resolve_commit.cache_clear()
+    _build_info._resolve_commit.cache_clear()
     yield
-    _build_info.resolve_commit.cache_clear()
+    _build_info._resolve_commit.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -33,5 +33,5 @@ def test_resolve_commit_prefers_the_checkout_then_the_build_stamp(monkeypatch, s
     from gptqmodel import _build_info
 
     monkeypatch.setattr(_build_info, "_STAMPED_COMMIT", stamped)
-    monkeypatch.setattr(_build_info, "_git_commit", lambda: git)
+    monkeypatch.setattr(_build_info, "_git_commit", lambda *_args: git)
     assert _build_info.resolve_commit() == expected
