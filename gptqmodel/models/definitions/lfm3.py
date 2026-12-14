@@ -12,6 +12,8 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
+
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel, outer_replay_key
@@ -42,7 +44,10 @@ class LFM3QModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=import_lfm_mlp_key,
     )
+    checkpoint_key_for_load = staticmethod(import_lfm_mlp_key)
+    checkpoint_key_for_save = staticmethod(export_lfm_mlp_key)
 
     pre_lm_head_norm_module = "model.embedding_norm"
     rotary_embedding = "model.rotary_emb"
@@ -81,7 +86,7 @@ class LFM3QModel(BaseQModel):
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
-            "mlp": ("w1:0", "w3:0", "w2:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

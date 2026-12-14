@@ -16,6 +16,7 @@ from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
 from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
 from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key
 from tests.test_lfm3_local_port import shell, tiny_config
 
 
@@ -36,7 +37,7 @@ def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate
         model_config=config, quantize_config=SimpleNamespace(dynamic=None)) for name in group}
     assert {name for name, definition in MODEL_MAP.items() if definition is LFM3QModel} == {"lfm3"}
     for layer_index, layer in enumerate(model.model.layers):
-        expected = {"mlp.w1", "mlp.w3", "mlp.w2"}
+        expected = {"mlp.gate", "mlp.up", "mlp.down"}
         expected |= ({"conv.in_proj", "conv.out_proj"} if layer_index == 0 else
                      {f"self_attn.{projection}" for projection in ("q", "k", "v", "out")})
         for owner in expected:
@@ -99,6 +100,7 @@ def test_pinned_checkpoint_shapes_and_conversion_owners():
         if key == "lm_head.weight":
             continue
         key = default_checkpoint_attention_key(key).replace(".g_proj.", ".gate_proj.")
+        key = export_lfm_mlp_key(key)
         # Reverse the canonical `mlp` container rename: this inventory is the
         # released checkpoint layout, which spells the FFN `feed_forward`.
         key = key.replace(".mlp.", ".feed_forward.")

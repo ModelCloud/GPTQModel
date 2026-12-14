@@ -51,12 +51,12 @@ class Lfm2MLP(nn.Module):
         super().__init__()
         h = c.hidden_size
         width = c.ffn_width
-        self.w1 = nn.Linear(h, width, bias=False)
-        self.w3 = nn.Linear(h, width, bias=False)
-        self.w2 = nn.Linear(width, h, bias=False)
+        self.gate = nn.Linear(h, width, bias=False)
+        self.up = nn.Linear(h, width, bias=False)
+        self.down = nn.Linear(width, h, bias=False)
 
     def forward(self, x):
-        return self.w2(F.silu(self.w1(x)) * self.w3(x))
+        return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
 class Lfm2ShortConv(nn.Module):
