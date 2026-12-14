@@ -1553,6 +1553,25 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
 
             torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
             torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
+        if torch.version.hip:
+            samples = torch.randn((4, 64, 8, 4), generator=generator)
+            matrix = samples @ samples.mT
+            expected = torch.linalg.eigvalsh(matrix.double())
+            with torch.cuda.stream(gpu_eigh_thread.stream):
+                operand = torch.empty((8, 128, 8, 16), device=device)[::2, ::2, :, ::2]
+                operand.copy_(matrix)
+                other = 1 - device
+                with torch.cuda.device(other):
+                    values, vectors = eigh(operand)
+                    if torch.cuda.current_device() != other:
+                        raise AssertionError("native eigh changed the worker's current device")
+                values, vectors = values.cpu().double(), vectors.cpu().double()
+            reconstruction = (vectors * values.unsqueeze(-2)) @ vectors.mT
+            scale = matrix.norm(dim=(-1, -2))
+            if ((reconstruction - matrix).norm(dim=(-1, -2)) > 2e-7 * scale).any():
+                raise AssertionError("native rank-four eigh changed matrix reconstruction")
+            if ((values - expected).norm(dim=-1) > 1e-7 * scale).any():
+                raise AssertionError("native rank-four eigh changed eigenvalues")
         if sys._is_gil_enabled():
             raise AssertionError("native eigh reenabled the GIL")
         return True
