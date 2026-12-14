@@ -19,6 +19,10 @@ _FP64_ROW_BANDS = {
     "gfx1201": ((1, 48),),
 }
 
+#: Largest order admitted for rank-four FP32 batches on each measured target.
+#: Blackwell only clears the dispatch overhead at order 2.
+_RANK_FOUR_ROWS = {"sm_89": 6, "sm_120": 2, "gfx1201": 32}
+
 
 def _max_rows(dtype: torch.dtype, batch: int, target: str | None) -> int:
     if target == "gfx1201":
@@ -58,11 +62,12 @@ def eigh_supported(
         return False
     target = _device_target(matrix.device)
     if matrix.ndim == 4:
+        limit = _RANK_FOUR_ROWS.get(target)
         max_batch = 256 if rows <= 12 else 64
         return (
-            target == "gfx1201"
+            limit is not None
             and matrix.dtype == torch.float32
-            and 2 <= rows <= 32
+            and 2 <= rows <= limit
             and 1 <= matrix.size(0) * matrix.size(1) <= max_batch
         )
 
