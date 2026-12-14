@@ -177,6 +177,46 @@ def test_packed_prefill_transform_batches_fields_across_groups():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("key_bits,value_bits", [(k, v) for k in (2, 3, 4) for v in (2, 3, 4)])
+@torch.inference_mode()
+def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
+    import torch.nn.functional as F
+
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(0)
+    dim, qheads, heads, batch, blocks = 128, 8, 2, 2, 24
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
+    source = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    records = [layer._seal({n: t[..., i : i + 16, :] for n, t in source.items()}) for i in (0, 16)]
+    arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
+    out = sealkv_cuda._packed_attention(
+        q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, key_bits, value_bits, None, dim**-0.5,
+    )
+    # Decode every preset back to dense rows and score with PyTorch so a wrong
+    # packed index or metadata stride in any K{n}V{n} pair cannot pass.
+    dense = {}
+    for name, bits in (("k", key_bits), ("v", value_bits)):
+        packed = torch.cat([layer._read(records[i % 2], name, bits) for i in range(blocks)], dim=-2)
+        dense[name] = torch.cat([sink[name], packed, tail[name]], dim=-2)
+    expected = F.scaled_dot_product_attention(
+        q.float(), dense["k"].float(), dense["v"].float(), enable_gqa=True,
+    )
+    # Observed worst case across the nine presets is ~3.0e-3 absolute from
+    # rounding the rotated accumulation back to BF16.
+    torch.testing.assert_close(out.float(), expected, rtol=2e-2, atol=6e-3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
 @torch.inference_mode()
 def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
