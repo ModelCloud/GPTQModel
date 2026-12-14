@@ -284,7 +284,11 @@ __global__ void vptq_linear_vec4_kernel(
   const int b = blockIdx.y;
   const int first_row = blockIdx.x * 4;
   const int vector = first_row / 4;
-  using acc_t = float;
+  // Match the generic kernel: BF16's short mantissa makes the reduction
+  // sensitive to accumulation order, so its partial sums stay in FP64. The
+  // bias must be added to that wide sum, not to an FP32 partial sum that has
+  // already discarded the low terms it is meant to cancel.
+  using acc_t = std::conditional_t<std::is_same_v<scalar_t, c10::BFloat16>, double, float>;
   acc_t sums[4] = {0.0, 0.0, 0.0, 0.0};
 
   for (int channel = threadIdx.x; channel < in_features; channel += blockDim.x) {
@@ -332,7 +336,12 @@ __global__ void vptq_linear_vec4_kernel(
         weight = weight + load_float(weight_bias, norm_index);
       }
       weight = reconstructed_rounding<weight_t, true>(weight);
-      sums[component] = fmaf(activation, weight, sums[component]);
+      if constexpr (std::is_same_v<acc_t, double>) {
+        sums[component] = fma(
+            static_cast<double>(activation), static_cast<double>(weight), sums[component]);
+      } else {
+        sums[component] = fmaf(activation, weight, sums[component]);
+      }
     }
   }
 
@@ -349,9 +358,9 @@ __global__ void vptq_linear_vec4_kernel(
   if (threadIdx.x < 32) {
 #pragma unroll
     for (int component = 0; component < 4; ++component) {
-      float total = threadIdx.x < (kThreads / 32)
+      acc_t total = threadIdx.x < (kThreads / 32)
           ? warp_sums[component][threadIdx.x]
-          : 0.0;
+          : acc_t(0.0);
       for (int offset = 16; offset > 0; offset >>= 1)
         total += __shfl_down_sync(0xffffffff, total, offset);
       const int row = first_row + component;
