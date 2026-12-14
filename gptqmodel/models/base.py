@@ -6023,12 +6023,13 @@ class BaseQModel(nn.Module):
 
         if not self.require_load_processor:
             return None
+        declares_processor = self._checkpoint_declares_processor(model_local_path)
         try:
             processor = self._load_required_processor(model_local_path)
         except UnsafeModelArtifactError:
             raise
         except (OSError, ValueError) as exc:
-            if self._checkpoint_declares_processor(model_local_path):
+            if declares_processor:
                 raise
             if not self.load_quantized_model:
                 # Quantizing reads the *source* repository, which is expected to
@@ -6041,6 +6042,23 @@ class BaseQModel(nn.Module):
                 f"({', '.join(PROCESSOR_METADATA_FILES)}); loading it without a processor. "
                 f"Multimodal image/audio input is unavailable for this checkpoint. ({exc})"
             )
+            return None
+
+        if not declares_processor and isinstance(processor, PreTrainedTokenizerBase):
+            # ``NativeProcessor`` mirrors ``AutoProcessor`` and falls back to a
+            # bare tokenizer for text-only checkpoints. A definition that marks
+            # its processor as required needs the real processor, so a
+            # tokenizer-only directory is the same "no processor metadata" case
+            # the loader raises for: degrade on a quantized load, and keep the
+            # failure when quantizing a source repository.
+            message = (
+                f"Model: `{model_local_path}` ships no processor metadata "
+                f"({', '.join(PROCESSOR_METADATA_FILES)}); loading it without a processor. "
+                f"Multimodal image/audio input is unavailable for this checkpoint."
+            )
+            if not self.load_quantized_model:
+                raise OSError(message)
+            log.warn(message)
             return None
 
         validate_chat_template(getattr(processor, "chat_template", None), "loaded processor")
