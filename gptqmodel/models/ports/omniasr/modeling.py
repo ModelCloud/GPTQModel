@@ -6,11 +6,16 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from transformers.utils import torch_compilable_check
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutput, CausalLMOutputWithPast, can_return_tuple
+from ..runtime import (
+    BaseModelOutputWithPast,
+    CausalLMOutput,
+    CausalLMOutputWithPast,
+    can_return_tuple,
+    torch_compilable_check,
+)
 from .audio import OmniASRAudioModel
 from .configuration import OmniASRConfig, OmniASRCTCConfig
 

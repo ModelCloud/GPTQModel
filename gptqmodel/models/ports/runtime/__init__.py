@@ -12,6 +12,7 @@ from transformers.utils import ModelOutput
 
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
+from .compiler import is_torchdynamo_compiling, torch_compilable_check, torch_int
 from .decorators import can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
 from .generic import (
     ExplicitEnum,
@@ -85,6 +86,9 @@ __all__ = [
     "TensorType",
     "is_flash_attention_requested",
     "maybe_autocast",
+    "is_torchdynamo_compiling",
+    "torch_compilable_check",
+    "torch_int",
     "OutputRecorder",
     "capture_outputs",
     "select_hidden_states",

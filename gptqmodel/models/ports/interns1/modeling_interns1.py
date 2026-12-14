@@ -25,7 +25,7 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
-from transformers.utils import ModelOutput, is_torchdynamo_compiling, torch_int
+from transformers.utils import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
@@ -42,7 +42,9 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,
+    is_torchdynamo_compiling,
     merge_with_config_defaults,
+    torch_int,
 )
 from .configuration_interns1 import InternS1Config, InternS1VisionConfig
 from .text_interns1 import InternS1MoeModel

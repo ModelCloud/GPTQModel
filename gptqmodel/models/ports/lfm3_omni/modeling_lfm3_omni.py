@@ -39,7 +39,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.processing_utils import Unpack
-from transformers.utils import ModelOutput, auto_docstring, torch_compilable_check
+from transformers.utils import ModelOutput, auto_docstring
 from transformers.utils.import_utils import is_tracing
 
 from gptqmodel_torch.activations import ACT2FN
@@ -54,6 +54,7 @@ from ..runtime import (
     TransformersKwargs,
     can_return_tuple,
     deprecate_kwarg,
+    torch_compilable_check,
 )
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
 from .modeling_lfm3 import Lfm3Model, create_masks_by_layer_type
