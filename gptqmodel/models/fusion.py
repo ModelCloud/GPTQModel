@@ -23,7 +23,6 @@ from types import CellType, FunctionType, MethodType
 
 import torch
 from transformers.integrations import use_kernelized_func
-from transformers.utils.deprecation import deprecate_kwarg
 
 from ..nn_modules.qlinear import _check_forward_dtype
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
@@ -37,6 +36,7 @@ from ..utils.torch import dynamo_is_compiling
 from ._const import DEVICE, normalize_device
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
+from .ports.runtime import can_return_tuple, deprecate_kwarg
 
 
 _FIELDS = (
@@ -55,7 +55,14 @@ def _supported_forward_wrappers():
 
     kernelized = use_kernelized_func([])(Parent).forward
     deprecated = deprecate_kwarg("_deprecated", "0")(lambda: None)
-    return (kernelized.__code__, "orig_forward"), (deprecated.__code__, "func")
+    tuple_output = can_return_tuple(lambda self: None)
+    # Attention and MLP parents carry the package decorators, so both wrappers
+    # must be stripped before the projection calls can be rewritten.
+    return (
+        (kernelized.__code__, "orig_forward"),
+        (deprecated.__code__, "func"),
+        (tuple_output.__code__, "func"),
+    )
 
 
 _FORWARD_WRAPPERS = _supported_forward_wrappers()

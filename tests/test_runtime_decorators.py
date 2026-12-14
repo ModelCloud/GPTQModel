@@ -69,3 +69,15 @@ def test_deprecate_kwarg_without_a_new_name_only_warns():
 
     with pytest.warns(FutureWarning, match="_deprecated"):
         assert forward(_deprecated=3) == {"_deprecated": 3}
+
+
+class _DecoratedParent:
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, hidden_states, cache=None):
+        return self.q(hidden_states), self.k(hidden_states), self.v(hidden_states)
+
+
+def test_fusion_strips_the_package_decorators():
+    from gptqmodel.models.fusion import _parent_template
+
+    assert _parent_template(_DecoratedParent.forward, ("q", "k", "v")) is not None
