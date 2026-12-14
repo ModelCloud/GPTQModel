@@ -279,12 +279,13 @@ def test_vptq_cuda_fused_bias_gate_follows_live_values(dtype):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_vptq_cuda_unrepresentable_wide_bias_skips_fused_kernel(dtype, monkeypatch):
-    """A bias the activation dtype cannot hold must not reach the native kernel.
+def test_vptq_cuda_unrepresentable_wide_bias_uses_fused_wide_epilogue(dtype, monkeypatch):
+    """An inexact FP32 bias keeps the fused kernel and is added before rounding.
 
-    The fused kernel adds the bias after its own wide accumulation but requires
-    the bias storage dtype to match the output, so an inexact value such as
-    ``-(rows * value) - 1`` has to route through the FP32 epilogue instead.
+    #8961 taught the native kernel to read the canonical FP32 bias, so an
+    inexact value such as ``-(rows * value) - 1`` no longer has to route
+    through the dense epilogue. The kernel adds it to the wide partial sum and
+    rounds once; the result must still match the FP64 oracle exactly.
     """
 
     if not torch.cuda.is_available() or torch.version.hip is not None:
@@ -324,21 +325,84 @@ def test_vptq_cuda_unrepresentable_wide_bias_skips_fused_kernel(dtype, monkeypat
     x = torch.full((1, _CANCELLATION_ROWS), _CANCELLATION_VALUE, device="cuda", dtype=dtype)
 
     fused_calls = []
+    from gptqmodel.utils.vptq_cuda import vptq_cuda_linear as native_linear
 
-    def fail_fused(*args, **kwargs):
+    def observe_fused(*args, **kwargs):
         fused_calls.append(True)
-        raise AssertionError("an inexact wide bias must not reach the native VPTQ kernel")
+        return native_linear(*args, **kwargs)
 
-    monkeypatch.setattr("gptqmodel.utils.vptq_cuda.vptq_cuda_linear", fail_fused)
+    monkeypatch.setattr("gptqmodel.utils.vptq_cuda.vptq_cuda_linear", observe_fused)
 
     with torch.inference_mode():
         actual = module(x)
 
-    assert not fused_calls
+    assert fused_calls
     assert actual.dtype is dtype
     assert torch.isfinite(actual).all()
     oracle_weight = module.dequantize().to(dtype=torch.float64)
     oracle = (x.double() @ oracle_weight.t() + module.bias.double()).to(dtype)
+    torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
+
+
+def test_vptq_cuda_bf16_vec4_accumulates_in_fp64(monkeypatch):
+    """The vec4 BF16 kernel must accumulate like the generic kernel.
+
+    ``2**24 + 15`` is exact in FP64 but loses all fifteen ``+1`` terms in
+    FP32. Adding a cancelling FP32 bias then exposes the reduced precision:
+    FP32 accumulation returns 22 instead of the FP64 oracle's 23.
+    """
+
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("VPTQ_CUDA is CUDA-only")
+
+    from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
+
+    rows = 16
+    dtype = torch.bfloat16
+    module = (
+        VPTQCudaLinear(
+            bits=1,
+            in_features=rows,
+            out_features=1,
+            bias=True,
+            vector_lens=[-1, 4],
+            num_centroids=[-1, 16],
+            num_res_centroids=[-1, -1],
+            group_size=rows,
+            group_num=-1,
+            enable_norm=False,
+            enable_perm=False,
+            dtype=dtype,
+        )
+        .to("cuda")
+        .eval()
+    )
+    module.indices.zero_()
+    module.centroids.weight.data.fill_(1.0)
+    module.register_buffer(
+        "bias",
+        torch.tensor([float(-(2**24) + 8)], dtype=torch.float32, device="cuda"),
+    )
+    x = torch.zeros((1, rows), device="cuda", dtype=dtype)
+    x[0, 0] = float(2**24)
+    x[0, 1:] = 1.0
+
+    fused_calls = []
+    from gptqmodel.utils.vptq_cuda import vptq_cuda_linear as native_linear
+
+    def observe_fused(*args, **kwargs):
+        fused_calls.append(True)
+        return native_linear(*args, **kwargs)
+
+    monkeypatch.setattr("gptqmodel.utils.vptq_cuda.vptq_cuda_linear", observe_fused)
+
+    with torch.inference_mode():
+        actual = module(x)
+    oracle_weight = module.dequantize().to(dtype=torch.float64)
+    oracle = (x.double() @ oracle_weight.t() + module.bias.double()).to(dtype)
+
+    assert fused_calls
+    assert actual.item() == 23.0
     torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
 
 
