@@ -2847,7 +2847,12 @@ def ModelWriter(cls):
 
         # Protect the export root before writing metadata or any split group.
         _validate_nf12_payload_ownership(self)
-        _validate_offload_sources_outside_save_dir(state_dict, save_dir)
+        _validate_offload_sources_outside_save_dir(
+            state_dict,
+            save_dir,
+            models=(self.model, model_for_save),
+            offload_root=offload_root,
+        )
 
         model_base_name = "model"
         model_save_name = model_base_name + ".safetensors"
