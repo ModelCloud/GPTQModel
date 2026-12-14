@@ -45,9 +45,12 @@ class GrinMoeQModel(BaseQModel):
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
-        """Map released routed-expert ``w1/w3/w2`` leaves to canonical roles."""
+        """Map the released router/expert spellings onto the canonical runtime."""
+        name = name.replace(".block_sparse_moe.gate.", ".block_sparse_moe.router.")
         return routed_expert_key(name, W1W3W2_TO_CANONICAL)
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
+        """Publish the released ``gate`` router and ``w1/w3/w2`` expert leaves."""
+        name = name.replace(".block_sparse_moe.router.", ".block_sparse_moe.gate.")
         return routed_expert_key(name, CANONICAL_TO_W1W3W2)
