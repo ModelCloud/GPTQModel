@@ -32,7 +32,6 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
-from transformers.utils.generic import accepts_precomputed_kwargs
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -54,6 +53,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    accepts_precomputed_kwargs,
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,

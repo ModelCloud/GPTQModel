@@ -144,7 +144,8 @@ output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs`
 dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
 `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), the
 `torch.compile` helpers (`is_torchdynamo_compiling`, `is_tracing`, `torch_int`,
-`torch_compilable_check`), the guarded initializers
+`torch_compilable_check`), the multimodal kwargs decorator
+(`accepts_precomputed_kwargs`), the guarded initializers
 (`runtime.initialization`, imported as `init`), the vision precompute helpers
 (`runtime.vision`: packed attention bounds, rotary position ids, window indices,
 interpolation taps), and the generic task heads. It never imports

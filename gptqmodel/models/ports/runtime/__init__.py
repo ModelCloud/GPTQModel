@@ -22,7 +22,7 @@ from .generic import (
     is_flash_attention_requested,
     maybe_autocast,
 )
-from .kwargs import FlashAttentionKwargs, TransformersKwargs
+from .kwargs import FlashAttentionKwargs, TransformersKwargs, Unpack, accepts_precomputed_kwargs
 from .layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -88,6 +88,8 @@ __all__ = [
     "load_checkpoint",
     "FlashAttentionKwargs",
     "TransformersKwargs",
+    "Unpack",
+    "accepts_precomputed_kwargs",
     "can_return_tuple",
     "deprecate_attr",
     "deprecate_kwarg",
