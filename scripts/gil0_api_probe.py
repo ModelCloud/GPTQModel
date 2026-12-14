@@ -979,6 +979,17 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 actual_inverse = inverse.cpu()
             torch.testing.assert_close(actual, matrix, rtol=1e-6, atol=1e-6)
             torch.testing.assert_close(actual_inverse, expected, rtol=1e-6, atol=1e-6)
+        # The FP64 path uses the same binding and must stay GIL-free too.
+        double = torch.randn((8, 64, 32), generator=svd_thread.generator, dtype=torch.float64)
+        with torch.cuda.stream(svd_thread.stream):
+            gpu_double = double.to(device)
+            factors = _gpu_svd.svd(gpu_double, full_matrices=False)
+            inverse = _gpu_svd.pinv(gpu_double)
+            rebuilt = (factors.U * factors.S[..., None, :]) @ factors.Vh
+            actual = rebuilt.cpu()
+            actual_inverse = inverse.cpu()
+        torch.testing.assert_close(actual, double, rtol=1e-12, atol=1e-12)
+        torch.testing.assert_close(actual_inverse, torch.linalg.pinv(double), rtol=1e-12, atol=1e-12)
         if sys._is_gil_enabled():
             raise AssertionError("native Jacobi extension enabled the GIL")
 
