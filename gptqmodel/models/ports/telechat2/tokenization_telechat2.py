@@ -10,6 +10,8 @@ from transformers import AddedToken
 from transformers.tokenization_python import PythonBackend
 from transformers.utils.hub import cached_file
 
+from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
+
 
 class TelechatTokenizerFactory:
     @classmethod
@@ -32,8 +34,6 @@ class TelechatTokenizerFactory:
         )
         if payload.get("model", {}).get("type") != "BPE" or not bytelevel:
             raise ValueError("Unqualified TeleChat serialized tokenizer backend")
-        from transformers import TokenizersBackend
-
         return TokenizersBackend.from_pretrained(path, **kwargs)
 
 
