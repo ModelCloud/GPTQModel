@@ -309,9 +309,16 @@ def center_encode(rotated, mean, bits, book):
     )
 
 
-def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, bits, book):
-    """Center and encode equal-width key and value blocks in one paired launch."""
-    if bits not in (2, 3, 4) or rotated_k.dtype != torch.float32 or not supported(rotated_k):
+def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book):
+    """Center and encode key and value blocks in one paired launch.
+
+    Key and value widths are independent, so every K2V2..K4V4 preset uses a
+    single fused launch per group.
+    """
+    if (
+        key_bits not in (2, 3, 4) or value_bits not in (2, 3, 4)
+        or rotated_k.dtype != torch.float32 or not supported(rotated_k)
+    ):
         raise ValueError("SealKV CUDA paired center-encode requires FP32 rows with supported geometry")
     if rotated_v.shape != rotated_k.shape or rotated_v.dtype != rotated_k.dtype or rotated_v.device != rotated_k.device:
         raise ValueError("SealKV CUDA paired center-encode requires matching key and value rows")
@@ -327,8 +334,9 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, bits, book):
     flat_mean_v = mean_v.contiguous().view(-1, width)
     if len(flat_k) != len(flat_mean_k) * tokens:
         raise ValueError("SealKV CUDA paired center-encode requires one mean per block")
-    payload_k = rotated_k.new_empty((len(flat_k), width * bits // 8), dtype=torch.uint8)
-    payload_v = rotated_k.new_empty((len(flat_v), width * bits // 8), dtype=torch.uint8)
+    bytes_k, bytes_v = width * key_bits // 8, width * value_bits // 8
+    payload_k = rotated_k.new_empty((len(flat_k), bytes_k), dtype=torch.uint8)
+    payload_v = rotated_k.new_empty((len(flat_v), bytes_v), dtype=torch.uint8)
     packed_mean_k = flat_mean_k.new_empty((len(flat_mean_k), width // 2), dtype=torch.uint8)
     packed_mean_v = flat_mean_v.new_empty((len(flat_mean_v), width // 2), dtype=torch.uint8)
     step_k = flat_mean_k.new_empty((len(flat_mean_k), 1), dtype=torch.bfloat16)
@@ -338,29 +346,35 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, bits, book):
     if not rotated_k.numel():
         return (
             (
-                payload_k.reshape(*rotated_k.shape[:-1], width * bits // 8),
+                payload_k.reshape(*rotated_k.shape[:-1], bytes_k),
                 packed_mean_k.reshape(*mean_k.shape[:-1], width // 2),
                 step_k.reshape(*mean_k.shape[:-1], 1),
                 scale_k.reshape(*rotated_k.shape[:-1], 1),
             ),
             (
-                payload_v.reshape(*rotated_v.shape[:-1], width * bits // 8),
+                payload_v.reshape(*rotated_v.shape[:-1], bytes_v),
                 packed_mean_v.reshape(*mean_v.shape[:-1], width // 2),
                 step_v.reshape(*mean_v.shape[:-1], 1),
                 scale_v.reshape(*rotated_v.shape[:-1], 1),
             ),
         )
-    states = 1 << (10 - bits)
-    trace_states = states // (4 if bits == 2 else 2)
-    max_rows = 4096 if bits == 4 else 2048
-    # Keep both key and value trellis backtraces within the existing 16 MiB budget.
-    batch = min(len(flat_k), max_rows, (8 << 20) // (width * trace_states))
+    trace_k = (1 << (10 - key_bits)) // (4 if key_bits == 2 else 2)
+    trace_v = (1 << (10 - value_bits)) // (4 if value_bits == 2 else 2)
+    # Both trellis backtraces must fit the existing combined 16 MiB budget.
+    batch = min(
+        len(flat_k),
+        4096 if key_bits == 4 and value_bits == 4 else 2048,
+        (16 << 20) // (width * (trace_k + trace_v)),
+    )
     batch -= batch % tokens
     normalized_k = rotated_k.new_empty((batch, width))
     normalized_v = rotated_k.new_empty((batch, width))
-    back_k = rotated_k.new_empty((batch, width, trace_states), dtype=torch.uint8)
-    back_v = rotated_k.new_empty((batch, width, trace_states), dtype=torch.uint8)
-    warps = 2 if bits == 2 else 1
+    back_k = rotated_k.new_empty((batch, width, trace_k), dtype=torch.uint8)
+    back_v = rotated_k.new_empty((batch, width, trace_v), dtype=torch.uint8)
+    # A two-bit trellis carries 256 predecessor states and needs a second warp;
+    # the smaller equal-width trellises are fastest in a single warp, and mixed
+    # widths inherit the faster single-warp schedule.
+    warps = 2 if key_bits == 2 and value_bits == 2 else 1
     with torch.cuda.device(rotated_k.device):
         for start in range(0, len(flat_k), batch):
             count = min(batch, len(flat_k) - start)
@@ -372,7 +386,7 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, bits, book):
                 packed_mean_k[first_head:last_head], packed_mean_v[first_head:last_head],
                 step_k[first_head:last_head], step_v[first_head:last_head],
                 scale_k[start:], scale_v[start:], book, back_k, back_v,
-                payload_k[start:], payload_v[start:], width, tokens, bits,
+                payload_k[start:], payload_v[start:], width, tokens, key_bits, value_bits,
                 num_warps=warps, enable_fp_fusion=False,
             )
     return (
@@ -387,7 +401,6 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, bits, book):
             packed_mean_v.view(*mean_v.shape[:-1], width // 2),
             step_v.view(*mean_v.shape[:-1], 1),
             scale_v.view(*rotated_v.shape[:-1], 1),
-
         ),
     )
 
@@ -591,7 +604,7 @@ if tl is not None:
         XK, XV, MEANK, MEANV, NORMALIZEDK, NORMALIZEDV,
         PACKED_MEANK, PACKED_MEANV, STEPK, STEPV, SCALEK, SCALEV,
         BOOK, BACKK, BACKV, OUTK, OUTV,
-        D: tl.constexpr, T: tl.constexpr, B: tl.constexpr,
+        D: tl.constexpr, T: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr,
     ):
         row = tl.program_id(0)
         which = tl.program_id(1)
@@ -643,12 +656,12 @@ if tl is not None:
             tl.store(NORMALIZEDK + offset, normalized)
             tl.store(SCALEK + row, scale)
             tl.debug_barrier()
-            _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, D, B)
+            _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, D, BK)
         else:
             tl.store(NORMALIZEDV + offset, normalized)
             tl.store(SCALEV + row, scale)
             tl.debug_barrier()
-            _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, D, B)
+            _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, D, BV)
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
