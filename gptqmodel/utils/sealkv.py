@@ -254,8 +254,11 @@ class _SealKVState(_TurboQuantState):
     def __init__(self, config):
         if config.dynamic:
             raise ValueError("SealKV dynamic feature selection requires MLX generation")
-        if config.two_direction_fit:
-            raise ValueError("SealKV value contrast requires an MLX cache")
+        if config.two_direction_fit is True or config.two_direction_fit == "four-token":
+            raise ValueError(
+                "SealKV key two-direction and four-token value fits require an MLX cache; "
+                "CUDA supports two_direction_fit='per-token' value scales"
+            )
         if config.balance:
             raise ValueError("SealKV QK-Balanced Rate requires Qwen3 MLX generation")
         super().__init__(config)
@@ -311,6 +314,11 @@ class SealKVLayer(TurboQuantLayer):
             from . import sealkv_mlx
 
             self.mlx_backend = sealkv_mlx
+        self.value_scale_fit = self.cuda_backend is not None and self.state.config.two_direction_fit == "per-token"
+        if self.state.config.two_direction_fit == "per-token" and not self.value_scale_fit:
+            raise ValueError(
+                "SealKV per-token value scales require a CUDA cache or the MLX value-contrast preset"
+            )
 
     def _seal(self, block, out=None):
         record = {}
@@ -357,7 +365,7 @@ class SealKVLayer(TurboQuantLayer):
                 )
             encoded = self.cuda_backend.center_encode_pair(
                 rotated["k"], rotated["v"], means["k"], means["v"],
-                key_bits, value_bits, self.book, out=pair_out,
+                key_bits, value_bits, self.book, out=pair_out, fit_scale=self.value_scale_fit,
             )
         for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
             rows, mean = block[name], means[name]
@@ -371,6 +379,7 @@ class SealKVLayer(TurboQuantLayer):
                     )
                 codes, packed_mean, step, scale = self.cuda_backend.center_encode(
                     rotated[name], mean, bits, self.book, out=single_out,
+                    fit_scale=self.value_scale_fit and name == "v",
                 )
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
