@@ -95,13 +95,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
                         tokens.extend(self.model.encode(chunk, disallowed_special=()))
         return tokens
 
-    def decode(self, token_ids, **kwargs) -> str | list[str]:  # pyright: ignore[reportIncompatibleMethodOverride]
-        if kwargs:
-            return super().decode(token_ids, **kwargs)
-        if type(token_ids) is int:
-            token_ids = [token_ids]
-        return self.model.decode(token_ids)
-
     def pre_tokenizer_process(self, text: str) -> list[str]:
         return [text]
 

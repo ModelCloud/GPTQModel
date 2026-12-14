@@ -204,3 +204,108 @@ def test_retained_added_token_spelling_guard(port, tmp_path, monkeypatch):
         tokenizer, [*plain, runtime_id], skip_special_tokens=False
     )
     assert calls == []
+
+
+@pytest.mark.parametrize("port", ["deepseek_v3", "kimi_k25", "kimi_k3"])
+@pytest.mark.parametrize("literal", ["new-é-token", "a new token", "new-中-token", "new-😀-token"])
+def test_default_decode_preserves_added_id(port, literal, tmp_path, monkeypatch):
+    tokenizer = _build_kimi_tokenizer(port, tmp_path)
+    calls = []
+    decode = tokenizer.model.decode
+
+    def track(ids):
+        calls.append(ids)
+        return decode(ids)
+
+    monkeypatch.setattr(tokenizer.model, "decode", track)
+
+    assert tokenizer.decode([195, 169]) == "é"
+    assert tokenizer.decode(65) == "A"
+    assert tokenizer.decode(256) == "[BOS]"
+    assert calls == [[195, 169], [65], [256]]
+    calls.clear()
+
+    assert tokenizer.add_tokens([literal]) == 1
+    added = tokenizer.convert_tokens_to_ids(literal)
+    ids = [195, 169, added, 195, 169]
+    expected = f"é{literal}é"
+
+    assert tokenizer.decode(added) == literal
+    assert tokenizer.decode(added, skip_special_tokens=False) == literal
+    assert tokenizer.decode([added]) == literal
+    assert tokenizer.decode([added], skip_special_tokens=False) == literal
+    assert tokenizer.decode(ids, skip_special_tokens=False) == expected
+    assert tokenizer.decode(ids) == expected
+    assert calls == []
+
+    # Batched 2D decode uses native decode for eligible rows and fallback for added-ID rows.
+    assert tokenizer.decode([[195, 169], ids]) == ["é", expected]
+    assert calls == [[195, 169]]
+
+
+@pytest.mark.parametrize("port", ["deepseek_v3", "kimi_k25", "kimi_k3"])
+def test_default_decode_contract_specials_unknowns_malformed_and_cleanup(port, tmp_path, monkeypatch):
+    tokenizer = _build_kimi_tokenizer(port, tmp_path)
+    reference = PythonBackend._decode
+    calls = []
+    decode = tokenizer.model.decode
+
+    def track(ids):
+        calls.append(ids)
+        return decode(ids)
+
+    monkeypatch.setattr(tokenizer.model, "decode", track)
+
+    # Matching checkpoint control tokens and malformed UTF-8 bytes keep direct native decode.
+    plain = [195, 169]
+    mixed = [256, *plain, 257]
+    invalid = [0xF0, 0xFF, 65]
+    assert tokenizer.decode(mixed) == reference(tokenizer, mixed, skip_special_tokens=False)
+    assert tokenizer.decode(invalid) == reference(tokenizer, invalid, skip_special_tokens=False)
+    assert tokenizer.decode(mixed, True) == "é"
+    assert tokenizer.decode(mixed, skip_special_tokens=True) == "é"
+    assert tokenizer.decode(256, skip_special_tokens=False) == "[BOS]"
+    assert calls == [mixed, invalid, plain, plain, [256]]
+    calls.clear()
+
+    # Single special int with skip_special_tokens=True retains PythonBackend behavior.
+    assert tokenizer.decode(256, skip_special_tokens=True) == "[BOS]"
+    assert calls == []
+
+    # Runtime-added special token is skipped on native path when skip_special_tokens=True,
+    # and falls back to framework decode when retained.
+    assert tokenizer.add_special_tokens({"additional_special_tokens": ["<|custom_special|>"]}) == 1
+    custom_special_id = tokenizer.convert_tokens_to_ids("<|custom_special|>")
+    with_custom = [195, 169, custom_special_id, 195, 169]
+    assert tokenizer.decode(with_custom, skip_special_tokens=True) == "éé"
+    assert calls == [[195, 169, 195, 169]]
+    calls.clear()
+    assert tokenizer.decode(with_custom) == "é<|custom_special|>é"
+    assert tokenizer.decode(custom_special_id) == "<|custom_special|>"
+    assert calls == []
+
+    # Genuinely unknown IDs bypass native decode and match PythonBackend._decode on both call forms.
+    unknown_id = tokenizer.n_words + 100
+    for bad in (unknown_id, [unknown_id], [195, unknown_id], -1, [-1]):
+        with pytest.raises(TypeError):
+            reference(tokenizer, bad, skip_special_tokens=False)
+        with pytest.raises(TypeError):
+            tokenizer.decode(bad)
+        with pytest.raises(TypeError):
+            tokenizer.decode(bad, skip_special_tokens=False)
+    assert calls == []
+
+    # Default cleanup preserves spaces before punctuation; explicit override is respected consistently.
+    spaced = list(b"hi .")
+    assert tokenizer.decode(spaced) == "hi ."
+    assert tokenizer.decode(spaced, skip_special_tokens=False) == "hi ."
+    assert calls == [spaced, spaced]
+    calls.clear()
+
+    monkeypatch.setattr(tokenizer, "clean_up_tokenization", lambda text: text.replace(" .", "."))
+    expected_default = "hi." if tokenizer.clean_up_tokenization_spaces else "hi ."
+    assert tokenizer.decode(spaced) == expected_default
+    assert tokenizer.decode(spaced, skip_special_tokens=False) == expected_default
+    assert tokenizer.decode(spaced, clean_up_tokenization_spaces=False) == "hi ."
+    assert tokenizer.decode(spaced, clean_up_tokenization_spaces=True) == "hi."
+    assert calls == [spaced, spaced, spaced, spaced]

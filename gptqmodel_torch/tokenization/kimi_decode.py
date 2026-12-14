@@ -31,6 +31,73 @@ class KimiNativeDecodeMixin:
                     length = 1
         yield text[start:]
 
+    def _try_native_decode(
+        self,
+        token_ids,
+        *,
+        skip_special_tokens=False,
+        clean_up_tokenization_spaces=None,
+    ) -> str | None:
+        if type(token_ids) is int:
+            if skip_special_tokens:
+                return None
+            tokens = (token_ids,)
+        elif type(token_ids) in (list, tuple):
+            tokens = token_ids
+        else:
+            return None
+
+        skipped = set(self.all_special_ids) if skip_special_tokens else ()
+        added = self._added_tokens_decoder
+        decoder = self.decoder
+        n_words = self.n_words
+        ids = []
+        for token in tokens:
+            if type(token) is not int:
+                return None
+            if token in skipped:
+                continue
+            if not 0 <= token < n_words:
+                return None
+            if token in added and added[token].content != decoder.get(token):
+                return None
+            ids.append(token)
+
+        text = self.model.decode(ids)
+        cleanup = (
+            self.clean_up_tokenization_spaces
+            if clean_up_tokenization_spaces is None
+            else clean_up_tokenization_spaces
+        )
+        return self.clean_up_tokenization(text) if cleanup else text
+
+    def decode(
+        self,
+        token_ids,
+        skip_special_tokens=False,
+        clean_up_tokenization_spaces=None,
+        **kwargs,
+    ):
+        if (
+            not kwargs
+            and type(self)._decode is KimiNativeDecodeMixin._decode
+            and "_decode" not in self.__dict__
+        ):
+            text = self._try_native_decode(
+                token_ids,
+                skip_special_tokens=skip_special_tokens,
+                clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            )
+            if text is not None:
+                return text
+
+        return super().decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
+
     def _decode(
         self,
         token_ids,
@@ -38,30 +105,14 @@ class KimiNativeDecodeMixin:
         clean_up_tokenization_spaces=None,
         **kwargs,
     ):
-        if not kwargs and type(token_ids) in (list, tuple):
-            skipped = set(self.all_special_ids) if skip_special_tokens else ()
-            added = self._added_tokens_decoder
-            decoder = self.decoder
-            n_words = self.n_words
-            ids = []
-            for token in token_ids:
-                if type(token) is not int:
-                    break
-                if token in skipped:
-                    continue
-                if not 0 <= token < n_words:
-                    break
-                if token in added and added[token].content != decoder.get(token):
-                    break
-                ids.append(token)
-            else:
-                text = self.model.decode(ids)
-                cleanup = (
-                    self.clean_up_tokenization_spaces
-                    if clean_up_tokenization_spaces is None
-                    else clean_up_tokenization_spaces
-                )
-                return self.clean_up_tokenization(text) if cleanup else text
+        if not kwargs:
+            text = self._try_native_decode(
+                token_ids,
+                skip_special_tokens=skip_special_tokens,
+                clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            )
+            if text is not None:
+                return text
 
         return super()._decode(
             token_ids,
