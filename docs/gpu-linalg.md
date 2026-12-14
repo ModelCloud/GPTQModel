@@ -390,6 +390,52 @@ PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-long-tall --iterations 3 --s
 PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked --iterations 1 --samples 7
 ```
 
+### Wide batches and complete Q
+
+Compact QR forms `min(rows, columns)` Householder reflectors. For a
+complete tall QR, the additional columns of Q start as basis vectors and
+apply all available reflectors. R has one row for every Q column and the
+rows below the triangular factor are zero.
+
+| Case on RTX 4090, RTX 5090, and R9700 | Previous dispatch | Current dispatch |
+| --- | --- | --- |
+| Contiguous wide FP32 or FP64 with 2–64 rows, 32–128 columns, and batch 8–32 | Torch for both modes | Compact Householder for reduced and complete |
+| Contiguous complete tall FP32 or FP64 with 8–128 rows, up to 64 columns, and batch 8–32 | Torch | Compact Householder with a square Q |
+| Unbatched blocked FP64 encountering a large WY projection | Threads checked the shared projection before recalculating it | The block votes on the retry as it publishes the projection |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> S{qr_supported checks layout, shape and mode}
+    S -- Outside measured envelope --> T[torch.linalg.qr]
+    S -- Eligible --> L[load_kernel on input ordinal]
+    L -- Unavailable --> T
+    L -- Compact --> C[factor_kernel writes R and computes reflectors]
+    C --> Q[form_q applies reflectors to the requested basis columns]
+    L -- Blocked FP64 --> W[apply_wy_kernel publishes projections and votes]
+    W -- Retry --> R[Recompute projections using scaled values]
+    W -- Normal --> F[Apply panel update]
+    R --> F
+```
+
+The compact kernel accepts nonzero contiguous storage offsets. Strided
+inputs, empty dimensions, and explicit output buffers use PyTorch.
+The WY retry vote completes before any thread can replace a projection
+in shared memory.
+
+The warmed sweep included 1,024 wide and 448 complete tall cases per GPU,
+plus 78 numerical stress cases. Times compare public dispatch with native
+Torch on resident operands at batch sizes 8, 13, 24, and 32.
+
+| GPU | Wide median and minimum | Complete tall median and minimum |
+| --- | ---: | ---: |
+| RTX 5090 | 6.59×, 1.32× | 7.79×, 1.18× |
+| RTX 4090 | 10.51×, 4.32× | 12.86×, 5.27× |
+| Radeon AI PRO R9700 | 37.95×, 13.19× | 35.88×, 9.43× |
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-rectangular --iterations 3 --samples 7
+```
+
 ## Vector norm row coverage
 
 The vector norm dispatcher selects supported row shapes separately for
