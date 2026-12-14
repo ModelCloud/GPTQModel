@@ -185,6 +185,11 @@ def test_packed_prefill_transform_batches_fields_across_groups():
         (2, 65536, False, 4, 2, 16),
         (8, 65536, False, 2, 4, 32),
         (8, 65536, False, 4, 2, 32),
+        (4, 65552, False, 2, 2, 16),
+        (1, 81920, False, 2, 2, 8),
+        (4, 81920, False, 2, 2, 16),
+        (8, 131072, False, 2, 2, 32),
+        (4, 131072, False, 4, 4, 16),
     ],
 )
 def test_packed_attention_strip_schedule(batch, context, output_only, key_bits, value_bits, expected):
