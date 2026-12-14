@@ -385,13 +385,13 @@ class _Lfm3Conv(nn.Module):
 class _Lfm3FeedForward(nn.Module):
     def __init__(self, hidden: int, intermediate: int):
         super().__init__()
-        self.w1 = nn.Linear(hidden, intermediate, bias=False)
-        self.w3 = nn.Linear(hidden, intermediate, bias=False)
-        self.w2 = nn.Linear(intermediate, hidden, bias=False)
+        self.gate = nn.Linear(hidden, intermediate, bias=False)
+        self.up = nn.Linear(hidden, intermediate, bias=False)
+        self.down = nn.Linear(intermediate, hidden, bias=False)
 
     def forward(self, hidden_states):
-        return self.w2(
-            torch.nn.functional.silu(self.w1(hidden_states)) * self.w3(hidden_states)
+        return self.down(
+            torch.nn.functional.silu(self.gate(hidden_states)) * self.up(hidden_states)
         )
 
 
@@ -400,7 +400,7 @@ class _Lfm3DecoderLayer(nn.Module):
 
     `post_operator_norm` / `post_ffn_norm` run on the block output after the
     residual add, so their output never feeds `conv.in_proj` or
-    `mlp.w1` even though the module tree lists them first.
+    `mlp.gate` even though the module tree lists them first.
 
     This is the conv (legacy) layer shape: it owns a `conv` mixer and no
     `self_attn`, and the shipped contract folds both input norms there.
@@ -440,9 +440,9 @@ def _lfm3_features(hidden: int = 32, intermediate: int = 64):
     return {
         "conv.in_proj": torch.randn(4, hidden),
         "conv.out_proj": torch.randn(4, hidden),
-        "mlp.w1": torch.randn(4, hidden),
-        "mlp.w3": torch.randn(4, hidden),
-        "mlp.w2": torch.randn(4, intermediate),
+        "mlp.gate": torch.randn(4, hidden),
+        "mlp.up": torch.randn(4, hidden),
+        "mlp.down": torch.randn(4, intermediate),
     }
 
 
@@ -466,7 +466,7 @@ def test_lfm3_sandwich_post_norms_are_not_fold_sources():
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, _lfm3_features(), {})
     conv = next(node for node in nodes if layer.conv.in_proj in node["layers"])
-    ffn = next(node for node in nodes if layer.mlp.w1 in node["layers"])
+    ffn = next(node for node in nodes if layer.mlp.gate in node["layers"])
     assert conv["prev_op"] is layer.operator_norm
     assert ffn["prev_op"] is layer.ffn_norm
 
@@ -474,7 +474,7 @@ def test_lfm3_sandwich_post_norms_are_not_fold_sources():
 @pytest.mark.parametrize("layer_type", ["conv", "full_attention", "sliding_attention"])
 def test_lfm3_native_sandwich_norm_fold_is_output_neutral(layer_type):
     # The definition tree describes the vendored runtime (`self_attn.q`,
-    # `mlp.w1`); the stock Transformers class still uses the released names.
+    # `mlp.gate`); checkpoint names are translated at the load boundary.
     from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
     from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
 
@@ -558,9 +558,9 @@ def _tiny_lfm3_attention_model():
         "self_attn.k",
         "self_attn.v",
         "self_attn.out",
-        "mlp.w1",
-        "mlp.w3",
-        "mlp.w2",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     ):
         handles.append(
             layer.get_submodule(name).register_forward_pre_hook(
@@ -598,8 +598,8 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
     assert all(node["prev_op"] is not layer.operator_norm for node in nodes)
     ffn_node = next(node for node in nodes if node["prev_op"] is layer.ffn_norm)
     assert [get_op_name(layer, module) for module in ffn_node["layers"]] == [
-        "mlp.w1",
-        "mlp.w3",
+        "mlp.gate",
+        "mlp.up",
     ]
     verdict, _ = check_replay(
         layer,

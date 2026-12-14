@@ -187,12 +187,16 @@ def test_definition_maps_routed_experts_both_ways():
         assert save(save(name)) == save(name)
         assert load(load(name)) == load(name)
 
-    # Only routed experts are renamed. The dense MLP already uses w1/w3/w2 and
-    # attention/conv/router/bias tensors must not be touched.
+    dense = "model.layers.0.mlp."
+    assert save(dense + "gate.qweight") == dense + "w1.qweight"
+    assert save(dense + "up.scales") == dense + "w3.scales"
+    assert save(dense + "down.qzeros") == dense + "w2.qzeros"
+    assert load(dense + "w1.qweight") == dense + "gate.qweight"
+    assert load(dense + "w3.scales") == dense + "up.scales"
+    assert load(dense + "w2.qzeros") == dense + "down.qzeros"
+
+    # Attention, convolution, router and bias tensors must not be touched.
     for name in (
-        "model.layers.0.feed_forward.w1.qweight",
-        "model.layers.0.feed_forward.w2.qweight",
-        "model.layers.0.feed_forward.w3.qweight",
         "model.layers.2.self_attn.q_proj.qweight",
         "model.layers.2.conv.in_proj.qweight",
         "model.layers.2.feed_forward.gate.weight",

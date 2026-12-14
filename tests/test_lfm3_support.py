@@ -74,13 +74,13 @@ def test_lfm3_module_tree_covers_conv_attention_and_mlp_paths(definition):
     assert flat_modules == {
         "conv.in_proj",
         "conv.out_proj",
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.w1",
-        "mlp.w2",
-        "mlp.w3",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     }
 
 

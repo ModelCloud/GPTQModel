@@ -125,9 +125,10 @@ def test_exact_pinned_checkpoint_shapes_and_every_decoder_owner():
     # Canonical sorted {key: shape} of the pinned safetensors headers (665 tensors) plus the tied lm_head alias.
     # Re-derived after the canonical attention/embedding rename; the previous
     # digest maps onto this one key-for-key with identical shapes.
-    # Re-derived again for canonical `gate`/`up`/`down` MLP leaves; the
-    # previous digest maps onto this one with `w1/w3/w2` <-> `gate/up/down`.
-    assert _layout_sha256(model) == (666, "a8e6dab2d98511921f65404cdaa40ede0753ebd8cf61d33a0450d803d92c4107")
+    # Re-derived again for canonical `gate`/`up`/`down` MLP leaves. Exactly
+    # 51 audio-encoder MLP leaves were remapped from `w1/w3/w2`; every other
+    # key and shape, including all 615 remaining leaves, is unchanged.
+    assert _layout_sha256(model) == (666, "d8b8dad0f6bfdd573d4db86841638e7598d4f2eb542b36b055f2a190fee8d0be")
     assert model.lm_head.weight is model.model.language_model.token_embedding.weight
     plan = ModulePlan.from_tree(LFM3OmniQModel.module_tree)
     wrapper = wrapper_for(model)

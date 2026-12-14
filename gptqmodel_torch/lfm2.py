@@ -7,20 +7,23 @@ from torch import nn
 from .checkpoint import rename_checkpoint_keys
 from .hybrid_decoder import HybridDecoder
 from .lfm_config import lfm2_config
-from .llama import _Attention, _MLP, _RMSNorm, packed_linear
+from .llama import _MLP, _Attention, _RMSNorm, packed_linear
 from .mamba import causal_depthwise
+
+
+def import_lfm_mlp_key(name):
+    """Map a released dense-MLP ``w1/w3/w2`` key onto canonical names."""
+    return (
+        name.replace(".mlp.w1.", ".mlp.gate.")
+        .replace(".mlp.w3.", ".mlp.up.")
+        .replace(".mlp.w2.", ".mlp.down.")
+    )
 
 
 def normalize_lfm2_mlp_index(index):
     """Map the released ``w1/w3/w2`` MLP leaves onto canonical names."""
 
-    return rename_checkpoint_keys(
-        index,
-        lambda name: name.replace(".mlp.w1.", ".mlp.gate.")
-        .replace(".mlp.w3.", ".mlp.up.")
-        .replace(".mlp.w2.", ".mlp.down."),
-        "LFM2",
-    )
+    return rename_checkpoint_keys(index, import_lfm_mlp_key, "LFM2")
 
 
 def export_lfm_mlp_key(name):

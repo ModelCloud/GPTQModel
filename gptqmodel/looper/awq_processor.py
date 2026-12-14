@@ -6724,6 +6724,22 @@ class AWQProcessor(LoopProcessor):
                 if valid_types and value not in valid_types:
                     continue
                 return {parameter_name: value}
+        # Package-owned attention modules also carry the text config and their
+        # index. Nested multimodal wrappers may not expose `layer_types` on the
+        # top-level config, so resolve the label from the module that owns the
+        # rotary first.
+        for candidate in candidates:
+            if candidate is None:
+                continue
+            layer_types = getattr(getattr(candidate, "config", None), "layer_types", None)
+            layer_idx = getattr(candidate, "layer_idx", None)
+            if not isinstance(layer_types, (list, tuple)) or not isinstance(layer_idx, int):
+                continue
+            if not 0 <= layer_idx < len(layer_types):
+                continue
+            value = layer_types[layer_idx]
+            if isinstance(value, str) and (not valid_types or value in valid_types):
+                return {parameter_name: value}
         # Some attentions expose the selector only through the model config:
         # `LagunaAttention` keeps `is_local_attention`/`sliding_window` and the
         # `full_attention`/`sliding_attention` label lives in

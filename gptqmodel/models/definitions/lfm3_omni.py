@@ -5,6 +5,8 @@
 
 from transformers import ProcessorMixin
 
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -27,7 +29,10 @@ class LFM3OmniQModel(LFM3QModel):
         config_class="gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni.Lfm3OmniConfig",
         model_class="gptqmodel.models.ports.lfm3_omni.modeling_lfm3_omni.Lfm3OmniForConditionalGeneration",
         processor_class="gptqmodel.models.ports.lfm3_omni.processing_lfm3_omni.Lfm3OmniProcessor",
+        checkpoint_key_for_load=import_lfm_mlp_key,
     )
+    checkpoint_key_for_load = staticmethod(import_lfm_mlp_key)
+    checkpoint_key_for_save = staticmethod(export_lfm_mlp_key)
 
     pre_lm_head_norm_module = "model.language_model.embedding_norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -60,22 +65,6 @@ class LFM3OmniQModel(LFM3QModel):
             "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
-
-    @classmethod
-    def checkpoint_key_for_load(cls, name: str) -> str:
-        return (
-            name.replace(".mlp.w1.", ".mlp.gate.")
-            .replace(".mlp.w3.", ".mlp.up.")
-            .replace(".mlp.w2.", ".mlp.down.")
-        )
-
-    @classmethod
-    def checkpoint_key_for_save(cls, name: str) -> str:
-        return (
-            name.replace(".mlp.gate.", ".mlp.w1.")
-            .replace(".mlp.up.", ".mlp.w3.")
-            .replace(".mlp.down.", ".mlp.w2.")
-        )
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True

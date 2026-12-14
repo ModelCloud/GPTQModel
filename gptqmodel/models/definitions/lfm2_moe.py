@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 from gptqmodel_torch.lfm2_moe import CHECKPOINT_EXPERT_NAMES, RUNTIME_EXPERT_NAMES, map_expert_projection
 
 from ..base import AWQFoldDeclaration, BaseQModel
@@ -11,10 +12,15 @@ from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
+def _checkpoint_key_for_load(name: str) -> str:
+    return map_expert_projection(import_lfm_mlp_key(name), RUNTIME_EXPERT_NAMES)
+
+
 class LFM2MoeQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=_checkpoint_key_for_load,
     )
 
     fusable = FusableConfig("lfm2_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
@@ -27,7 +33,7 @@ class LFM2MoeQModel(BaseQModel):
     layer_modules_strict = False
 
     # Transformers 5.22 splits the fused expert tensors into per-expert
-    # gate/up/down linears (the dense MLP still uses w1/w3/w2).
+    # gate/up/down linears. Dense and routed MLPs use the same canonical leaves.
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     @classmethod
@@ -39,7 +45,7 @@ class LFM2MoeQModel(BaseQModel):
         uninitialized without an error (#6283).
         """
 
-        return map_expert_projection(name, CHECKPOINT_EXPERT_NAMES)
+        return map_expert_projection(export_lfm_mlp_key(name), CHECKPOINT_EXPERT_NAMES)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
@@ -50,7 +56,7 @@ class LFM2MoeQModel(BaseQModel):
         through unchanged so both layouts stay loadable.
         """
 
-        return map_expert_projection(name, RUNTIME_EXPERT_NAMES)
+        return _checkpoint_key_for_load(name)
 
     module_tree= [
         "model",
@@ -64,7 +70,7 @@ class LFM2MoeQModel(BaseQModel):
             "ffn_norm": ("ffn_norm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
-                "": ("w1:0", "w3:0", "w2:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },
