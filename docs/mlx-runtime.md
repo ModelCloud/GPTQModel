@@ -583,7 +583,7 @@ Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-C
 
 The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. Qwen4 two-direction fit quality and Qwen4 long-context gains remain unmeasured.
 
-[QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit measurements](sealkv-k2v2-research.md#metal-two-direction-scale-fit) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
+[QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit quality data](../research/sealkv_value_contrast_metal_quality.csv) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
 
 ### SealKV codec on Metal
 
@@ -594,7 +594,7 @@ windows directly from the packed bytes and loads each block's mean and step
 in place. It performs the Walsh-Hadamard rotation with SIMD shuffles and writes
 the requested dtype. Both directions exchange tensors with Torch through
 DLPack, synchronizing MPS before the copy. The
-[rate-2 and rate-3 benchmark](sealkv-k2v2-research.md#fused-metal-encode-and-replay)
+[rate-2 and rate-3 codec](../gptqmodel/utils/sealkv_mlx.py)
 compares the fused kernels with the previous Metal backend.
 
 The following measurements used the earlier Metal backend, which ran
@@ -617,7 +617,7 @@ materializes keys and values for the stock `mlx_lm` attention path. At head
 widths 32, 64, 128 and 256, the Metal cache replay writes the protected and
 packed spans directly into the attention tensors. Each SIMD group reconstructs
 one row, including the full Hadamard transform. See the
-[direct replay timings](sealkv-k2v2-research.md#direct-decode-replay-on-metal).
+[direct replay implementation](../gptqmodel/utils/sealkv_mlx_cache.py).
 The tested FP32 cache outputs match the Torch
 `SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
 codebooks. Sliding-window models are rejected because the SealKV window
@@ -630,7 +630,7 @@ steps rotate the query and compute attention on the FP32 coefficients read
 from packed rows. Metal includes the protected regions in the same tile
 launch and rotates the merged value back before projection. Prefill,
 explicit masks and other geometries use the original MLX attention path.
-See the [packed attention measurements](sealkv-k2v2-research.md#packed-metal-attention-on-qwen3).
+See the [packed attention implementation](../gptqmodel/utils/sealkv_mlx_attention.py).
 
 ```mermaid
 flowchart LR
