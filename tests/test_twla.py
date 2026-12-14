@@ -15,7 +15,7 @@ from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
-from gptqmodel.looper.twla_processor import apply_ila_amp
+from gptqmodel.looper.twla_processor import TwlaProcessor, _nll, apply_ila_amp
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization.config import (
@@ -1559,6 +1559,54 @@ def test_ila_amp_helper_skips_a_model_without_twla_modules():
     cfg = TWLAConfig(ila_amp=True, offload_to_disk=False)
     input_ids = torch.zeros((1, 2), dtype=torch.long)
     assert apply_ila_amp(model, cfg, (input_ids, torch.ones_like(input_ids))) is None
+
+
+def test_ila_amp_validation_nll_ignores_the_padding_to_first_token_transition():
+    """A left-padded row scores only real-to-real next-token transitions."""
+
+    class _FixedLossLM(nn.Module):
+        def forward(self, input_ids, attention_mask, labels=None, use_cache=False):
+            logits = torch.zeros(input_ids.shape[0], input_ids.shape[1], 4)
+            logits[:, 0, 1] = -10.0  # padding -> first real token: deliberately awful
+            logits[:, 1, 2] = -1.0
+            logits[:, 2, 3] = -1.0
+            loss = F.cross_entropy(
+                logits[:, :-1, :].reshape(-1, 4),
+                labels[:, 1:].reshape(-1),
+                ignore_index=-100,
+            )
+            return SimpleNamespace(loss=loss)
+
+    model = SimpleNamespace(model=_FixedLossLM())
+    input_ids = torch.tensor([[0, 1, 2, 3]])
+    attention_mask = torch.tensor([[0, 1, 1, 1]])
+
+    # Hand-computed oracle: only the two real-to-real transitions count, and
+    # both have the same fixed cross-entropy.
+    real_transition_ce = F.cross_entropy(
+        torch.tensor([[0.0, 0.0, -1.0, 0.0]]), torch.tensor([2])
+    )
+    expected = float(real_transition_ce)
+    padding_transition_ce = F.cross_entropy(
+        torch.tensor([[0.0, -10.0, 0.0, 0.0]]), torch.tensor([1])
+    )
+
+    assert float(padding_transition_ce) > 10.0
+    assert _nll(model, (input_ids, attention_mask)) == pytest.approx(expected, rel=1e-6)
+
+
+def test_ila_amp_validation_batch_preserves_a_one_dimensional_attention_mask():
+    processor = SimpleNamespace(
+        calibration_dataset=[
+            {"input_ids": [1, 2, 0, 0], "attention_mask": [1, 1, 0, 0]},
+        ],
+        qcfg=SimpleNamespace(ila_amp_rows=1, ila_amp_seq_len=4),
+    )
+
+    input_ids, attention_mask = TwlaProcessor._validation_batch(processor)
+
+    assert input_ids.tolist() == [[1, 2, 0, 0]]
+    assert attention_mask.tolist() == [[1, 1, 0, 0]]
 
 
 def test_twla_plan_pins_deterministic_rocblas():
