@@ -623,8 +623,14 @@ class NativeTokenizer:
         if hub_class is not None and registered_name is not None and registered_name.removesuffix("Fast") != hub_class.removesuffix("Fast"):
             if registered_name.removesuffix("Fast") not in _GENERIC_TOKENIZER_NAMES:
                 found = registered if overridden else _tokenizer_by_name(hub_class) or registered
-                if found is not None and found.__name__ not in _GENERIC_TOKENIZER_NAMES:
-                    return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
+            else:
+                # The registered class is only a generic backend, but the
+                # checkpoint can still declare a concrete package-owned class
+                # and ship that class's vocabulary instead of tokenizer.json
+                # (granite declares GPT2Tokenizer with vocab.json/merges.txt).
+                found = _tokenizer_by_name(hub_class)
+            if found is not None and found.__name__ not in _GENERIC_TOKENIZER_NAMES:
+                return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             return TokenizersBackend
         if hub_class is not None:
             found = _tokenizer_by_name(hub_class)
