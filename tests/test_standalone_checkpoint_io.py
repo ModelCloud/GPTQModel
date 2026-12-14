@@ -268,6 +268,44 @@ def test_standalone_checkpoint_index_uses_the_model_weight_materialization_budge
         list(explicit.load(["embed.weight"], zero_copy=False))
 
 
+def test_model_weight_index_grants_an_oversized_tensor_its_own_allowance(tmp_path, monkeypatch):
+    """A tensor above the model-weight budget must still materialize.
+
+    Large embedding tables (a 256000 x 3584 fp32 embedding is 3.4 GiB) exceed
+    the fixed 2.5 GiB budget. The model-weight index raises the allowance for
+    that single reference to its own byte size while every other tensor keeps
+    the fixed bound. An explicit ``limits`` still applies unchanged.
+    """
+
+    from datashoal.safetensors import TensorLimits
+
+    from gptqmodel_torch import datashoal_limits
+
+    monkeypatch.setattr(
+        datashoal_limits,
+        "model_weight_limits",
+        lambda: TensorLimits(max_materialized_bytes=64),
+    )
+    value = torch.arange(256, dtype=torch.float32).reshape(8, 32)  # 1 KiB
+    save_file({"embed.weight": value}, tmp_path / "model.safetensors")
+
+    index = datashoal_limits.CheckpointIndex([str(tmp_path / "model.safetensors")])
+    assert index.limits.max_materialized_bytes == 64
+    assert index.refs["embed.weight"].limits is not index.limits
+    assert index.refs["embed.weight"].limits.max_materialized_bytes == value.numel() * value.element_size()
+
+    loaded = {ref.name: tensor for ref, tensor in index.load(["embed.weight"], zero_copy=False)}
+    torch.testing.assert_close(loaded["embed.weight"], value, atol=0, rtol=0)
+
+    explicit = datashoal_limits.CheckpointIndex(
+        [str(tmp_path / "model.safetensors")],
+        limits=TensorLimits(max_materialized_bytes=64),
+    )
+    assert explicit.refs["embed.weight"].limits.max_materialized_bytes == 64
+    with pytest.raises(ValueError, match="max_materialized_bytes"):
+        list(explicit.load(["embed.weight"], zero_copy=False))
+
+
 def test_standalone_checkpoint_streams_shards_beyond_the_reader_tensor_budget(tmp_path, monkeypatch):
     from datashoal.safetensors import TensorLimits
 
