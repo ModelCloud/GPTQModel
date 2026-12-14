@@ -340,13 +340,14 @@ RUNTIME_MOVES = {
         },
         "runtime",
     ),
+    "transformers.vision_utils": (None, "runtime"),
     "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
     "transformers.utils.import_utils": ({"is_tracing"}, "runtime"),
     "transformers.utils.output_capturing": ({"OutputRecorder", "capture_outputs"}, "runtime"),
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:modeling_[a-z_]+|utils(?:\.(?:generic|deprecation|output_capturing|import_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:modeling_[a-z_]+|vision_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

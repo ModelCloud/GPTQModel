@@ -66,6 +66,16 @@ from .outputs import (
     SequenceClassifierOutputWithPast,
     TokenClassifierOutput,
 )
+from .vision import (
+    get_max_seqlen,
+    get_vision_attention_seqlens,
+    get_vision_cu_seqlens,
+    get_vision_interpolation_indices_and_weights,
+    get_vision_merged_shape,
+    get_vision_nearest_position_ids,
+    get_vision_position_ids,
+    get_vision_window_index,
+)
 
 
 __all__ = [
@@ -86,6 +96,14 @@ __all__ = [
     "PaddingStrategy",
     "TensorType",
     "initialization",
+    "get_max_seqlen",
+    "get_vision_attention_seqlens",
+    "get_vision_cu_seqlens",
+    "get_vision_interpolation_indices_and_weights",
+    "get_vision_merged_shape",
+    "get_vision_nearest_position_ids",
+    "get_vision_position_ids",
+    "get_vision_window_index",
     "is_flash_attention_requested",
     "maybe_autocast",
     "is_torchdynamo_compiling",

@@ -4,7 +4,7 @@ import copy
 
 import torch
 from torch import nn
-from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
+from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 
 from ...runtime import (
     BaseModelOutput,

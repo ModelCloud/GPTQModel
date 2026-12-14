@@ -7,7 +7,7 @@ from math import isqrt
 
 import torch
 from torch import nn
-from transformers.vision_utils import (
+from ...runtime import (
     get_vision_attention_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_position_ids,
