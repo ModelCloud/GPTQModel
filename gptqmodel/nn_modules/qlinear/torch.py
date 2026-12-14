@@ -612,6 +612,9 @@ class TorchLinear(PackableQuantLinear):
 
         # torch benefits the most from torch.compile, enable it by default
         self.optimize()
+        # The checkpoint payload is in place now, so the deferred scale ranges
+        # are reduced once instead of once per construction-time `to()`.
+        self._decode_range_pending = False
         self.clear_weight_cache()
 
     @property
@@ -1501,6 +1504,15 @@ class TorchLinear(PackableQuantLinear):
         (:func:`carry_decode_ranges`); anything else reduces the scales once
         (:func:`scale_magnitude_extremes`) and answers every dtype from that.
         """
+        if self.__dict__.get("_decode_range_pending"):
+            # The scale buffer is still the zero placeholder allocated at
+            # construction. Reducing it now would only be discarded when the
+            # checkpoint payload arrives, so leave the caches empty; the first
+            # refresh after `post_init` (or a state-dict load) fills them.
+            self._decode_dtype_cache = None
+            self._decode_dtype_cache_key = None
+            self._decode_fit_cache = {}
+            return
         scales = getattr(self, "scales", None)
         carried = self.__dict__.get("_decode_range_carry")
         if (
