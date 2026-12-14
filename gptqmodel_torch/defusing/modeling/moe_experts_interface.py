@@ -170,18 +170,23 @@ def linear_loop_experts_forward(
 
         expert_input = selected_hidden_states[mask]  # (num_samples_for_expert, hidden_dim)
 
-        # Get this expert's container with its projection layers
+        # Get this expert's container with its projection layers. Models that
+        # keep the released checkpoint spelling opt in through
+        # ``expert_projection_names``; everything else uses the canonical names.
         expert = getattr(self, str(expert_idx))
-        if hasattr(expert, "gate"):
-            gate_out = expert.gate(expert_input)  # (num_samples, intermediate_dim)
-            up_out = expert.up(expert_input)  # (num_samples, intermediate_dim)
+        gate_name = getattr(self, "_expert_gate_name", "gate")
+        up_name = getattr(self, "_expert_up_name", "up")
+        down_name = getattr(self, "_expert_down_name", "down")
+        if hasattr(expert, gate_name):
+            gate_out = getattr(expert, gate_name)(expert_input)  # (num_samples, intermediate_dim)
+            up_out = getattr(expert, up_name)(expert_input)  # (num_samples, intermediate_dim)
         else:
             gate_out = None
-            up_out = expert.up(expert_input)
+            up_out = getattr(expert, up_name)(expert_input)
         gated_out = _apply_expert_gate(self, gate_out, up_out)
 
         # Down projection
-        expert_out = expert.down(gated_out)  # (num_samples, hidden_dim)
+        expert_out = getattr(expert, down_name)(gated_out)  # (num_samples, hidden_dim)
 
         # Store results
         out_per_sample[mask] = expert_out.to(out_per_sample.dtype)
@@ -214,13 +219,16 @@ def batched_input_experts_forward(self: nn.Module, hidden_states: torch.Tensor) 
     expert_inputs = hidden_states.view(self.num_experts, -1, hidden_dim)
     expert_outputs = []
 
+    gate_name = getattr(self, "_expert_gate_name", "gate")
+    up_name = getattr(self, "_expert_up_name", "up")
+    down_name = getattr(self, "_expert_down_name", "down")
     for expert_idx in range(self.num_experts):
         expert = getattr(self, str(expert_idx))
         expert_input = expert_inputs[expert_idx]
-        gate_out = expert.gate(expert_input)
-        up_out = expert.up(expert_input)
+        gate_out = getattr(expert, gate_name)(expert_input)
+        up_out = getattr(expert, up_name)(expert_input)
         gated_out = _apply_expert_gate(self, gate_out, up_out)
-        expert_outputs.append(expert.down(gated_out))
+        expert_outputs.append(getattr(expert, down_name)(gated_out))
 
     return torch.stack(expert_outputs, dim=0).reshape(-1, hidden_dim)
 
@@ -623,10 +631,17 @@ def _unfuse_experts_weights_inplace(
     # Phase 3: Assemble per-expert containers as direct numbered children.
     # This produces state_dict keys like: {prefix}0.gate.weight
     # which naturally matches the standard checkpoint format — no hooks needed.
+    # A module that must keep the released checkpoint spelling opts in with
+    # ``expert_projection_names`` (canonical name -> released name).
+    projection_names = getattr(module, "expert_projection_names", None) or _CANONICAL_EXPERT_PROJECTION
+    if projection_names is not _CANONICAL_EXPERT_PROJECTION:
+        module._expert_gate_name = projection_names.get("gate", "gate")
+        module._expert_up_name = projection_names.get("up", "up")
+        module._expert_down_name = projection_names.get("down", "down")
     for expert_idx in range(num_experts):
         container = _ExpertContainer()
         for proj_name, linears in proj_linears.items():
-            setattr(container, _CANONICAL_EXPERT_PROJECTION.get(proj_name, proj_name), linears[expert_idx])
+            setattr(container, projection_names.get(proj_name, proj_name), linears[expert_idx])
         module.add_module(str(expert_idx), container)
 
     # Ensure num_experts is set

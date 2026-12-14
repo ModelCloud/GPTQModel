@@ -4,8 +4,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..native.auto import NativePreTrainedModel
-from ..native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts, DeepseekV3MLP
+from ..native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts
 from ..native.qwen3.modeling_qwen3 import (
     Qwen3RMSNorm,
     Qwen3RotaryEmbedding,
@@ -61,16 +63,43 @@ class Router(nn.Module):
         return logits, weights.to(x.dtype), ids
 
 
+class MLP(nn.Module):
+    """Dense feed-forward with the checkpoint's ``gate_proj``/``up_proj``/``down_proj`` names."""
+
+    def __init__(self, c, intermediate_size):
+        super().__init__()
+        width, inner = c.hidden_size, intermediate_size
+        self.gate_proj = nn.Linear(width, inner, bias=c.mlp_bias)
+        self.up_proj = nn.Linear(width, inner, bias=c.mlp_bias)
+        self.down_proj = nn.Linear(inner, width, bias=c.mlp_bias)
+        self.act_fn = ACT2FN[c.hidden_act]
+
+    def forward(self, x):
+        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+
+
+class Experts(DeepseekV3Experts):
+    """Routed experts that keep the released ``*_proj`` projection spelling.
+
+    The reference Transformers model and the published checkpoint use
+    ``gate_proj``/``up_proj``/``down_proj``. Generic defusing canonicalizes to
+    ``gate``/``up``/``down`` by default, so opt in to the released names and let
+    the module tree and checkpoint loader address the same leaves.
+    """
+
+    expert_projection_names = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}
+
+
 class Mixture(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.router = Router(c)
-        self.experts = DeepseekV3Experts(c)
-        self.shared_experts = DeepseekV3MLP(c, c.shared_expert_intermediate_size)
+        self.gate = Router(c)
+        self.experts = Experts(c)
+        self.shared_experts = MLP(c, c.shared_expert_intermediate_size)
 
     def forward(self, x):
         flat = x.flatten(0, -2)
-        _, weights, indices = self.router(flat)
+        _, weights, indices = self.gate(flat)
         return self.shared_experts(x) + self.experts(flat, indices, weights).view_as(x)
 
 
@@ -133,13 +162,13 @@ class Attention(nn.Module):
         self.indexed = c.layer_types[i] == "indexed_attention"
         self.apply_rope = c.layer_types[i] == "sliding_attention"
         self.source = c.kv_source_layers[i]
-        self.q = nn.Linear(c.hidden_size, c.attention_heads * c.head_dim, bias=False)
+        self.q_proj = nn.Linear(c.hidden_size, c.attention_heads * c.head_dim, bias=False)
         self.q_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
         if self.source == i:
-            self.k = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
-            self.v = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
+            self.k_proj = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
+            self.v_proj = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
             self.k_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
-        self.out = nn.Linear(c.attention_heads * c.head_dim, c.hidden_size, bias=False)
+        self.o_proj = nn.Linear(c.attention_heads * c.head_dim, c.hidden_size, bias=False)
 
     def forward(self, x, rope, mask, cache, shared, pools, **kwargs):
         c = self.config
@@ -147,9 +176,9 @@ class Attention(nn.Module):
         def heads(layer):
             return layer(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        q = self.q_norm(heads(self.q))
+        q = self.q_norm(heads(self.q_proj))
         if self.source == self.layer_idx:
-            k, v = self.k_norm(heads(self.k)), heads(self.v)
+            k, v = self.k_norm(heads(self.k_proj)), heads(self.v_proj)
             if self.apply_rope:
                 q, k = apply_rotary_pos_emb(q, k, *rope)
             if cache is not None:
@@ -177,14 +206,14 @@ class Attention(nn.Module):
         out, weights = backend(
             self, q, k, v, mask, scaling=self.scaling, dropout=c.attention_dropout if self.training else 0.0, **kwargs
         )
-        return self.out(out.flatten(-2)), weights
+        return self.o_proj(out.flatten(-2)), weights
 
 
 class Layer(GradientCheckpointingLayer):
     def __init__(self, c, i):
         super().__init__()
         self.self_attn = Attention(c, i)
-        self.mlp = DeepseekV3MLP(c, c.mlp_only_intermediate_size) if i in c.mlp_only_layers else Mixture(c)
+        self.mlp = MLP(c, c.mlp_only_intermediate_size) if i in c.mlp_only_layers else Mixture(c)
         for name in ("input_layernorm", "post_attention_layernorm", "post_self_attn_layernorm", "post_mlp_layernorm"):
             setattr(self, name, Qwen3RMSNorm(c.hidden_size, c.rms_norm_eps))
 
@@ -222,7 +251,7 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         c = config
-        self.token_embedding = nn.Embedding(c.vocab, c.hidden_size, padding_idx=c.pad_token_id)
+        self.embed_tokens = nn.Embedding(c.vocab, c.hidden_size, padding_idx=c.pad_token_id)
         self.layers = nn.ModuleList([Layer(c, i) for i in range(c.layers_hidden)])
         self.rotary_emb = Qwen3RotaryEmbedding(c)
         self.norm = Qwen3RMSNorm(c.hidden_size, c.rms_norm_eps)
@@ -242,7 +271,7 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Pass one of input_ids and inputs_embeds")
-        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -281,7 +310,7 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
 
 
 class Kolibri1_1ForCausalLM(KolibriPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
 
     def __init__(self, config):
         super().__init__(config)
