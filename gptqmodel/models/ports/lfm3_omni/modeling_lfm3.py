@@ -22,7 +22,6 @@ from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.integrations.accelerate import force_accelerate_hooks
-from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
@@ -39,6 +38,7 @@ from ..runtime import (
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    Unpack,
     capture_outputs,
     create_causal_mask,
     create_recurrent_attention_mask,

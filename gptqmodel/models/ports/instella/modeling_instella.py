@@ -17,7 +17,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.processing_utils import Unpack
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -29,6 +28,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

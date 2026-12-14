@@ -549,13 +549,16 @@ def apply_patch(files, patch, family):
 def vendor(family):
     """Write ``family`` (verbatim generator output plus its recorded patch); return {name: status}."""
 
-    files = verbatim(family)
+    # Normalize before patching: ``record_patches`` derives the patches from the
+    # normalized text, so the hunks must be applied to the same text (a hunk whose
+    # context covers a rewritten ``import re`` line would not match otherwise).
+    files = {name: _pypcre_only(text) for name, text in verbatim(family).items()}
     patch_file = PATCHES / f"{family}.patch"
     patched = apply_patch(files, patch_file.read_text(), family) if patch_file.exists() else set()
     out = DEST / family
     out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
-        (out / name).write_text(_pypcre_only(text))
+        (out / name).write_text(text)
     return {name: "patched" if name in patched else "verbatim" for name in files}
 
 

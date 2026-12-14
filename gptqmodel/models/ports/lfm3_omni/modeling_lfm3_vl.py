@@ -19,7 +19,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -35,6 +34,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     OutputRecorder,
     TransformersKwargs,
+    Unpack,
     capture_outputs,
     get_max_seqlen,
     get_vision_attention_seqlens,

@@ -24,7 +24,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.processing_utils import Unpack
 from transformers.utils import logging
 
 from gptqmodel_torch.activations import ACT2FN
@@ -45,6 +44,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

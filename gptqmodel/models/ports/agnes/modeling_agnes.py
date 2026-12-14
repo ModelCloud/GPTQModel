@@ -29,7 +29,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
-from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
 from ...dispatch import is_dispatch_cache
@@ -52,6 +51,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    Unpack,
     accepts_precomputed_kwargs,
     can_return_tuple,
     capture_outputs,

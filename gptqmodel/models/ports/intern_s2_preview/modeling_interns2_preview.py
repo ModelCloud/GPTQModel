@@ -24,7 +24,6 @@ import torch
 import torch.nn as nn
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
-from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring, logging
 
 from gptqmodel_torch.activations import ACT2FN
@@ -48,6 +47,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     ModelOutput,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     create_causal_mask,
     deprecate_kwarg,
