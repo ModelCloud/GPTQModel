@@ -8,15 +8,16 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend as _Rus
 
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
-    OwnedByteLevelDecode,
     _native_decoder_builder,
 )
+from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
 
 from ..native.auto import get_tokenizer_config
 
 
-class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
-    pass
+class TokenizersBackend(OwnedQwenTokenizer, _RustTokenizersBackend):
+    # Qwen4's larger vocabulary costs more to snapshot and build.
+    _calibration_build_after_bytes = 4 * 1024 * 1024
 
 
 class Qwen4Tokenizer:
@@ -26,7 +27,12 @@ class Qwen4Tokenizer:
         if config.get("tokenizer_class") == "Qwen4Tokenizer":
             # Qwen publishes the serialized equivalent beside the Python tokenizer.
             kwargs["subfolder"] = join(kwargs.get("subfolder") or "", "tokenizer-compat")
-            if not _EXPLICIT_PIPELINE.intersection(kwargs) and (builder := _native_decoder_builder()) is not None:
+            if (
+                not _EXPLICIT_PIPELINE.intersection(kwargs)
+                and kwargs.get("gguf_file") is None
+                and kwargs.get("use_fast") is not False
+                and (builder := _native_decoder_builder()) is not None
+            ):
                 tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
                 tokenizer._enable_owned_decode(builder)
                 return tokenizer
