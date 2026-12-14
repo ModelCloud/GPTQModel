@@ -28,14 +28,29 @@ def model_weight_limits() -> TensorLimits:
 class CheckpointIndex(_DataShoalCheckpointIndex):
     """Checkpoint index that reads model weights under the fixed budget.
 
-    An explicit ``limits`` is honored unchanged.
+    An explicit ``limits`` is honored unchanged. With the model-weight default,
+    a single tensor that is larger than the budget (a 256000 x 3584 fp32
+    embedding is 3.4 GiB) gets a per-tensor allowance for exactly its own
+    byte size; every other tensor keeps the fixed bound and the shared shard
+    read.
     """
 
     def __init__(self, files, *, limits=None):
+        auto_allowance = limits is None
         super().__init__(
             files,
-            limits=model_weight_limits() if limits is None else limits,
+            limits=model_weight_limits() if auto_allowance else limits,
         )
+        if auto_allowance:
+            self._allow_oversized_tensors()
+
+    def _allow_oversized_tensors(self):
+        for name, ref in tuple(self.refs.items()):
+            if ref.wire.nbytes > ref.limits.max_materialized_bytes:
+                self.refs[name] = replace(
+                    ref,
+                    limits=replace(ref.limits, max_materialized_bytes=ref.wire.nbytes),
+                )
 
     def load(self, names=None, *, limits=None, **options):
         selected = self.refs.keys() if names is None else tuple(names)
