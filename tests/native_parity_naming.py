@@ -55,7 +55,12 @@ def parameter_items(model):
 
 def canonical_state_dict(model):
     """Canonical ``name -> tensor`` view of a state dict."""
-    return {canonical_name(name): tensor for name, tensor in model.state_dict().items()}
+    state = {}
+    for name, tensor in model.state_dict().items():
+        canonical = canonical_name(name)
+        assert canonical not in state, f"Multiple checkpoint tensors resolve to {canonical}"
+        state[canonical] = tensor
+    return state
 
 
 def assert_tensor_close(actual, expected, *, message: str = "") -> None:
@@ -65,7 +70,7 @@ def assert_tensor_close(actual, expected, *, message: str = "") -> None:
             actual,
             expected,
             rtol=0,
-            atol=torch.finfo(expected.dtype).eps * 4,
+            atol=min(torch.finfo(expected.dtype).eps * 4, 2e-3),
             msg=message,
         )
     else:

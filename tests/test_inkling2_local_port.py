@@ -102,8 +102,23 @@ def test_loop_reloads_both_public_weight_layouts(tmp_path, original):
         reference.save_pretrained(tmp_path, save_original_format=original)
         model = Inkling2LoopQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
         assert model.config.text_config.fused_message_queries == (not original)
+        vision = "model.vision_tower.layers.0"
+        text = "model.language_model.layers.0.mlp"
+        for released, canonical in (
+            (f"{vision}.self_attn.q_proj.weight", f"{vision}.self_attn.q.weight"),
+            (f"{vision}.mlp.fc1.weight", f"{vision}.mlp.up.weight"),
+            (f"{text}.gate.weight", f"{text}.router.weight"),
+        ):
+            torch.testing.assert_close(
+                model.get_parameter(canonical), reference.get_parameter(released), rtol=0, atol=0
+            )
         ids = torch.tensor([[1, 4, 6, 7, 3]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=3e-6, rtol=2e-5)
+
+        saved = tmp_path / "resaved"
+        model.save_pretrained(saved, save_original_format=original)
+        restored = Inkling2LoopQModel.loader.from_pretrained(saved, attn_implementation="eager").eval()
+        torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
 
 
 def test_loop_interval_preserves_physical_depth_and_checkpoint_fields(tmp_path):

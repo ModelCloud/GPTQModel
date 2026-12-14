@@ -262,7 +262,7 @@ def test_definition_loader_builds_vendored_classes_matching_transformers(model_t
     loaded_state, oracle_state = canonical_state_dict(loaded), canonical_state_dict(oracle)
     assert sorted(loaded_state) == sorted(oracle_state), f"{model_type}: state dict keys differ"
     for key, tensor in oracle_state.items():
-        assert_tensor_close(loaded_state[key], tensor, message=f"{model_type}: {key} differs")
+        torch.testing.assert_close(loaded_state[key], tensor, rtol=0, atol=0, msg=f"{model_type}: {key} differs")
 
     expected = _flatten(_forward(oracle, model_type, inputs))
     actual = _flatten(_forward(loaded, model_type, inputs))

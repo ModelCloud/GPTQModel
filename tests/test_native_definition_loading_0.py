@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
-from native_parity_naming import canonical_name, module_items, parameter_items
+from native_parity_naming import assert_tensor_close, canonical_name, module_items, parameter_items
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.local import LocalModelLoader
@@ -202,7 +202,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
         actual = model(input_ids=input_ids).logits
     # The canonical runtime vocabulary fuses some released projections, so the
     # two graphs can reduce in a different order; only the rounding differs.
-    torch.testing.assert_close(actual, expected, rtol=0, atol=torch.finfo(actual.dtype).eps * 4)
+    assert_tensor_close(actual, expected)
 
     # Defuser selects runtime patches by `transformers.models` class path; the
     # definition must leave the vendored model in the same defused layout.
@@ -218,9 +218,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     with torch.no_grad():
         defused_actual = model(input_ids=input_ids).logits
         defused_expected = native(input_ids=input_ids).logits
-    torch.testing.assert_close(
-        defused_actual, defused_expected, rtol=0, atol=torch.finfo(defused_actual.dtype).eps * 4
-    )
+    assert_tensor_close(defused_actual, defused_expected)
 
 
 @pytest.mark.parametrize("model_type", sorted(PROCESSOR_MODEL_TYPES))

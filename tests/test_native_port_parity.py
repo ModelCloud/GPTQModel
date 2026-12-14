@@ -607,9 +607,11 @@ def _copy_oracle_state(native, vendored, *, check_key_order=False):
         if vendored.config.model_type == "gpt_bigcode" and key in {"bias", "transformer.bias"}:
             # The stock model owns a non-persistent context triangle; GPTBigCode builds live masks.
             continue
-        name = key if key in buffers else by_canonical.get(canonical_name(key))
-        if name is None:
+        if vendored.config.model_type == "gpt_neo" and key.endswith(".attn.attention.bias"):
+            # GPTNeo also builds causal and sliding masks from the live input.
             continue
+        name = key if key in buffers else by_canonical.get(canonical_name(key))
+        assert name is not None, f"{type(vendored).__name__}: no buffer for {key}"
         runtime_buffer = buffers[name]
         assert runtime_buffer.shape == buffer.shape, f"{key}: translated buffer shape differs"
         runtime_buffer.copy_(buffer)
