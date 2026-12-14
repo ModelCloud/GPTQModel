@@ -301,6 +301,14 @@ def test_cuda_paired_rotation_preserves_strided_rows():
     for rows, actual in zip((keys, values), paired, strict=True):
         expected = layer.cuda_backend.rotate_for_sealing(rows, layer.signs)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # Sealing rotates into one buffer so a single reduction covers both means.
+    stacked = layer.cuda_backend.rotate_pair_for_sealing_stacked(keys, values, layer.signs)
+    for expected, actual in zip(paired, stacked, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    combined = stacked.mean(-2, keepdim=True)
+    for index, actual in enumerate(combined):
+        separate = paired[index].mean(-2, keepdim=True)
+        torch.testing.assert_close(actual, separate, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
