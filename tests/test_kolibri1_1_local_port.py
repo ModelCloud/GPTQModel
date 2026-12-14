@@ -45,7 +45,10 @@ def test_shared_sparse_kv_prefill_cached_decoding_and_reload(tmp_path, backend, 
     port = Kolibri1_1QModel.loader.from_config(
         Kolibri1_1Config(**tiny()), dtype=dtype, attn_implementation=backend
     ).eval()
-    port.load_state_dict(reference.state_dict(), strict=True)
+    port.load_state_dict(
+        {Kolibri1_1QModel.checkpoint_key_for_load(name): value for name, value in reference.state_dict().items()},
+        strict=True,
+    )
     port.save_pretrained(tmp_path)
     restored = Kolibri1_1QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=backend).eval()
     ids = torch.tensor([[0, 0, 4, 6, 8, 4, 3, 7, 9, 4, 8], [2, 1, 4, 6, 8, 4, 3, 7, 9, 4, 8]])
@@ -103,17 +106,17 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
         ),
         backend=BACKEND.TORCH,
     )
-    assert isinstance(loaded.model.model.layers[3].self_attn.q_proj, AwqTorchLinear)
-    assert not hasattr(loaded.model.model.layers[3].self_attn, "k_proj")
-    assert isinstance(loaded.model.model.layers[0].mlp.down_proj, AwqTorchLinear)
-    assert isinstance(loaded.model.model.layers[1].mlp.experts[0].down_proj, AwqTorchLinear)
+    assert isinstance(loaded.model.model.layers[3].self_attn.q, AwqTorchLinear)
+    assert not hasattr(loaded.model.model.layers[3].self_attn, "k")
+    assert isinstance(loaded.model.model.layers[0].mlp.down, AwqTorchLinear)
+    assert isinstance(loaded.model.model.layers[1].mlp.experts[0].down, AwqTorchLinear)
     packed_names = {key for key, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected_names = set()
     for i in range(cfg.num_hidden_layers):
         prefix = f"model.layers.{i}."
-        projected = ["q_proj", "o_proj"]
+        projected = ["q", "out"]
         if cfg.kv_source_layers[i] == i:
-            projected.extend(["k_proj", "v_proj"])
+            projected.extend(["k", "v"])
         expected_names.update(prefix + "self_attn." + name for name in projected)
         mlps = (
             ["mlp"]
@@ -121,7 +124,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
             else ["mlp.shared_experts", *(f"mlp.experts.{j}" for j in range(cfg.num_experts))]
         )
         expected_names.update(
-            prefix + mlp + "." + name for mlp in mlps for name in ["up_proj", "down_proj", "gate_proj"]
+            prefix + mlp + "." + name for mlp in mlps for name in ["up", "down", "gate"]
         )
     assert packed_names == expected_names
     expected = loaded.model(ids).logits
@@ -156,7 +159,11 @@ def test_release_metadata_and_multilingual_tokenizer():
         reference = ReferenceModel(ref_config)
         local = Kolibri1_1QModel.loader.from_config(port_config)
     shapes = {name: value.shape for name, value in local.state_dict().items()}
-    assert shapes == {name: value.shape for name, value in reference.state_dict().items()}
+    reference_shapes = {
+        Kolibri1_1QModel.checkpoint_key_for_load(name): value.shape
+        for name, value in reference.state_dict().items()
+    }
+    assert shapes == reference_shapes
     assert len(shapes) == 827
     tokenizer = Kolibri1_1QModel.loader.load_tokenizer(repo, revision=revision)
     oracle = AutoTokenizer.from_pretrained(repo, revision=revision, trust_remote_code=False)
@@ -168,5 +175,30 @@ def test_release_metadata_and_multilingual_tokenizer():
 def test_default_config_meta_builds_without_external_checkpoint():
     with torch.device("meta"):
         model = Kolibri1_1QModel.loader.from_config(Kolibri1_1Config())
-    assert model.model.embed_tokens.padding_idx is None
+    assert model.model.token_embedding.padding_idx is None
     assert len(model.model.layers) == 50
+
+
+def test_checkpoint_key_hooks_keep_runtime_names_canonical():
+    """Released spellings are translated at the checkpoint boundary, not in the model."""
+    load = Kolibri1_1QModel.checkpoint_key_for_load
+    save = Kolibri1_1QModel.checkpoint_key_for_save
+    cases = {
+        "model.embed_tokens.weight": "model.token_embedding.weight",
+        "model.layers.0.self_attn.q_proj.weight": "model.layers.0.self_attn.q.weight",
+        "model.layers.0.self_attn.o_proj.weight": "model.layers.0.self_attn.out.weight",
+        "model.layers.0.mlp.gate_proj.weight": "model.layers.0.mlp.gate.weight",
+        "model.layers.3.mlp.experts.7.up_proj.weight": "model.layers.3.mlp.experts.7.up.weight",
+        "model.layers.3.mlp.gate.weight": "model.layers.3.mlp.router.weight",
+        "model.layers.3.moe.router.expert_bias": "model.layers.3.mlp.router.e_score_correction_bias",
+        "model.layers.3.post_attn_norm.weight": "model.layers.3.post_self_attn_layernorm.weight",
+        "model.layers.3.post_ffn_norm.weight": "model.layers.3.post_mlp_layernorm.weight",
+    }
+    for released, canonical in cases.items():
+        assert load(released) == canonical
+        assert save(canonical) == released
+
+    with torch.device("meta"):
+        model = Kolibri1_1QModel.loader.from_config(Kolibri1_1Config())
+    for name in model.state_dict():
+        assert load(save(name)) == name
