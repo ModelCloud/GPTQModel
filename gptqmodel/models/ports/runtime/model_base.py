@@ -39,6 +39,7 @@ class PreTrainedModel(nn.Module, DistributedMixin):
     config_class = None
     base_model_prefix = "model"
     main_input_name = "input_ids"
+    input_modalities = "text"
     _input_embed_layer = "token_embedding"
     generation_config_class = GenerationConfig
     _supports_sdpa = False
@@ -118,6 +119,53 @@ class PreTrainedModel(nn.Module, DistributedMixin):
 
     def set_experts_implementation(self, experts_implementation: str | dict) -> None:
         self.config._experts_implementation = experts_implementation
+
+    def get_attn_implementation(self) -> dict[str, str | None]:
+        implementations = {"": self.config._attn_implementation}
+        for key in self.config.sub_configs:
+            subconfig = getattr(self.config, key, None)
+            if subconfig is not None:
+                implementations[key] = subconfig._attn_implementation
+        return implementations
+
+    def set_attn_implementation(self, attn_implementation: str | dict, allow_all_kernels: bool = False) -> None:
+        """Switch the attention backend on this model and its nested submodels.
+
+        Mirrors the framework contract: a string applies to every submodel, a
+        dict may target the top level with ``""`` and registered sub-configs by
+        name. The backend is read from each config on every forward, so updating
+        the configs is enough for the vendored layers to pick it up.
+        """
+        requested = (
+            attn_implementation.get("", self.config._attn_implementation)
+            if isinstance(attn_implementation, dict)
+            else attn_implementation
+        )
+        requested = self._check_and_adjust_attn_implementation(
+            requested, is_init_check=False, allow_all_kernels=allow_all_kernels
+        )
+        self.config._attn_implementation = requested
+
+        handled = {id(self.config)}
+        for module in self.modules():
+            if module is self or not isinstance(module, PreTrainedModel):
+                continue
+            config = module.config
+            if id(config) in handled:
+                continue
+            config._attn_implementation = requested
+            handled.add(id(config))
+
+        for key in self.config.sub_configs:
+            subconfig = getattr(self.config, key, None)
+            if subconfig is None or id(subconfig) in handled:
+                continue
+            sub_requested = requested
+            if isinstance(attn_implementation, dict) and key in attn_implementation:
+                value = attn_implementation[key]
+                sub_requested = value.get("", subconfig._attn_implementation) if isinstance(value, dict) else value
+            subconfig._attn_implementation = sub_requested
+            handled.add(id(subconfig))
 
     def get_encoder(self, modality: str | None = None):
         names = {

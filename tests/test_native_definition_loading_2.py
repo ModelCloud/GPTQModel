@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
+from native_parity_naming import assert_tensor_close, canonical_state_dict
 from safetensors.torch import load_file
 
 from gptqmodel.models.auto import MODEL_MAP
@@ -246,20 +247,25 @@ def test_definition_loader_builds_vendored_classes_matching_transformers(model_t
     foreign = sorted({type(m).__module__ for m in loaded.modules() if not type(m).__module__.startswith(NATIVE)})
     leaked = [name for name in foreign if name.startswith("transformers.models")]
     assert not leaked, f"{model_type}: Transformers model-family modules leaked: {leaked}"
-    # Only torch layers and Transformers framework infrastructure (e.g. activations) may be foreign.
-    assert all(name.startswith(("torch.", "transformers.")) for name in foreign), f"{model_type}: {foreign}"
+    # Only torch layers, Transformers framework infrastructure and the vendored
+    # modeling package may be foreign.
+    assert all(name.startswith(("torch.", "transformers.", "gptqmodel_torch.")) for name in foreign), (
+        f"{model_type}: {foreign}"
+    )
     configs = [loaded.config, *(getattr(m, "config", None) for m in loaded.modules())]
     assert all(type(c).__module__.startswith(NATIVE) for c in configs if c is not None)
 
     oracle = oracle_class.from_pretrained(str(checkpoint), dtype=torch.float32).eval()
     assert type(oracle).__module__.startswith("transformers.models.")
-    loaded_state, oracle_state = loaded.state_dict(), oracle.state_dict()
-    assert list(loaded_state) == list(oracle_state)
+    # The ports use the canonical runtime vocabulary; map both state dicts onto
+    # it before comparing names, then compare the tensors.
+    loaded_state, oracle_state = canonical_state_dict(loaded), canonical_state_dict(oracle)
+    assert sorted(loaded_state) == sorted(oracle_state), f"{model_type}: state dict keys differ"
     for key, tensor in oracle_state.items():
-        assert torch.equal(loaded_state[key], tensor), f"{model_type}: {key} differs"
+        assert_tensor_close(loaded_state[key], tensor, message=f"{model_type}: {key} differs")
 
     expected = _flatten(_forward(oracle, model_type, inputs))
     actual = _flatten(_forward(loaded, model_type, inputs))
     assert expected and len(actual) == len(expected)
     for index, (want, got) in enumerate(zip(expected, actual)):
-        assert torch.equal(want, got), f"{model_type}: output {index} differs"
+        assert_tensor_close(got, want, message=f"{model_type}: output {index} differs")

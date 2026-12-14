@@ -63,7 +63,9 @@ class MptModel(MptPreTrainedModel):
             if not config.attn_config.alibi and config.learned_pos_emb else None
         )
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
-        self.embedding_dropout = nn.Dropout(config.emb_pdrop)
+        # The released MPT model keeps no dropout module for ``emb_pdrop``; the
+        # rate is applied functionally so the module tree matches Transformers.
+        self.embedding_dropout_p = config.emb_pdrop
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False
@@ -135,7 +137,7 @@ class MptModel(MptPreTrainedModel):
                     blocked = blocked | ~mask
                     mask = hidden.new_zeros(blocked.shape)
                 mask = mask.masked_fill(blocked, minimum)
-        hidden = self.embedding_dropout(hidden)
+        hidden = nn.functional.dropout(hidden, p=self.embedding_dropout_p, training=self.training)
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)

@@ -212,10 +212,20 @@ def _split_gate_up_linear(gate_up_proj: nn.Linear) -> tuple[nn.Linear, nn.Linear
     return gate, up
 
 
+def _down_projection(module: nn.Module) -> nn.Module:
+    """Resolve the down projection for both released and canonical trees.
+
+    The canonical ports register ``down`` while the released Transformers
+    classes keep ``down_proj``; Defuser's split forward runs on both.
+    """
+    down = getattr(module, "down", None)
+    return down if down is not None else module.down_proj
+
+
 def _standard_split_gate_up_forward(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
     gate = self.gate(hidden_states)
     up = self.up(hidden_states)
-    return self.down(up * _activation_fn(self)(gate))
+    return _down_projection(self)(up * _activation_fn(self)(gate))
 
 
 def _phi4_audio_split_gate_up_forward(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
@@ -224,7 +234,7 @@ def _phi4_audio_split_gate_up_forward(self: nn.Module, hidden_states: torch.Tens
     up = self.up(hidden_states)
     up = up * self.act_fn(gate)
     up = self.dropout(up)
-    hidden_states = self.down(up)
+    hidden_states = _down_projection(self)(up)
     return self.dropout(hidden_states)
 
 
@@ -238,7 +248,7 @@ def _zamba2_split_gate_up_forward(
     gate_adapter, up_adapter = torch.chunk(adapter_out, 2, dim=-1)
     gate_state = self.gate(hidden_state) + gate_adapter
     up_state = self.up(hidden_state) + up_adapter
-    return self.down(self.act_fn(gate_state) * up_state)
+    return _down_projection(self)(self.act_fn(gate_state) * up_state)
 
 
 def patch_split_gate_up_mlp(module: nn.Module, variant: str = "standard") -> bool:

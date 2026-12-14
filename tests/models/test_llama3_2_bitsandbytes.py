@@ -79,7 +79,7 @@ class TestLlama3_2_BitsAndBytes(ModelTest):
             self.skipTest("bitsandbytes backend unavailable")
         self.quantize_and_evaluate()
 
-        module = self.model.model.model.layers[0].self_attn.q_proj
+        module = self.model.model.model.layers[0].self_attn.q
         assert isinstance(module, BitsAndBytesLinear)
         # 4-bit BnB stores a packed uint8 payload plus the vendor quant-state
         # buffers; `weight_scb` only exists on the 8-bit INT8 path.
