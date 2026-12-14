@@ -1053,8 +1053,41 @@ def test_value_contrast_preset_selects_value_scales(mode):
     assert (config.bits, config.codebook, config.seed) == (KVBitsConfig(2, 2), "cptc-rate2", 7)
     assert config.two_direction_fit == mode
     assert SealKVConfig.value_contrast_rate2().two_direction_fit is True
-    with pytest.raises(ValueError, match="MLX"):
-        make_kv_quant_cache(LlamaConfig(num_hidden_layers=1), config)
+    if mode == "four-token":
+        with pytest.raises(ValueError, match="MLX"):
+            make_kv_quant_cache(LlamaConfig(num_hidden_layers=1), config).layers[0]
+    else:
+        cache = make_kv_quant_cache(LlamaConfig(num_hidden_layers=1), config)
+        states = torch.empty(1, 1, 0, 128, dtype=torch.bfloat16)
+        with pytest.raises(ValueError, match="CUDA"):
+            cache.layers[0].lazy_initialization(states, states)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_cuda_per_token_value_scale_fit_keeps_codes_and_lowers_error():
+    config = LlamaConfig(hidden_size=128, head_dim=128, num_attention_heads=1, num_hidden_layers=1)
+    plain = make_kv_quant_cache(
+        config, SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2"),
+    ).layers[0]
+    fitted = make_kv_quant_cache(config, SealKVConfig.value_contrast_rate2(value_scales="per-token")).layers[0]
+    torch.manual_seed(0)
+    block = {
+        "k": torch.randn(1, 2, 16, 128, device="cuda", dtype=torch.bfloat16),
+        "v": torch.randn(1, 2, 16, 128, device="cuda", dtype=torch.bfloat16),
+    }
+    for layer in (plain, fitted):
+        layer.lazy_initialization(block["k"][..., :1, :], block["v"][..., :1, :])
+    baseline = plain._seal({n: t.clone() for n, t in block.items()})
+    tuned = fitted._seal({n: t.clone() for n, t in block.items()})
+    for name in ("k_codes", "k_mean", "k_step", "v_codes", "v_mean", "v_step"):
+        torch.testing.assert_close(tuned[name], baseline[name], rtol=0, atol=0)
+    assert not torch.equal(tuned["v_scale"], baseline["v_scale"])
+    assert torch.equal(tuned["k_scale"], baseline["k_scale"])
+    target = block["v"].float()
+    plain_error = (plain._read(baseline, "v", 2).float() - target).square().mean()
+    fitted_error = (fitted._read(tuned, "v", 2).float() - target).square().mean()
+    assert fitted_error < plain_error * 0.995
 
 
 def test_value_contrast_rejects_unknown_value_scale_mode():

@@ -90,6 +90,24 @@ The following paired medians cover 60 head/layer/context comparisons on Qwen4-35
 
 On an M5 Ultra, the synthetic MLX benchmark with Qwen4's head geometry measured 32K–128K cache builds within 0.5% of the key-only fit using paired medians. Across 128 subsequent dense attention steps with incremental seals, neither variant increased the paired median time at these lengths. [Timing script](../scripts/benchmark_sealkv_value_contrast.py)
 
+### CUDA value scales
+
+The CUDA cache accepts the same `per-token` preset through
+`SealKVConfig.value_contrast_rate2(value_scales="per-token")`. Its Triton
+encoder seals the block as usual, then replaces the variance-derived value
+scale with the least-squares scale
+`s = scale * (n . c) / (c . c)`, where `r = scale * n` is the centered value
+residual and `c = book[code]` is the decoded codebook row. Keys keep the stock
+rate-2 encode, so the key-side two-direction fit and the `four-token` variant
+stay MLX-only.
+
+On a GB10 at K2V2, sealing 512 sixteen-token value blocks with the fit lowered
+the value reconstruction NMSE from 0.074670 to 0.073999 (-0.9%) and cost 6.5%
+more wall time for that batch. The packed payload, packed means and steps are
+bitwise identical to the default encoder; only the BF16 `v_scale` values
+change. In a decode loop the extra kernel is one launch per 16-token seal,
+about 1 microsecond per step.
+
 ## Shared tables in the runtime
 
 Pass a `SealKVConfig` instance as `kv=`. Its six constructor fields are listed below. [Configuration source](../gptqmodel/utils/sealkv.py)

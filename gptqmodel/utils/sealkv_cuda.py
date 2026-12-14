@@ -259,12 +259,14 @@ def encode(rows, bits, book):
     return payload.view(*rows.shape[:-1], -1)
 
 
-def center_encode(rotated, mean, bits, book, *, out=None):
+def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
     """Center, normalize and trellis-encode 16-token blocks in one launch per batch.
 
     ``out`` optionally supplies the four `(payload, packed_mean, step, scale)`
     destination tensors in their final shapes. A steady decode passes arena
-    slices so the sealed block never needs a second copy.
+    slices so the sealed block never needs a second copy. ``fit_scale``
+    replaces the variance-derived row scale with a least-squares fit to the
+    encoded codebook row; the packed payload is unchanged.
     """
     if bits not in (2, 3, 4) or rotated.dtype != torch.float32 or not supported(rotated):
         raise ValueError("SealKV CUDA center-encode requires FP32 rows with supported geometry")
@@ -317,6 +319,8 @@ def center_encode(rotated, mean, bits, book, *, out=None):
                     book, back, payload, width, tokens, bits,
                     num_warps=warps, enable_fp_fusion=False,
                 )
+                if fit_scale:
+                    _fit_scale_block[(count,)](normalized, payload, book, scale, width, bits)
                 continue
             last_head = (start + count) // tokens
             _center_encode_block[(count,)](
@@ -325,6 +329,8 @@ def center_encode(rotated, mean, bits, book, *, out=None):
                 scale[start:], book, back, payload[start:], width, tokens, bits,
                 num_warps=warps, enable_fp_fusion=False,
             )
+            if fit_scale:
+                _fit_scale_block[(count,)](normalized, payload[start:], book, scale[start:], width, bits)
     if targets is not None:
         return targets
     return (
@@ -335,7 +341,7 @@ def center_encode(rotated, mean, bits, book, *, out=None):
     )
 
 
-def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *, out=None):
+def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *, out=None, fit_scale=False):
     """Center and encode key and value blocks in one paired launch.
 
     Both operands must use the same width. The row reductions are ordered by
@@ -432,6 +438,8 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
                     payload_k, payload_v, width, tokens, key_bits, value_bits,
                     num_warps=warps, enable_fp_fusion=False,
                 )
+                if fit_scale:
+                    _fit_scale_block[(count,)](normalized_v, payload_v, book, scale_v, width, value_bits)
                 continue
             last_head = (start + count) // tokens
             _center_encode_pair_block[(count, 2)](
@@ -443,6 +451,8 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
                 payload_k[start:], payload_v[start:], width, tokens, key_bits, value_bits,
                 num_warps=warps, enable_fp_fusion=False,
             )
+            if fit_scale:
+                _fit_scale_block[(count,)](normalized_v, payload_v[start:], book, scale_v[start:], width, value_bits)
     if targets is not None:
         return targets
     return (
@@ -610,6 +620,30 @@ if tl is not None:
         scale = tl.where(overflow, bounded_scale, regular_scale)
         tl.store(NORMALIZED + offset, normalized)
         tl.store(SCALE + head * T + tl.arange(0, T), scale)
+
+    @jit
+    def _fit_scale_block(NORMALIZED, CODES, BOOK, SCALE, D: tl.constexpr, B: tl.constexpr):
+        # Least-squares value scale for one 16-token block row:
+        # s = scale * (n . c) / (c . c) with r = scale * n and c = book[code].
+        row = tl.program_id(0)
+        col = tl.arange(0, D)
+        nbytes: tl.constexpr = D * B // 8
+        byte = col * B // 8
+        shift = col * B % 8
+        base = CODES + row.to(tl.int64) * nbytes
+        window = tl.load(base + byte).to(tl.int32)
+        window |= tl.load(base + (byte + 1) % nbytes).to(tl.int32) << 8
+        if B == 3:
+            extra = tl.load(base + (byte + 2) % nbytes, shift == 7, 0)
+            window |= extra.to(tl.int32) << 16
+        code = (window >> shift) & 1023
+        value = tl.load(BOOK + code)
+        normalized = tl.load(NORMALIZED + row.to(tl.int64) * D + col)
+        numerator = tl.sum(normalized * value, 0)
+        denominator = tl.sum(value * value, 0)
+        scale = tl.load(SCALE + row)
+        fitted = tl.where(denominator > 0, scale * numerator / tl.maximum(denominator, 1e-30), scale)
+        tl.store(SCALE + row, tl.maximum(fitted, 0.0))
 
     @jit
     def _center_encode_block(
