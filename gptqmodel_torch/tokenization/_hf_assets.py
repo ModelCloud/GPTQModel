@@ -113,4 +113,20 @@ def load_provider(provider, path, *inputs, **kwargs):
     vocab = kwargs.get("vocab_file", getattr(provider, "vocab_files_names", {}).get("vocab_file"))
     if isinstance(provider, type) and isinstance(vocab, (str, Path)) and str(vocab).endswith(".model"):
         provider = _native_provider(provider)
-    return provider.from_pretrained(path, *inputs, **kwargs)
+    return _adopt_owned_provider(provider.from_pretrained(path, *inputs, **kwargs))
+
+
+def _adopt_owned_provider(tokenizer):
+    """Swap a vendored Rust provider for its saved-graph-enabled subclass."""
+
+    try:
+        from gptqmodel.models.ports.owned_serialized_providers import OWNED_PROVIDERS
+    except ImportError:
+        return tokenizer
+    owned = OWNED_PROVIDERS.get(type(tokenizer))
+    if owned is None:
+        return tokenizer
+    # The subclass only adds an ``encode`` override, so replacing the class
+    # keeps the initialized Rust backend and every provider attribute.
+    object.__setattr__(tokenizer, "__class__", owned)
+    return tokenizer
