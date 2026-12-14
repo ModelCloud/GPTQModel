@@ -528,6 +528,110 @@ def test_disk_offload_of_a_tied_embedding_onloads_the_head(tmp_path):
     remove_hook_from_submodules(model)
 
 
+def test_disk_placement_offloads_packed_buffers(tmp_path):
+    """Packed weights are buffers, not parameters, and must follow ``disk>``."""
+
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.utils.model import simple_dispatch_model
+
+    torch.manual_seed(0)
+    source = nn.Linear(64, 64, bias=False)
+    groups = 2
+    scales = torch.rand(64, groups) * 0.05 + 1e-3
+    zeros = torch.randint(0, 1 << 4, (64, groups), dtype=torch.int32)
+    packed = TorchLinear(
+        bits=4,
+        group_size=32,
+        sym=False,
+        desc_act=False,
+        in_features=64,
+        out_features=64,
+        bias=False,
+        register_buffers=True,
+    )
+    packed.pack_original(source, scales, zeros)
+
+    class Wrapper(nn.Module):
+        def __init__(self, module):
+            super().__init__()
+            self.proj = module
+
+        def forward(self, x):
+            return self.proj(x)
+
+    model = Wrapper(packed).eval()
+    inputs = torch.randn(2, 64, dtype=torch.float16)
+    with torch.inference_mode():
+        expected = model(inputs)
+
+    offload_dir = tmp_path / "offload"
+    # The real load path always leaves a dense-tensor index behind; give the
+    # hook the same starting state so the regression observes the packed
+    # buffers, not a missing index.
+    offload_dir.mkdir()
+    (offload_dir / "index.json").write_text(
+        json.dumps({"dense.probe": {"dtype": "float32", "shape": [1]}})
+    )
+    simple_dispatch_model(
+        model, Placement({"": "disk>cpu"}), offload_dir=str(offload_dir)
+    )
+
+    # Every packed checkpoint tensor lives on disk and is re-materialized per
+    # forward; a buffer left resident would keep the whole quantized payload in
+    # RAM (and on an accelerator under ``disk>accel``).
+    assert packed.qweight.is_meta and packed.qzeros.is_meta and packed.scales.is_meta
+    stored = json.loads((offload_dir / "index.json").read_text())
+    assert {"proj.qweight", "proj.qzeros", "proj.scales"} <= set(stored)
+    with torch.inference_mode():
+        assert torch.equal(model(inputs), expected)
+
+
+def test_disk_placement_keeps_buffers_of_kernels_that_rewrite_them(tmp_path, monkeypatch):
+    """A kernel whose ``post_init`` rewrites packed tensors must stay resident."""
+
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.utils.model import simple_dispatch_model
+
+    monkeypatch.setattr(TorchLinear, "SUPPORTS_CPU_OFFLOAD", False)
+
+    torch.manual_seed(0)
+    source = nn.Linear(64, 64, bias=False)
+    scales = torch.rand(64, 2) * 0.05 + 1e-3
+    zeros = torch.randint(0, 1 << 4, (64, 2), dtype=torch.int32)
+    packed = TorchLinear(
+        bits=4,
+        group_size=32,
+        sym=False,
+        desc_act=False,
+        in_features=64,
+        out_features=64,
+        bias=False,
+        register_buffers=True,
+    )
+    packed.pack_original(source, scales, zeros)
+
+    class Wrapper(nn.Module):
+        def __init__(self, module):
+            super().__init__()
+            self.proj = module
+
+        def forward(self, x):
+            return self.proj(x)
+
+    model = Wrapper(packed).eval()
+    inputs = torch.randn(2, 64, dtype=torch.float16)
+    with torch.inference_mode():
+        expected = model(inputs)
+
+    offload_dir = tmp_path / "offload"
+    simple_dispatch_model(
+        model, Placement({"": "disk>cpu"}), offload_dir=str(offload_dir)
+    )
+    assert not packed.qweight.is_meta
+    with torch.inference_mode():
+        assert torch.equal(model(inputs), expected)
+
+
 def test_offloaded_weights_loader_resolves_tied_aliases(tmp_path):
     tensor = torch.arange(6, dtype=torch.float32).reshape(2, 3)
     index = {}
