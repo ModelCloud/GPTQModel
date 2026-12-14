@@ -33,7 +33,9 @@ def audio_sinusoids(length, width, device=None):
 
 
 def log_mel_frames(input_features, conv1, conv2, *, frame_lengths=None):
-    frames = F.gelu(conv1(input_features))
+    # Feature extractors can emit float32 while the encoder weights are loaded
+    # in a lower precision; match the first convolution's dtype and device.
+    frames = F.gelu(conv1(input_features.to(conv1.weight)))
     if frame_lengths is not None:
         lengths = torch.as_tensor(frame_lengths, device=frames.device)
         valid = torch.arange(frames.size(-1), device=frames.device) < lengths[:, None]
