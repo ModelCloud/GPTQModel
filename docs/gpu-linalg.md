@@ -1369,7 +1369,7 @@ available to the same checked and unchecked callers.
 | --- | --- | --- |
 | Eligible strided lower blocks | Pivot scan and dense elimination | Form multipliers and apply forward substitution |
 | Block that requires pivoting | Pivoted LU | Pivoted LU |
-| Qualified FP64 inverse | PyTorch | Native up to order 24 on RTX 4090 or 16 on R9700, with measured batch caps |
+| Qualified FP64 inverse | PyTorch | Native up to order 24 on RTX 4090 or 32 on R9700, with measured batch caps |
 
 ```mermaid
 flowchart TD
@@ -1402,6 +1402,28 @@ error `1.09e-7` against the FP64 oracle.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
 ```
+
+### FP64 inverse orders 17–32 on R9700
+
+The R9700 FP64 inverse was previously capped at order 16 and batch 128.
+Warmed public dispatch now shows that orders 17–32 stay ahead of Torch, and
+that orders through 16 keep winning well past batch 128. The widest winning
+batch shrinks as the order grows, so the envelope is a band rather than a
+rectangle:
+
+| Order | Winning batch range | Minimum speedup in band |
+| --- | --- | ---: |
+| 1–16 | 1–1024 | 1.97× |
+| 17–24 | 1–256 | 1.27× |
+| 25–32 | 1–256 | 1.15× |
+
+Beyond these batches the kernel loses to Torch — 0.70–0.94× at batch 512 for
+orders 17–32 — so those calls stay on the Torch path. The measured band
+edges are asserted by `test_fp64_inverse_envelope_matches_the_measured_bands`,
+and the earlier order-16 cap fails that test. The RTX 4090 and RTX 5090
+envelopes were re-measured and are unchanged: the 4090 already covers orders
+through 24 at every batch and through 32 from batch 8, and the 5090's
+order-16 cap is correct because public dispatch falls to 0.97× above it.
 
 ## Single-RHS LU solve coverage
 

@@ -222,6 +222,25 @@ def test_inverse_dispatch_on_mixed_strided_blocks(device, n, dtype):
 
 
 
+def test_fp64_inverse_envelope_matches_the_measured_bands(device):
+    from gptqmodel_torch.linalg._gpu_bridge import _device_target
+
+    def supported(n, batch):
+        return native.inv_ex_supported(torch.empty((batch, n, n), dtype=torch.float64, device=device))
+
+    target = _device_target(device)
+    if target == "gfx1201":
+        # Orders through 16 keep winning out to batch 1024; 17-32 stop at 256.
+        assert supported(16, 1024) and supported(32, 256) and supported(17, 256)
+        assert not supported(16, 2048) and not supported(32, 384)
+        assert not supported(33, 8)
+    elif target == "sm_120":
+        assert supported(16, 512) and not supported(17, 8)
+    else:
+        assert supported(24, 1) and supported(32, 8)
+        assert not supported(25, 1) and not supported(32, 7) and not supported(33, 8)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_strided_inverse_with_tiny_pivots_matches_dense_path(device, dtype):
     matrix = torch.eye(8, dtype=dtype, device=device).expand(3, -1, -1).clone()
