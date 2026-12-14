@@ -10,20 +10,28 @@ import torch
 from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
+#: FP64 orders where the native Jacobi solver beats Torch. The 32-row kernel
+#: template loses at orders 29-32 on Ada and 31-32 on Blackwell, while the
+#: 48-row template wins again from order 33. Bands are inclusive.
+_FP64_ROW_BANDS = {
+    "sm_89": ((1, 28), (33, 36)),
+    "sm_120": ((1, 30), (33, 38)),
+    "gfx1201": ((1, 48),),
+}
+
+
 def _max_rows(dtype: torch.dtype, batch: int, target: str | None) -> int:
     if target == "gfx1201":
-        if dtype == torch.float64:
-            return 48
-        if batch >= 16:
-            return 48
-        return 44 if batch >= 8 else 40
+        return 48
     if target == "sm_120":
-        if dtype == torch.float64:
-            return 22
         return 6 if batch == 1 else 2
-    if dtype == torch.float64:
-        return 24 if batch >= 32 else 22
     return 6
+
+
+def _rows_supported(rows: int, dtype: torch.dtype, batch: int, target: str | None) -> bool:
+    if dtype == torch.float64:
+        return any(low <= rows <= high for low, high in _FP64_ROW_BANDS.get(target, ()))
+    return 1 <= rows <= _max_rows(dtype, batch, target)
 
 
 def eigh_supported(
@@ -60,7 +68,7 @@ def eigh_supported(
 
     batch = matrix.size(0) if matrix.ndim == 3 else 1
     return (
-        1 <= rows <= _max_rows(matrix.dtype, batch, target)
+        _rows_supported(rows, matrix.dtype, batch, target)
         and 1 <= batch <= 64
         and (target != "gfx1201" or rows > 1 or batch == 1)
     )

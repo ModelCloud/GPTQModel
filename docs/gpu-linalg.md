@@ -1535,6 +1535,15 @@ well. It used symmetric and covariance inputs and both triangle selections.
 | RTX 4090 | 148 | 1.22× | 1.71× | 3.22× |
 | Radeon AI PRO R9700 | 486 | 1.17× | 2.19× | 4.28× |
 
+The FP64 envelope follows the measured kernel-template crossover rather than
+a single maximum order. On the RTX 5090, orders 1–30 and 33–38 stay native;
+the newly admitted 23–30 and 33–38 ranges run at 1.07–1.78×. The RTX 4090
+covers 1–28 and 33–36, with the new 23–28 and 33–36 ranges at 1.04–1.97×.
+Orders 29–32 fall to Torch because the 32-row template loses there, while the
+48-row template wins again from order 33. The R9700 runs FP32 and FP64 through
+the full 1–48 range at every batch size; the newly admitted FP32 orders 41–48
+run at 1.27–1.94×.
+
 The maximum normalized reconstruction error was below `1e-7` for FP32
 and `1.1e-14` for FP64. The sweep also checked orthogonality and eigenvalues
 against a CPU FP64 reference.
