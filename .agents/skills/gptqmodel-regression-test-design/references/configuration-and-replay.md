@@ -134,8 +134,8 @@ releases old state.
 ### Calibration mask meaning and shape
 
 Pass IDs `[[10, 11, 12], [20, 21, 22]]` with float masks
-`[[1.0, 0.5, 0.0], [0.0, 0.0, 0.0]]` through each affected container,
-including a Dataset object directly. Set `calibration_data_min_length=0`
+`[[1.0, 0.5, 0.0], [0.0, 0.0, 0.0]]` through a row list, a column
+mapping and a Dataset object directly. Set `calibration_data_min_length=0`
 and `batch_size=1`. After edge trimming expect only `[10, 11]` with both
 tokens kept. Casting before testing positivity loses 11. Classifying each
 row alone can admit the entire second row. Compare with explicit integer

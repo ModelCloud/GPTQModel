@@ -42,7 +42,13 @@ as bytes corrupts the text. The second exposes invalid byte lookups.
 Surround each literal with model pieces `["Ã", "©"]` on both sides.
 Assert the exact string, for example `énew-é-tokené`. This catches both
 decoding each piece separately and losing pending bytes at a literal.
-Include a literal with a space. Check direct conversion and public decode
-where the fixture has IDs for the pieces. Verify plain IDs still use the
-eligible native path. See [Kimi](../../../tests/test_kimi_native_decode.py)
-and [Dream](../../../tests/test_dream_local_port.py).
+Include a literal with a space. Check direct conversion and, where the
+fixture has IDs for the pieces, public decode.
+
+For each [Kimi port](../../../tests/test_kimi_native_decode.py), check
+`decode(ids)` and `decode(ids, skip_special_tokens=False)` against the
+literal expectation for both the added ID alone and the mixed sequence.
+Passing an explicit default can route around a native decoder that raises
+`KeyError` on runtime additions. Verify plain model IDs still take the
+eligible native path. For [Dream](../../../tests/test_dream_local_port.py),
+check the added ID through public decode even with a tiny model vocabulary.
