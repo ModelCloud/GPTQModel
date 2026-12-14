@@ -2574,7 +2574,17 @@ def ModelWriter(cls):
         )
         runtime_config = getattr(self.model, "config", None)
         if runtime_config is not None and hasattr(runtime_config, "tie_word_embeddings"):
-            model_config["tie_word_embeddings"] = bool(runtime_config.tie_word_embeddings)
+            tie_word_embeddings = bool(runtime_config.tie_word_embeddings)
+            # The wrapper flag can claim a tie while the checkpoint stores a
+            # distinct head (#4799). A packed head cannot be tied to the input
+            # embedding, and the loader resolves that pair as untied, so
+            # recording `true` would make the saved checkpoint unloadable.
+            resolved_tie = lm_head_is_tied(self.model)
+            if resolved_tie is not None:
+                tie_word_embeddings = resolved_tie
+            if isinstance(output_head, BaseQuantLinear):
+                tie_word_embeddings = False
+            model_config["tie_word_embeddings"] = tie_word_embeddings
         # `_copy_missing_checkpoint_files` copied the source checkpoint `.py`
         # files only when the export keeps remote-code metadata.
         _preserve_remote_code_config(
@@ -2684,6 +2694,19 @@ def ModelWriter(cls):
 
         # The config, quantize_config and model may be edited in place in save_quantized.
         config = copy.deepcopy(self.model.config)
+        # A wrapper flag can claim a tie while the checkpoint (and the live
+        # model) stores a distinct head. A packed head cannot share the input
+        # embedding, and the loader resolves that pair as untied, so persist
+        # the resolved decision or the saved checkpoint cannot be reloaded
+        # (#4799, #9666).
+        resolved_tie = lm_head_is_tied(self.model)
+        if resolved_tie is not None:
+            config.tie_word_embeddings = resolved_tie
+        output_embeddings = self.get_output_embeddings() if callable(
+            getattr(self, "get_output_embeddings", None)
+        ) else None
+        if isinstance(output_embeddings, BaseQuantLinear):
+            config.tie_word_embeddings = False
 
         quantize_config = copy.deepcopy(self.quantize_config)
         _record_gguf_block_fallbacks(self, quantize_config)

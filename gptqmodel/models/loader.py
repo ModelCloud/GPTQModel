@@ -39,6 +39,7 @@ from ..utils.tied_weights import (
     lm_head_is_tied,
     resolve_tied_weights_keys,
     retie_tied_weights,
+    snapshot_materialized_tied_weights,
     tied_weights_keys,
     word_embeddings_tied,
 )
@@ -2842,6 +2843,11 @@ def _direct_cpu_build(cls, model_local_path, checkpoint_dir, config, init_kwargs
     _convert_model_with_defuser(cls, model, cleanup_original=False)
     model._model_init_kwargs = stored_kwargs
     _maybe_print_module_tree(model=model)
+    # The direct path has no CheckpointSource. Resolve the declared ties from
+    # the materialized parameters so every consumer (quantize guard, cleanup,
+    # writer) sees the same answer as the lazy path: a config flag must not
+    # re-tie a distinct checkpoint head (#4799, #9667).
+    snapshot_materialized_tied_weights(model)
     return model
 
 

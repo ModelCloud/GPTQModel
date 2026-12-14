@@ -188,6 +188,45 @@ def snapshot_tied_weights_keys(
     return resolved
 
 
+def snapshot_materialized_tied_weights(model) -> Dict[str, str]:
+    """Resolve and stamp ties from an already-materialized model.
+
+    The direct CPU load does not build a ``CheckpointSource``, so it has no
+    checkpoint callback to consult. The live parameters are the result of that
+    load, so their storage identity is the same evidence: a declared pair is
+    tied only when both sides are one tensor.
+    """
+
+    def _has(name: str) -> Optional[bool]:
+        return _get_parameter_or_buffer(model, name) is not None
+
+    def _same(target: str, source: str) -> Optional[bool]:
+        target_param = _get_parameter_or_buffer(model, target)
+        source_param = _get_parameter_or_buffer(model, source)
+        if target_param is None or source_param is None:
+            return None
+        if target_param is source_param:
+            return True
+        # Distinct meta tensors all report data_ptr() == 0, so storage identity
+        # cannot answer. Leave the declared pair intact rather than report a
+        # false mismatch.
+        if getattr(target_param, "is_meta", False) or getattr(source_param, "is_meta", False):
+            return None
+        try:
+            return (
+                target_param.untyped_storage().data_ptr()
+                == source_param.untyped_storage().data_ptr()
+            )
+        except Exception:  # pragma: no cover - backend without untyped_storage
+            return False
+
+    return snapshot_tied_weights_keys(
+        model,
+        checkpoint_has_tensor=_has,
+        checkpoint_tensors_equal=_same,
+    )
+
+
 def tied_weights_keys(model) -> Optional[Dict[str, str]]:
     """Return the stamped snapshot, or ``None`` when the model has none."""
 
@@ -340,6 +379,16 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
         return False
     lm_head_name = lm_head_name or getattr(gptq_model, "lm_head", "lm_head")
 
+    # The load-time snapshot is the authority on whether this checkpoint really
+    # ties the head. A lazy shell starts with `lm_head.weight is
+    # embed.weight` (one shared meta placeholder) even when the checkpoint
+    # stores a distinct head, so the identity check below must not run before
+    # the snapshot. An empty snapshot means the checkpoint leaves the head
+    # untied (#4799).
+    snapshot = lm_head_is_tied(model, lm_head_name)
+    if snapshot is not None:
+        return snapshot
+
     # 1. Actual storage identity: the input embedding and output head are the
     #    same parameter (or share materialized storage).
     try:
@@ -389,14 +438,6 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
         return False
     if not checker(target_model=model, target_submodule=lm_head_module):
         return True
-
-    # A tied checkpoint may still contain `lm_head.weight` (Qwen3 stores it
-    # even though the head is tied). The load-time snapshot resolved this from
-    # the decoder config and the checkpoint, so prefer it over the wrapper's
-    # config flag (#4799, #4369).
-    snapshot = lm_head_is_tied(model, lm_head_name)
-    if snapshot is not None:
-        return snapshot
 
     config = getattr(model, "config", None)
     if not bool(getattr(config, "tie_word_embeddings", False)):
