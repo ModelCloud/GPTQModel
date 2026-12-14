@@ -493,24 +493,28 @@ the strided access pattern of a per-token reduction over the feature axis.
 Wide matrices use a split first pass and a second pass that combines column
 tiles and writes the final FP32 norm.
 
-The dispatch envelope is selected separately for each target GPU. It covers
-projection widths from 512 through 16,384 and row counts from 16 through
-4,096, with row limits chosen from measured non-regressing regions. Padded
-column strides are supported. Empty matrices, unsupported dtypes, gradient
-inputs, and shapes outside the measured envelope continue to use Torch.
+The dispatch envelope is a per-target table of row intervals, selected
+separately for each GPU. It covers projection widths from 256 through 16,384
+and row counts from 8 through 4,096, with intervals chosen from measured
+non-regressing regions; narrower matrices stop paying off sooner because the
+reduction becomes memory bound. Padded column strides are supported. Empty
+matrices, unsupported dtypes, gradient inputs, and shapes outside the
+measured envelope continue to use Torch.
 
 The sweep includes the natural row counts from 1 Mi-element and 2 Mi-element
 calibration chunks, both low-precision dtypes, and keeps inputs resident.
 
 | Device | Qualified cases | Minimum | Median | Maximum | Maximum relative error vs FP64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| RTX 5090 | 154 | 1.05× | 1.16× | 1.71× | 2.45e-7 |
-| RTX 4090 | 38 | 1.13× | 1.26× | 1.53× | 2.31e-7 |
-| Radeon AI PRO R9700 | 130 | 1.03× | 1.36× | 2.74× | 2.49e-7 |
+| RTX 5090 | 430 | 1.13× | 2.08× | 5.55× | 8.97e-8 |
+| RTX 4090 | 408 | 1.10× | 1.85× | 5.11× | 9.47e-8 |
+| Radeon AI PRO R9700 | 280 | 1.11× | 1.75× | 3.21× | 8.44e-8 |
 
-Measurements use warmed public `linalg_dispatch`, resident inputs, rotating
-Torch/native timing order, and the median of nine samples. Cases that did not
-remain above parity across repeated sweeps stay on Torch.
+The sweep crossed 17 widths from 256 through 16,384 with 16 row counts from 8
+through 4,096 for both low-precision dtypes. Measurements use warmed public
+`linalg_dispatch`, resident inputs, CUDA-graph timing, and the median of five
+samples. Cases that did not stay above 1.10× across repeated sweeps remain on
+Torch.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-feature-axis
