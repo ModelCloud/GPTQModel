@@ -61,3 +61,25 @@ def test_check_results_still_fails_when_quantized_result_misses_current_native_b
         harness.check_results({"arc_challenge": {"acc,none": 0.255}})
 
     assert harness.evaluate_model_calls == 1
+
+
+def test_native_baseline_reload_releases_the_quantized_model_first():
+    harness = _BaselineFallbackHarness(
+        {"arc_challenge": {"acc,none": 0.26}},
+    )
+    harness.model = object()
+    observed = {}
+    stub_evaluate_model = harness.evaluate_model
+
+    def _record_loaded_model(*args, **kwargs):
+        # Two full checkpoints cannot always be resident at once, so the
+        # reconciliation has to drop the quantized model before this runs.
+        observed["model_during_native_eval"] = harness.model
+        return stub_evaluate_model(*args, **kwargs)
+
+    harness.evaluate_model = _record_loaded_model
+
+    harness._get_current_native_eval_results()
+
+    assert observed["model_during_native_eval"] is None
+    assert harness.model is None
