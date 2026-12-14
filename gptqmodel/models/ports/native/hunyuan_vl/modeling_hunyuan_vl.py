@@ -8,7 +8,6 @@ from math import isqrt
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
@@ -19,6 +18,7 @@ from ...runtime import (
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
+    merge_with_config_defaults,
 )
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from ..hunyuan_v1_dense import modeling_hunyuan_v1_dense as core

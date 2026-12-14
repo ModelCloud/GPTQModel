@@ -10,7 +10,6 @@ from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin
 from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
@@ -32,6 +31,7 @@ from ..runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     can_return_tuple,
+    merge_with_config_defaults,
 )
 from ..runtime._framework_io import load_pretrained_model
 from .checkpoint import checkpoint_mapping

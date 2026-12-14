@@ -302,8 +302,11 @@ RUNTIME_MOVES = {
         },
         "runtime",
     ),
-    "transformers.utils": ({"TransformersKwargs", "can_return_tuple"}, "runtime"),
-    "transformers.utils.generic": ({"TransformersKwargs", "can_return_tuple"}, "runtime"),
+    "transformers.utils": ({"TransformersKwargs", "can_return_tuple", "merge_with_config_defaults"}, "runtime"),
+    "transformers.utils.generic": (
+        {"TransformersKwargs", "can_return_tuple", "merge_with_config_defaults"},
+        "runtime",
+    ),
     "transformers.utils.deprecation": ({"deprecate_kwarg"}, "runtime"),
 }
 

@@ -24,7 +24,6 @@ from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import CacheLayerMixin, DynamicCache, LinearAttentionCacheLayerMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.sensenova_loop_ops import MHCRouter, mhc_residual_layer, sinkhorn
@@ -40,7 +39,7 @@ from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5TextRotaryEmbedding,
     Qwen3_5VisionModel,
 )
-from ..runtime import BaseModelOutputWithPast, deprecate_kwarg
+from ..runtime import BaseModelOutputWithPast, deprecate_kwarg, merge_with_config_defaults
 from .configuration_sensenova_loop import SenseNovaLoopConfig, execution_plan
 
 

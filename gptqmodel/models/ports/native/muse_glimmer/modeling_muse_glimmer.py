@@ -8,13 +8,18 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, BaseModelOutputWithPooling, deprecate_kwarg
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import Gemma3RMSNorm, apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attention_forward

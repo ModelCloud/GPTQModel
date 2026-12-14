@@ -11,7 +11,6 @@ from transformers.masking_utils import (
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
 )
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
@@ -29,7 +28,12 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeSparseMoeBlock,
     Qwen3MoeTopKRouter,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, MoeModelOutputWithPast
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeModelOutputWithPast,
+    merge_with_config_defaults,
+)
 
 
 class LaraMiniConfig(GroupedConfigMixin, ModelingConfig):

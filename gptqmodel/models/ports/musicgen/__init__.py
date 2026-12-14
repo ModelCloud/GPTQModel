@@ -7,7 +7,6 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import ClassifierFreeGuidanceLogitsProcessor, GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
@@ -21,6 +20,7 @@ from ..runtime import (
     CausalLMOutputWithCrossAttentions,
     GradientCheckpointingLayer,
     can_return_tuple,
+    merge_with_config_defaults,
 )
 
 

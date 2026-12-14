@@ -10,14 +10,24 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from gptqmodel_torch.attention import alibi_key_padding
 
-from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
+from ...runtime import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPastAndCrossAttentions, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPastAndCrossAttentions,
+    GradientCheckpointingLayer,
+    merge_with_config_defaults,
+)
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import TransformerCausalLMForward
 from ..gpt_neox.modeling_gpt_neox import GPTNeoXRotaryEmbedding, apply_rotary_pos_emb

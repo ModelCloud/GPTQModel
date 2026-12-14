@@ -4,13 +4,18 @@
 
 import torch
 from torch import nn
-from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
+from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attention_lengths
 
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    merge_with_config_defaults,
+)
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, eager_attention_forward
 from .whisper.modeling_whisper import sinusoids
 

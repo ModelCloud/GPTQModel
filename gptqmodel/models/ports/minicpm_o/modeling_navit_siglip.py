@@ -23,13 +23,12 @@ from typing import Optional
 import torch
 from torch import nn
 from transformers.masking_utils import create_bidirectional_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
 from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipPreTrainedModel
 from ..native.siglip.modeling_siglip import SiglipVisionEmbeddings as NativeSiglipVisionEmbeddings
-from ..runtime import BaseModelOutputWithPooling
+from ..runtime import BaseModelOutputWithPooling, merge_with_config_defaults
 
 
 __all__ = ["SiglipVisionConfig", "SiglipVisionEmbeddings", "SiglipVisionTransformer"]

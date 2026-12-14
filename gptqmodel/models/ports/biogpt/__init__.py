@@ -6,7 +6,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
@@ -15,7 +14,7 @@ from ..configuration import ModelingConfig
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.opt.modeling_opt import OPTAttention, OPTPreTrainedModel
-from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer, merge_with_config_defaults
 
 
 class BioGptConfig(ModelingConfig):

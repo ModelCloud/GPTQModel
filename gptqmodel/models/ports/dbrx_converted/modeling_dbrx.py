@@ -18,7 +18,6 @@ from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation.utils import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.nn import dbrx_topk
@@ -37,6 +36,7 @@ from ..runtime import (
     MoeModelOutputWithPast,
     can_return_tuple,
     deprecate_kwarg,
+    merge_with_config_defaults,
 )
 from .configuration_dbrx import DbrxConfig
 

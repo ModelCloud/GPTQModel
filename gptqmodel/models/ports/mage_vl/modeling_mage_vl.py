@@ -12,7 +12,7 @@ from torch.nn import LayerNorm
 from transformers.cache_utils import Cache
 from transformers.generation.utils import GenerationMixin
 from transformers.utils.auto_docstring import auto_docstring
-from transformers.utils.generic import ModelOutput, is_flash_attention_requested, merge_with_config_defaults
+from transformers.utils.generic import ModelOutput, is_flash_attention_requested
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.attention import eager_attention as eager_attention_forward
@@ -28,6 +28,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     deprecate_kwarg,
+    merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from .configuration_mage_vl import MageVLConfig, MageVLVisionConfig

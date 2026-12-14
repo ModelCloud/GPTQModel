@@ -2,16 +2,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decorators the ports use on their forward methods.
 
-``can_return_tuple`` honours ``config.return_dict`` / ``return_dict=`` and
-``deprecate_kwarg`` renames a removed keyword argument. Both used to come from
-``transformers.utils``; keeping them here leaves the modeling path independent
-of the framework's version gates.
+``can_return_tuple`` honours ``config.return_dict`` / ``return_dict=``,
+``deprecate_kwarg`` renames a removed keyword argument, and
+``merge_with_config_defaults`` fills omitted forward arguments from the config.
+They used to come from ``transformers.utils``; keeping them here leaves the
+modeling path independent of the framework's version gates.
 """
 
+import logging
 import warnings
 from functools import wraps
 
 import torch
+
+
+logger = logging.getLogger(__name__)
+_warned: set[str] = set()
+
+
+def _warn_once(message):
+    if message not in _warned:
+        _warned.add(message)
+        logger.warning(message)
 
 
 def can_return_tuple(func):
@@ -66,5 +78,66 @@ def deprecate_kwarg(old_name, version=None, new_name=None, *, raise_if_both_name
             return func(*args, **kwargs)
 
         return wrapped_func
+
+    return wrapper
+
+
+def merge_with_config_defaults(func):
+    """Fill omitted forward arguments from ``self.config``.
+
+    Explicit positional or keyword arguments win. ``use_cache`` is downgraded
+    under gradient checkpointing, an unknown vision feature strategy is
+    rejected, and ``is_causal`` is exposed on the config for the mask helpers
+    for the duration of the call.
+    """
+
+    names = ("use_cache", "vision_feature_layer", "vision_feature_select_strategy", "vision_aspect_ratio")
+
+    @wraps(func)
+    def wrapper(self, *args, **kwargs):
+        for name in names:
+            index = None
+            if name in func.__code__.co_varnames:
+                index = func.__code__.co_varnames.index(name) - 1  # -1 for self
+            if index is not None and len(args) > index and args[index] is not None:
+                value = args[index]
+            elif kwargs.get(name) is not None:
+                value = kwargs[name]
+            else:
+                value = getattr(self.config, name, None)
+            if value is None:
+                continue
+            if name == "use_cache":
+                # Same condition as `GradientCheckpointingLayer`: nothing is
+                # checkpointed without gradients.
+                if getattr(self, "gradient_checkpointing", False) and self.training and torch.is_grad_enabled() and value:
+                    _warn_once(
+                        "`use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`."
+                    )
+                    value = False
+            elif name == "vision_feature_select_strategy" and value not in ("default", "full"):
+                raise ValueError(
+                    f"`Unexpected select feature strategy: {value}. Please select from ['default', 'full']."
+                )
+            if index is not None and len(args) > index:
+                args = list(args)
+                args[index] = value
+                args = tuple(args)
+            else:
+                kwargs[name] = value
+        is_causal = kwargs.get("is_causal", getattr(self.config, "is_causal", None))
+        if is_causal is not None:
+            had_is_causal = hasattr(self.config, "is_causal")
+            original = getattr(self.config, "is_causal", None)
+            self.config.is_causal = is_causal
+            kwargs["is_causal"] = is_causal
+        try:
+            return func(self, *args, **kwargs)
+        finally:
+            if is_causal is not None:
+                if had_is_causal:
+                    self.config.is_causal = original
+                else:
+                    del self.config.is_causal
 
     return wrapper

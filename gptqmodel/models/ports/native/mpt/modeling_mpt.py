@@ -7,15 +7,24 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
+from ...runtime import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.mpt_layers import MptAttention, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
 from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
 
-from ...runtime import BaseModelOutputWithPastAndCrossAttentions, GradientCheckpointingLayer
+from ...runtime import (
+    BaseModelOutputWithPastAndCrossAttentions,
+    GradientCheckpointingLayer,
+    merge_with_config_defaults,
+)
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import TransformerCausalLMForward
 from .configuration_mpt import MptConfig

@@ -15,7 +15,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.power_retention import exponential_retention
@@ -33,6 +32,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     deprecate_kwarg,
+    merge_with_config_defaults,
 )
 from .configuration_brumby import BrumbyConfig
 

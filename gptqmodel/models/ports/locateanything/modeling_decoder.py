@@ -9,7 +9,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.processing_utils import Unpack
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ...dispatch import is_dispatch_cache
@@ -22,6 +21,7 @@ from ..runtime import (
     TransformersKwargs,
     can_return_tuple,
     deprecate_kwarg,
+    merge_with_config_defaults,
 )
 from .configuration_locateanything import normalize_block_config
 from .mask_utils import (
