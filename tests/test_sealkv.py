@@ -221,7 +221,7 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
         (1, 24576, False, 2, 2, 8),
         (8, 4096, False, 2, 2, 4),
         (8, 8192, False, 2, 2, 4),
-        (8, 32768, False, 2, 2, 8),
+        (8, 32768, False, 2, 2, 16),
         (2, 32768, False, 4, 2, 16),
         (4, 32768, False, 4, 2, 16),
         (8, 32768, False, 4, 2, 16),
@@ -236,6 +236,12 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
         (4, 81920, False, 2, 2, 16),
         (8, 131072, False, 2, 2, 32),
         (4, 131072, False, 4, 4, 16),
+        (16, 8192, False, 2, 2, 4),
+        (16, 16384, False, 2, 2, 16),
+        (16, 32768, False, 2, 2, 32),
+        (16, 49152, False, 2, 2, 32),
+        (32, 65536, False, 2, 2, 32),
+        (32, 16384, False, 4, 2, 16),
     ],
 )
 def test_packed_attention_strip_schedule(batch, context, output_only, key_bits, value_bits, expected):

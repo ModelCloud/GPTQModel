@@ -1257,7 +1257,7 @@ def _attention_strip(batch, qheads, dim, context, blocks, dtype, output_only, ke
     # More independent CTAs hide the two wider dots at batch one.
     if output_only and dtype == torch.bfloat16:
         return 1
-    if batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 131072:
+    if batch <= 32 and qheads >= 16 and dim == 128 and 4096 <= context <= 131072:
         # Short sequences are launch-bound. Longer sequences need enough CTAs
         # to hide the wider dots, while oversized strips duplicate the shared
         # sink and tail work.
@@ -1266,15 +1266,19 @@ def _attention_strip(batch, qheads, dim, context, blocks, dtype, output_only, ke
         if context >= 49152:
             # K4V2 spends more of each tile decoding K, so the long-context
             # schedule gives it more independent work than balanced widths.
-            if batch == 1:
-                return 16 if (key_bits, value_bits) == (4, 2) else 8
-            if batch == 2:
+            if batch <= 2:
                 return 16 if (key_bits, value_bits) == (4, 2) else 8
             return 32 if batch >= 8 else 16
         if context >= 24576:
+            # Wide batches already fill the GPU; give each CTA a long run of
+            # packed blocks instead of adding more splits.
+            if batch >= 16:
+                return 32
             if batch > 1 and (key_bits, value_bits) == (4, 2):
                 return 16
-            return 8
+            return 16 if batch >= 8 else 8
+        if context >= 12288:
+            return 16 if batch >= 16 else 4
         return 4
     return 4 if blocks >= 2048 else 1
 
