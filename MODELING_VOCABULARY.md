@@ -139,8 +139,8 @@ disabled value in a normalized config represents a valid feature state.
 Modeling code imports framework primitives from
 `gptqmodel/models/ports/runtime`: attention backends, gradient checkpointing,
 the forward decorators (`can_return_tuple`, `deprecate_kwarg`,
-`merge_with_config_defaults`), the output-capture hooks (`capture_outputs`,
-`OutputRecorder`), `TransformersKwargs` and flash-attention kwargs, output
+`merge_with_config_defaults`), the deprecation helper (`deprecate_attr`), the
+output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs` and flash-attention kwargs, output
 dataclasses, and the generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)

@@ -22,7 +22,7 @@ from datetime import timedelta
 from transformers.image_utils import make_nested_list_of_images
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from transformers.utils import auto_docstring, is_num2words_available, logging
-from transformers.utils.deprecation import deprecate_attr
+from ...runtime import deprecate_attr
 
 
 # Adapted from gptqmodel.models.ports.native.smolvlm.video_processing_smolvlm.DEFAULT_VIDEO_INTRO

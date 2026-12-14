@@ -21,7 +21,7 @@ from transformers.audio_utils import AudioInput, make_list_of_audio
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from transformers.utils import auto_docstring, logging
-from transformers.utils.deprecation import deprecate_attr
+from ...runtime import deprecate_attr
 
 
 logger = logging.get_logger(__name__)
