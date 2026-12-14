@@ -19,6 +19,8 @@ omit the head so its save size does not change.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import torch
 from safetensors import safe_open
@@ -32,6 +34,7 @@ from transformers import (
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.internvl import InternVLQModel
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 from gptqmodel.utils.tied_weights import (
     resolve_tied_weights_keys,
@@ -224,6 +227,46 @@ def test_untied_qwen_head_survives_quantize_and_save(tmp_path):
     saved_heads = _saved_heads(saved)
     assert len(saved_heads) == 1
     assert torch.equal(next(iter(saved_heads.values())), source_head)
+
+
+@pytest.mark.parametrize("offload_to_disk", [True, False])
+def test_untied_head_can_be_quantized_and_reloaded(tmp_path, offload_to_disk):
+    """A distinct head is quantizable and its saved config must not claim a tie.
+
+    The wrapper flag is ``True`` while the checkpoint stores a separate head.
+    The loader resolves the pair as untied, so ``lm_head=True`` must be
+    accepted; after quantization the saved ``config.json`` must record
+    ``tie_word_embeddings: false`` or reloading looks for a ``lm_head.weight``
+    that the packed checkpoint no longer stores (#9666, #9667, #9668).
+    """
+
+    source = tmp_path / "source"
+    saved = tmp_path / "saved"
+    _save_internvl(source, text_tied=False, top_tied=True)
+
+    model = GPTQModel.load(
+        str(source),
+        GPTQConfig(
+            bits=4,
+            group_size=32,
+            offload_to_disk=offload_to_disk,
+            lm_head=True,
+        ),
+        device="cpu",
+        dtype=torch.float16,
+    )
+    model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
+    assert isinstance(model.get_output_embeddings(), BaseQuantLinear)
+    assert model.get_output_embeddings().weight is not model.get_input_embeddings().weight
+
+    model.save(str(saved))
+
+    saved_config = json.loads((saved / "config.json").read_text())
+    assert saved_config["tie_word_embeddings"] is False
+
+    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16)
+    assert isinstance(reloaded.get_output_embeddings(), BaseQuantLinear)
+    assert reloaded.get_output_embeddings().weight is not reloaded.get_input_embeddings().weight
 
 
 def test_word_embeddings_tied_requires_both_levels():

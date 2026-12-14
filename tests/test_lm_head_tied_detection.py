@@ -97,3 +97,26 @@ def test_nested_text_config_does_not_hide_genuine_shared_storage():
     model.config.text_config = types.SimpleNamespace(tie_word_embeddings=True)
     model.lm_head.weight = model.embed_tokens.weight
     assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_resolved_untied_snapshot_wins_over_a_shared_meta_placeholder():
+    """A lazy shell shares one meta placeholder even for a distinct head.
+
+    The checkpoint resolved the pair as untied (an empty snapshot); the shell's
+    placeholder identity must not override that (#9667).
+    """
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    model.lm_head.weight = model.embed_tokens.weight
+    model._gptqmodel_tied_weights_keys = {}
+
+    assert not ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_resolved_tied_snapshot_wins_over_independent_storage():
+    """A checkpoint that stores only the shared tensor stays tied."""
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+
+    assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
