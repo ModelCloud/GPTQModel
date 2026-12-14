@@ -108,9 +108,28 @@ and trailing widths 128–4096. The minimum and median speedups were
 1.02× and 1.37× on RTX 4090, and 1.03× and 1.12× on R9700. Feedback
 matrices matched bitwise.
 
+CPTC YAQA also has a fused feedback kernel for FP64 factors with 8- or
+16-row diagonal tiles. It keeps each factor tile and the corresponding
+transposed RHS tile in shared memory, clears diagonal feedback blocks while
+writing the FP32 result, and avoids materializing the intermediate FP64
+solution. The fused route now selects the extension for the input device on
+RTX 5090 as well as RTX 4090 and R9700.
+
+The feedback sweep covered FP64 factor widths 256–12,288, both 8- and
+16-row tiles, and contiguous and transposed Cholesky layouts. The wider
+cases beyond the strided solver's envelope were checked against an
+independent Torch FP64 solve after clearing the diagonal blocks.
+
+| Device | Minimum vs Torch | Median vs Torch | Maximum vs Torch | Median vs materialized native |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 5090 | 3.52× | 16.85× | 32.22× | 2.95× |
+| RTX 4090 | 4.02× | 16.59× | 27.79× | 3.46× |
+| Radeon AI PRO R9700 | 3.32× | 5.61× | 9.80× | 3.46× |
+
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --feedback-sweep --repetitions 15
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --yaqa-output --repetitions 20
 ```
 
 ### Padded RHS views and intermediate orders

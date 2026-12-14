@@ -17,7 +17,28 @@ from gptqmodel_torch.linalg._gpu_solve_triangular import (
 from gptqmodel_torch.unit_lower_solve_cuda import triangular_solve
 
 
-WIDTHS = (512, 528, 640, 768, 896, 1024, 1152, 1536, 2048, 2304, 2560, 3072, 3584, 3840, 4096)
+WIDTHS = (
+    256,
+    272,
+    512,
+    528,
+    640,
+    768,
+    896,
+    1024,
+    1152,
+    1536,
+    2048,
+    2304,
+    2560,
+    3072,
+    3584,
+    3840,
+    4096,
+    6144,
+    8192,
+    12288,
+)
 SHAPES = tuple((width, rows) for rows in (8, 16) for width in WIDTHS)
 
 
@@ -75,7 +96,7 @@ def _sweep_matrices(repetitions, *, padded=False):
                     height, length = (width, rows) if column_major else (rows, width)
                     if padded:
                         storage = torch.randn((height + 2, length + 5), device="cuda", dtype=dtype)
-                        rhs = storage[1:-1, 2:length + 2]
+                        rhs = storage[1:-1, 2 : length + 2]
                     else:
                         rhs = torch.randn((height, length), device="cuda", dtype=dtype)
                     if column_major:
@@ -135,10 +156,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interleaved", action="store_true", help="use row-major Cholesky storage")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--yaqa-output", action="store_true", help="measure the full YAQA solve, diagonal clearing and FP32 output")
+    group.add_argument(
+        "--yaqa-output", action="store_true", help="measure the full YAQA solve, diagonal clearing and FP32 output"
+    )
     group.add_argument("--matrix-sweep", action="store_true", help="sweep small single systems with dense RHS layouts")
     group.add_argument("--feedback-sweep", action="store_true", help="sweep the quantizer solve and feedback multiply")
-    group.add_argument("--padded-rhs-sweep", action="store_true", help="sweep padded row-major and column-major RHS views")
+    group.add_argument(
+        "--padded-rhs-sweep", action="store_true", help="sweep padded row-major and column-major RHS views"
+    )
     parser.add_argument("--repetitions", type=int, default=40)
     args = parser.parse_args()
     if args.repetitions <= 0:
@@ -151,11 +176,18 @@ def main():
     if args.feedback_sweep:
         _sweep_feedback(args.repetitions)
         return
-    labels = ["Torch", "General native", "Strided native"]
-    if args.yaqa_output:
-        labels.append("Fused")
-    print("width rows | " + " | ".join(f"{label} event/wall µs" for label in labels)
-          + " | Torch / selected | Strided native / selected")
+    print(
+        "width rows | "
+        + " | ".join(
+            f"{label} event/wall µs"
+            for label in (
+                ("Torch", "General native", "Strided native", "Fused")
+                if args.yaqa_output
+                else ("Torch", "General native", "Strided native")
+            )
+        )
+        + " | Torch / selected | Strided native / selected"
+    )
     for width, rows in SHAPES:
         factor, system, rhs = _operands(width, rows, args.interleaved)
         groups = width // rows
@@ -169,26 +201,33 @@ def main():
             result.view(groups, rows, groups, rows)[diagonal, :, diagonal, :] = 0
             return result.float()
 
-        calls = [lambda op=op: run(op) for op in (torch.linalg.solve_triangular, triangular_solve, solve_triangular)]
+        operations = [torch.linalg.solve_triangular]
+        if solve_triangular_supported(system, rhs, upper=True):
+            operations.extend((triangular_solve, solve_triangular))
+        calls = [lambda op=op: run(op) for op in operations]
         reference = calls[0]()
         for call in calls[1:]:
-            torch.testing.assert_close(call(), reference, rtol=1e-6 if args.yaqa_output else 1e-13,
-                                       atol=1e-7 if args.yaqa_output else 1e-14)
+            torch.testing.assert_close(
+                call(), reference, rtol=1e-6 if args.yaqa_output else 1e-13, atol=1e-7 if args.yaqa_output else 1e-14
+            )
         if args.yaqa_output:
+
             def fused():
                 return try_cptc_feedback(factor, rows)
 
-            torch.testing.assert_close(fused(), calls[-1](), rtol=0, atol=0)
+            if len(calls) == 3:
+                torch.testing.assert_close(fused(), calls[-1](), rtol=0, atol=0)
+            else:
+                torch.testing.assert_close(fused(), reference.float(), rtol=1e-6, atol=1e-12)
             calls.append(fused)
 
         timings = _measure(calls, args.repetitions)
         columns = " | ".join(f"{event:8.2f} / {wall:8.2f}" for event, wall in timings)
+        strided = timings[2][1] / timings[-1][1] if len(timings) > 3 else float("nan")
         print(
-            f"{width:5d} {rows:4d} | {columns} | {timings[0][1] / timings[-1][1]:.2f}x"
-            f" | {timings[2][1] / timings[-1][1]:.2f}x",
+            f"{width:5d} {rows:4d} | {columns} | {timings[0][1] / timings[-1][1]:.2f}x | {strided:.2f}x",
             flush=True,
         )
-
 
 
 if __name__ == "__main__":

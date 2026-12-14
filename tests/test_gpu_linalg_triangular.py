@@ -25,8 +25,8 @@ def device():
 
 @pytest.fixture
 def batched_device(device):
-    if not supported_device(torch.empty((), device=device)):
-        pytest.skip("batched and fused feedback kernels require RTX 4090 or Radeon AI PRO R9700")
+    if not supported_device(torch.empty((), device=device), kernel="solve_triangular"):
+        pytest.skip("batched and fused feedback kernels require a supported GPU")
     return device
 
 
@@ -242,6 +242,9 @@ def test_matrix_solve_uses_the_input_cuda_architecture():
             solution = try_gpu("solve_triangular", factor, rhs)
             assert solution is not None and solution.device == operand
             torch.testing.assert_close(solution, torch.full_like(rhs, 3), rtol=0, atol=0)
+            feedback_factor = torch.eye(512, dtype=torch.float64, device=operand) * 2
+            feedback = native.try_cptc_feedback(feedback_factor, 8)
+            assert feedback is not None and feedback.device == operand
             assert torch.cuda.current_device() == current.index
 
 
@@ -253,11 +256,26 @@ def test_fused_feedback_matches_strided_fp64_solve(batched_device, interleaved, 
     factor = rhs.permute(2, 0, 1).reshape(width, width)
     groups = width // rows
     diagonal = torch.arange(groups, device=device)
-    expected = native.solve_triangular(system, rhs, upper=True).permute(2, 0, 1).reshape(width, width)
+    expected = torch.linalg.solve_triangular(system, rhs, upper=True).permute(2, 0, 1).reshape(width, width)
     expected.view(groups, rows, groups, rows)[diagonal, :, diagonal, :] = 0
     actual = native.try_cptc_feedback(factor, rows)
     assert actual is not None and actual.is_contiguous() and actual.dtype == torch.float32
     torch.testing.assert_close(actual, expected.float(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("interleaved", [False, True])
+@pytest.mark.parametrize("width,rows", [(256, 8), (12288, 16)])
+def test_fused_feedback_extended_width_boundaries(batched_device, interleaved, width, rows):
+    device = batched_device
+    system, rhs = _operands(width, rows, device, interleaved)
+    factor = rhs.permute(2, 0, 1).reshape(width, width)
+    groups = width // rows
+    diagonal = torch.arange(groups, device=device)
+    expected = torch.linalg.solve_triangular(system, rhs, upper=True).permute(2, 0, 1).reshape(width, width)
+    expected.view(groups, rows, groups, rows)[diagonal, :, diagonal, :] = 0
+    actual = native.try_cptc_feedback(factor, rows)
+    assert actual is not None
+    torch.testing.assert_close(actual, expected.float(), rtol=1e-6, atol=1e-12)
 
 
 def test_fused_feedback_preserves_nonfinite_propagation(batched_device):
@@ -283,6 +301,9 @@ def test_fused_feedback_replays_on_the_current_stream(batched_device):
     assert native.try_cptc_feedback(factor, 7) is None
     assert native.try_cptc_feedback(factor[:-1, :-1], rows) is None
     assert native.try_cptc_feedback(factor[:0, :0], rows) is None
+    assert native.try_cptc_feedback(torch.eye(128, dtype=torch.float64, device=device), rows) is None
+    oversized = torch.empty((1, 1), dtype=torch.float64, device=device).expand(12304, 12304)
+    assert native.try_cptc_feedback(oversized, rows) is None
     stream = torch.cuda.Stream(device=device)
     stream.wait_stream(torch.cuda.current_stream(device))
     graph = torch.cuda.CUDAGraph()

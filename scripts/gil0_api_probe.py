@@ -1593,7 +1593,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 if not torch.equal(matrix_output, matrix_rhs):
                     raise AssertionError("CUDA/HIP triangular solve changed the padded RHS result")
 
-            if not supported_device(sliced):
+            if not supported_device(sliced, kernel="solve_triangular"):
                 return
             factor = torch.full((rows, rows), 0.125, dtype=torch.float64, device=device).triu(1)
             factor.diagonal().fill_(2)

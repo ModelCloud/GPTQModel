@@ -21,7 +21,7 @@ def solve_triangular_supported(
     if not left or type(A) is not torch.Tensor or type(B) is not torch.Tensor:
         return False
     matrix = A.ndim == B.ndim == 2
-    if not supported_device(A, kernel="solve_triangular" if matrix else None):
+    if not supported_device(A, kernel="solve_triangular"):
         return False
     if A.layout != torch.strided or B.layout != torch.strided:
         return False
@@ -90,7 +90,7 @@ def try_cptc_feedback(factor: torch.Tensor, rows: int) -> torch.Tensor | None:
     """Return packed FP32 feedback for a lower Cholesky factor on the measured GPUs."""
     if (
         torch.compiler.is_compiling()
-        or not supported_device(factor)
+        or not supported_device(factor, kernel="solve_triangular")
         or factor.layout != torch.strided
         or factor.dtype != torch.float64
         or factor.ndim != 2
@@ -103,13 +103,13 @@ def try_cptc_feedback(factor: torch.Tensor, rows: int) -> torch.Tensor | None:
     width = factor.shape[0]
     if (
         rows not in (8, 16)
-        or not 512 <= width <= 4096
+        or not 256 <= width <= 12288
         or width % rows
         or factor.shape[1] != width
         or not (factor.is_contiguous() or factor.stride() == (1, width))
     ):
         return None
     try:
-        return load_kernel("solve_triangular").cptc_feedback(factor, rows)
+        return load_kernel("solve_triangular", factor.device).cptc_feedback(factor, rows)
     except KernelBuildError:
         return None
