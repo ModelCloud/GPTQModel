@@ -1,16 +1,17 @@
 # CUDA and HIP linear algebra
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
-GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
-inverse, symmetric eigendecomposition, reduced QR, pivoted LU, vector norms,
-and rank-2 triangular solves have measured coverage on the RTX 5090.
+GeForce RTX 4090, NVIDIA GeForce RTX 5090, and AMD Radeon AI PRO R9700.
+Measured operations include Cholesky factorization and inverse, symmetric
+eigendecomposition, reduced QR and SVD, pseudoinverse, pivoted LU, vector
+norms, and rank-2 triangular solves.
 Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, reduced QR, pivoted LU, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 measured operations | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -906,6 +907,58 @@ changed by at most `1.4e-15` in relative Frobenius norm.
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 160 32 512)
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes $(seq 576 64 2048)
+```
+
+## Native Jacobi SVD and pseudoinverse on three GPU families
+
+The FP32 SVD and pseudoinverse share FP64 one-sided Jacobi rotations.
+The RTX 5090 uses the input device's `sm_120` build. The R9700 also
+qualifies additional matrices with up to 32 rows and columns through
+128 batch entries. Long rectangles have batch floors by GPU and shape.
+Explicit Torch driver and output options follow the Torch path.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| RTX 5090 | PyTorch | Native on measured shapes |
+| Per-matrix workspace | Both Jacobi matrices in shared memory or both in global memory | Prefer shared memory, with a split workspace that can keep the right vectors in shared memory |
+| Jacobi round schedule | Recompute the pair endpoints with remainder operations each round | Advance and wrap the two endpoints |
+| Checked status through batch 128 | PyTorch device status reduction | Copy the flags on the current stream and call the original Torch error check for any failed entry |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{svd_supported or pinv_supported}
+    G -- Eligible --> L[Load the input device extension]
+    G -- Other inputs or options --> T[PyTorch]
+    L --> J[run_jacobi launches on the current stream]
+    J --> C{Batch through 128}
+    C -- Yes --> F[Copy the status flags]
+    C -- No --> E[Check status through Torch]
+    F -- All succeeded --> R[Return factors or inverse]
+    F -- Failed entry --> E
+    E -- All succeeded --> R
+    E -- Jacobi declines input --> T
+```
+
+Warmed public dispatch was timed across FP32 square and rectangular
+matrices with dimensions 1–256, both orientations, unbatched calls, and
+leading batch dimensions with up to 128 entries. The table covers the
+qualified random-input sweep.
+
+| GPU | Timed calls | Minimum vs Torch | Median vs Torch | Median vs previous native for orders through 16 |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 2,024 | 1.06× | 6.48× | 1.06× |
+| RTX 5090 | 1,994 | 1.19× | 6.17× | — |
+| Radeon AI PRO R9700 | 2,770 | 1.49× | 9.45× | 1.18× |
+
+The 740 newly covered small R9700 calls had a median speedup of
+5.96×. On overlapping shapes the RTX 4090 and R9700 matched the
+previous native outputs bit for bit. The maximum normalized SVD
+reconstruction error in FP64 was `6.93e-8`. The pseudoinverse tests
+also check the FP64 Torch oracle and the rank cutoff fallback.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-compact --iterations 2
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-compact --iterations 2
 ```
 
 ## SVD and pseudoinverse with a long dimension up to 256

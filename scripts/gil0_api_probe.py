@@ -953,10 +953,10 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
 
         device = svd_thread.device
         torch.cuda.set_device(device)
-        for shape in ((3, 8, 8), (4, 16, 224)):
+        for shape in ((3, 8, 8), (2, 4, 64, 64), (4, 16, 224)):
             matrix = torch.randn(shape, generator=svd_thread.generator)
             if shape[-2] == shape[-1]:
-                matrix += 8.0 * torch.eye(shape[-1])
+                matrix += (2.0 * shape[-1] ** 0.5) * torch.eye(shape[-1])
             expected = torch.linalg.pinv(matrix.double()).float()
             with torch.cuda.stream(svd_thread.stream):
                 gpu_matrix = matrix.to(device)
@@ -1792,8 +1792,8 @@ def run_child(name: str) -> int:
     if name == "Native GPU SVD and pinv":
         from gptqmodel_torch.linalg._gpu_bridge import supported_device
 
-        if not all(supported_device(torch.empty(0, device=f"cuda:{index}")) for index in (0, 1)):
-            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
+        if not all(supported_device(torch.empty(0, device=f"cuda:{index}"), kernel="svd") for index in (0, 1)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090, RTX 5090, or Radeon AI PRO R9700 GPUs"}))
             return 0
     if name in {
         "ADMM-Q eigensolve and rank update",
