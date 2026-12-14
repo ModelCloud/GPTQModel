@@ -62,6 +62,7 @@ __all__ = [
 ]
 
 SAFE_WEIGHTS_NAME = "model.safetensors"
+_SAFE_WEIGHTS_NAMES = (SAFE_WEIGHTS_NAME, "pytorch_model.safetensors")
 WEIGHTS_NAME = "pytorch_model.bin"  # recognized only to refuse it
 
 KeyConverter = Callable[[str], Optional[str]]
@@ -82,6 +83,21 @@ def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
     return files
 
 
+def _checkpoint_directory_candidate(
+    checkpoint: Union[str, os.PathLike],
+) -> Optional[str]:
+    """Select one local checkpoint layout, preferring a root single file."""
+
+    entries = os.listdir(checkpoint)
+    for filename in _SAFE_WEIGHTS_NAMES:
+        if filename in entries:
+            return os.path.join(checkpoint, filename)
+    indexes = [entry for entry in entries if entry.endswith(".safetensors.index.json")]
+    if len(indexes) > 1:
+        raise ValueError(f"{checkpoint} contains more than one `.index.json` file: {sorted(indexes)}.")
+    return os.path.join(checkpoint, indexes[0]) if indexes else None
+
+
 def _checkpoint_selection(
     checkpoint: Union[str, os.PathLike],
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
@@ -95,19 +111,20 @@ def _checkpoint_selection(
         else:
             return _safe([checkpoint]), None
     elif os.path.isdir(checkpoint):
-        entries = os.listdir(checkpoint)
-        if SAFE_WEIGHTS_NAME in entries:
-            return _safe([os.path.join(checkpoint, SAFE_WEIGHTS_NAME)]), None
-        indexes = [entry for entry in entries if entry.endswith(".safetensors.index.json")]
-        if not indexes:
+        selected = _checkpoint_directory_candidate(checkpoint)
+        if selected is None:
+            entries = os.listdir(checkpoint)
             if WEIGHTS_NAME in entries or any(entry.endswith(".bin.index.json") for entry in entries):
                 raise UnsafeCheckpointError(
                     f"{checkpoint} only has pickle-based weights; WeightLoader loads safetensors only."
                 )
-            raise ValueError(f"{checkpoint} contains no `{SAFE_WEIGHTS_NAME}` or `.safetensors.index.json`.")
-        if len(indexes) > 1:
-            raise ValueError(f"{checkpoint} contains more than one `.index.json` file: {sorted(indexes)}.")
-        index_file = os.path.join(checkpoint, indexes[0])
+            raise ValueError(
+                f"{checkpoint} contains no recognized safetensors single file "
+                "or `.safetensors.index.json`."
+            )
+        if selected.endswith(".safetensors"):
+            return _safe([selected]), None
+        index_file = selected
     else:
         raise ValueError(
             "`checkpoint` must be a state-dict file, a shard index, or a folder containing either; "
