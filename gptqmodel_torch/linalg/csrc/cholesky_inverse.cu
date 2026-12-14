@@ -239,7 +239,7 @@ __device__ float4 load_gram_columns(const float* inverse, int n, int k, int col)
 }
 
 template <typename T, Product kind, bool compact_status = false, int depth_tile = 16,
-          int product_tile = 64, int thread_tile = 4, bool vectorized_gram = false>
+          int product_tile = 64, int thread_tile = 4, bool vectorized = false>
 __global__ void multiply_tiles(
     const T* factor,
     const T* inverse,
@@ -293,7 +293,7 @@ __global__ void multiply_tiles(
     T sum[thread_tile][thread_tile] = {};
     T partial[thread_tile][thread_tile] = {};
     for (int k_base = first_k; k_base < depth; k_base += depth_tile) {
-        if constexpr (vectorized_gram) {
+        if constexpr (vectorized && kind == Product::gram) {
             static_assert(std::is_same_v<T, float> && kind == Product::gram && thread_tile == 4);
             constexpr int vectors_per_row = product_tile / 4;
             #pragma unroll
@@ -312,6 +312,47 @@ __global__ void multiply_tiles(
                 b_tile[inner][(col + 1) ^ swap] = b.y;
                 b_tile[inner][(col + 2) ^ swap] = b.z;
                 b_tile[inner][(col + 3) ^ swap] = b.w;
+            }
+        } else if constexpr (vectorized && kind == Product::left) {
+            static_assert(std::is_same_v<T, float> && kind == Product::left && thread_tile == 4);
+            constexpr int vectors_per_depth = depth_tile / 4;
+            constexpr int vectors_per_row = product_tile / 4;
+            #pragma unroll
+            for (int index = lane; index < product_tile * vectors_per_depth; index += product_threads) {
+                const int local_a_row = index / vectors_per_depth;
+                const int local_a_k = (index % vectors_per_depth) * 4;
+                const int row = row_begin + local_a_row;
+                const int k = k_base + local_a_k;
+                float4 loaded = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                if (row < rows && k < depth && k <= row) {
+                    const float* values = inverse + (bottom + row) * n + bottom + k;
+                    if (k + 3 < depth && k + 3 <= row) {
+                        loaded = *reinterpret_cast<const float4*>(values);
+                    } else {
+                        loaded.x = values[0];
+                        if (k + 1 < depth && k + 1 <= row) loaded.y = values[1];
+                        if (k + 2 < depth && k + 2 <= row) loaded.z = values[2];
+                    }
+                }
+                a_tile[local_a_k][local_a_row] = loaded.x;
+                a_tile[local_a_k + 1][local_a_row] = loaded.y;
+                a_tile[local_a_k + 2][local_a_row] = loaded.z;
+                a_tile[local_a_k + 3][local_a_row] = loaded.w;
+            }
+            #pragma unroll
+            for (int index = lane; index < depth_tile * vectors_per_row; index += product_threads) {
+                const int inner = index / vectors_per_row;
+                const int column = (index % vectors_per_row) * 4;
+                const int k = k_base + inner;
+                const int col = col_begin + column;
+                const float4 b = (k < depth && col < cols)
+                    ? *reinterpret_cast<const float4*>(temporary + (blockIdx.z * half + k) * half + col)
+                    : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                const int swap = depth_tile == 32 ? column / 32 : 0;
+                b_tile[inner][column ^ swap] = b.x;
+                b_tile[inner][(column + 1) ^ swap] = b.y;
+                b_tile[inner][(column + 2) ^ swap] = b.z;
+                b_tile[inner][(column + 3) ^ swap] = b.w;
             }
         } else {
             #pragma unroll
@@ -387,7 +428,7 @@ __global__ void multiply_tiles(
             }
         }
     }
-    if constexpr (vectorized_gram) {
+    if constexpr (vectorized && kind == Product::gram) {
         const int row = row_begin + local_row;
         const int col = col_begin + local_col;
         if (row_begin > col_begin && row + 3 < n && col + 3 < n) {
@@ -500,6 +541,14 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
             if (n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0) {
                 gram = deeper_gram ? multiply_tiles<T, Product::gram, false, 32, 64, 4, true> :
                     multiply_tiles<T, Product::gram, false, 16, 64, 4, true>;
+            }
+            // The left merge reads the row-major inverse along its reduction
+            // axis, so adjacent lanes share a row once the matrix is wide
+            // enough to amortize the wider loads. The packed right product is
+            // contiguous, so both operands use four-element loads.
+            if (n >= 2048 && n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0) {
+                multiply_left = deeper_merge ? multiply_tiles<T, Product::left, false, 32, 64, 4, true> :
+                    multiply_tiles<T, Product::left, false, 16, 64, 4, true>;
             }
         }
     }

@@ -728,6 +728,34 @@ PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 12
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes $(seq 17 32)
 ```
 
+### Vectorized loads in large triangular merges
+
+At orders 2048 and above, each merge level's left product reads the
+row-major inverse along its reduction axis. Adjacent lanes now read
+neighboring four-element spans of one row instead of separate rows, and
+the packed right product uses aligned four-element loads. Tiles that
+cross the triangular boundary still load only initialized entries, and
+the FP32 accumulation order and symmetric Gram store are unchanged.
+Smaller orders keep the scalar merge because the extra wide loads did not
+win there.
+
+| GPU | Median vs previous native | Minimum vs previous native | Median vs Torch |
+| --- | ---: | ---: | ---: |
+| RTX 5090 | 1.15× | 1.12× | 3.22× |
+| RTX 4090 | 1.09× | 1.04× | 3.14× |
+| Radeon AI PRO R9700 | 1.08× | 1.04× | 2.57× |
+
+The warmed sweep covered 22 orders from 512 through 8192, including 15 at
+or above the 2048 threshold, with both factor layouts and triangles and a
+preallocated output. Every order at or above 2048 was bitwise equal to
+the previous kernel, orders below 2048 keep the scalar merge, and the
+FP64-solve reference stayed within `1e-6` relative norm.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --merge-sweep --out
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --merge-sweep --row-major --upper
+```
+
 ## Cholesky inverse on RTX 5090 and factors through order 64
 
 Cholesky inverse selects a JIT extension from the input tensor's GPU. The

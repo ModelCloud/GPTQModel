@@ -228,7 +228,7 @@ def test_blocked_fp64_inverse_fallback(device):
 
 
 def test_unaligned_output_uses_the_same_gram_arithmetic(device):
-    order = 1568
+    order = 2112
     factor = _factor(device, order)
     expected = cholesky_inverse(factor)
     allocation = torch.full((order * order + 2,), float("nan"), device=device)
@@ -237,6 +237,65 @@ def test_unaligned_output_uses_the_same_gram_arithmetic(device):
     assert cholesky_inverse(factor, out=output) is output
     assert torch.equal(output, expected)
     assert allocation[0].isnan() and allocation[-1].isnan()
+
+
+@pytest.mark.parametrize(("upper", "row_major"), [(False, False), (True, True)])
+def test_vectorized_merge_preserves_alias_and_matches_fp64_solve(device, upper, row_major):
+    # The last merge has one 32-row tail in a 64-wide output tile.
+    order = 2080
+    allocation = torch.zeros(order * order + 2, device=device)
+    allocation[0] = allocation[-1] = float("nan")
+    source = allocation[1:-1].view(order, order)
+    if not row_major:
+        source = source.mT
+    source.diagonal().fill_(1)
+    source.diagonal(1 if upper else -1).fill_(-0.25)
+    source.diagonal(32 if upper else -32).fill_(0.125)
+    assert source.data_ptr() % 16 != 0
+    generator = torch.Generator(device=device).manual_seed(41)
+    rhs = torch.randn((order, 3), device=device, dtype=torch.float64, generator=generator)
+    lower = (source.mT if upper else source).double()
+    expected = torch.linalg.solve_triangular(
+        lower.mT, torch.linalg.solve_triangular(lower, rhs, upper=False), upper=True,
+    )
+    del lower
+    version = source._version
+    actual = try_gpu("cholesky_inverse", source, upper=upper, out=source)
+    assert actual is source
+    assert source._version == version + 1
+    assert torch.equal(actual, actual.mT)
+    assert allocation[0].isnan() and allocation[-1].isnan()
+    projected = actual.double() @ rhs
+    assert (projected - expected).norm() <= 1e-6 * expected.norm()
+
+
+@pytest.mark.parametrize("order", [2080, 4096])
+@pytest.mark.parametrize(("upper", "row_major"), [(False, False), (True, True)])
+def test_vectorized_left_merge_matches_fp64_solve(device, order, upper, row_major):
+    # The kernel selects the vectorized merge for FP32 orders of at least
+    # 2048 that are a multiple of four when the output is 16-byte aligned.
+    # A freshly allocated block satisfies that alignment, so this covers the
+    # wide-load branch; the unaligned 2080 case above covers the scalar one.
+    allocation = torch.zeros(order * order, device=device)
+    assert allocation.data_ptr() % 16 == 0
+    source = allocation.view(order, order)
+    if not row_major:
+        source = source.mT
+    source.diagonal().fill_(1)
+    source.diagonal(1 if upper else -1).fill_(-0.25)
+    source.diagonal(32 if upper else -32).fill_(0.125)
+    generator = torch.Generator(device=device).manual_seed(43)
+    rhs = torch.randn((order, 3), device=device, dtype=torch.float64, generator=generator)
+    lower = (source.mT if upper else source).double()
+    expected = torch.linalg.solve_triangular(
+        lower.mT, torch.linalg.solve_triangular(lower, rhs, upper=False), upper=True,
+    )
+    del lower
+    actual = try_gpu("cholesky_inverse", source, upper=upper, out=source)
+    assert actual is source
+    assert torch.equal(actual, actual.mT)
+    projected = actual.double() @ rhs
+    assert (projected - expected).norm() <= 1e-6 * expected.norm()
 
 
 def test_small_inverse_shape_limits(device):
