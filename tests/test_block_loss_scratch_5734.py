@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Issue #5734: GPTQ/GPTAQ/FOEM must not keep a full rows x columns loss buffer.
+"""Issue #5734: the GPTQ family must not keep a full rows x columns loss buffer.
 
 The block pass only reads the per-block loss as one scalar for ``avg_loss``.
 It used to zero-fill a W-sized fp32 ``Losses`` tensor (plus a per-block
 ``Losses1`` in GPTAQ/FOEM). The tests below pin the replacement contract:
 
-* the only W-sized fp32 ``zeros_like`` allocation is the quantized output
-  ``Q``, and
+* GPTQ/GPTAQ/FOEM keep only the W-sized quantized output ``Q``;
+* QQQ also overwrites ``Q`` and makes no W-sized ``zeros_like`` allocation;
 * ``avg_loss`` still equals the independently summed per-column loss.
 
 The loss oracle uses a positive diagonal Hessian: with no off-diagonal
@@ -24,10 +24,14 @@ import torch.nn as nn
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
-from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
+from gptqmodel.quantization import qqq as qqq_module
+from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QQQConfig, QuantizeConfig
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.quantization.qqq import quantize as qqq_quantize
+from gptqmodel.quantization.quantizer import FitLimits
 
 
 ROWS, COLUMNS, BLOCK, GROUP = 16, 64, 16, 16
@@ -48,6 +52,18 @@ def _qcfg(kind):
     return QuantizeConfig(**common)
 
 
+def _qqq_qcfg():
+    return QQQConfig(
+        bits=4,
+        group_size=GROUP,
+        sym=True,
+        desc_act=False,
+        act_group_aware=False,
+        fallback=None,
+        offload_to_disk=False,
+    )
+
+
 def _task(kind):
     torch.manual_seed(5734)
     linear = nn.Linear(COLUMNS, ROWS, bias=False)
@@ -62,6 +78,18 @@ def _task(kind):
         task.dXXT = torch.zeros_like(task.H)
     task.nsamples = SAMPLES
     task._gptaq_batch_request_count = BATCH_REQUESTS
+    return task
+
+
+def _qqq_task():
+    torch.manual_seed(5734)
+    linear = nn.Linear(COLUMNS, ROWS, bias=False)
+    named = NamedModule(linear, name="proj", full_name="model.layers.0.proj", layer_index=0)
+    task = QQQ(named, _qqq_qcfg())
+    task.quantizer.configure(4, perchannel=True, sym=True, groupsize=GROUP)
+    task.H = torch.eye(COLUMNS, dtype=torch.float32) * COLUMNS
+    task._materialized_samples = SAMPLES
+    task.nsamples = SAMPLES
     return task
 
 
@@ -130,6 +158,18 @@ def test_block_pass_keeps_no_full_loss_buffer(kind, monkeypatch):
     assert calls == [torch.float32]
 
 
+def test_qqq_block_pass_keeps_no_full_loss_or_quantized_buffer(monkeypatch):
+    task = _qqq_task()
+    calls = _spy_on_w_shaped_zeros_like(monkeypatch)
+
+    task.quantize(blocksize=BLOCK + 1)
+
+    # QQQ writes every Q and loss column before reading it, so neither needs a
+    # full-projection zero-fill. BLOCK + 1 also exercises the ragged final
+    # slice of the reusable loss scratch.
+    assert calls == []
+
+
 @pytest.mark.parametrize("kind", ["gptq", "gptaq", "foem"])
 def test_block_pass_reports_the_same_avg_loss(kind):
     task = _task(kind)
@@ -142,3 +182,44 @@ def test_block_pass_reports_the_same_avg_loss(kind):
     expected = _expected_avg_loss(kind, _expected_loss_total(task, captured["factor"]))
     assert isinstance(avg_loss, float)
     assert avg_loss == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+def test_qqq_block_pass_reports_the_same_avg_loss(monkeypatch):
+    task = _qqq_task()
+    captured = {}
+    real_recover = qqq_module.recover_damped_hessian_factor
+
+    def recording_recover(hessian, **kwargs):
+        factor, damp = real_recover(hessian, **kwargs)
+        captured["factor"] = factor.detach().clone()
+        return factor, damp
+
+    monkeypatch.setattr(qqq_module, "recover_damped_hessian_factor", recording_recover)
+
+    weight = task.layer.weight.detach().float().clone()
+    quantizer = copy.deepcopy(task.quantizer)
+    result = task.quantize(blocksize=BLOCK + 1)
+    avg_loss = result[5]
+
+    limits = FitLimits.for_module(task.layer)
+    factor = captured["factor"]
+    total = torch.zeros((), dtype=torch.float32)
+    for start in range(0, COLUMNS, GROUP):
+        stop = min(start + GROUP, COLUMNS)
+        quantizer.fit_weight(weight[:, start:stop], limits)
+        for column in range(start, stop):
+            q = qqq_quantize(
+                weight[:, column : column + 1],
+                quantizer.scale,
+                quantizer.zero,
+                quantizer._maxq_value,
+                quantizer.sym,
+                quantizer.groupsize,
+                code_lo=quantizer.code_lo,
+                code_hi=quantizer.code_hi,
+            ).flatten()
+            d = factor[column, column]
+            total += ((weight[:, column] - q) ** 2 / d**2).sum() / 2
+
+    assert isinstance(avg_loss, float)
+    assert avg_loss == pytest.approx(total.item() / SAMPLES, rel=1e-5, abs=1e-6)
