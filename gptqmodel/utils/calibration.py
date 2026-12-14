@@ -844,9 +844,20 @@ def _is_integer_sequence(value: Any) -> bool:
     return _is_integer_scalar(value)
 
 
+def _saved_graph_encode_ids(tokenizer, text, add_special_tokens):
+    try:
+        from gptqmodel_torch.tokenization.saved_graph_encode import calibration_encode_ids
+    except ImportError:
+        return None
+    return calibration_encode_ids(tokenizer, text, add_special_tokens)
+
+
 def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
     encode_ids = getattr(tokenizer, "_encode_calibration_ids", None)
-    if callable(encode_ids) and (ids := encode_ids(text, add_special_tokens)) is not None:
+    ids = encode_ids(text, add_special_tokens) if callable(encode_ids) else None
+    if ids is None:
+        ids = _saved_graph_encode_ids(tokenizer, text, add_special_tokens)
+    if ids is not None:
         tokenizer._eventual_warn_about_too_long_sequence(ids, max_length=None, verbose=True)
         input_ids = torch.tensor([ids], dtype=torch.long)
         return {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
