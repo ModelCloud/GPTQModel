@@ -19,6 +19,7 @@ requests; every other call keeps the provider.
 
 import json
 from threading import Lock
+from time import perf_counter
 from weakref import WeakKeyDictionary
 
 
@@ -28,6 +29,9 @@ _MIN_ROW_CHARS = 256
 # up to the same budget across rows.
 _BUILD_AFTER_ROW_SECONDS = 0.050
 _BUILD_AFTER_TOTAL_SECONDS = 0.500
+# A short row may trigger the build only after this many timed graph rows show
+# that the native encoder is actually faster than the provider.
+_GRAPH_SPEED_ROWS = 3
 _PROBES = (
     "Hello, world!",
     "  spaced 中文 café ⚡ 1234",
@@ -39,7 +43,18 @@ _cache_lock = Lock()
 
 
 class _State:
-    __slots__ = ("lock", "graph", "vocab_size", "disabled", "provider_seconds")
+    __slots__ = (
+        "lock",
+        "graph",
+        "vocab_size",
+        "disabled",
+        "provider_seconds",
+        "provider_rows",
+        "short_rows",
+        "graph_seconds",
+        "graph_rows",
+        "monitor_graph",
+    )
 
     def __init__(self):
         self.lock = Lock()
@@ -47,6 +62,11 @@ class _State:
         self.vocab_size = None
         self.disabled = False
         self.provider_seconds = 0.0
+        self.provider_rows = 0
+        self.short_rows = 0
+        self.graph_seconds = 0.0
+        self.graph_rows = 0
+        self.monitor_graph = False
 
 
 def _retire(state):
@@ -134,10 +154,11 @@ def _build(state, backend, text, text_ids, add_special_tokens):
         return None
     state.graph = graph
     state.vocab_size = backend.get_vocab_size(with_added_tokens=True)
+    state.monitor_graph = True
     return graph
 
 
-def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed):
+def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed, short):
     with state.lock:
         if state.disabled:
             return None
@@ -147,6 +168,13 @@ def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed):
                 _retire(state)
             return state.graph
         state.provider_seconds += elapsed
+        state.provider_rows += 1
+        if short:
+            state.short_rows += 1
+            # One short row must never pay for a graph build. Let its measured
+            # provider time accumulate so a later row can amortize the build.
+            if state.short_rows < 2:
+                return None
         if (
             elapsed < _BUILD_AFTER_ROW_SECONDS
             and state.provider_seconds < _BUILD_AFTER_TOTAL_SECONDS
@@ -177,20 +205,32 @@ def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
 
     if graph is not None:
         with state.lock:
+            started = perf_counter()
             try:
-                return list(
+                ids = list(
                     graph.encode(text, add_special_tokens=add_special_tokens).ids
                 )
             except Exception:
                 _retire(state)
                 return None
+            if state.monitor_graph:
+                state.graph_seconds += perf_counter() - started
+                state.graph_rows += 1
+                if state.graph_rows >= _GRAPH_SPEED_ROWS:
+                    state.monitor_graph = False
+                    provider_seconds = state.provider_seconds / max(
+                        1, state.provider_rows
+                    )
+                    graph_seconds = state.graph_seconds / state.graph_rows
+                    if graph_seconds >= provider_seconds:
+                        # The graph is not paying for itself on this row shape.
+                        _retire(state)
+                        return None
+            return ids
 
-    # Only a row long enough to amortize the build may trigger one. A shorter
-    # row uses the verified graph once it exists, and the provider until then.
-    if len(text) < min_chars:
-        return None
-
-    from time import perf_counter
+    # A short row cannot trigger a build on its own, but its measured provider
+    # time counts toward the accumulated budget that decides the build.
+    short = len(text) < min_chars
 
     started = perf_counter()
     reference = list(
@@ -200,19 +240,21 @@ def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
 
     # The provider result is already correct; return it even when no graph was
     # built, so the caller never repeats the same encode just to fall back.
-    _graph_for(state, backend, text, reference, add_special_tokens, elapsed)
+    _graph_for(state, backend, text, reference, add_special_tokens, elapsed, short)
     return reference
 
 
 def calibration_encode_ids(tokenizer, text, add_special_tokens):
     """Return ids for one plain calibration row, or None when ineligible.
 
-    The first qualifying row is timed; a provider that is already fast keeps its
-    path so no large graph is retained. A slow provider pays a one-time graph
-    build, verified against the provider on probes and the row itself. A row
-    that does not trigger a build returns the provider ids already computed.
-    Only the build is gated on row length: once a graph is verified, shorter
-    rows use it as well.
+    Every row is timed, including rows shorter than the build floor, so a
+    dataset made only of short rows can amortize the graph. A single short row
+    never triggers a build; later rows use the accumulated budget. A slow
+    provider pays a one-time graph build, verified against the provider on
+    probes and the row itself. A row that does not trigger a build returns the
+    provider ids already computed. Once a graph exists, short rows use it too,
+    and it is retired if it is not faster than the provider over the first few
+    rows.
     """
 
     return _encode_ids(tokenizer, text, add_special_tokens, _MIN_ROW_CHARS)

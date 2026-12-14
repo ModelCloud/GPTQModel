@@ -51,6 +51,44 @@ class _CorruptBackend:
         return _Row([(ids[0] + 1) % self.get_vocab_size(), *ids[1:]])
 
 
+class _Clock:
+    """Deterministic stand-in for ``perf_counter``."""
+
+    def __init__(self):
+        self.value = 0.0
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class _TimedBackend:
+    """Provider backend whose encodes consume a fixed amount of clock time."""
+
+    def __init__(self, backend, clock, seconds):
+        self._backend = backend
+        self._clock = clock
+        self._seconds = seconds
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+    def encode(self, *args, **kwargs):
+        self._clock.advance(self._seconds)
+        return self._backend.encode(*args, **kwargs)
+
+
+def _patch_clock(monkeypatch, clock):
+    """Patch the module clock, or the time module on a pre-fix checkout."""
+
+    if hasattr(saved_graph_encode, "perf_counter"):
+        monkeypatch.setattr(saved_graph_encode, "perf_counter", clock)
+    else:
+        monkeypatch.setattr("time.perf_counter", clock)
+
+
 def _build_backend():
     backend = Tokenizer(models.BPE())
     backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
@@ -158,8 +196,11 @@ def test_encode_failure_retires_the_snapshot(build_immediately):
 
 def test_short_rows_and_ineligible_state_use_the_provider(build_immediately):
     provider = _Provider(_build_backend())
+    short = "short row"
 
-    assert saved_graph_encode.calibration_encode_ids(provider, "short row", True) is None
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) == (
+        provider._tokenizer.encode(short, add_special_tokens=True).ids
+    )
 
     provider._tokenizer.enable_padding(pad_id=0, pad_token="<pad>")
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
@@ -194,9 +235,102 @@ def test_short_rows_use_an_existing_verified_graph(build_immediately):
 def test_short_rows_do_not_build_a_graph(monkeypatch):
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
     provider = _Provider(_build_backend())
+    short = "Two cats."
 
-    assert saved_graph_encode.calibration_encode_ids(provider, "Two cats.", True) is None
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) == (
+        provider._tokenizer.encode(short, add_special_tokens=True).ids
+    )
     assert saved_graph_encode._cache[provider].graph is None
+
+
+def test_short_rows_accumulate_provider_time_into_a_build(monkeypatch):
+    clock = _Clock()
+    _patch_clock(monkeypatch, clock)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 3600.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.5)
+    provider = _Provider(_TimedBackend(_build_backend(), clock, 0.1))
+    short = "Two cats drink café."
+    expected = provider._tokenizer.encode(short, add_special_tokens=True).ids
+
+    # The first short row never pays for a build, but its provider time is
+    # retained for the accumulated budget.
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) == expected
+    state = saved_graph_encode._cache[provider]
+    assert state.graph is None
+    assert state.provider_seconds == pytest.approx(0.1)
+
+    for _ in range(3):
+        assert saved_graph_encode.calibration_encode_ids(provider, short, True) == expected
+    assert state.graph is None
+    assert state.provider_seconds == pytest.approx(0.4)
+
+    # The fifth short row reaches the 0.5 s budget and builds the graph.
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) == expected
+    assert state.graph is not None
+    assert state.monitor_graph is True
+
+    # The next rows use the verified graph and keep it because it is faster.
+    for _ in range(saved_graph_encode._GRAPH_SPEED_ROWS):
+        assert saved_graph_encode.calibration_encode_ids(provider, short, True) == expected
+    assert state.graph is not None
+    assert state.monitor_graph is False
+    assert state.graph_rows == saved_graph_encode._GRAPH_SPEED_ROWS
+
+
+def test_single_short_row_never_pays_for_a_build(monkeypatch):
+    clock = _Clock()
+    _patch_clock(monkeypatch, clock)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.5)
+    provider = _Provider(_TimedBackend(_build_backend(), clock, 10.0))
+    short = "Two cats."
+
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) == (
+        provider._tokenizer.encode(short, add_special_tokens=True).ids
+    )
+    state = saved_graph_encode._cache[provider]
+    assert state.provider_seconds == pytest.approx(10.0)
+    assert state.short_rows == 1
+    assert state.graph is None
+
+
+def test_slow_graph_falls_back_to_the_provider(monkeypatch):
+    clock = _Clock()
+    _patch_clock(monkeypatch, clock)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 3600.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.5)
+
+    real_saved_graph = saved_graph_encode._saved_graph
+
+    def slow_saved_graph(serialized):
+        graph = real_saved_graph(serialized)
+
+        class _SlowGraph:
+            def encode(self, *args, **kwargs):
+                clock.advance(1.0)
+                return graph.encode(*args, **kwargs)
+
+        return _SlowGraph()
+
+    monkeypatch.setattr(saved_graph_encode, "_saved_graph", slow_saved_graph)
+    provider = _Provider(_TimedBackend(_build_backend(), clock, 0.1))
+    short = "Two cats drink café."
+    expected = provider._tokenizer.encode(short, add_special_tokens=True).ids
+
+    # Five short rows reach the budget and build the graph.
+    for _ in range(5):
+        assert saved_graph_encode.calibration_encode_ids(provider, short, True) == expected
+    state = saved_graph_encode._cache[provider]
+    assert state.graph is not None
+    assert state.monitor_graph is True
+
+    # The graph is slower than the provider, so it is retired after the first
+    # few timed rows and the provider takes over again.
+    for _ in range(saved_graph_encode._GRAPH_SPEED_ROWS - 1):
+        assert saved_graph_encode.calibration_encode_ids(provider, short, True) == expected
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) is None
+    assert state.graph is None
+    assert state.disabled is True
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) is None
 
 
 def test_calibration_dispatch_matches_the_provider(build_immediately):

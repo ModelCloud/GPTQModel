@@ -319,25 +319,31 @@ flowchart TD
     B --> C{"state.disabled?"}
     C -->|Yes| P["Provider encode"]
     C -->|No| D{"state.graph available?"}
-    D -->|No| E{"Row reaches graph build budget?"}
-    E -->|No| P
-    E -->|Yes| F["Build and verify SavedGraph"]
-    F -->|Failure| R["_retire state"]
-    F -->|Success| G["SavedGraph.encode"]
-    D -->|Yes| H{"Provider vocabulary size matches?"}
-    H -->|No| R
-    H -->|Yes| G
-    G -->|Exception| R
-    G -->|Success| I["Return native IDs"]
+    D -->|No| E["Time provider encode"]
+    E --> F{"First short row?"}
+    F -->|Yes| P
+    F -->|No| G{"Row or accumulated budget reached?"}
+    G -->|No| P
+    G -->|Yes| H["Build and verify SavedGraph"]
+    H -->|Failure| R["_retire state"]
+    H -->|Success| I["SavedGraph.encode"]
+    D -->|Yes| J{"Provider vocabulary size matches?"}
+    J -->|No| R
+    J -->|Yes| I
+    I -->|Exception| R
+    I -->|Not faster on first rows| R
+    I -->|Success| K["Return native IDs"]
     R --> P
     style R fill:#fdd,stroke:#c00
 ```
 
 | Lifecycle state | Earlier behavior | Current behavior | Code evidence |
 | --- | --- | --- | --- |
-| Vocabulary growth after the direct graph lookup | Disabled dispatch but retained `state.graph` and `state.vocab_size` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:46-51`, `:163-167` |
-| Graph encode exception | Disabled dispatch but retained `state.graph` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:174-178` |
-| Vocabulary mismatch during graph construction | Cleared the graph but kept the obsolete vocabulary size | The same retirement path clears all retained snapshot state | `gptqmodel_torch/tokenization/saved_graph_encode.py:124-136` |
+| Short row before a build | Returned `None` without timing the provider, so short-only sets never reached the budget | Provider time is measured and accumulated; the first short row still cannot build | `gptqmodel_torch/tokenization/saved_graph_encode.py:161-183`, `:231-243` |
+| Slow graph after a build | Kept permanently once verification passed | Timed for the first rows and retired when it is not faster than the provider | `gptqmodel_torch/tokenization/saved_graph_encode.py:216-228` |
+| Vocabulary growth after the direct graph lookup | Disabled dispatch but retained `state.graph` and `state.vocab_size` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:72-78`, `:196-203` |
+| Graph encode exception | Disabled dispatch but retained `state.graph` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:72-78`, `:209-215` |
+| Vocabulary mismatch during graph construction | Cleared the graph but kept the obsolete vocabulary size | The same retirement path clears all retained snapshot state | `gptqmodel_torch/tokenization/saved_graph_encode.py:72-78` |
 
 ## Saved-graph plain ID encoding
 
@@ -395,9 +401,19 @@ build budget on its first qualifying row, so later rows take the native path.
 ### Short calibration rows
 
 `calibration_encode_ids` uses the saved graph for every plain row once one is
-verified; the 256-character floor only decides whether a row may trigger the
-one-time build. Before that change, a dataset of short rows kept paying the
-provider even after a long row had built and verified the graph.
+verified. Short rows are timed too, so a calibration set made only of short
+rows can reach the accumulated build budget; a single short row never triggers
+a build. After the build, the first few graph rows are compared with the
+provider average and the graph is retired if it is not faster. Before this
+change, a dataset of short rows never triggered a build even when its provider
+cost far exceeded the budget.
+
+| Calibration set | Provider only | Accumulated budget | Change |
+| --- | ---: | ---: | ---: |
+| Fuyu, 2,000 rows of 128 characters | 32.9 ms | 33.3 ms | unchanged, budget not reached |
+| Persimmon, 200 rows of 128 characters | 2,990 ms | 840 ms | 3.56× |
+
+The Persimmon total includes its 0.8–1.1 s graph build.
 
 | Row length | Provider pipeline | Verified graph | Speedup |
 | ---: | ---: | ---: | ---: |
