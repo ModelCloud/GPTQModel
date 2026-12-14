@@ -53,6 +53,9 @@ FFN_PROJECTION_ALIASES = {
     # ModernBERT publishes its fused gate/up as ``Wi`` and its down as ``Wo``.
     "Wi": "fused_gate_up",
     "Wo": "down",
+    # CodeGen names the pair ``fc_in``/``fc_out``.
+    "fc_in": "up",
+    "fc_out": "down",
 }
 
 NORM_PROJECTION_ALIASES = {
@@ -138,6 +141,11 @@ _FFN_CONTAINERS = {
     "mlp",
     "mlps",
     "shared_experts",
+    # DiffusionGemma conditions the decoder on a gated MLP.
+    "self_conditioning",
+    # Phi-4-multimodal's audio encoder has an in/out feed-forward pair.
+    "feed_forward_in",
+    "feed_forward_out",
 }
 _FFN_PROJECTIONS = frozenset({"gate", "up", "down", "gate_up"})
 
