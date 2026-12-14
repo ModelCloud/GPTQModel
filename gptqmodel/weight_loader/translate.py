@@ -1628,7 +1628,23 @@ class CheckpointTranslator:
     ) -> tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
         # Fused fallback is separate from direct key lookup because a runtime
         # leaf like `gate_proj.weight` should keep its own logical name.
+        combined_name = self._join_tensor_name(module_path, rel_name)
+        is_transposed, is_concatenated = self._fused_expert_layout_hint(combined_name)
         for fused_rel_name, expert_index, split_index, split_dim in self._fused_checkpoint_requests(rel_name):
+            if split_index is not None:
+                if is_transposed and fused_rel_name.endswith("gate_up_proj"):
+                    # Transposed banks store (experts, in_features, out_features).
+                    split_dim = 2
+                if is_concatenated is False and fused_rel_name.endswith(
+                    ("gate_up_proj", "gate_up_proj_bias")
+                ):
+                    # Interleaved banks are [gate_0, up_0, gate_1, up_1, ...];
+                    # deinterleave before selecting the gate/up half.
+                    split_dim = _SplitDimWithInterleave(
+                        split_dim,
+                        interleave_dim=split_dim,
+                        interleave_inverse=False,
+                    )
             for candidate_path in self._candidate_module_paths(module_path, allow_empty=True):
                 # Text-only shells can run under `model.layers.*` while their
                 # checkpoint still stores fused experts under
@@ -1647,6 +1663,34 @@ class CheckpointTranslator:
                         if fused_candidate in self._weight_map:
                             return fused_candidate, expert_index, split_index, split_dim
         return None, None, None, None
+
+    def _fused_expert_layout_hint(self, tensor_name: str) -> tuple[Optional[bool], Optional[bool]]:
+        """Return ``(is_transposed, is_concatenated)`` from the owning experts module.
+
+        The shell keeps the layout flags on the experts container, not on the
+        per-expert leaf Linear. Walk up the runtime path until a module declares
+        either flag, matching the same owner lookup used for transpose hints.
+        """
+
+        model = getattr(self, "_target_model", None)
+        if model is None:
+            return None, None
+
+        parts = tensor_name.split(".")
+        while parts and parts[-1] in {"weight", "bias"}:
+            parts.pop()
+        for end in range(len(parts), 0, -1):
+            path = ".".join(parts[:end])
+            try:
+                module = model.get_submodule(path)
+            except AttributeError:
+                continue
+            if hasattr(module, "is_transposed") or hasattr(module, "is_concatenated"):
+                return (
+                    getattr(module, "is_transposed", None),
+                    getattr(module, "is_concatenated", None),
+                )
+        return None, None
 
     @staticmethod
     def _resolve_prefer_transposed_hint(
