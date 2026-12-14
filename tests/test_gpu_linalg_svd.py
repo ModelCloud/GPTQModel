@@ -102,7 +102,11 @@ def test_pinv_factors(device, shape, rank_deficient):
     cutoff = max(matrix.shape[-2:]) * torch.finfo(matrix.dtype).eps
     reference = torch.linalg.pinv(source, rtol=cutoff)
     assert torch.linalg.vector_norm(actual - reference) / torch.linalg.vector_norm(reference) < 1e-6
-    assert torch.linalg.vector_norm(source @ actual @ source - source) / torch.linalg.vector_norm(source) < 1e-6
+    # Ill-conditioned matrices can amplify the final FP32 rounding of A+.
+    rounded_reference = reference.to(matrix.dtype).double()
+    rounded_error = torch.linalg.vector_norm(source @ rounded_reference @ source - source)
+    actual_error = torch.linalg.vector_norm(source @ actual @ source - source)
+    assert actual_error <= rounded_error + 1e-6 * torch.linalg.vector_norm(source)
 
 
 @pytest.mark.parametrize("tolerances", [{}, {"rtol": 0.01}, {"atol": 0.002}, {"atol": 0.002, "rtol": 0.1}])
