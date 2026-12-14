@@ -43,6 +43,9 @@ class Ovis2CausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 class Ovis2VisionEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
+        # The lazy loader rebuilds the non-persistent `position_ids` buffer from
+        # this constructor; keeping the vision config lets it do so.
+        self.config = config
         d = config.hidden_size
         p = config.patch_size
         n = (config.image_size // p) ** 2
@@ -52,7 +55,9 @@ class Ovis2VisionEmbeddings(nn.Module):
         self.register_buffer("position_ids", torch.arange(n)[None], persistent=False)
 
     def forward(self, pixel_values):
-        x = self.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
+        # Calibration inputs can arrive in float32 while the tower weights are
+        # loaded in a lower precision; match the convolution's dtype.
+        x = self.patch_embedding(pixel_values.to(self.patch_embedding.weight)).flatten(2).transpose(1, 2)
         return self.rms_norm(x) + self.position_embedding(self.position_ids)
 
 
