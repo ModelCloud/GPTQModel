@@ -66,6 +66,10 @@ class Gemma3nAudioSubSampleConvProjection(nn.Module):
 class _ClippedAudioModule(nn.Module):
     def __init__(self, config):
         super().__init__()
+        # Keep the audio config so the loader can rebuild this module's
+        # non-persistent ``gradient_clipping`` buffer from a CPU template when
+        # the shell was built on meta and the checkpoint does not own it.
+        self.config = config
         self.clip_value = config.gradient_clipping
         self.register_buffer("gradient_clipping", torch.tensor(self.clip_value), persistent=False)
 
@@ -92,6 +96,9 @@ class Gemma3nAudioConformerFeedForward(_ClippedAudioModule):
 class Gemma3nAudioRelativePositionEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
+        # See ``_ClippedAudioModule``: the loader needs the config to rebuild
+        # the init-only ``inv_timescales`` buffer on a materialized shell.
+        self.config = config
         self.size = config.hidden_size
         self.pos_proj = nn.Linear(self.size, self.size, bias=False)
         self.register_buffer("inv_timescales", self.timescales(), persistent=False)
@@ -109,6 +116,9 @@ class Gemma3nAudioRelativePositionEmbedding(nn.Module):
 class Gemma3nAudioAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
+        # See ``_ClippedAudioModule``: the loader needs the config to rebuild
+        # the init-only ``q_scale``/``softcap``/mask buffers on a shell.
+        self.config = config
         attention = config.conformer_attention
         self.heads = attention.heads
         self.head_dim = config.hidden_size // self.heads
