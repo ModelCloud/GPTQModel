@@ -15,6 +15,7 @@ from module_tree.looper_doubles import ModelDouble
 
 import gptqmodel.quantization.g2ptq as g2ptq_module
 from gptqmodel.looper.g2ptq_processor import G2PTQProcessor
+from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -444,7 +445,14 @@ def test_last_block_head_path_materializes_a_tied_lazy_head():
 def test_clean_stream_advances_only_through_pristine_replay():
     processor = _processor()
     clean = [[torch.zeros(1, 4)]]
-    processor.receive_input_cache(SimpleNamespace(layer_inputs=clean))
+    processor.receive_input_cache(
+        InputCache(
+            layer_inputs=clean,
+            layer_input_kwargs=[],
+            position_ids=[],
+            attention_masks=[],
+        )
+    )
 
     noisy = [[torch.ones(1, 4)]]
     assert processor.clean_group_layer_inputs(layer_index=0, layer_inputs=noisy) is clean

@@ -478,7 +478,8 @@ def test_tail_materialization_interrupt_does_not_publish_empty_weights(
     # the base modules; they must hold the checkpoint values, not torch.empty.
     checkpoint = _checkpoint_tensors(tiny_model_dir)
     _assert_param_matches_checkpoint(
-        model.model.model.embed_tokens.weight, checkpoint["model.embed_tokens.weight"]
+        model.model.model.token_embedding.weight,
+        checkpoint["model.embed_tokens.weight"],
     )
     _assert_param_matches_checkpoint(
         model.model.model.norm.weight, checkpoint["model.norm.weight"]
