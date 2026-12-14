@@ -35,13 +35,9 @@ flowchart TD
     D --> F["post_init"]
     F --> G["record _marlin_bias_padding"]
     G --> H["self.bias keeps checkpoint order and dtype"]
-    H --> I["_kernel_bias(x): widen to FP32, pad, permute"]
-    I --> J{"tile padding?"}
-    J -- "yes" --> K["marlin_pad_dim + marlin_permute_bias"]
-    J -- "no" --> L["marlin_permute_bias"]
-    K --> M["gptq_marlin_gemm(..., bias=FP32 operand)"]
-    L --> M
-    M --> N["kernel: stage FP32, add to the FP32 accumulator"]
+    H --> I["_kernel_bias(x): widen to FP32, keep checkpoint order"]
+    I --> M["gptq_marlin_gemm(..., bias=logical-width FP32 operand)"]
+    M --> N["kernel: map padded tile columns through the fixed permutation, stage FP32, add to the FP32 accumulator"]
     N --> O["single round to the visible dtype"]
     O --> P["adapter.apply"]
     H -. "unchanged by a forward" .-> Q["state_dict() matches the checkpoint"]
@@ -51,8 +47,10 @@ flowchart TD
 ```
 
 The derivation is per launch, so nothing widened or permuted is retained. The
-registered buffer is the checkpoint value; a repeated forward, a dtype switch,
-and a re-save all see the same tensor.
+kernel reads the registered bias bytes on every launch, so an in-place
+`bias.data.fill_()` is observed without a version counter. The registered
+buffer is the checkpoint value; a repeated forward, a dtype switch, and a
+re-save all see the same tensor.
 
 ## Kernel change
 
@@ -62,7 +60,7 @@ and a re-save all see the same tensor.
 | Stage | Before | After |
 | --- | --- | --- |
 | shared-memory extent (`sh_bias_size`) | `thread_n_blocks * 16 / 8` int4 | `thread_n_blocks * 16 / 4` int4 |
-| fetch | one `cp_async4` of 8 columns | two `cp_async4` of 4 FP32 columns each |
+| fetch | one `cp_async4` of 8 columns | a scalar gather that maps each padded tile column back through the fixed 32-column permutation; padded columns read zero |
 | register fragment | `FragS frag_bias[2][4]` of `half2` | none; the epilogue reads the staged FP32 bias from shared memory |
 | epilogue add | `Dtype::num2float(scalar_t)` | the FP32 value directly |
 
@@ -75,20 +73,21 @@ halves: `sh_bias_size = tb_n * 4` bytes and
 `tmp_size = max(sh_b, sh_red) + sh_bias_size`. The `g_idx` stage is likewise
 `tb_k / 4` int4, i.e. `tb_k * 4` bytes per pipeline stage.
 
-`gptq_marlin.cu` widens a half/bfloat16 `b_bias` to FP32 once per call and
-records that temporary on the stream, so an existing caller that still passes a
-16-bit bias keeps working without a narrowing step. An FP32 operand is used as
-is.
+The caller passes the checkpoint-order bias at its logical width; `size_n` may
+be the padded width. `gptq_marlin.cu` widens a half/bfloat16 `b_bias` to FP32
+once per call and records that temporary on the stream, so an existing caller
+that still passes a 16-bit bias keeps working without a narrowing step. An FP32
+operand is used as is.
 
 ## Fusion
 
 A fused Marlin executor concatenates the padded N tiles of its sources. Each
 source contributes its own padded bias slice, so `_FusionGroup` pads each term
 before concatenating and records `_marlin_bias_padding = (numel, numel)` on the
-fused view. `_share_operands` publishes those already-padded slices, and both
-paths then only run the permutation. `remove()` restores the checkpoint-order
-buffer and re-reports the padded width, so a later standalone forward pads
-exactly once.
+fused view. `_share_operands` publishes those already-padded slices; the native
+bias stage permutes the concatenated vector once. `remove()` restores the
+checkpoint-order buffer and re-reports the padded width, so a later standalone
+forward pads exactly once.
 
 ## Failure and ambiguity contract
 
@@ -115,8 +114,10 @@ width for the bias intentionally and are outside this change.
 * `post_init` keeps the source dtype, order and value;
 * `forward` cancels `-65536` against `128 * 512` in FP16 with a finite result
   and leaves the stored buffer bit-identical;
-* the derived operand is the padded Marlin permutation for aligned and
-  tile-misaligned shapes;
+* the operand keeps checkpoint order and logical width for aligned and
+  tile-misaligned shapes, and a distinct per-column bias lands on its own
+  output column;
+* a `bias.data.fill_()` between forwards is observed by the next launch;
 * the derivation is call-local.
 
 `tests/test_marlin_jit.py` pins the storage and launch dtypes, and

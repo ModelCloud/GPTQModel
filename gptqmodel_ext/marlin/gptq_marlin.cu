@@ -854,7 +854,8 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
                bool has_act_order, bool is_k_full, bool has_zp, int num_groups,
                int group_size, int dev, cudaStream_t stream, int thread_k_init,
                int thread_n_init, int num_threads_init, int sms,
-               bool use_atomic_add, bool use_fp32_reduce, bool is_zp_float) {
+               bool use_atomic_add, bool use_fp32_reduce, bool is_zp_float,
+               int bias_logical_n) {
   if (has_zp) {
     TORCH_CHECK(
         q_type == vllm::kU4 || q_type == vllm::kU8,
@@ -1115,7 +1116,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
         A_ptr, B_ptr, C_ptr, C_tmp_ptr, bias_ptr, s_ptr, s2_ptr, zp_ptr,
         g_idx_ptr, num_groups,
         prob_m_split, prob_n, prob_k, lda, locks, has_bias, part_use_atomic_add,
-        use_fp32_reduce, max_shared_mem_new);
+        use_fp32_reduce, max_shared_mem_new, bias_logical_n);
     // clang-format on
 
     A_ptr += static_cast<int64_t>(prob_m_split) * (lda / 8);
@@ -1429,7 +1430,11 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
     b_bias = b_bias_or_none.value();
     TORCH_CHECK(b_bias.device().is_cuda(), "b_bias is not on GPU");
     TORCH_CHECK(b_bias.is_contiguous(), "b_bias is not contiguous");
-    TORCH_CHECK(b_bias.size(0) == size_n, "b_bias.size(0) != size_n");
+    // The caller passes the checkpoint-order bias at its logical width. A
+    // tile-padded GEMM has size_n > b_bias.size(0); the kernel permutes the
+    // logical columns and supplies zero for the padded tail.
+    TORCH_CHECK(b_bias.size(0) > 0 && b_bias.size(0) <= size_n,
+                "b_bias.size(0) must be in (0, size_n]");
     TORCH_CHECK(b_bias.stride(0) == 1, "b_bias.stride(0) != 1");
     // The epilogue adds the bias to its FP32 accumulator before the visible
     // cast, so an FP32 operand is what keeps a checkpoint value the activation
@@ -1441,6 +1446,7 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
   } else {
     b_bias = torch::empty({0}, options_fp32);
   }
+  const int bias_logical_n = has_bias ? static_cast<int>(b_bias.size(0)) : 0;
   // The kernel stages and adds the bias in FP32. A half/bfloat16 caller is
   // widened once, per call; the widening is a temporary operand and never
   // replaces the caller's buffer.
@@ -1555,7 +1561,7 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
         b_q_type, has_bias, has_act_order,
         is_k_full, has_zp, num_groups, group_size, dev,
         stream, thread_k, thread_n, num_threads, sms,
-        use_atomic_add, use_fp32_reduce, is_zp_float);
+        use_atomic_add, use_fp32_reduce, is_zp_float, bias_logical_n);
     return c;
   }
   #endif
@@ -1592,7 +1598,7 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
         workspace.data_ptr(), b_q_type,
         has_bias, has_act_order, is_k_full, has_zp, num_groups, group_size, dev,
         stream, thread_k, thread_n, num_threads, sms,
-        use_atomic_add, use_fp32_reduce, is_zp_float);
+        use_atomic_add, use_fp32_reduce, is_zp_float, bias_logical_n);
     return c;
   }
   #endif

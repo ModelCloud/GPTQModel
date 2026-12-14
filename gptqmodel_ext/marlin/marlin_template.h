@@ -255,7 +255,8 @@ __global__ void Marlin(
     bool has_bias,
     bool use_atomic_add,   // whether to use atomic add to reduce
     bool use_fp32_reduce,  // whether to use fp32 global reduce
-    int max_shared_mem) {
+    int max_shared_mem,
+    int bias_logical_n) {
   // Hybrid schedule (vllm-project/vllm#24722). While there are more output
   // tiles than threadblocks, each threadblock first takes whole tiles (all of
   // K, no cross-block reduction): part 1. The remaining tiles, part 2, are
@@ -642,11 +643,6 @@ __global__ void Marlin(
     bias_sh_rd = 8 * ((threadIdx.x / 32) % (thread_n_blocks / 4)) +
                  (threadIdx.x % 32) % 4;
   }
-
-  // Bias groups are 8 columns wide like the scales; the FP32 stage needs two
-  // int4 slots (8 floats) for them.
-  int bias_sh_wr = threadIdx.x;
-  int bias_gl_rd = (thread_n_blocks * 16) * slice_col + 8 * threadIdx.x;
 
   // Zero-points have the same read layout as the scales
   // (without column-wise case)
@@ -1737,15 +1733,26 @@ __global__ void Marlin(
 
       if (has_bias && last) {
         __syncthreads();
-        // Each int4 slot now holds four FP32 columns, so an 8-column group is
-        // staged with two async copies from the same 8-column global window.
+        // The caller passes the checkpoint-order FP32 bias of logical width N.
+        // Map each padded Marlin tile column back through the fixed 32-column
+        // permutation here, after the last K slice, so the host never builds a
+        // per-forward permuted operand. Columns whose canonical index falls in
+        // the padded tail read zero, matching the previous zero-padded operand.
         const float* b_bias_f32 = reinterpret_cast<const float*>(b_bias_ptr);
-        const bool bias_pred = threadIdx.x < 16 * thread_n_blocks / 8;
-        cp_async4_pred(&sh_bias[bias_sh_wr * 2], &b_bias_f32[bias_gl_rd],
-                       bias_pred);
-        cp_async4_pred(&sh_bias[bias_sh_wr * 2 + 1],
-                       &b_bias_f32[bias_gl_rd + 4], bias_pred);
-        cp_async_fence();
+        if (threadIdx.x < 16 * thread_n_blocks / 8) {
+          const int col0 = 8 * threadIdx.x;
+          const int p0 = (thread_n_blocks * 16) * slice_col + col0;
+          float* bias_stage = reinterpret_cast<float*>(sh_bias);
+          #pragma unroll
+          for (int e = 0; e < 8; ++e) {
+            const int p = p0 + e;
+            const int j = p & 31;
+            // Inverse of the host-side ``scale_perm_single`` order:
+            // src = 2 * (j / 8) + (j % 2) + 8 * ((j % 8) / 2).
+            const int q = (p & ~31) + 2 * (j >> 3) + (j & 1) + 8 * ((j & 7) >> 1);
+            bias_stage[col0 + e] = q < bias_logical_n ? b_bias_f32[q] : 0.0f;
+          }
+        }
       }
 
       if constexpr (!has_act_order && group_blocks == -1 &&
@@ -1858,7 +1865,6 @@ __global__ void Marlin(
           }
         }
 
-        bias_gl_rd = (thread_n_blocks * 16) * slice_col + 8 * threadIdx.x;
         // Update slice k/n for scales loading
         if constexpr (has_act_order) {
           slice_k_start = tb_k * slice_row;

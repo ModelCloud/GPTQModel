@@ -35,7 +35,6 @@ def _stub_cuda_runtime(monkeypatch):
     monkeypatch.setattr(
         marlin_module, "marlin_permute_scales", lambda scales, **kwargs: scales
     )
-    monkeypatch.setattr(marlin_module, "marlin_permute_bias", lambda bias: bias)
 
 
 def _layer(desc_act):

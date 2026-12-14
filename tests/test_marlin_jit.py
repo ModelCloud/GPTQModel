@@ -833,7 +833,6 @@ def test_marlin_quant_linear_post_init_uses_compute_dtype_for_repack(monkeypatch
         "marlin_permute_scales",
         lambda scales, size_k, size_n, group_size: scales,
     )
-    monkeypatch.setattr(marlin_qlinear_module, "marlin_permute_bias", lambda bias: bias)
 
     module = marlin_qlinear_module.MarlinLinear(
         bits=4,
@@ -897,7 +896,6 @@ def test_marlin_quant_linear_post_init_pads_weight_scales_and_bias(monkeypatch):
     monkeypatch.setattr(
         marlin_qlinear_module, "marlin_permute_scales", fake_permute_scales
     )
-    monkeypatch.setattr(marlin_qlinear_module, "marlin_permute_bias", lambda bias: bias)
 
     module = marlin_qlinear_module.MarlinLinear(
         bits=4,
@@ -1041,9 +1039,6 @@ def test_awq_marlin_quant_linear_post_init_pads_packed_tensors(monkeypatch):
         marlin_awq_qlinear_module,
         "awq_to_marlin_zero_points",
         fake_zero_points,
-    )
-    monkeypatch.setattr(
-        marlin_awq_qlinear_module, "marlin_permute_bias", lambda bias: bias
     )
 
     module = marlin_awq_qlinear_module.AwqMarlinLinear(
@@ -1214,7 +1209,6 @@ def test_marlin_quant_linear_forward_keeps_bias_wide_and_stored(monkeypatch):
         "marlin_permute_scales",
         lambda scales, size_k, size_n, group_size: scales,
     )
-    monkeypatch.setattr(marlin_qlinear_module, "marlin_permute_bias", lambda bias: bias)
     # The per-stream lock workspace keys on the active CUDA stream; this
     # CPU-shaped module has a single canonical workspace and a faked launch.
     monkeypatch.setattr(marlin_qlinear_module, "marlin_stream_workspace", lambda module: module.workspace)
