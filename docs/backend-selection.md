@@ -357,6 +357,40 @@ explicit lookup. A reader that declares `PORTABLE_FALLBACK` (or
 `PORTABLE_CPU_FALLBACK`) can also serve a supported device family through
 portable fallback. Positive priorities enter AUTO.
 
+### AUTO portable-fallback draining
+
+When no positive-priority AUTO kernel validates, `select_quant_linear()` scans
+every portable reader that declares the requested method and format on every
+target family. Readers are ordered by their effective AUTO priority with a
+stable sort, then validated in that order. The first valid reader serves the
+layer. If every reader rejects the contract, the selector raises one
+`ValueError` that names each checked reader and its rejection reason.
+
+```mermaid
+flowchart TD
+    A["select_quant_linear(AUTO)"] --> B["Validate positive-priority AUTO candidates"]
+    B -- "valid candidate" --> C["Use AUTO kernel"]
+    B -- "none valid" --> D["Collect method, format and family-eligible<br/>PORTABLE_FALLBACK readers"]
+    D --> E["Stable sort by effective AUTO priority"]
+    E --> F["Validate next portable reader"]
+    F -- "valid" --> G["Use portable reader"]
+    F -- "rejected, readers remain" --> F
+    F -- "all rejected" --> H["ValueError names every reader<br/>and rejection reason"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class H failure
+```
+
+| Flow | Before | After |
+| --- | --- | --- |
+| Portable selection | `_portable_fallback()` returned the first eligible reader in registry order. | `_portable_fallback_candidates()` returns every eligible reader in effective-priority order. |
+| Validation | One reader was validated, so an unavailable first reader masked later readers. | Each reader is validated until one succeeds, so an unavailable reader falls through to the next. |
+| Failure | The last AUTO validation error could omit the portable reader that blocked selection. | One aggregate error names every checked portable reader and its rejection reason. |
+| Tie handling | Registry order decided the first eligible reader. | Stable sorting preserves registry order among equal priorities. |
+
+`tests/kernels/test_selection.py` pins a failing first reader followed by a
+successful reader, a higher-priority reader declared later in registry order,
+and the aggregate failure when every portable reader rejects the contract.
+
 `SUPPORTS_BACKEND_SELECTION = False` is a hard exclusion, not a default that
 registration may override: such a class is rejected by `register_kernel()`,
 because the flag marks something the selector must never pick (a

@@ -1737,6 +1737,190 @@ def test_select_quant_linear_single_select_keeps_model_wide_kernel(monkeypatch):
     assert selected is TorchLinear
 
 
+def test_auto_portable_fallback_tries_later_reader_after_validation_failure(monkeypatch):
+    """A rejected portable reader must not mask the next eligible reader."""
+
+    calls = []
+
+    class InvalidAutoKernel:
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+
+        @classmethod
+        def validate(cls, **_):
+            return False, NotImplementedError("AUTO candidate unavailable")
+
+    class FirstFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return False, ImportError("FirstFallback unavailable")
+
+    class SecondFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return True, None
+
+    monkeypatch.setitem(
+        AUTO_BACKEND_KERNEL_MAPPING[METHOD.QQQ],
+        FORMAT.QQQ,
+        OrderedDict([(BACKEND.QQQ_TORCH, InvalidAutoKernel)]),
+    )
+    monkeypatch.setattr(
+        importer,
+        "_registry_kernel_classes",
+        lambda: [FirstFallback, SecondFallback],
+    )
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.QQQ,
+        quant_method=METHOD.QQQ,
+        pack_dtype=torch.int32,
+    )
+
+    assert selected is SecondFallback
+    assert calls == ["FirstFallback", "SecondFallback"]
+
+
+def test_auto_portable_fallback_reports_every_rejected_reader(monkeypatch):
+    """When every portable reader fails, name each rejected candidate."""
+
+    class InvalidAutoKernel:
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+
+        @classmethod
+        def validate(cls, **_):
+            return False, NotImplementedError("AUTO candidate unavailable")
+
+    class FirstFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            return False, ImportError("first rejected")
+
+    class SecondFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            return False, ImportError("second rejected")
+
+    monkeypatch.setitem(
+        AUTO_BACKEND_KERNEL_MAPPING[METHOD.QQQ],
+        FORMAT.QQQ,
+        OrderedDict([(BACKEND.QQQ_TORCH, InvalidAutoKernel)]),
+    )
+    monkeypatch.setattr(
+        importer,
+        "_registry_kernel_classes",
+        lambda: [FirstFallback, SecondFallback],
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        select_quant_linear(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            device=DEVICE.CPU,
+            backend=BACKEND.AUTO,
+            format=FORMAT.QQQ,
+            quant_method=METHOD.QQQ,
+            pack_dtype=torch.int32,
+        )
+
+    message = str(exc_info.value)
+    assert "No portable fallback passed validation" in message
+    assert "FirstFallback" in message
+    assert "first rejected" in message
+    assert "SecondFallback" in message
+    assert "second rejected" in message
+
+
+def test_auto_portable_fallback_uses_priority_before_registry_order(monkeypatch):
+    """A higher-priority eligible reader is validated before lower-priority peers."""
+
+    calls = []
+
+    class InvalidAutoKernel:
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+
+        @classmethod
+        def validate(cls, **_):
+            return False, NotImplementedError("AUTO candidate unavailable")
+
+    class LowerPriorityFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return True, None
+
+    class HigherPriorityFallback:
+        PORTABLE_FALLBACK = True
+        SUPPORTS_DEVICES = [DEVICE.CPU]
+        SUPPORTS_METHODS = [METHOD.QQQ]
+        SUPPORTS_FORMATS = {FORMAT.QQQ: 10}
+
+        @classmethod
+        def validate(cls, **_):
+            calls.append(cls.__name__)
+            return True, None
+
+    monkeypatch.setitem(
+        AUTO_BACKEND_KERNEL_MAPPING[METHOD.QQQ],
+        FORMAT.QQQ,
+        OrderedDict([(BACKEND.QQQ_TORCH, InvalidAutoKernel)]),
+    )
+    monkeypatch.setattr(
+        importer,
+        "_registry_kernel_classes",
+        lambda: [LowerPriorityFallback, HigherPriorityFallback],
+    )
+
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        backend=BACKEND.AUTO,
+        format=FORMAT.QQQ,
+        quant_method=METHOD.QQQ,
+        pack_dtype=torch.int32,
+    )
+
+    assert selected is HigherPriorityFallback
+    assert calls == ["HigherPriorityFallback"]
+
+
 def test_sharded_select_tolerates_kernel_without_shard_attrs(monkeypatch):
     class BareKernel:
         # Defines neither SUPPORTS_SHARDED_LOAD nor SUPPORTS_SHARDS; the
