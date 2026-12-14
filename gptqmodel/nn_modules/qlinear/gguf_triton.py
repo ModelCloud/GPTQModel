@@ -2453,7 +2453,11 @@ class GGUFTritonKernel(GGUFTorchLinear):
             wide_dot=wide_dot,
         )
         if self.bias is not None:
-            bias = self.bias.to(device=output.device, dtype=torch.float32).contiguous()
+            # The epilogue widens each bias element to FP32 in-register, so
+            # the stored activation-dtype bias is the launch operand. Casting
+            # it to FP32 here allocated and copied a full bias tensor on every
+            # decode step for no arithmetic difference.
+            bias = self.bias.to(device=output.device).contiguous()
             result = torch.empty(output.shape, device=output.device, dtype=input_dtype)
             with torch.cuda.device(output.device):
                 _gguf_bias_cast_output_kernel[(triton.cdiv(output.numel(), 256),)](
