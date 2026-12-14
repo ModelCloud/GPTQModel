@@ -89,6 +89,11 @@ class DeepSeekV41FlashQModel(BaseQModel):
         if fuse:
             require_fusable_config(cls, "deepseek_v41")
         backend = normalize_backend(backend)
+        # Qlinear selection canonicalizes the legacy ``torch`` alias to
+        # GPTQ_TORCH. This built-in loader consumes the generic family when it
+        # chooses per-device projection kernels.
+        if backend == BACKEND.GPTQ_TORCH:
+            backend = BACKEND.TORCH
         if module_tree is not None or backend not in (
             BACKEND.AUTO, BACKEND.MARLIN, BACKEND.TORCH, BACKEND.EXL3_EXLLAMA_V3, BACKEND.EXL3_TORCH,
         ):
