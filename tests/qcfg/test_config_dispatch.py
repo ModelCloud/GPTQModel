@@ -389,6 +389,78 @@ def test_autoawq_gemv_fast_keeps_an_explicit_pack_dtype():
     assert cfg.pack_dtype == torch.int32
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected_config_type", "expected_method", "expected_format", "expected_pack_dtype"),
+    [
+        (
+            {
+                "bits": 4,
+                "group_size": 128,
+                "sym": True,
+                "desc_act": False,
+                "method": "gptq",
+                "quant_method": "gptq",
+                "format": "gptq_v2",
+                "checkpoint_format": "gptq_v2",
+                "version": "gemm",
+            },
+            GPTQConfig,
+            METHOD.GPTQ,
+            FORMAT.GPTQ_V2,
+            torch.int32,
+        ),
+        (
+            {
+                "bits": 4,
+                "group_size": 128,
+                "sym": False,
+                "desc_act": False,
+                "method": "awq",
+                "quant_method": "awq",
+                "format": "gemv_fast",
+                "checkpoint_format": "gemv_fast",
+                "version": "gemm",
+            },
+            AWQConfig,
+            METHOD.AWQ,
+            FORMAT.GEMV_FAST,
+            torch.int16,
+        ),
+    ],
+    ids=("gptq_v2", "gemv_fast"),
+)
+def test_canonical_format_wins_legacy_version_regardless_of_key_order(
+    tmp_path,
+    payload,
+    expected_config_type,
+    expected_method,
+    expected_format,
+    expected_pack_dtype,
+):
+    version_first = {
+        "version": payload["version"],
+        **{key: value for key, value in payload.items() if key != "version"},
+    }
+
+    for values in (
+        version_first,
+        {key: payload[key] for key in sorted(payload)},
+    ):
+        cfg = QuantizeConfig.from_quant_config(values)
+        assert isinstance(cfg, expected_config_type)
+        assert cfg.method == expected_method
+        assert cfg.format == expected_format
+        assert cfg.pack_dtype == expected_pack_dtype
+
+    with open(tmp_path / "quantize_config.json", "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, sort_keys=True)
+
+    cfg = QuantizeConfig.from_pretrained(str(tmp_path))
+    assert isinstance(cfg, expected_config_type)
+    assert cfg.method == expected_method
+    assert cfg.format == expected_format
+    assert cfg.pack_dtype == expected_pack_dtype
+
 
 # Per-class factory coercion, written out from the former `if target_cls is X`
 # chain: (coerced method, replacement for a foreign format, other kept formats,
