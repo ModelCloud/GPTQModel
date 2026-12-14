@@ -1257,8 +1257,17 @@ class QQQ:
             zero.append(mlx_zero)
             loss_sum = float(mlx_loss.item())
         else:
-            Losses = torch.zeros_like(W)
-            Q = torch.zeros_like(W)
+            # The block loss is only consumed as one scalar. Keep a block-sized
+            # scratch plus a device scalar instead of a full rows x columns
+            # buffer, matching GPTQ/GPTAQ/FOEM (#5734). Every scratch column is
+            # written before it is read.
+            loss_scratch = torch.empty(
+                (W.shape[0], min(blocksize, self.columns)),
+                dtype=torch.float32,
+                device=W.device,
+            )
+            loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+            Q = torch.empty_like(W)
 
             # The eager path issues one tiny launch per column. On CUDA the
             # shared GPTQ block-update kernel folds the whole 128-column block
@@ -1284,12 +1293,12 @@ class QQQ:
                 count = i2 - i1
 
                 W1 = W[:, i1:i2].clone()
-                # ``Q`` is written through the block view and ``Losses`` through its
-                # block slice; both are fully overwritten per block, so no staging
-                # copy or zero-fill is required.
+                # ``Q`` is written through the block view and the block-sized
+                # loss scratch is fully overwritten, so neither needs a staging
+                # copy or zero-fill.
                 Q1 = Q[:, i1:i2]
                 Err1 = torch.empty_like(W1)
-                Losses1 = Losses[:, i1:i2]
+                Losses1 = loss_scratch[:, :count]
                 Hinv1 = Hinv[i1:i2, i1:i2]
 
                 if fused_block_update is not None and count == 128:
@@ -1438,6 +1447,7 @@ class QQQ:
                             Err1[:, i] = err1
 
                 Losses1.div_(2)
+                loss_total.add_(Losses1.sum())
 
                 _propagate_block_error(W[:, i2:], Err1, Hinv[i1:i2, i2:])
 
@@ -1445,9 +1455,9 @@ class QQQ:
                     self.layer.weight.data[:, :i2] = Q[:, :i2]
                     self.layer.weight.data[:, i2:] = W[:, i2:]
                     print(torch.sum((self.layer(self.inp1) - self.out1) ** 2))
-                    print(torch.sum(Losses))
-            loss_sum = torch.sum(Losses).item()
-            del Losses
+                    print(loss_total)
+            loss_sum = loss_total.item()
+            del loss_total, loss_scratch
 
         print("time %.2f" % (time.time() - tick))
         print("error", loss_sum)

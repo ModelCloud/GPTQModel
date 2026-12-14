@@ -346,6 +346,54 @@ identical: `qweight`, `scales`, `qzeros`, `g_idx` and `avg_loss` match the
 previous implementation exactly for `desc_act`, `act_group_aware` and natural
 order.
 
+## 9. QQQ reduces its loss inside each block
+
+QQQ writes every block's loss columns before reading them, and the final
+`loss_sum` is only a scalar. The eager and fused block paths therefore do not
+need a full `rows x columns` loss matrix.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before"]
+        O1["full W-sized zeros_like"] --> O2["write block loss slice"]
+        O2 --> O3["repeat every block"]
+        O3 --> O4["sum the full matrix once"]
+    end
+    subgraph NEW["After"]
+        N1["block-sized float32 scratch"] --> N2["write block loss columns"]
+        N2 --> N3["add block sum to device scalar"]
+        N3 --> N4["read one scalar loss_sum"]
+    end
+    style O1 fill:#fff1f0,stroke:#d4380d
+    style O4 fill:#fff1f0,stroke:#d4380d
+    style N1 fill:#d9f7be,stroke:#237804
+    style N4 fill:#d9f7be,stroke:#237804
+```
+
+The quantized output `Q` is also fully overwritten block by block, so it uses
+`empty_like(W)` rather than paying another W-sized zero-fill. MLX returns its
+loss scalar directly and keeps its existing path.
+
+Isolated RTX 4090 measurement, one 4096 x 4096 FP32 linear, QQQ 4-bit group
+128, `blocksize=128`, median of three warm calls:
+
+| Version | Peak allocated | Median layer time |
+| --- | ---: | ---: |
+| full loss matrix | 389.15 MiB | 24.22 ms |
+| block loss scratch | **336.06 MiB** | 24.59 ms |
+
+The removed loss tensor is exactly 64 MiB. This shape measured a 53.08 MiB
+lower allocator peak because another transient determines part of the overall
+high-water mark. The layer time difference is within the observed noise. The
+quantized weight, scales, zero points, group indices, and channel scales are
+SHA-256 identical. The per-block sum changes only the FP32 reduction order:
+`avg_loss` measured `0.648596048` before and `0.648596108` after, a
+`6.1e-8` absolute difference.
+
+The regression extends `tests/test_block_loss_scratch_5734.py`: QQQ must make no
+W-shaped `zeros_like` call, and its reported loss must match an independently
+summed diagonal-Hessian oracle.
+
 ## Related reading
 
 * [Calibration layer replay](calibration-replay.md) - the replay contract the
