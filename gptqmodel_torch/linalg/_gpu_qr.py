@@ -26,9 +26,10 @@ def qr_supported(
     """Whether the measured CUDA/HIP envelope includes this QR factorization."""
     if not (
         out is None
-        and mode == "reduced"
+        and mode in ("reduced", "complete")
         and matrix.ndim >= 2
-        and 0 < matrix.shape[-1] <= matrix.shape[-2]
+        and matrix.shape[-2] > 0
+        and matrix.shape[-1] > 0
         and matrix.dtype in (torch.float32, torch.float64)
         and matrix.is_contiguous()
         and not matrix.is_neg()
@@ -39,6 +40,10 @@ def qr_supported(
         return False
     rows, columns = matrix.shape[-2:]
     batch = matrix.numel() // (rows * columns)
+    if rows < columns:
+        return 2 <= rows <= 64 and 32 <= columns <= 128 and 8 <= batch <= 32
+    if mode == "complete":
+        return columns < rows and 8 <= rows <= 128 and columns <= 64 and 8 <= batch <= 32
     if rows <= 64:
         return 0 < batch <= 32
     if rows == columns and rows <= 128:
@@ -65,12 +70,15 @@ def _unchecked_qr(
     matrix: torch.Tensor, mode: str = "reduced", *, out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ):
     extension = load_kernel("qr", matrix.device)
-    factors = extension.qr_blocked(matrix) if _blocked_supported(matrix) else extension.qr(matrix)
+    if _blocked_supported(matrix):
+        factors = extension.qr_blocked(matrix)
+    else:
+        factors = extension.qr(matrix, mode == "complete")
     return torch.return_types.linalg_qr(factors)
 
 
 def qr(matrix: torch.Tensor, *, mode: str = "reduced") -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the reduced QR factors of ``matrix`` on CUDA or ROCm."""
+    """Return the QR factors of ``matrix`` on CUDA or ROCm."""
     if not qr_supported(matrix, mode=mode):
-        raise ValueError("Native QR requires a supported contiguous FP32 or FP64 matrix in reduced mode")
+        raise ValueError("Native QR requires a supported contiguous FP32 or FP64 matrix in reduced or complete mode")
     return _unchecked_qr(matrix, mode=mode)

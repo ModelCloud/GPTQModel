@@ -147,7 +147,7 @@ __device__ void apply_reflector(const T* vector, T* target, T coefficient,
 // Each lane keeps a fixed number of Q coefficients in registers.
 template <typename T, int RowsPerLane>
 __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
-                                int columns, int column, int lane) {
+                                int pivots, int q_columns, int column, int lane) {
   T values[RowsPerLane];
 #pragma unroll
   for (int slot = 0; slot < RowsPerLane; ++slot) {
@@ -155,7 +155,7 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
   }
 
   // Reflectors after this column leave its original basis vector unchanged.
-  for (int pivot = column; pivot >= 0; --pivot) {
+  for (int pivot = min(column, pivots - 1); pivot >= 0; --pivot) {
     const T coefficient = tau[pivot];
     if (coefficient == 0) {
       continue;
@@ -183,7 +183,7 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
   for (int slot = 0; slot < RowsPerLane; ++slot) {
     const int row = lane + slot * kLanes;
     if (row < rows) {
-      q[row * columns + column] = values[slot];
+      q[row * q_columns + column] = values[slot];
     }
   }
 }
@@ -194,17 +194,18 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
 // when the factor cannot fit in shared memory.
 template <typename T, bool Shared, bool Fused, int Groups = kColumnsPerBlock, int Slots = 0>
 __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
-                              T* q, T* r, int rows, int columns) {
+                              T* q, T* r, int rows, int columns, int q_columns) {
   extern __shared__ double storage[];
   const int matrix_size = rows * columns;
-  const int r_size = columns * columns;
+  const int pivots = min(rows, columns);
+  const int r_size = q_columns * columns;
   const int64_t input_offset = static_cast<int64_t>(blockIdx.x) * matrix_size;
   const int64_t r_offset = static_cast<int64_t>(blockIdx.x) * r_size;
   input += input_offset;
   r += r_offset;
   T* packed = Shared ? reinterpret_cast<T*>(storage) : workspace + input_offset;
   T* tau = Fused ? reinterpret_cast<T*>(storage) + matrix_size
-                 : coefficients + static_cast<int64_t>(blockIdx.x) * columns;
+                 : coefficients + static_cast<int64_t>(blockIdx.x) * pivots;
 
   for (int index = threadIdx.x; index < matrix_size; index += blockDim.x) {
     const int row = index / columns;
@@ -215,7 +216,7 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
 
   const int column_group = threadIdx.x / kLanes;
   const int lane = threadIdx.x % kLanes;
-  for (int pivot = 0; pivot < columns; ++pivot) {
+  for (int pivot = 0; pivot < pivots; ++pivot) {
     T* vector = packed + pivot * rows;
     if (column_group == 0) {
 #if defined(__HIP_PLATFORM_AMD__)
@@ -243,9 +244,9 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
   }
 
   if constexpr (Fused) {
-    q += input_offset;
-    for (int column = column_group; column < columns; column += Groups) {
-      form_q<T, Slots>(packed, tau, q, rows, columns, column, lane);
+    q += static_cast<int64_t>(blockIdx.x) * rows * q_columns;
+    for (int column = column_group; column < q_columns; column += Groups) {
+      form_q<T, Slots>(packed, tau, q, rows, pivots, q_columns, column, lane);
     }
   } else if constexpr (Shared) {
     workspace += input_offset;
@@ -257,20 +258,22 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
 
 template <typename T, int RowsPerLane>
 __global__ void form_q_kernel(const T* workspace, const T* coefficients, T* q,
-                              int rows, int columns) {
+                              int rows, int columns, int q_columns) {
   const int column = blockIdx.y * kColumnsPerBlock + threadIdx.x / kLanes;
-  if (column >= columns) {
+  if (column >= q_columns) {
     return;
   }
   const int64_t matrix_offset = static_cast<int64_t>(blockIdx.x) * rows * columns;
-  const int64_t coefficient_offset = static_cast<int64_t>(blockIdx.x) * columns;
+  const int pivots = min(rows, columns);
+  const int64_t coefficient_offset = static_cast<int64_t>(blockIdx.x) * pivots;
+  const int64_t q_offset = static_cast<int64_t>(blockIdx.x) * rows * q_columns;
   form_q<T, RowsPerLane>(workspace + matrix_offset, coefficients + coefficient_offset,
-      q + matrix_offset, rows, columns, column, threadIdx.x % kLanes);
+      q + q_offset, rows, pivots, q_columns, column, threadIdx.x % kLanes);
 }
 
 template <typename T, int Groups>
 void launch_compact_factor(const T* input, T* packed, T* tau, T* r, int batch, int rows,
-                           int columns, size_t packed_bytes, cudaStream_t stream) {
+                           int columns, int q_columns, size_t packed_bytes, cudaStream_t stream) {
   if (packed_bytes <= 64 * 1024) {
 #if !defined(__HIP_PLATFORM_AMD__)
     if (packed_bytes > 48 * 1024) {
@@ -279,49 +282,53 @@ void launch_compact_factor(const T* input, T* packed, T* tau, T* r, int batch, i
     }
 #endif
     factor_kernel<T, true, false, Groups><<<batch, Groups * kLanes, packed_bytes, stream>>>(
-        input, packed, tau, nullptr, r, rows, columns);
+        input, packed, tau, nullptr, r, rows, columns, q_columns);
   } else {
     factor_kernel<T, false, false, Groups><<<batch, Groups * kLanes, 0, stream>>>(
-        input, packed, tau, nullptr, r, rows, columns);
+        input, packed, tau, nullptr, r, rows, columns, q_columns);
   }
 }
 
 template <typename T>
 void launch_form_q(const T* packed, const T* tau, T* output, int batch, int rows,
-                             int columns, cudaStream_t stream) {
-  const dim3 grid(batch, (columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
+                             int columns, int q_columns, cudaStream_t stream) {
+  const dim3 grid(batch, (q_columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
   if (rows <= 64) {
     form_q_kernel<T, 2><<<grid, kThreads, 0, stream>>>(
-        packed, tau, output, rows, columns);
+        packed, tau, output, rows, columns, q_columns);
   } else if (rows <= 128) {
     form_q_kernel<T, 4><<<grid, kThreads, 0, stream>>>(
-        packed, tau, output, rows, columns);
+        packed, tau, output, rows, columns, q_columns);
   } else if (rows <= 256) {
     form_q_kernel<T, 8><<<grid, kThreads, 0, stream>>>(
-        packed, tau, output, rows, columns);
+        packed, tau, output, rows, columns, q_columns);
   } else {
     form_q_kernel<T, 16><<<grid, kThreads, 0, stream>>>(
-        packed, tau, output, rows, columns);
+        packed, tau, output, rows, columns, q_columns);
   }
 }
 
-std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
+std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix, bool complete) {
   TORCH_CHECK(matrix.is_cuda() && matrix.is_contiguous() && !matrix.is_neg() && matrix.dim() >= 2,
               "QR requires a contiguous CUDA or ROCm matrix");
   TORCH_CHECK(matrix.scalar_type() == at::kFloat || matrix.scalar_type() == at::kDouble,
               "QR requires FP32 or FP64");
   const auto rows = matrix.size(-2);
   const auto columns = matrix.size(-1);
-  TORCH_CHECK(columns > 0 && columns <= rows && rows <= kMaxRows,
-              "QR requires 0 < columns <= rows <= ", kMaxRows);
+  TORCH_CHECK(rows > 0 && columns > 0 && rows <= kMaxRows && columns <= kMaxRows,
+              "QR requires both matrix dimensions in [1, ", kMaxRows, "]");
   const auto batch = matrix.numel() / (rows * columns);
   TORCH_CHECK(batch <= 65535, "QR batch size exceeds 65535");
 
   const c10::cuda::CUDAGuard guard(matrix.device());
   auto stream = at::cuda::getCurrentCUDAStream();
+  const int pivots = std::min(rows, columns);
+  const int q_columns = complete ? rows : pivots;
   auto r_shape = matrix.sizes().vec();
-  r_shape[r_shape.size() - 2] = columns;
-  auto q = at::empty(matrix.sizes(), matrix.options());
+  auto q_shape = r_shape;
+  r_shape[r_shape.size() - 2] = q_columns;
+  q_shape.back() = q_columns;
+  auto q = at::empty(q_shape, matrix.options());
   auto r = at::empty(r_shape, matrix.options());
   if (batch == 0) {
     return {q, r};
@@ -333,34 +340,34 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
 #else
   constexpr int fused_columns = 16;
 #endif
-  const bool fused = rows <= 32 || (rows <= 64 && columns <= fused_columns);
+  const bool fused = (rows <= 32 && columns <= 128) || (rows <= 64 && columns <= fused_columns);
   const size_t packed_bytes = rows * columns * matrix.element_size();
   auto workspace = fused ? at::Tensor() : at::empty(matrix.sizes(), matrix.options());
-  auto coefficients = fused ? at::Tensor() : at::empty({batch, columns}, matrix.options());
+  auto coefficients = fused ? at::Tensor() : at::empty({batch, pivots}, matrix.options());
 
   AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "qr", [&] {
     const auto input = matrix.const_data_ptr<scalar_t>();
     auto q_output = q.mutable_data_ptr<scalar_t>();
     auto r_output = r.mutable_data_ptr<scalar_t>();
     if (fused) {
-      const size_t storage_bytes = packed_bytes + columns * sizeof(scalar_t);
+      const size_t storage_bytes = packed_bytes + pivots * sizeof(scalar_t);
       if (rows <= 32) {
         factor_kernel<scalar_t, true, true, kColumnsPerBlock, 1><<<batch, kThreads, storage_bytes, stream>>>(
-            input, nullptr, nullptr, q_output, r_output, rows, columns);
+            input, nullptr, nullptr, q_output, r_output, rows, columns, q_columns);
       } else {
         factor_kernel<scalar_t, true, true, kColumnsPerBlock, 2><<<batch, kThreads, storage_bytes, stream>>>(
-            input, nullptr, nullptr, q_output, r_output, rows, columns);
+            input, nullptr, nullptr, q_output, r_output, rows, columns, q_columns);
       }
     } else {
       auto packed = workspace.mutable_data_ptr<scalar_t>();
       auto tau = coefficients.mutable_data_ptr<scalar_t>();
       if (columns >= 48) {
-        launch_compact_factor<scalar_t, 16>(input, packed, tau, r_output, batch, rows, columns, packed_bytes, stream);
+        launch_compact_factor<scalar_t, 16>(input, packed, tau, r_output, batch, rows, columns, q_columns, packed_bytes, stream);
       } else {
         launch_compact_factor<scalar_t, kColumnsPerBlock>(
-            input, packed, tau, r_output, batch, rows, columns, packed_bytes, stream);
+            input, packed, tau, r_output, batch, rows, columns, q_columns, packed_bytes, stream);
       }
-      launch_form_q(packed, tau, q_output, batch, rows, columns, stream);
+      launch_form_q(packed, tau, q_output, batch, rows, columns, q_columns, stream);
     }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -474,6 +481,7 @@ __global__ void apply_wy_kernel(double* matrix, const double* vectors, const dou
   double* row = matrix + static_cast<int64_t>(blockIdx.x) * leading;
   const int lane = threadIdx.x % kLanes;
   const int group = threadIdx.x / kLanes;
+  bool local_scaled = false;
   if (group < width) {
     const double* vector = vectors + group * span;
     double dot = 0;
@@ -483,19 +491,11 @@ __global__ void apply_wy_kernel(double* matrix, const double* vectors, const dou
     dot = warp_sum(dot);
     if (lane == 0) {
       dots[group] = dot;
+      local_scaled = !isfinite(dot) || abs(dot) > kWyScaleThreshold;
     }
   }
-  __syncthreads();
-
-  bool scaled = false;
-#pragma unroll
-  for (int column = 0; column < kPanelColumns; ++column) {
-    if (column < width && (!isfinite(dots[column]) || abs(dots[column]) > kWyScaleThreshold)) {
-      scaled = true;
-    }
-  }
-
-  if (!scaled) {
+  // Publish the projection and agree on the retry before any warp overwrites it.
+  if (!__syncthreads_or(local_scaled)) {
     for (int coordinate = threadIdx.x; coordinate < span; coordinate += kThreads) {
       double change = 0;
 #pragma unroll
@@ -601,6 +601,7 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m, pybind11::mod_gil_not_used()) {
-  m.def("qr", &qr, "Reduced Householder QR");
+  m.def("qr", &qr, "Compact Householder QR", pybind11::arg("matrix"),
+        pybind11::arg("complete") = false);
   m.def("qr_blocked", &qr_blocked, "Reduced blocked FP64 Householder QR");
 }

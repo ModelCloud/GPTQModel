@@ -322,6 +322,10 @@ Check every launch it can reach:
 - **Degenerate shapes:** zero rows, zero batch and zero tokens. A new validator
   or launch check turns a zero-grid launch into an error. Return an empty
   output of the correct shape and dtype without launching.
+- **Cooperative retry:** finish the block-wide decision before a warp can
+  overwrite shared state that other warps read to make that decision. Check
+  that all threads reach the same barriers and run racecheck on an input that
+  actually triggers the retry.
 
 Check the module's `SUPPORTS_*` declarations against the validator in the same
 change. Every shape they advertise must pass the validator on every dispatched

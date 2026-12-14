@@ -988,10 +988,20 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             qr_thread.stream = torch.cuda.Stream(device=qr_thread.index)
 
         torch.cuda.set_device(qr_thread.index)
-        for shape in ((3, 64, 64), (3, 128, 64), (3, 384, 48), (432, 16), (512, 512)):
+        cases = (
+            ((3, 64, 64), "reduced"),
+            ((3, 128, 64), "reduced"),
+            ((3, 384, 48), "reduced"),
+            ((432, 16), "reduced"),
+            ((512, 512), "reduced"),
+            ((8, 31, 64), "reduced"),
+            ((8, 64, 128), "complete"),
+            ((8, 96, 32), "complete"),
+        )
+        for shape, mode in cases:
             matrix = torch.randn(shape, generator=qr_thread.generator, dtype=torch.float64)
             with torch.cuda.stream(qr_thread.stream):
-                q, r = qr(matrix.to(qr_thread.index))
+                q, r = qr(matrix.to(qr_thread.index), mode=mode)
                 q, r = q.cpu(), r.cpu()
             torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
         if sys._is_gil_enabled():
