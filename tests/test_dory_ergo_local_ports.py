@@ -115,11 +115,21 @@ def save_release(path, family, **settings):
 @pytest.mark.parametrize("family,definition", [("dory", DoryQModel), ("ergo", ErgoQModel)])
 def test_release_schema_and_two_roundtrips(tmp_path, family, definition):
     ref = save_release(tmp_path / "source", family)
+    # The reference model keeps the published spellings; the port registers the
+    # canonical vocabulary. Compare the same logical slot after translation.
+    reference_state = {
+        canonicalize_checkpoint_key(name): value for name, value in ref.state_dict().items()
+    }
     folder = tmp_path / "source"
     for i in range(2):
-        model = definition.loader.from_pretrained(folder, attn_implementation="eager").eval()
+        model, info = definition.loader.from_pretrained(
+            folder, attn_implementation="eager", output_loading_info=True
+        )
+        model = model.eval()
+        assert not info["missing_keys"], info["missing_keys"]
+        assert not info["unexpected_keys"], info["unexpected_keys"]
         for key, weight in model.state_dict().items():
-            torch.testing.assert_close(weight, ref.state_dict()[key], rtol=0, atol=0)
+            torch.testing.assert_close(weight, reference_state[key], rtol=0, atol=0)
         ids = torch.tensor([[3, 5, 4]])
         with torch.inference_mode():
             torch.testing.assert_close(model(ids).logits, ref(ids).logits, atol=2e-6, rtol=1e-5)
@@ -132,11 +142,11 @@ def test_mxfp4_experts_decode_signed_nibbles_and_scales():
 
     c = config("ergo", expert_format="mxfp4")
     layer = ErgoExperts(c)
-    layer.up_proj.fill_(0xDC)
-    layer.up_proj_scale.fill_(128)
-    layer.up_proj[1, 0, 0] = 0x17
-    layer.up_proj_scale[1, 0, 0] = 126
-    w = layer._matrix("up_proj", 1, torch.float32)
+    layer.up.fill_(0xDC)
+    layer.up_scale.fill_(128)
+    layer.up[1, 0, 0] = 0x17
+    layer.up_scale[1, 0, 0] = 126
+    w = layer._matrix("up", 1, torch.float32)
     torch.testing.assert_close(w[:4, 0], torch.tensor([3., 0.25, -1., -1.5]))
     torch.testing.assert_close(w[:4, 1], torch.tensor([-4., -6., -4., -6.]))
 
@@ -150,6 +160,9 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
 
     source = tmp_path / "source"
     reference = save_release(source, family)
+    reference_state = {
+        canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()
+    }
     settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, method=METHOD.AWQ,
                               format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                               offload_to_disk_path=str(tmp_path / "offload"))
@@ -160,7 +173,7 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
 
         materialize_all_meta_from_source(wrapper.model, wrapper.checkpoint_source)
         for name, weight in wrapper.model.state_dict().items():
-            torch.testing.assert_close(weight, reference.state_dict()[name].to(weight), atol=0, rtol=0)
+            torch.testing.assert_close(weight, reference_state[name].to(weight), atol=0, rtol=0)
     plan = wrapper.module_plan()
     for layer in wrapper.model.model.layers:
         for name, _ in layer.named_parameters():
@@ -169,7 +182,8 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     inputs = [{"input_ids": [1, 4, 6, 9, 7, 3, 5, 8] * 4, "attention_mask": [1] * 32},
               {"input_ids": [3, 4, 8, 2, 9, 6, 7, 4] * 4, "attention_mask": [1] * 32}]
     expected = {name for name, module in wrapper.model.named_modules() if isinstance(module, torch.nn.Linear)
-                and name.startswith("model.layers.") and not name.endswith(".gate.linear")}
+                and name.startswith("model.layers.")
+                and not name.endswith((".gate.linear", ".router.linear"))}
     wrapper.quantize(CalibrationConfig(dataset=inputs, concat_size=None, min_length=1, batch_size=1),
                      backend=BACKEND.TORCH)
     packed = {n for n, module in wrapper.model.named_modules() if isinstance(module, BaseQuantLinear)}
@@ -191,7 +205,7 @@ def test_sparse_outputs_and_public_mxfp4_checkpoint(tmp_path):
     c = config("ergo", expert_format="mxfp4")
     packed = ErgoQModel.loader.from_config(c, attn_implementation="eager").eval()
     experts = packed.model.layers[1].mlp.experts
-    for direction in ("up_proj", "down_proj"):
+    for direction in ("up", "down"):
         getattr(experts, direction).random_(0, 256)
         getattr(experts, direction + "_scale").random_(118, 122)
     state = packed.state_dict()
@@ -206,15 +220,19 @@ def test_sparse_outputs_and_public_mxfp4_checkpoint(tmp_path):
     # Compare against a float model after expanding the original block representation
     # with a scalar E2M1 lookup, independently of the port's per-expert reader.
     ref = ReferenceErgo(ReferenceErgoConfig.from_dict(config("ergo").to_dict(), attn_implementation="eager")).eval()
-    dense = dict(state)
+    # ``state`` is canonical; the reference model keeps the released spellings.
+    dense = {canonicalize_checkpoint_key(name): value for name, value in state.items()}
     levels = torch.tensor([0., 0.5, 1., 1.5, 2., 3., 4., 6., -0., -0.5, -1., -1.5, -2., -3., -4., -6.])
-    for direction in ("up_proj", "down_proj"):
+    for direction in ("up", "down"):
         key = "model.layers.1.mlp.experts." + direction
         data, scale = dense[key], dense.pop(key + "_scale")
         channels = torch.arange(data.size(-1) * 2)
         nibble = ((data[..., channels // 2] >> (4 * (channels % 2))) & 15).long()
         dense[key] = (levels[nibble] * 2.0 ** (scale[..., channels // 32].int() - 127)).transpose(1, 2)
-    ref.load_state_dict(dense, strict=True)
+    ref.load_state_dict(
+        {name: dense[canonicalize_checkpoint_key(name)] for name in ref.state_dict()},
+        strict=True,
+    )
     ids = torch.tensor([[4, 2, 5, 7]])
     with torch.inference_mode():
         got = restored(ids, output_router_logits=True, labels=ids)

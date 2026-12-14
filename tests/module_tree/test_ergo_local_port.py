@@ -114,6 +114,32 @@ def test_ergo_released_router_keys_map_to_runtime_modules():
     assert not any(".mlp.gate.linear." in key for key in runtime_keys)
 
 
+def test_ergo_released_weights_target_canonical_runtime_modules():
+    """Every released spelling resolves onto a live canonical runtime key."""
+
+    from gptqmodel.models.ports.ergo.checkpoint import release_weights
+
+    config = _config()
+    with torch.device("meta"):
+        runtime_keys = set(ErgoForCausalLM(config).state_dict())
+    mapping = {source: runtime for runtime, source, _ in release_weights(config)}
+    expected = {
+        "tok_embeddings.weight": "model.token_embedding.weight",
+        "layers.0.attention.wqkv.weight": "model.layers.0.self_attn.fused_qkv.weight",
+        "layers.0.attention.wo.weight": "model.layers.0.self_attn.out.weight",
+        "layers.0.feed_forward.up.weight": "model.layers.0.mlp.up.weight",
+        "layers.0.feed_forward.down.weight": "model.layers.0.mlp.down.weight",
+        "layers.1.feed_forward.gate_kernel": "model.layers.1.mlp.router.linear.weight",
+        "layers.1.feed_forward.shared_up_proj": "model.layers.1.mlp.shared_experts.up.weight",
+        "layers.1.feed_forward.shared_down_proj": "model.layers.1.mlp.shared_experts.down.weight",
+        "layers.1.feed_forward.up_proj": "model.layers.1.mlp.experts.up",
+        "layers.1.feed_forward.down_proj": "model.layers.1.mlp.experts.down",
+    }
+    for released, runtime in expected.items():
+        assert mapping[released] == runtime
+        assert runtime in runtime_keys, (released, runtime)
+
+
 def test_ergo_registry_fixture_pins_router_paths():
     fixture = json.loads(
         (Path(__file__).parent / "fixtures/registered_module_plans.json").read_text()
