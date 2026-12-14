@@ -42,7 +42,6 @@ from tqdm import tqdm
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation.logits_process import TopKLogitsWarper, TopPLogitsWarper
 from transformers.integrations import is_deepspeed_zero3_enabled
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
@@ -52,7 +51,12 @@ from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
 from ..native.whisper.configuration_whisper import WhisperConfig
 from ..native.whisper.modeling_whisper import WhisperAttention, WhisperEncoder
-from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer, ModelOutput
+from ..runtime import (
+    BaseModelOutputWithPast,
+    GradientCheckpointingLayer,
+    ModelOutput,
+    merge_with_config_defaults,
+)
 from .cache import cache_pairs, set_layer_states
 from .configuration_minicpmo import MiniCPMOConfig, MiniCPMTTSConfig
 from .modeling_navit_siglip import SiglipVisionTransformer

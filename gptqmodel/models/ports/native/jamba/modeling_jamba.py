@@ -8,14 +8,18 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from ...runtime import GenericForSequenceClassification
-from transformers.utils.generic import merge_with_config_defaults
+from ...runtime import GenericForSequenceClassification, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attention_forward
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, MoeModelOutputWithPast
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeModelOutputWithPast,
+    merge_with_config_defaults,
+)
 from ..mistral import modeling_mistral as mistral
 from ..mamba_scan import parallel_mamba_scan, should_parallel_mamba_scan
 from ..mixtral import modeling_mixtral as mixtral

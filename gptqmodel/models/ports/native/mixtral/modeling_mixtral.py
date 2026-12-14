@@ -5,12 +5,16 @@
 import torch
 from torch import nn
 from transformers.integrations.moe import use_experts_implementation
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, can_return_tuple
+from ...runtime import (
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    can_return_tuple,
+    merge_with_config_defaults,
+)
 from ..mistral import modeling_mistral as mistral
 from .configuration_mixtral import MixtralConfig
 

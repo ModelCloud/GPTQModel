@@ -4,7 +4,6 @@ import copy
 
 import torch
 from torch import nn
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
@@ -14,6 +13,7 @@ from ...runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
+    merge_with_config_defaults,
 )
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel

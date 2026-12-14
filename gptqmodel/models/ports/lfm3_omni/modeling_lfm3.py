@@ -29,7 +29,6 @@ from transformers.masking_utils import (
 )
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring, torch_compilable_check
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.import_utils import is_tracing
 from transformers.utils.output_capturing import capture_outputs
 
@@ -48,6 +47,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     deprecate_kwarg,
+    merge_with_config_defaults,
 )
 from .configuration_lfm3 import Lfm3Config
 

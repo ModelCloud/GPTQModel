@@ -9,10 +9,18 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutput, BaseModelOutputWithPooling, GradientCheckpointingLayer, MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutput,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+    can_return_tuple,
+    merge_with_config_defaults,
+)
 from ..auto import AutoModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
 from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attention_forward

@@ -21,11 +21,7 @@ from transformers.cache_utils import Cache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
-from transformers.utils.generic import (
-    is_flash_attention_requested,
-    maybe_autocast,
-    merge_with_config_defaults,
-)
+from transformers.utils.generic import is_flash_attention_requested, maybe_autocast
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_max_seqlen, get_vision_attention_seqlens, get_vision_position_ids
 
@@ -41,6 +37,7 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    merge_with_config_defaults,
 )
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 from .modeling_lfm3 import Lfm3MLP, create_masks_by_layer_type

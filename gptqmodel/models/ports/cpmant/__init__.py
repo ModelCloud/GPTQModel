@@ -8,7 +8,6 @@ from transformers.conversion_mapping import (
     register_checkpoint_conversion_mapping,
 )
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_backbone, decode
@@ -17,7 +16,7 @@ from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
-from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer, merge_with_config_defaults
 
 
 _CHECKPOINT_CONVERSION_MAPPING = [

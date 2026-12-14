@@ -8,8 +8,13 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, can_return_tuple, deprecate_kwarg
-from transformers.utils.generic import merge_with_config_defaults
+from ...runtime import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    can_return_tuple,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -19,6 +24,7 @@ from ...runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     slice_logits_to_keep,
+    merge_with_config_defaults,
 )
 from ..auto import NativePreTrainedModel
 from .configuration_opt import OPTConfig

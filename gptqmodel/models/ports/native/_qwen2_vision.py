@@ -4,14 +4,19 @@
 
 import torch
 from torch import nn
-from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
+from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids, get_vision_window_index
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    merge_with_config_defaults,
+)
 from .configuration_vision_geometry import axial_rope_parameters
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_attention_forward, rotate_half
 

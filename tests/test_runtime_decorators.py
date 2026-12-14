@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptqmodel.models.ports.runtime import can_return_tuple, deprecate_kwarg
+from gptqmodel.models.ports.runtime import can_return_tuple, deprecate_kwarg, merge_with_config_defaults
 from gptqmodel.models.ports.runtime.outputs import CausalLMOutputWithPast
 
 
@@ -81,3 +81,126 @@ def test_fusion_strips_the_package_decorators():
     from gptqmodel.models.fusion import _parent_template
 
     assert _parent_template(_DecoratedParent.forward, ("q", "k", "v")) is not None
+
+
+class _MergedConfig:
+    def __init__(self, **config):
+        self.config = SimpleNamespace(**config)
+        self.gradient_checkpointing = False
+        self.training = False
+        self.seen_is_causal = None
+
+    @merge_with_config_defaults
+    def forward(
+        self,
+        x=None,
+        use_cache=None,
+        vision_feature_layer=None,
+        vision_feature_select_strategy=None,
+        vision_aspect_ratio=None,
+        **kwargs,
+    ):
+        self.seen_is_causal = getattr(self.config, "is_causal", "<absent>")
+        return (
+            x,
+            use_cache,
+            vision_feature_layer,
+            vision_feature_select_strategy,
+            vision_aspect_ratio,
+            kwargs.get("is_causal", "<absent>"),
+        )
+
+
+def test_merge_with_config_defaults_fills_omitted_arguments():
+    model = _MergedConfig(
+        use_cache=True,
+        vision_feature_layer=-2,
+        vision_feature_select_strategy="default",
+        vision_aspect_ratio="anyres",
+    )
+    assert model.forward(1) == (1, True, -2, "default", "anyres", "<absent>")
+
+
+def test_merge_with_config_defaults_prefers_explicit_arguments():
+    model = _MergedConfig(use_cache=True, vision_feature_layer=-2)
+    assert model.forward(1, False, -1, "full") == (1, False, -1, "full", None, "<absent>")
+
+
+def test_merge_with_config_defaults_exposes_is_causal_only_during_the_call():
+    model = _MergedConfig(use_cache=False, is_causal=True)
+    assert model.forward(1)[5] is True
+    assert model.seen_is_causal is True
+    assert model.config.is_causal is True
+
+
+def test_merge_with_config_defaults_removes_a_temporary_is_causal():
+    model = _MergedConfig(use_cache=False)
+    model.forward(1, is_causal=True)
+    assert model.seen_is_causal is True
+    assert not hasattr(model.config, "is_causal")
+
+
+def test_merge_with_config_defaults_disables_use_cache_under_checkpointing():
+    from gptqmodel.models.ports.runtime import decorators
+
+    decorators._warned.clear()
+    model = _MergedConfig(use_cache=True)
+    model.gradient_checkpointing = True
+    model.training = True
+    assert model.forward(1)[1] is False
+
+
+def test_merge_with_config_defaults_rejects_an_unknown_vision_strategy():
+    model = _MergedConfig(use_cache=False, vision_feature_select_strategy="wide")
+    with pytest.raises(ValueError, match="select feature strategy"):
+        model.forward(1)
+
+
+def test_merge_with_config_defaults_matches_the_framework_decorator():
+    from transformers.utils.generic import merge_with_config_defaults as framework
+
+    class Framework:
+        def __init__(self, **config):
+            self.config = SimpleNamespace(**config)
+            self.gradient_checkpointing = False
+            self.training = False
+            self.seen_is_causal = None
+
+        @framework
+        def forward(
+            self,
+            x=None,
+            use_cache=None,
+            vision_feature_layer=None,
+            vision_feature_select_strategy=None,
+            vision_aspect_ratio=None,
+            **kwargs,
+        ):
+            self.seen_is_causal = getattr(self.config, "is_causal", "<absent>")
+            return (
+                x,
+                use_cache,
+                vision_feature_layer,
+                vision_feature_select_strategy,
+                vision_aspect_ratio,
+                kwargs.get("is_causal", "<absent>"),
+            )
+
+    configs = [
+        {
+            "use_cache": True,
+            "vision_feature_layer": -2,
+            "vision_feature_select_strategy": "default",
+            "vision_aspect_ratio": "anyres",
+        },
+        {"use_cache": False, "vision_feature_layer": 0, "vision_feature_select_strategy": "full"},
+        {"is_causal": True},
+        {"is_causal": False},
+        {"use_cache": True, "is_causal": None},
+    ]
+    calls = [((1,), {}), ((1, False), {}), ((1,), {"use_cache": False}), ((1,), {"vision_feature_layer": 3})]
+    for config in configs:
+        for args, kwargs in calls:
+            ours = _MergedConfig(**config).forward(*args, **kwargs)
+            theirs = Framework(**config).forward(*args, **kwargs)
+            assert ours == theirs, (config, args, kwargs, ours, theirs)

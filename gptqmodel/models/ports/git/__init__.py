@@ -6,14 +6,18 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ..native.clip.configuration_clip import CLIPVisionConfig
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import RobertaLayer, RobertaPreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, can_return_tuple
+from ..runtime import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    can_return_tuple,
+    merge_with_config_defaults,
+)
 
 
 class GitVisionConfig(CLIPVisionConfig):

@@ -8,7 +8,6 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
@@ -17,7 +16,12 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
 from ...rotary import RotaryEmbedding
-from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, deprecate_kwarg
+from ...runtime import (
+    GradientCheckpointingLayer,
+    MoeModelOutputWithPast,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward

@@ -33,10 +33,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring, torch_compilable_check
-from transformers.utils.generic import (
-    accepts_precomputed_kwargs,
-    merge_with_config_defaults,
-)
+from transformers.utils.generic import accepts_precomputed_kwargs
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import (
     get_vision_attention_seqlens,
@@ -66,6 +63,7 @@ from ..runtime import (
     TransformersKwargs,
     can_return_tuple,
     deprecate_kwarg,
+    merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from .configuration_agnes import LAYER_DELTA, LAYER_GLOBAL, AgnesConfig, AgnesTextConfig, AgnesVisionConfig

@@ -10,7 +10,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.integrations.moe import use_experts_implementation
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
@@ -67,7 +66,12 @@ from gptqmodel_torch.gemma4_media import (
 )
 from gptqmodel_torch.nn import scaled_embedding_ids
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, can_return_tuple
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    can_return_tuple,
+    merge_with_config_defaults,
+)
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 

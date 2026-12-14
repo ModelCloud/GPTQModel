@@ -4,13 +4,18 @@
 
 import torch
 from torch import nn
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.attention import eager_gqa
 from gptqmodel_torch.mixtral import select_expert_scores
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, MoeCausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    MoeCausalLMOutputWithPast,
+    can_return_tuple,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from ..gpt_oss.modeling_gpt_oss import GptOssModel
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half
 from ..mixtral import modeling_mixtral as mixtral

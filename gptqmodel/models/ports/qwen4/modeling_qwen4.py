@@ -9,7 +9,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache, DynamicCompressedLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin, GenerationMode
 from transformers.masking_utils import create_recurrent_attention_mask
-from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
@@ -37,6 +36,7 @@ from ..runtime import (
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     can_return_tuple,
+    merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from .configuration_qwen4 import Qwen4Config, Qwen4TextConfig, Qwen4VisionConfig

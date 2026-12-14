@@ -11,13 +11,25 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_compression_mask
-from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
+from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer, MoeCausalLMOutputWithPast, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+    can_return_tuple,
+    deprecate_kwarg,
+    slice_logits_to_keep,
+    merge_with_config_defaults,
+)
 from .._qwen_delta import OffsetRMSNorm
 from ..auto import NativePreTrainedModel
 from ..mistral import modeling_mistral as mistral
