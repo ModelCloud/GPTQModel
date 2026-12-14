@@ -1,0 +1,87 @@
+name: TurboQuant 9476 native Metal verification
+
+on:
+  push:
+    branches: [codex/turboquant-mlx-9476-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  metal:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements.txt 'transformers>=5.26,<5.27' \
+            'mlx>=0.32.4' 'mlx-lm>=0.32.2' 'numpy>=2.5.4' pytest pytest-timeout
+      - name: Prepare exact base and fix revisions
+        env:
+          TURBOQUANT_BASE: de1997476cf08c7a21c8fbb17e690ad91d602992
+          TURBOQUANT_FIX: 0cc7db040a2f473dae868f369a3af732dc21e43f
+        run: |
+          git fetch --depth=1 origin "$TURBOQUANT_BASE" "$TURBOQUANT_FIX"
+          git worktree add --detach "$RUNNER_TEMP/turboquant-base" "$TURBOQUANT_BASE"
+          git worktree add --detach "$RUNNER_TEMP/turboquant-fixed" "$TURBOQUANT_FIX"
+          cp "$RUNNER_TEMP/turboquant-fixed/tests/test_turboquant_mlx_cache.py" \
+            "$RUNNER_TEMP/turboquant-base/tests/test_turboquant_mlx_cache.py"
+      - name: Confirm native Metal device
+        run: |
+          python -c 'import mlx.core as mx; mx.set_default_device(mx.gpu); print(mx.device_info())'
+      - name: Reproduce failed-evaluation publication on exact base
+        working-directory: ${{ runner.temp }}/turboquant-base
+        run: |
+          set +e
+          python -m pytest -q -ra --tb=short -o addopts='' \
+            tests/test_turboquant_mlx_cache.py \
+            -k does_not_commit_failed_evaluation | tee "$RUNNER_TEMP/turboquant-red.log"
+          pytest_status=${PIPESTATUS[0]}
+          set -e
+          test "$pytest_status" -eq 1
+          rg 'assert .*== \[\]' "$RUNNER_TEMP/turboquant-red.log"
+      - name: Run fixed regression, MLX cache suite, and docs contract
+        if: success() || failure()
+        working-directory: ${{ runner.temp }}/turboquant-fixed
+        run: |
+          python -m pytest -q -ra --tb=short -o addopts='' \
+            tests/test_turboquant_mlx_cache.py \
+            -k does_not_commit_failed_evaluation
+          python -m pytest -q -ra --tb=short -o addopts='' \
+            tests/test_turboquant_mlx_cache.py
+          python -m pytest -q -ra --tb=short -o addopts='' \
+            tests/test_docs_contract_refs.py
+      - name: Measure successful cache update latency
+        if: success() || failure()
+        run: |
+          set +e
+          (
+            cd "$RUNNER_TEMP/turboquant-base"
+            PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
+              > "$RUNNER_TEMP/turboquant-before.json"
+          )
+          before_status=$?
+          (
+            cd "$RUNNER_TEMP/turboquant-fixed"
+            PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
+              > "$RUNNER_TEMP/turboquant-after.json"
+          )
+          after_status=$?
+          set -e
+          test "$before_status" -eq 0
+          test "$after_status" -eq 0
+          python - <<'PY'
+          import json
+          import os
+
+          root = os.environ["RUNNER_TEMP"]
+          with open(os.path.join(root, "turboquant-before.json")) as handle:
+              before = json.load(handle)
+          with open(os.path.join(root, "turboquant-after.json")) as handle:
+              after = json.load(handle)
+          print(json.dumps({"before": before, "after": after}, indent=2))
+          PY
