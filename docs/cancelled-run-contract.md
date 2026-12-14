@@ -52,6 +52,58 @@ flowchart TD
     style E fill:#ffe9b3,stroke:#b38600
 ```
 
+## Failed-run processor data release (#9516)
+
+A calibrated failure can occur after `_run_single_subset_pass` has installed
+the layer capture in every processor's `inputs_cache`. The failed
+`_quantize_with_calibration()` frame owns the `processors` list, so a caller
+that retains the exception also retains those processors through its
+traceback. Before this fix, `RunExitRecovery.abort` called
+`release_failed_run_processors`, but `LoopProcessor.release_failed_run` only
+closed Device-SMI handles and released the Hessian workspace. The dense replay
+frontier remained attached to the reachable processor after `quantize()`
+raised.
+
+```mermaid
+flowchart LR
+    A["failure after input capture"] --> B["held exception traceback"]
+    B --> C["_quantize_with_calibration processors"]
+    C --> D["processor.inputs_cache"]
+    D --> E["dense calibration frontier remains live"]
+    B --> F["RunExitRecovery.abort"]
+    F --> G["close Device-SMI handles"]
+    F --> H["release Hessian workspace"]
+    style D fill:#ffd8d8,stroke:#a61b1b
+    style E fill:#ffd8d8,stroke:#a61b1b
+```
+
+`LoopProcessor.release_failed_run` now calls `_release_run_data` before the
+workspace release. That helper deletes `inputs_cache`, `_results`, `tasks` and
+`calibration_dataset` when present. Successful `finalize()` uses the same
+helper, and `release_calibration_dataset()` is idempotent. The release is
+performed for each built processor as a best-effort abort step, so it removes
+the dense data without replacing the exception that ended the run.
+
+```mermaid
+flowchart TD
+    A["failure after input capture"] --> B["RunExitRecovery.abort"]
+    B --> C["release_failed_run_processors"]
+    C --> D["LoopProcessor.release_failed_run"]
+    D --> E["_close_device_smi_handles"]
+    D --> F["_release_run_data<br/>delete run-owned attributes"]
+    D --> G["release_workspace_cache"]
+    F --> H["processor stays reachable<br/>without dense run data"]
+    H --> I["held traceback no longer pins tensors"]
+    style F fill:#d7f0d7,stroke:#2f7d32
+    style I fill:#d7f0d7,stroke:#2f7d32
+```
+
+| State | Before | After |
+| --- | --- | --- |
+| Failure after capture, exception retained | The traceback kept the processor chain alive, and each processor kept `inputs_cache` plus unfinished `_results` and `tasks`. The regression measured `2432 bytes` of dense first-layer frontier still live. | `release_failed_run()` deletes the run-owned attributes. The weak references to the frontier tensors become dead while the original traceback remains alive. |
+| Successful `finalize()` | Deleted only `inputs_cache` and `_results`. | Uses `_release_run_data()` so successful and failed exits share the same attribute set. |
+| Repeated calibration release | Raised when `calibration_dataset` was already absent. | Returns when the attribute is absent. |
+
 ## Materialization publishes one tensor atomically
 
 A lazy shell owns meta parameters. `CheckpointSource._copy_checkpoint_tensors_into_submodule`
@@ -154,13 +206,20 @@ layer runs in ordinary grad mode.
 
 - A run that fails **before** `pre_quantize` has nothing to repair; the model is
   untouched.
-- A second `quantize()` on a model whose first run was stopped is not part of
-  this contract. The documented recovery is to reload the checkpoint.
+- A second `quantize()` after a deliberate `StopMainLoop` is not part of this
+  contract. The regression exercises a retry after its injected exception to
+  prove the released cache cannot poison the next run. The documented recovery
+  for a stopped run remains a checkpoint reload.
 - Disk-offloaded layers keep their meta shells and the per-run offload root
   (#4807); materializing them would defeat the memory bound
   `offload_to_disk=True` exists for.
 
 ## Tests
+
+`tests/test_failed_run_calibration_cache_9516.py` — runs real CPU GPTQ
+quantization, injects a failure after the first input capture, and retains the
+exception traceback. Weak references prove the dense frontier is collectible,
+the processor attribute is gone, and a retry on the same model completes.
 
 `tests/test_run_exit_recovery_contract_5060.py` — the shared conformance
 fixture for both loopers: a next-layer fault and a final-restore fault with

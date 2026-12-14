@@ -2061,16 +2061,27 @@ class LoopProcessor:
         ``finalize()`` runs only after a successful loop, so a cancelled or
         failed run used to keep its Device-SMI handles -- and their 5 Hz sampler
         threads -- alive for the life of the process (#4813). Closing here is
-        idempotent: ``finalize()`` may still run later and finds no handles
-        left, and a repeated release never raises.
+        idempotent: ``finalize()`` may still run later and finds no handles or
+        run data left, and a repeated release never raises. The calibration
+        cache and unfinished task/result collections are equally run-owned. A
+        held exception traceback keeps the processor chain reachable, so leaving
+        the dense capture attached to the processor extends its lifetime.
         """
 
         self._close_device_smi_handles()
+        self._release_run_data()
         # ``finalize`` also drops the process-wide Hessian workspace; a failed
         # run must not keep it pinned until the next successful one.
         from ..quantization.gptq import release_workspace_cache
 
         release_workspace_cache()
+
+    def _release_run_data(self) -> None:
+        """Drop processor-owned tensors and collections scoped to one run."""
+
+        for name in ("inputs_cache", "_results", "tasks", "calibration_dataset"):
+            if hasattr(self, name):
+                delattr(self, name)
 
     # last step, after all loop processor is called
     # finalize is called in reverse after all next sequential processes are called
@@ -2083,8 +2094,7 @@ class LoopProcessor:
         from ..quantization.gptq import release_workspace_cache
 
         release_workspace_cache()
-        del self.inputs_cache
-        del self._results
+        self._release_run_data()
 
         # Keep the log when the run failed: ``finalize`` only runs after the
         # loop completed, and a failed run is exactly when the log is useful.
@@ -2095,7 +2105,8 @@ class LoopProcessor:
     def release_calibration_dataset(self):
         """Drops the retained calibration dataset to free host memory."""
 
-        del self.calibration_dataset
+        if hasattr(self, "calibration_dataset"):
+            del self.calibration_dataset
 
     def number_batches(self) -> int:
         """Returns the number of prepared calibration batches."""
