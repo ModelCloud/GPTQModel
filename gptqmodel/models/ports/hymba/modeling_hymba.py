@@ -14,7 +14,6 @@ from contextlib import contextmanager, nullcontext
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 
@@ -35,6 +34,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from .configuration_hymba import HymbaConfig
 
 

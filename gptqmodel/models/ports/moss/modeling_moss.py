@@ -11,7 +11,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 from transformers.conversion_mapping import (
     get_checkpoint_conversion_mapping,
@@ -25,6 +24,7 @@ from ...dispatch import is_dispatch_cache
 from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, deprecate_kwarg
+from ..runtime import initialization as init
 from .configuration_moss import MossConfig
 
 

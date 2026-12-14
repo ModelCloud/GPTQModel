@@ -10,6 +10,7 @@ kwargs and the output dataclasses. Modeling code imports from here, never from
 
 from transformers.utils import ModelOutput
 
+from . import initialization
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
@@ -84,6 +85,7 @@ __all__ = [
     "ExplicitEnum",
     "PaddingStrategy",
     "TensorType",
+    "initialization",
     "is_flash_attention_requested",
     "maybe_autocast",
     "is_torchdynamo_compiling",

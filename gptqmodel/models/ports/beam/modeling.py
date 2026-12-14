@@ -5,7 +5,6 @@ from dataclasses import replace
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter, WeightRenaming
 from transformers.generation import GenerationMixin
@@ -38,6 +37,7 @@ from ..runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration import BeamConfig
 
 

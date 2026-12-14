@@ -23,7 +23,6 @@ from typing import TypedDict
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationConfig, GenerationMixin
@@ -56,6 +55,7 @@ from ..runtime import (
     is_tracing,
     torch_compilable_check,
 )
+from ..runtime import initialization as init
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
 from .modeling_lfm3 import Lfm3Model, create_masks_by_layer_type
 from .modeling_lfm3_vl import Lfm3VlVisionModel

@@ -7,7 +7,7 @@ from math import isqrt
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
+from ...runtime import initialization as init
 from transformers.generation import GenerationMixin
 
 from ...runtime import (

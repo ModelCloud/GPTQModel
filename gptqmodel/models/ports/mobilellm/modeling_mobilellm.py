@@ -18,7 +18,6 @@ from contextlib import contextmanager
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -45,6 +44,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from .configuration_mobilellm import MobileLLMConfig
 
 

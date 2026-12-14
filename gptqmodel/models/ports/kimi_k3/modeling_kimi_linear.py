@@ -27,7 +27,6 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicLayer
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
@@ -53,6 +52,7 @@ from ..runtime import (
     can_return_tuple,
     deprecate_kwarg,
 )
+from ..runtime import initialization as init
 from .checkpoint import ActiveKDAHeads, KimiCheckpointMixin
 from .configuration_kimi_k3 import KimiLinearConfig
 from .eager_kda import FusedRMSNormGated, ShortConvolution, kda_forward
@@ -998,7 +998,7 @@ class KimiPreTrainedModel(KimiCheckpointMixin, TypedPreTrainedModel):
 
     @torch.no_grad()
     def _init_weights(self, module):
-        # TF5 `transformers.initialization` helpers skip tensors already loaded from the checkpoint.
+        # The runtime initializers skip tensors already loaded from the checkpoint.
         super()._init_weights(module)  # Linear/Conv1d/Embedding and *RMSNorm* weights
         if isinstance(module, KimiMoEGate):
             init.kaiming_uniform_(module.weight, a=math.sqrt(5))

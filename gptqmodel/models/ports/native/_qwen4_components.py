@@ -4,7 +4,7 @@
 
 
 from torch import nn
-from transformers import initialization as init
+from ..runtime import initialization as init
 
 from gptqmodel_torch.qwen4_ops import (
     Qwen4ExpTextGatedResidual,

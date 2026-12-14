@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
+from ...runtime import initialization as init
 from transformers.integrations.moe import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN

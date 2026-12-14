@@ -8,7 +8,6 @@ from typing import Any, cast
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import initialization as init
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attention
@@ -26,6 +25,7 @@ from ..native.minimax.modeling_minimax import (
     MiniMaxRotaryEmbedding,
 )
 from ..runtime import ALL_ATTENTION_FUNCTIONS, deprecate_kwarg
+from ..runtime import initialization as init
 from .configuration_minimax import MiniMaxText01Config
 
 

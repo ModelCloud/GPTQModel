@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import initialization as init
+from ...runtime import initialization as init
 from transformers.masking_utils import create_bidirectional_mask
 
 from ...runtime import (

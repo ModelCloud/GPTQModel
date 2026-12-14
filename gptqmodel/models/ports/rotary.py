@@ -17,11 +17,11 @@ phase, and meta-device reset live here and are never reimplemented per family.
 
 import torch
 from torch import nn
-from transformers import initialization as init
 
 from gptqmodel_torch.nn import rotary_cos_sin
 
 from .rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
+from .runtime import initialization as init
 
 
 SPLIT_HALF = "split_half"

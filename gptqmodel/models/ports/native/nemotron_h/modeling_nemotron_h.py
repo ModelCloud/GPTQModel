@@ -6,7 +6,7 @@ import math
 
 import torch
 from torch import nn
-from transformers import initialization as init
+from ...runtime import initialization as init
 from transformers.integrations.moe import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
