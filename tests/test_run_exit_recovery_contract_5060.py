@@ -635,6 +635,51 @@ def test_post_forward_stop_gptq_recovers(tiny_model_dir, offload, monkeypatch):
     _assert_grad_forward(model)
 
 
+def test_layer_callback_clean_stop_skips_full_materialization(
+    tiny_model_dir, monkeypatch
+):
+    """A clean layer-callback stop must not require the unreached layers to load.
+
+    The callback is a debug control, not an error: ``quantize()`` returns, and
+    the run keeps every layer it intentionally skipped as a lazy shell. Treating
+    that partial run as a completed one made the strict success-path
+    materialization fail on packed floatx checkpoints whose remaining layers
+    were never decoded.
+    """
+
+    model = _load(tiny_model_dir, "gptq", offload=True)
+    recoveries = _capture_recovery(monkeypatch, ModuleLooper)
+
+    def fail_materialization(self):
+        raise AssertionError(
+            "a clean layer-callback stop must not materialize unreached layers"
+        )
+
+    monkeypatch.setattr(
+        ModuleLooper, "_materialize_remaining_meta_modules", fail_materialization
+    )
+
+    class StopAfterFirstLayer:
+        def __init__(self):
+            self.stopped = False
+
+        def layer_complete(self, *, layer_idx, submodule_finalized):
+            if self.stopped:
+                return None
+            if submodule_finalized and layer_idx == 0:
+                self.stopped = True
+                raise StopMainLoop
+
+    callback = StopAfterFirstLayer()
+    model.layer_callback = callback
+    _quantize(model)
+
+    assert callback.stopped
+    recovery = recoveries[-1]
+    assert recovery.completed is True
+    assert recovery.recovered is True
+
+
 def test_successful_run_control(tiny_model_dir, looper, offload, monkeypatch):
     model = _load(tiny_model_dir, looper, offload=offload)
     recoveries = _capture_recovery(

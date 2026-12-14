@@ -2206,6 +2206,10 @@ class BaseQModel(nn.Module):
         self.checkpoint_source = checkpoint_source
         # Captures forward-role auto-decoder choices for regression tests and debug logs.
         self.auto_module_decoder_events: List[Dict[str, Any]] = []
+        # Module names already represented in ``auto_module_decoder_events``.
+        # A lazy layer shell can record the decision before its per-module plan
+        # exists, so the per-NamedModule flag alone cannot deduplicate it.
+        self._auto_module_decoder_event_names: set[str] = set()
         self.auto_dtype_cast_events: List[Dict[str, Any]] = []
 
         if tokenizer is not None:
@@ -7083,6 +7087,21 @@ class BaseQModel(nn.Module):
                 submodule, decoded, module_path=module_name
             )
             module_paths[id(decoded)] = module_name
+            # This layer is decoded before its per-module plan exists, so the
+            # pre-quantization forward view that normally records the decoder
+            # decision never runs for it. Record the plan's selected mode here.
+            runtime_plan = getattr(self.quantize_config, "_native_floatx_forward_plan", None)
+            runtime_plan = runtime_plan if isinstance(runtime_plan, dict) else {}
+            self._append_auto_module_decoder_event(
+                module_name=module_name,
+                device=torch.device(device),
+                forward_mode=str(runtime_plan.get("mode") or "decode"),
+                source_dtype=weight.dtype,
+                target_dtype=decoder_cfg.target_dtype,
+                reason="layer_shell_decode",
+                deferred_quant_source_decode=False,
+                runtime_plan=runtime_plan,
+            )
             decoded_any = True
 
         if not decoded_any:
@@ -7866,18 +7885,55 @@ class BaseQModel(nn.Module):
 
         if named_module.state.get("_auto_module_decoder_event_recorded"):
             return
+        runtime_plan = (
+            (named_module.state.get("auto_module_decoder") or {}).get("runtime_plan") or {}
+        )
+        self._append_auto_module_decoder_event(
+            module_name=named_module.full_name,
+            device=device,
+            forward_mode=forward_mode,
+            source_dtype=source_dtype,
+            target_dtype=target_dtype,
+            reason=reason,
+            deferred_quant_source_decode=deferred_quant_source_decode,
+            runtime_plan=runtime_plan,
+        )
+        named_module.state["_auto_module_decoder_event_recorded"] = True
 
+    def _append_auto_module_decoder_event(
+        self,
+        *,
+        module_name: str,
+        device: torch.device,
+        forward_mode: str,
+        source_dtype: torch.dtype,
+        target_dtype: torch.dtype,
+        reason: str,
+        deferred_quant_source_decode: bool,
+        runtime_plan: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Append one decision, deduplicated by module name."""
+
+        names = getattr(self, "_auto_module_decoder_event_names", None)
+        if names is None:
+            # Test harnesses construct BaseQModel via ``__new__`` and may not
+            # run the constructor.
+            names = set()
+            self._auto_module_decoder_event_names = names
+        if module_name in names:
+            return
+        names.add(module_name)
         event = {
-            "module": named_module.full_name,
+            "module": module_name,
             "device": str(device),
             "forward_mode": forward_mode,
             "source_dtype": str(source_dtype).split(".")[-1],
             "target_dtype": str(target_dtype).split(".")[-1],
             "reason": reason,
             "deferred_quant_source_decode": deferred_quant_source_decode,
-            "hessian_accumulation_dtype": (
-                (named_module.state.get("auto_module_decoder") or {}).get("runtime_plan") or {}
-            ).get("hessian_accumulation_dtype", "float32"),
+            "hessian_accumulation_dtype": (runtime_plan or {}).get(
+                "hessian_accumulation_dtype", "float32"
+            ),
         }
         self.auto_module_decoder_events.append(event)
         emit_device_telemetry("floatx_forward_plan", **event)
@@ -7885,7 +7941,6 @@ class BaseQModel(nn.Module):
             emit_device_telemetry("floatx_native_forward_used", **event)
         else:
             emit_device_telemetry("floatx_bf16_fallback_forward_used", **event)
-        named_module.state["_auto_module_decoder_event_recorded"] = True
 
     def _prepare_auto_decoder_forward_module(
         self,
@@ -9163,6 +9218,28 @@ class BaseQModel(nn.Module):
                         target_dtype=str(target_dtype).split(".")[-1],
                         source_format=(decoder_plan.get("runtime_plan") or {}).get("source_format", "auto"),
                     )
+                    # A lazy shell decodes straight from the packed checkpoint on
+                    # the quantization hand-off, so it never builds the
+                    # pre-quantization forward view that normally records the
+                    # decoder decision. Record the same decision here, using the
+                    # plan's selected mode, so the auto-decoder path stays
+                    # observable for these modules.
+                    source_weight = (
+                        checkpoint_tensors.get("weight")
+                        if isinstance(checkpoint_tensors, dict)
+                        else None
+                    )
+                    if isinstance(source_weight, torch.Tensor):
+                        runtime_plan = decoder_plan.get("runtime_plan") or {}
+                        self._record_auto_module_decoder_event(
+                            named_module=named_module,
+                            device=torch.device(device),
+                            forward_mode=str(runtime_plan.get("mode") or "decode"),
+                            source_dtype=source_weight.dtype,
+                            target_dtype=target_dtype,
+                            reason="quant_source_decode",
+                            deferred_quant_source_decode=False,
+                        )
 
                 module = self._replace_live_submodule(
                     target_submodule,
