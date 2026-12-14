@@ -45,6 +45,10 @@ _RTN_GROUP_BATCH_MAX = 8
 # Cap the gathered FP32 input of one batch at 16 MiB. The fitter's
 # temporary reconstructions and elementwise buffers scale with this tile.
 _RTN_GROUP_BATCH_ELEMENTS = 4 * 1024 * 1024
+# CPU fits have less memory bandwidth and cache per gathered element. A 512 Ki
+# element tile (2 MiB at FP32) avoids regressions on wide groups and tall rows
+# while still amortizing the per-call overhead across complete groups.
+_RTN_GROUP_CPU_BATCH_ELEMENTS = 512 * 1024
 
 
 @lru_cache(maxsize=1)
@@ -279,11 +283,17 @@ class RTN:
         limits = FitLimits.for_module(self.module, bound_fp32=True)
         weights = self.clone_module(device=target_device)
         self.validate_source_weight(weights)
+        device_family = normalize_device(weights.device)
         module_name = self._named_module.full_name if self._named_module is not None else self.name
         use_gsq = gsq_enabled_for(self.qcfg.gsq, module_name)
+        batch_elements = (
+            _RTN_GROUP_CPU_BATCH_ELEMENTS
+            if device_family == DEVICE.CPU
+            else _RTN_GROUP_BATCH_ELEMENTS
+        )
         batch_groups = min(
             _RTN_GROUP_BATCH_MAX,
-            _RTN_GROUP_BATCH_ELEMENTS // max(1, weights.shape[0] * effective_group_size),
+            batch_elements // max(1, weights.shape[0] * effective_group_size),
             self.columns // effective_group_size,
         )
         if _should_use_mlx_rtn_quantization(weights, self.qcfg):
@@ -296,7 +306,7 @@ class RTN:
             )
         elif (
             batch_groups > 1
-            and normalize_device(weights.device) == DEVICE.CUDA
+            and device_family in (DEVICE.CPU, DEVICE.CUDA)
             and smooth_method is None
             and not use_gsq
             and self.quantizer._mse_strength() == 0.0

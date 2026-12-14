@@ -427,3 +427,45 @@ def test_rtn_batches_cuda_groups_with_serial_fit_parity(monkeypatch, sym, dtype)
     assert torch.equal(layer.weight, weight)
     assert torch.isfinite(actual[0]).all()
     assert fits == [(256, GROUP_SIZE), (32, GROUP_SIZE), (32, 7)]
+
+
+@pytest.mark.parametrize("sym", [True, False])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_rtn_batches_cpu_groups_with_serial_fit_parity(monkeypatch, sym, dtype):
+    generator = torch.Generator().manual_seed(57)
+    weight = torch.randn(32, 9 * GROUP_SIZE + 7, generator=generator).to(dtype=dtype)
+    weight[0, :GROUP_SIZE].zero_()
+    weight[1, :2] = torch.tensor([-FP16_MAX, FP16_MAX], dtype=dtype)
+    weight[3, -7:] = torch.linspace(-0.75, 0.75, 7, dtype=dtype)
+    config = _rtn_config(4, sym=sym)
+
+    serial = []
+    for group in weight.split(GROUP_SIZE, dim=1):
+        submodule = nn.Linear(group.shape[1], weight.shape[0], bias=False, dtype=dtype)
+        with torch.no_grad():
+            submodule.weight.copy_(group)
+        serial.append(RTN(submodule, config).quantize()[:3])
+
+    layer = nn.Linear(weight.shape[1], weight.shape[0], bias=False, dtype=dtype)
+    with torch.no_grad():
+        layer.weight.copy_(weight)
+    task = RTN(layer, config)
+    fit = task.quantizer.fit_weight
+    fits = []
+
+    def record(block, limits):
+        fits.append(tuple(block.shape))
+        return fit(block, limits)
+
+    monkeypatch.setattr(task.quantizer, "fit_weight", record)
+    actual = task.quantize()
+    for tensor, pieces in zip(actual[:3], zip(*serial), strict=True):
+        assert torch.equal(tensor, torch.cat(pieces, dim=1))
+    assert torch.equal(actual[3], torch.arange(weight.shape[1], dtype=torch.int32) // GROUP_SIZE)
+    assert torch.equal(layer.weight, weight)
+    assert torch.isfinite(actual[0]).all()
+    assert fits == [
+        (8 * weight.shape[0], GROUP_SIZE),
+        (weight.shape[0], GROUP_SIZE),
+        (weight.shape[0], 7),
+    ]

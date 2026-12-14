@@ -295,28 +295,36 @@ backend = BACKEND.TORCH
 RTN skips Hessian collection and error compensation. Its default export is a
 GPTQ-layout checkpoint, but its quality need not match calibrated GPTQ.
 
-Plain RTN on NVIDIA CUDA can fit up to eight equal-width input groups with a
-single batched call. The fitter treats each output row and input group
-independently and restores the same order for packing. The gathered FP32
-group input is limited to 16 MiB. A partial last group uses its actual width.
+Plain RTN on NVIDIA CUDA and CPU can fit up to eight equal-width input groups
+with a single batched call. The fitter treats each output row and input group
+independently and restores the same order for packing. CUDA limits the gathered
+FP32 group input to 16 MiB. CPU uses a 2 MiB cap so wide groups and tall layers
+stay inside the CPU cache. A partial last group uses its actual width. See
+[RTN group batching](rtn-group-batching.md) for the dispatch and tile rules.
 
 | Weight fit | Previous group handling | Current group handling |
 | --- | --- | --- |
 | Plain NVIDIA CUDA RTN | One group at a time | Bounded batches of complete groups, then the partial group |
-| CPU, ROCm, smoothing, MSE shrink, or GSQ | Existing path | Existing path |
+| Plain CPU RTN | One group at a time | Bounded batches of complete groups under a 2 MiB tile, then the partial group |
+| ROCm, smoothing, MSE shrink, or GSQ | Existing path | Existing path |
 | Eligible MLX fit | MLX | MLX |
 
 ```mermaid
 flowchart TD
     A["RTN weight fit"] --> B{"MLX eligible?"}
     B -- "Yes" --> C["MLX fit"]
-    B -- "No" --> D{"Plain CUDA and multiple groups fit budget?"}
-    D -- "Yes" --> E["Fit complete groups in batches"]
-    E --> F["Fit partial group if present"]
-    D -- "No" --> G["Fit one group at a time"]
-    C --> H["Prepare replay and pack"]
-    F --> H
-    G --> H
+    B -- "No" --> D{"Smooth, MSE, or GSQ?"}
+    D -- "Yes" --> E["Fit one group at a time"]
+    D -- "No" --> F{"CPU or CUDA with multiple groups?"}
+    F -- "No" --> E
+    F -- "CPU" --> G["Use 512 Ki element tile"]
+    F -- "CUDA" --> H["Use 4 Mi element tile"]
+    G --> I["Fit complete groups in batches"]
+    H --> I
+    I --> J["Fit partial group if present"]
+    C --> K["Prepare replay and pack"]
+    E --> K
+    J --> K
 ```
 
 ### SINQ W4A16 without calibration
