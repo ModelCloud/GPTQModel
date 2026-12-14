@@ -2,15 +2,15 @@
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
 GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
-inverse, symmetric eigendecomposition, reduced QR, vector norms, and rank-2 triangular solves have measured
-coverage on the RTX 5090.
+inverse, symmetric eigendecomposition, reduced QR, pivoted LU, vector norms,
+and rank-2 triangular solves have measured coverage on the RTX 5090.
 Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, reduced QR, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, reduced QR, pivoted LU, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -1090,6 +1090,55 @@ formation of its operands, had a median 1.56× speedup on RTX 4090 and
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
+```
+
+### Register LU for solves and inverses
+
+For qualified matrix sizes, the register path of `lu_solve_kernel` assigns one physical row
+to each lane and tracks the pivot order in registers. Ties choose the first
+logical row. A block publishes the factors and permutation once, then
+its threads reuse the same substitution routine for all RHS columns.
+Strided EXL3 blocks retain the lower-triangular check where it was
+already selected. On R9700, a wave can also solve four small FP32
+single-RHS systems using independent eight-lane groups.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| General factorization for selected matrix RHS and inverse shapes | Shared LU updates and physical row swaps | Warp-local registers and logical row swaps |
+| R9700 single-RHS FP32 systems through order 8 | One system per wave | Four independent systems per wave |
+| Qualified RTX 5090 LU | PyTorch | Native `sm_120` extension selected on the input device |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{Measured device and operands}
+    G -- Outside measured range --> T[torch.linalg]
+    G -- Eligible --> L[load_kernel on input ordinal]
+    L -- Build unavailable --> T
+    L -- Single right-hand side --> V[lu_vector_kernel or lu_vector_large_kernel]
+    L -- Measured matrix right-hand sides or inverse --> W[lu_solve_kernel with register factorization]
+    L -- Other eligible matrix right-hand sides or inverse --> S[lu_solve_kernel]
+    W --> P[Publish LU and permutation to shared memory]
+    P --> U[Forward and backward substitution]
+    S --> U
+    S -- Qualified lower-triangular inverse --> R[Return result and pivot status]
+    V --> R
+    U --> R
+    R -- Checked call --> I[torch._linalg_check_errors]
+```
+
+RTX 4090 FP64 inversion extends through order 32 for batches of at
+least eight. R9700 now accepts FP64 matrix right-hand sides through order
+16 with up to 512 systems. The RTX 5090 uses the measured FP32 and FP64
+ranges in `solve_ex_supported` and `inv_ex_supported`, including batches
+of single-RHS systems through order 64.
+
+The benchmark selects shapes through the production dispatcher and compares
+checked and unchecked calls with the corresponding PyTorch operation.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --small
+PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
+PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
 ```
 
 ## Small batched symmetric eigensolve

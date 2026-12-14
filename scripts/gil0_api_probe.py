@@ -849,8 +849,8 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             wide_matrix = torch.eye(44, device=lu_thread.device).expand(64, -1, -1)
             wide_rhs = torch.ones((64, 44, 1), device=lu_thread.device)
             wide_result = _gpu_lu.solve(wide_matrix, wide_rhs)
-            multi_rhs = torch.ones((64, 24, 40), device=lu_thread.device)
-            multi_matrix = torch.eye(24, device=lu_thread.device).expand(64, -1, -1)
+            multi_rhs = torch.ones((128, 16, 40), device=lu_thread.device)
+            multi_matrix = torch.eye(16, device=lu_thread.device).expand(128, -1, -1)
             multi_result = _gpu_lu.solve(multi_matrix * lu_thread.scale, multi_rhs * lu_thread.scale)
             packed = torch.empty((3, 16, 20), device=lu_thread.device, dtype=torch.float64)
             blocks = packed[..., :16]
@@ -872,6 +872,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         assert torch.equal(checked_inverse, expected_inverse)
         assert not unchecked.info.any().item()
         assert not unchecked_inverse.info.any().item()
+        assert not sys._is_gil_enabled()
 
     admm_thread = threading.local()
     admm_device_lock = threading.Lock()
@@ -1809,12 +1810,6 @@ def run_child(name: str) -> int:
     )():
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
         return 0
-    if name == "Native CUDA/HIP LU":
-        from gptqmodel_torch.linalg._gpu_bridge import supported_device
-
-        if not all(supported_device(torch.empty(0, device=f"cuda:{i}")) for i in range(2)):
-            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or two Radeon AI PRO R9700 GPUs"}))
-            return 0
     try:
         if name == "Native GPU eigh":
             from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
@@ -1843,6 +1838,15 @@ def run_child(name: str) -> int:
                 return 0
             for device in devices:
                 load_kernel("qr", device)
+        if name == "Native CUDA/HIP LU":
+            from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
+
+            devices = [torch.device("cuda", index) for index in range(2)]
+            if not all(supported_device(torch.empty(0, device=device), kernel="lu") for device in devices):
+                print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090, RTX 5090, or R9700 GPUs"}))
+                return 0
+            for device in devices:
+                load_kernel("lu", device)
         if name in SINGLE_SHOT:
             fn()
         else:
