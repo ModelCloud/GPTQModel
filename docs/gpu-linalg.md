@@ -1433,21 +1433,28 @@ Each subgroup keeps the previous pivot and arithmetic order. Its shuffle
 mask accounts for partial groups at the end of a batch. RTX 4090 uses
 full-warp systems for these orders.
 
-The single-RHS dispatcher also qualifies additional orders 33, 36, 40,
-44, 48, 52, 56, 60 and 64 at measured batch counts from 64 through 512.
-Qualification covered FP32 and FP64 and both row-major and column-major
-matrix storage. The batch limits depend on GPU and dtype because the
-Torch solver crossover differs across these configurations.
+The single-RHS dispatcher also qualifies orders 33, 36, 40, 44, 48, 52,
+56, 60 and 64. Those orders previously required a batch that was a multiple
+of 64, which excluded most real batches even though the kernel itself has no
+such constraint. A sweep of 16 batch sizes (1, 2, 3, 5, 7, 17, 33, 47, 63,
+65, 97, 127, 129, 191, 200 and 256) for every order and dtype now admits:
 
-| GPU | Newly enabled wide `solve_ex` cases | Median versus Torch | Newly enabled checked `solve` cases | Median versus Torch |
-| --- | ---: | ---: | ---: | ---: |
-| RTX 4090 | 204 | 1.82× | 204 | 1.63× |
-| Radeon AI PRO R9700 | 128 | 1.42× | 128 | 1.29× |
+| GPU | Dispatched wide shapes | Minimum versus Torch |
+| --- | ---: | ---: |
+| RTX 4090 | 279 of 288 | 1.04× |
+| RTX 5090 | 283 of 288 | 1.03× |
+| Radeon AI PRO R9700 | 251 of 288 | 1.05× |
 
-The R9700 packed subgroup sweep showed a 1.06× median for orders 9–16
-against the previous native path. The wide-system sweep matched that
-path exactly on identical operands. The largest observed normalized
-batch error was below `2.5e-7` against a FP64 reference.
+Every remaining shape falls back to Torch because it measured at or near
+parity. The unbatched crossover depends on target and dtype: FP32 stays
+native through order 56 on the RTX 4090 and 64 on the other two, while FP64
+stops at 36 on the RTX 4090, 44 on the RTX 5090 and 64 on the R9700.
+
+The R9700 narrows faster with batch than the NVIDIA parts. Orders 33–44 and
+52 stay ahead only through batch 224 in FP32 and 96 in FP64, whereas 48–64
+keep winning to 448–512. Order 64 in FP64 also returns to parity around
+batch 200, so its qualifying range resumes at 256. The FP32 batch cap is 512
+on the NVIDIA parts and the FP64 cap is 256, matching the measured ranges.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_lu.py --small

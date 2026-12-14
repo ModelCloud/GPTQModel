@@ -154,6 +154,40 @@ def test_large_jointq_solve_matches_oracle_and_reports_singular_rows(device, n, 
     _assert_relative(result.result[1::2], torch.linalg.solve(matrix[1::2].double(), rhs[1::2].double()))
 
 
+def test_wide_single_rhs_envelope_admits_unaligned_batches(device):
+    from gptqmodel_torch.linalg._gpu_bridge import _device_target
+
+    def supported(n, batch, dtype):
+        return native.solve_ex_supported(
+            torch.empty((batch, n, n), dtype=dtype, device=device),
+            torch.empty((batch, n, 1), dtype=dtype, device=device),
+        )
+
+    target = _device_target(device)
+    for n in (33, 40, 48, 56, 60, 64):
+        for dtype in (torch.float32, torch.float64):
+            # Batches that are not multiples of 64 are the bulk of the gain.
+            for batch in (2, 3, 17, 63):
+                assert supported(n, batch, dtype), (target, n, batch, dtype)
+            assert not supported(n, 513, dtype)
+    if target == "gfx1201":
+        # The R9700 keeps the low batches for every order but narrows above 96.
+        for n in (33, 40, 44, 52):
+            for dtype in (torch.float32, torch.float64):
+                assert supported(n, 65, dtype) and supported(n, 96, dtype)
+            assert not supported(n, 97, torch.float64)
+        assert supported(52, 224, torch.float32) and not supported(52, 256, torch.float32)
+        assert supported(64, 192, torch.float64) and not supported(64, 200, torch.float64)
+        assert supported(64, 256, torch.float64) and supported(64, 512, torch.float64)
+        assert supported(48, 512, torch.float32)
+    else:
+        for n in (33, 40, 48, 64):
+            assert supported(n, 256, torch.float32) and supported(n, 256, torch.float64)
+        assert not supported(40, 512, torch.float64)
+    assert supported(33, 1, torch.float64)
+    assert not supported(34, 64, torch.float32)
+
+
 @pytest.mark.parametrize("n,batch,dtype", [
     (6, 257, torch.float64),
     (11, 31, torch.float32),
