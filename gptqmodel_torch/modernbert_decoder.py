@@ -58,7 +58,7 @@ class _Layer(nn.Module):
 class _Backbone(nn.Module):
     @property
     def token_embedding(self):
-        return self.embeddings.tok_embeddings
+        return self.embeddings.token_embedding
 
     @property
     def norm(self):
@@ -67,12 +67,14 @@ class _Backbone(nn.Module):
 
 class StandaloneModernBertDecoder(_StandaloneDecoder):
     family = "modernbert-decoder"
-    tied_embedding_key = "model.embeddings.tok_embeddings.weight"
+    tied_embedding_key = "model.embeddings.token_embedding.weight"
     tied_head_key = "decoder.weight"
 
     @staticmethod
     def checkpoint_export_key(name):
         """Emit the published ``Wi``/``Wo`` leaves for ModernBERT checkpoints."""
+        if ".token_embedding." in name:
+            return name.replace(".token_embedding.", ".tok_embeddings.")
         if ".self_attn.out." in name:
             return name.replace(".self_attn.out.", ".self_attn.Wo.")
         if ".mlp.fused_gate_up." in name:
@@ -112,7 +114,7 @@ class StandaloneModernBertDecoder(_StandaloneDecoder):
         group = packed_group_size(config)
         self.model = _Backbone()
         self.model.embeddings = nn.Module()
-        self.model.embeddings.tok_embeddings = nn.Embedding(vocab, width)
+        self.model.embeddings.token_embedding = nn.Embedding(vocab, width)
         self.model.embeddings.norm = _norm(config)
         self.model.layers = nn.ModuleList(_Layer(config, i, heads, self.head_dim, group, k) for i, k in enumerate(kinds))
         self.model.final_norm = _norm(config)

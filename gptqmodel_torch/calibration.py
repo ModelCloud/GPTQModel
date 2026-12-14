@@ -649,7 +649,7 @@ class _LfmPlan(_HybridPlan):
             operator = (("conv.in_proj",), ("conv.out_proj",))
         else:
             operator = (_GROUPS[0], (f"self_attn.{layer.self_attn.output_projection_name}",))
-        return (*operator, ("mlp.w1", "mlp.w3"), ("mlp.w2",))
+        return (*operator, ("mlp.gate", "mlp.up"), ("mlp.down",))
 
 
 class _ReformerPlan(CalibrationPlan):
@@ -804,7 +804,7 @@ _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
 _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     (
         ("self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear"),
-        ("self_attn.out.linear",), ("mlp.up",), ("mlp.down",),
+        ("self_attn.out.linear",), ("mlp.fused_gate_up",), ("mlp.down",),
     ),
     prepared_media=True,
 )

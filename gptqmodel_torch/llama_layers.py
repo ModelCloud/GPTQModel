@@ -100,7 +100,7 @@ class TwoProjectionMLP(nn.Module):
 class FusedSwiGLU(TwoProjectionMLP):
     """Pack the gate and up projection in one checkpoint tensor."""
 
-    up_name = "gate_up_proj"
+    up_name = "fused_gate_up"
     up_multiplier = 2
 
     @staticmethod

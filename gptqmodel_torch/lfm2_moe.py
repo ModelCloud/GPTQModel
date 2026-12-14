@@ -8,9 +8,9 @@ from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys
-from .lfm2 import StandaloneLfm2, _Lfm2Block
+from .lfm2 import StandaloneLfm2, _Lfm2Block, normalize_lfm2_mlp_index
 from .lfm_config import lfm2_moe_config
-from .llama import _W1W3W2MLP
+from .llama import _MLP
 from .mixtral import apply_experts, normalize_expert_index
 
 
@@ -41,7 +41,7 @@ class _Lfm2Experts(nn.Module):
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
         self.register_buffer("expert_bias", torch.zeros(count) if config["use_expert_bias"] else None)
         expert_config = {**config, "intermediate_size": config["moe_intermediate_size"]}
-        self.experts = nn.ModuleList(_W1W3W2MLP(expert_config, group) for _ in range(count))
+        self.experts = nn.ModuleList(_MLP(expert_config, group) for _ in range(count))
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
@@ -79,13 +79,14 @@ class StandaloneLfm2Moe(StandaloneLfm2):
             lambda key: key.replace(".feed_forward.", ".mlp.").replace(".mlp.router.", ".mlp.gate."),
             "LFM2",
         )
+        index = normalize_lfm2_mlp_index(index)
         index = normalize_expert_index(
             index, config["experts"], config["hidden_size"], config["moe_intermediate_size"],
             "LFM2", module="mlp",
         )
         refs = {}
         for name, ref in index.refs.items():
-            name = map_expert_projection(name, CHECKPOINT_EXPERT_NAMES)
+            name = map_expert_projection(name, RUNTIME_EXPERT_NAMES)
             if name in refs:
                 raise ValueError(f"Conflicting LFM2 checkpoint aliases for {name}")
             refs[name] = ref

@@ -83,6 +83,7 @@ class InternVLTokenizerFactory:
                 _asset(path, "vocab.json", hub_kwargs, required=True)
                 _asset(path, "merges.txt", hub_kwargs, required=True)
             from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
+            from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
 
-            tokenizer_class = Qwen2Tokenizer
+            return load_owned_qwen2_provider(Qwen2Tokenizer, path, trust_remote_code=False, **kwargs)
         return Tokenicer.load_provider(tokenizer_class, path, trust_remote_code=False, **kwargs)

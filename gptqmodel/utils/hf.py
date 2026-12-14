@@ -851,16 +851,53 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
 
     from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 
-    provider = NativeTokenizer.tokenizer_class(path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs)
+    model_type = getattr(config, "model_type", None)
+    if model_type == "deepseek_v2" and prefer_serialized_tokenizer:
+        from gptqmodel_torch.tokenization.deepseek import load_release_bytelevel
+
+        tokenizer = load_release_bytelevel(path, load_kwargs)
+        if tokenizer is not None:
+            return tokenizer
+    provider = NativeTokenizer.tokenizer_class(path, model_type=model_type, config=config, **load_kwargs)
     if provider is TokenizersBackend:
         legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)
         if legacy is not None:
             return legacy
+    native_decoder = None
+    if provider.__module__ in {
+        "gptqmodel.models.ports.native.codegen.tokenization_codegen",
+        "gptqmodel.models.ports.native.gpt2.tokenization_gpt2",
+        "gptqmodel.models.ports.native.gpt_neox.tokenization_gpt_neox",
+        "gptqmodel.models.ports.native.whisper.tokenization_whisper",
+    }:
+        from ..models.ports.gpt_bytelevel import select_owned_provider
+
+        provider, native_decoder = select_owned_provider(provider, load_kwargs)
+    elif model_type in {
+        "llava_onevision1_5", "ovis2_5", "ovis2_6_moe", "ovis2_6_next",
+        "qwen2", "qwen2_5_vl", "qwen2_moe", "qwen3_5_text", "qwen3_moe", "qwen3_next",
+    }:
+        from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
+
+        provider, native_decoder = select_owned_provider(provider, load_kwargs)
+    elif model_type == "omniasr":
+        from ..models.ports.omniasr.tokenization_omniasr import select_owned_provider
+
+        provider, native_decoder = select_owned_provider(provider, load_kwargs)
     tokenizer = Tokenicer.load_provider(provider, path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
-    return Tokenicer._resolve_serialized_tokenizer(
+    resolved = Tokenicer._resolve_serialized_tokenizer(
         path, tokenizer, load_kwargs, prefer_serialized_tokenizer=prefer_serialized_tokenizer
     )
+    if native_decoder is not None and resolved is tokenizer and type(resolved) is provider:
+        tokenizer._enable_owned_decode(native_decoder)
+    elif resolved is tokenizer and provider is TokenizersBackend:
+        from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
+        # Preparation may supply a package-generated tokenizer_file when it
+        # migrates a legacy graph. Only caller options can override ownership.
+        return enable_owned_serialized_decode(tokenizer, provider, kwargs, model_type=model_type)
+    return resolved
 
 
 # A real text tokenizer can encode ordinary prose. The probes deliberately avoid
@@ -1247,6 +1284,10 @@ def load_hf_tokenizer(
         }
         if loader is not None and loader.tokenizer_class is not None:
             tokenizer_or_path = loader.load_tokenizer(tokenizer_or_path, **tokenizer_kwargs)
+            if getattr(model_config, "model_type", None) == "xverse":
+                from ..models.ports.xverse.tokenization_xverse import enable_xverse_decode
+
+                tokenizer_or_path = enable_xverse_decode(tokenizer_or_path, tokenizer_kwargs)
         elif loader is not None and not remote_tokenizer:
             tokenizer_or_path = _load_package_tokenizer(
                 tokenizer_or_path,
@@ -1301,6 +1342,16 @@ def load_hf_tokenizer(
         # real Qwen2.5 vocabulary, not a pad token).
         _restore_config_special_tokens(config_snapshot)
         raise ValueError(_missing_tokenizer_message(source, model_config, tokenizer=tokenicer.tokenizer))
+    if checkpoint_path and type(tokenicer.tokenizer).__module__ == "gptqmodel.models.ports.native.llama.tokenization_llama":
+        from ..models.ports.llama_byte_fallback import enable_owned_llama_decode
+
+        enable_owned_llama_decode(tokenicer.tokenizer, tokenizer_kwargs)
+    elif checkpoint_path and getattr(tokenicer.tokenizer, "_tokenicer_native_ernie_vl", False):
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+        from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
+        enable_owned_serialized_decode(tokenicer.tokenizer, TokenizersBackend, tokenizer_kwargs)
     # Internal model loads retain the normalized wrapper through construction.
     # Direct callers keep the native-tokenizer return contract by default.
     return tokenicer if return_tokenicer else tokenicer.tokenizer

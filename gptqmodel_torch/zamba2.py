@@ -6,7 +6,7 @@
 from torch import nn
 
 from .activations import ACT2FN
-from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .hybrid_config import zamba2_config
 from .llama import _rotary
 from .mamba2 import _Mixer
@@ -39,13 +39,13 @@ class _AdaptedMLP(nn.Module):
     def __init__(self, config, ids):
         super().__init__()
         hidden, inner = config["hidden_size"], config["intermediate_size"]
-        self.gate_up_proj = nn.Linear(hidden, 2 * inner, bias=False)
+        self.fused_gate_up = nn.Linear(hidden, 2 * inner, bias=False)
         self.down = nn.Linear(inner, hidden, bias=False)
         self.gate_up_proj_adapter_list = _adapters(ids, hidden, 2 * inner, config["adapter_rank"])
         self.activation = ACT2FN[config["hidden_act"]]
 
     def forward(self, x, slot):
-        gate, up = (self.gate_up_proj(x) + self.gate_up_proj_adapter_list[slot](x)).chunk(2, dim=-1)
+        gate, up = (self.fused_gate_up(x) + self.gate_up_proj_adapter_list[slot](x)).chunk(2, dim=-1)
         return self.down(self.activation(gate) * up)
 
 
@@ -89,6 +89,11 @@ class StandaloneZamba2(_SharedMemoryDecoder):
         return _rotary(position_ids, self.head_dim, self.rope, dtype) if self.config["use_mem_rope"] else None
 
     def normalize_checkpoint_index(self, index):
+        index = rename_checkpoint_keys(
+            index,
+            lambda name: name.replace(".feed_forward.gate_up_proj.", ".feed_forward.fused_gate_up."),
+            "Zamba2",
+        )
         # Published owners retain global hybrid ordinals as sparse adapter keys.
         # Local native exports can instead number each owner's adapters from zero.
         aliases = []
@@ -111,3 +116,8 @@ class StandaloneZamba2(_SharedMemoryDecoder):
                     aliases.extend((prefix + str(i) + ".", prefix + key + ".")
                                    for i, key in enumerate(bank.keys()) if str(i) != key)
         return rename_checkpoint_prefixes(index, aliases, "Zamba2") if aliases else index
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Publish the released fused-MLP spelling."""
+        return name.replace(".feed_forward.fused_gate_up.", ".feed_forward.gate_up_proj.")

@@ -7,8 +7,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
 from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
+from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
 
 
 @pytest.fixture
@@ -16,9 +17,9 @@ def device():
     if torch.cuda.is_available():
         for ordinal in range(torch.cuda.device_count()):
             device = torch.device("cuda", ordinal)
-            if supported_device(torch.empty(0, device=device)):
+            if supported_device(torch.empty(0, device=device), kernel="cholesky_inverse"):
                 return device
-    pytest.skip("The GPU Cholesky inverse requires an RTX 4090 or Radeon AI PRO R9700")
+    pytest.skip("The GPU Cholesky inverse requires an RTX 4090, RTX 5090, or Radeon AI PRO R9700")
 
 
 def _factor(device, n):
@@ -42,7 +43,7 @@ def _assert_inverse(actual, reference):
     assert (actual.double() - reference).norm() <= 1e-6 * reference.norm()
 
 
-@pytest.mark.parametrize("n", [16, 256, 288, 768, 1568, 4096], indirect=True)
+@pytest.mark.parametrize("n", [16, 47, 63, 144, 176, 224, 256, 272, 288, 768, 1008, 1184, 1568, 4096], indirect=True)
 @pytest.mark.parametrize("upper", [False, True])
 def test_cholesky_inverse_matches_float64(device, n, upper):
     factor = _factor(device, n)
@@ -63,7 +64,7 @@ def test_cholesky_inverse_matches_float64(device, n, upper):
     assert factor[unused].isnan().all()
 
 
-@pytest.mark.parametrize("n", [256, 288, 768, 1568], indirect=True)
+@pytest.mark.parametrize("n", [47, 63, 144, 176, 256, 272, 768, 1568], indirect=True)
 @pytest.mark.parametrize("alias", [False, True])
 def test_out_storage_and_current_stream(device, n, alias):
     source = _factor(device, n)
@@ -83,7 +84,7 @@ def test_out_storage_and_current_stream(device, n, alias):
     _assert_inverse(out, oracle)
 
 
-@pytest.mark.parametrize("n", [16, 256], indirect=True)
+@pytest.mark.parametrize("n", [16, 63, 176, 256], indirect=True)
 def test_singular_factor_reports_first_zero(device, n):
     factor = torch.eye(n, device=device)
     factor[5, 5] = -0.0
@@ -116,7 +117,7 @@ def test_unsupported_inputs(device):
         cholesky_inverse(factor.unsqueeze(0))
 
 
-@pytest.mark.parametrize("n", [448, 1152, 1568], indirect=True)
+@pytest.mark.parametrize("n", [144, 272, 448, 1152, 1568], indirect=True)
 def test_singular_factor_reports_first_zero_across_tiles(device, n):
     factor = torch.eye(n, device=device)
     factor[63, 63] = 0.0
@@ -124,3 +125,81 @@ def test_singular_factor_reports_first_zero_across_tiles(device, n):
     factor[-1, -1] = 0.0
     with pytest.raises(torch.linalg.LinAlgError, match="diagonal element 64 is zero"):
         cholesky_inverse(factor)
+
+
+def test_partial_diagonal_pair_reports_a_zero_in_its_short_tile(device):
+    factor = torch.eye(176, device=device)
+    factor[-3, -3] = -0.0
+    factor[-1, -1] = 0.0
+    with pytest.raises(torch.linalg.LinAlgError, match="diagonal element 174 is zero"):
+        cholesky_inverse(factor, out=factor)
+
+
+@pytest.mark.parametrize("order", [19, 24, 32, 33, 48, 56, 64])
+@pytest.mark.parametrize("upper", [False, True])
+def test_small_fp64_inverse_preserves_dtype_and_inplace_output(device, order, upper):
+    factor = _factor(device, order).double()
+    if upper:
+        factor = factor.mT
+    other_triangle = torch.ones_like(factor, dtype=torch.bool)
+    factor.masked_fill_(other_triangle.tril(-1) if upper else other_triangle.triu(1), float("nan"))
+    reference = torch.cholesky_inverse(factor.cpu(), upper=upper)
+    assert cholesky_inverse_supported(factor, upper=upper, out=factor)
+    initial_version = factor._version
+    result = cholesky_inverse(factor, upper=upper, out=factor)
+    assert result is factor and result.dtype == torch.float64
+    assert result._version == initial_version + 1
+    assert torch.equal(result, result.mT)
+    assert (result.cpu() - reference).norm() <= 1e-13 * reference.norm()
+
+
+def test_unaligned_output_uses_the_same_gram_arithmetic(device):
+    order = 1568
+    factor = _factor(device, order)
+    expected = cholesky_inverse(factor)
+    allocation = torch.full((order * order + 2,), float("nan"), device=device)
+    output = allocation[1:-1].view(order, order)
+    assert output.data_ptr() % 16 != 0
+    assert cholesky_inverse(factor, out=output) is output
+    assert torch.equal(output, expected)
+    assert allocation[0].isnan() and allocation[-1].isnan()
+
+
+def test_small_inverse_shape_limits(device):
+    f32 = torch.eye(16, device=device)
+    f64 = torch.eye(13, dtype=torch.float64, device=device)
+    cuda = torch.version.hip is None
+    assert (try_gpu("cholesky_inverse", f32) is not None) == cuda
+    assert (try_gpu("cholesky_inverse", f64) is not None) == cuda
+    assert cholesky_inverse_supported(torch.eye(63, device=device))
+    assert cholesky_inverse_supported(torch.eye(64, device=device)) == (not cuda)
+    assert not cholesky_inverse_supported(torch.eye(65, device=device, dtype=torch.float64))
+    assert not cholesky_inverse_supported(torch.empty((0, 0), device=device))
+    assert not cholesky_inverse_supported(torch.eye(273, device=device))
+
+
+def test_cuda_inverse_uses_input_gpu_architecture():
+    if torch.version.hip or not torch.cuda.is_available():
+        pytest.skip("Requires both RTX 4090 and RTX 5090 in one CUDA process")
+    devices = {}
+    for ordinal in range(torch.cuda.device_count()):
+        device = torch.device("cuda", ordinal)
+        tensor = torch.empty(0, device=device)
+        if supported_device(tensor, kernel="cholesky_inverse"):
+            devices[torch.cuda.get_device_capability(device)] = device
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("Requires both RTX 4090 and RTX 5090 in one CUDA process")
+
+    ada, blackwell = devices[(8, 9)], devices[(12, 0)]
+    with torch.cuda.device(ada):
+        factor = torch.eye(144, device=blackwell)
+        inverse = try_gpu("cholesky_inverse", factor)
+        assert inverse is not None and torch.equal(inverse, factor)
+        assert try_gpu("cholesky", factor) is None
+        assert torch.cuda.current_device() == ada.index
+    with torch.cuda.device(blackwell):
+        factor = torch.eye(144, device=ada)
+        inverse = try_gpu("cholesky_inverse", factor)
+        assert inverse is not None and torch.equal(inverse, factor)
+        assert torch.cuda.current_device() == blackwell.index
+    assert load_kernel("cholesky_inverse", ada) is not load_kernel("cholesky_inverse", blackwell)

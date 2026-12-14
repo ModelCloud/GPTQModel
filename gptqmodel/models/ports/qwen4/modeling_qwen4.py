@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
+from transformers.cache_utils import DynamicCache, DynamicCompressedLayer, LinearAttentionLayer
+from transformers.generation import GenerationMixin, GenerationMode
 from transformers.masking_utils import create_recurrent_attention_mask
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -39,6 +39,70 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from .configuration_qwen4 import Qwen4Config, Qwen4TextConfig, Qwen4VisionConfig
+
+
+class Qwen4Cache(DynamicCache):
+    """Batch operations and rollback policy for Qwen4's mixed cache layers."""
+
+    @property
+    def is_croppable(self):
+        # The recurrent mixer publishes only the final state of each forward.
+        return super().is_croppable and not any(isinstance(layer, LinearAttentionLayer) for layer in self.layers)
+
+    def reorder_cache(self, beam_idx):
+        super().reorder_cache(beam_idx)
+        # The framework reorders the live streams. Rollback also reads the
+        # raw projected groups and valid-token counts recorded for each row.
+        for layer in self.layers:
+            if isinstance(layer, DynamicCompressedLayer):
+                for records in layer.compression_history.values():
+                    for index, (group_size, counts, groups) in enumerate(records):
+                        rows = beam_idx.to(counts.device)
+                        records[index] = (group_size, counts.index_select(0, rows), groups.index_select(0, rows))
+
+    def _batch_indices(self):
+        for layer in self.layers:
+            if isinstance(layer, LinearAttentionLayer):
+                states = (*layer.conv_states.values(), *layer.recurrent_states.values())
+                sample = next((state for state in states if state is not None), None)
+            else:
+                sample = layer.keys
+            if sample is not None:
+                return torch.arange(sample.size(0), device=sample.device)
+        return None
+
+    def batch_repeat_interleave(self, repeats):
+        indices = self._batch_indices()
+        if indices is not None:
+            self.reorder_cache(indices.repeat_interleave(repeats))
+
+    def batch_select_indices(self, indices):
+        rows = self._batch_indices()
+        if rows is not None:
+            self.reorder_cache(rows[indices.to(rows.device)])
+
+    def crop(self, tokens_to_remove):
+        if not self.is_croppable:
+            if tokens_to_remove:
+                raise ValueError("Qwen4 cache cannot roll back recurrent layers; reset and replay the retained prefix")
+            return
+        if tokens_to_remove < 0:
+            for layer in self.layers:
+                if isinstance(layer, DynamicCompressedLayer):
+                    for name in layer.compression_tails:
+                        history = layer.compression_history.get(name, ())
+                        if -tokens_to_remove > sum(counts.size(1) - 1 for _, counts, _ in history):
+                            raise ValueError("Qwen4 cache cannot roll back beyond the recorded compression history")
+            if -tokens_to_remove == self.get_seq_length():
+                # An empty cache must be able to prefill a new batch size.
+                self.reset()
+                return
+        super().crop(tokens_to_remove)
+
+    def activate_past_recording(self, **kwargs):
+        if not self.is_croppable:
+            raise ValueError("Qwen4 cache cannot roll back recurrent layers; reset and replay the retained prefix")
+        super().activate_past_recording(**kwargs)
 
 
 class Qwen4IndexedAttention(nn.Module):
@@ -176,7 +240,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         embeddings = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
+            cache = Qwen4Cache(config=self.config)
         batch, length = embeddings.shape[:2]
         seen = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
@@ -315,6 +379,16 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length):
         if generation_config.use_cache and generation_config.cache_implementation not in (None, "dynamic"):
             raise ValueError("Qwen4 requires the dynamic cache")
+        text_config = self.config.get_text_config(decoder=True)
+        assisted = generation_mode == GenerationMode.ASSISTED_GENERATION or generation_config.is_assistant
+        if assisted and "linear_attention" in text_config.layer_types:
+            raise ValueError("Qwen4 does not support assisted generation with recurrent layers")
+        if generation_config.use_cache and model_kwargs.get("cache") is None:
+            cache = Qwen4Cache(config=text_config)
+            if generation_config.is_assistant:
+                cache.activate_past_recording(recurrent_states_to_keep=generation_config.num_assistant_tokens)
+            model_kwargs["cache"] = cache
+            return
         super()._prepare_cache_for_generation(
             generation_config, model_kwargs, generation_mode, batch_size, max_cache_length,
         )
@@ -329,3 +403,19 @@ class Qwen4ForConditionalGeneration(Qwen4Head, Qwen3_5ForConditionalGeneration):
     config_class = Qwen4Config
     model_class = Qwen4Model
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
+
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, labels=None, logits_to_keep=0,
+        output_router_logits=None, pixel_values=None, pixel_values_videos=None, image_grid_thw=None,
+        video_grid_thw=None, mm_token_type_ids=None, mm_encoder_outputs=None, **kwargs,
+    ):
+        # Generation validates kwargs against this signature; the multimodal
+        # names must stay visible here without advertising them on the text-only
+        # head (``_supports_mm_encoder_outputs`` keys off ``mm_encoder_outputs``).
+        return super().forward(
+            input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+            labels=labels, logits_to_keep=logits_to_keep, output_router_logits=output_router_logits,
+            pixel_values=pixel_values, pixel_values_videos=pixel_values_videos,
+            image_grid_thw=image_grid_thw, video_grid_thw=video_grid_thw,
+            mm_token_type_ids=mm_token_type_ids, mm_encoder_outputs=mm_encoder_outputs, **kwargs,
+        )

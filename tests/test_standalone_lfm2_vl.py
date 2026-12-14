@@ -122,7 +122,15 @@ def test_liquidai_release_headers(width, ffn, vision, vision_ffn, heads, depth, 
         model = StandaloneLfm2Vl(config)
     shapes, _ = _source_shapes(model)
     shapes.pop("lm_head.weight")
-    release = {k.replace("model.vision_tower.", "model.vision_tower.vision_model."): v for k, v in shapes.items()}
+    release = {}
+    for name, shape in shapes.items():
+        name = name.replace("model.vision_tower.", "model.vision_tower.vision_model.")
+        name = (
+            name.replace(".mlp.gate.", ".mlp.w1.")
+            .replace(".mlp.up.", ".mlp.w3.")
+            .replace(".mlp.down.", ".mlp.w2.")
+        )
+        release[name] = shape
     assert model.normalize_checkpoint_index(CheckpointIndexView(release)).refs == shapes
     assert len(release) == count
     assert hashlib.sha256(json.dumps(release, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest

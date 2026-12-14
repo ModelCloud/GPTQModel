@@ -286,7 +286,7 @@
     "default": {
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -294,7 +294,7 @@
       "spec": {"fixture": "fixtures/ports/chatglm/checkpoint_contracts.json", "key": ["THUDM/chatglm2-6b", "config"]},
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -302,7 +302,7 @@
       "spec": {"fixture": "fixtures/ports/chatglm/checkpoint_contracts.json", "key": ["THUDM/chatglm3-6b", "config"]},
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -310,7 +310,7 @@
       "spec": {"fixture": "fixtures/ports/chatglm/checkpoint_contracts.json", "key": ["THUDM/glm-4-9b-chat", "config"]},
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-39", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-39", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -1253,7 +1253,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 15], "each": ["block_sparse_moe.experts.#.w1", "block_sparse_moe.experts.#.w3"]}], "consumers": ["block_sparse_moe.gate"], "boundary": "block_sparse_moe", "feature": "block_sparse_moe", "status": "ok"}, {"#": [0, 15], "each": [{"source": "block_sparse_moe.experts.#.w3", "targets": ["block_sparse_moe.experts.#.w2"], "boundary": null, "feature": "block_sparse_moe.experts.#.w2", "status": "ok"}]}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 15], "each": ["block_sparse_moe.experts.#.gate", "block_sparse_moe.experts.#.up"]}], "consumers": ["block_sparse_moe.gate"], "boundary": "block_sparse_moe", "feature": "block_sparse_moe", "status": "ok"}, {"#": [0, 15], "each": [{"source": "block_sparse_moe.experts.#.up", "targets": ["block_sparse_moe.experts.#.down"], "boundary": null, "feature": "block_sparse_moe.experts.#.down", "status": "ok"}]}]}
         ]
       }
     }
@@ -1788,8 +1788,8 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]},
-        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]}
+        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]},
+        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]}
         ]
       }
     }

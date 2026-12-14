@@ -4,10 +4,32 @@
 
 from torch import nn
 
+from .checkpoint import rename_checkpoint_keys
 from .hybrid_decoder import HybridDecoder
 from .lfm_config import lfm2_config
-from .llama import _W1W3W2MLP, _Attention, _RMSNorm, packed_linear
+from .llama import _Attention, _MLP, _RMSNorm, packed_linear
 from .mamba import causal_depthwise
+
+
+def normalize_lfm2_mlp_index(index):
+    """Map the released ``w1/w3/w2`` MLP leaves onto canonical names."""
+
+    return rename_checkpoint_keys(
+        index,
+        lambda name: name.replace(".mlp.w1.", ".mlp.gate.")
+        .replace(".mlp.w3.", ".mlp.up.")
+        .replace(".mlp.w2.", ".mlp.down."),
+        "LFM2",
+    )
+
+
+def export_lfm_mlp_key(name):
+    """Publish the released dense-MLP ``w1/w3/w2`` names."""
+    return (
+        name.replace(".mlp.gate.", ".mlp.w1.")
+        .replace(".mlp.up.", ".mlp.w3.")
+        .replace(".mlp.down.", ".mlp.w2.")
+    )
 
 
 class _Lfm2Attention(_Attention):
@@ -65,7 +87,7 @@ class _Lfm2Block(nn.Module):
             self.post_ffn_norm = _RMSNorm(width, eps)
 
     def make_feed_forward(self, config, index, group):
-        return _W1W3W2MLP(config, group)
+        return _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, recurrent_mask, cache):
         normalized = self.operator_norm(hidden)
@@ -91,6 +113,10 @@ class _LfmDecoder(HybridDecoder):
 class StandaloneLfm2(_LfmDecoder):
     family = "lfm2"
     layer_class = _Lfm2Block
+    checkpoint_export_key = staticmethod(export_lfm_mlp_key)
 
     def __init__(self, config):
         super().__init__(lfm2_config(config))
+
+    def normalize_checkpoint_index(self, index):
+        return normalize_lfm2_mlp_index(index)

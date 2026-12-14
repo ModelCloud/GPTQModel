@@ -23,7 +23,7 @@ class Qwen3_5QModel(LlamaQModel):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
-        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        tokenizer_class="gptqmodel.models.ports.qwen3_5_tokenizer.Qwen3_5TokenizerLoader",
     )
 
     require_load_processor = True

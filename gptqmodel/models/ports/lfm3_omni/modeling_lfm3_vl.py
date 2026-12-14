@@ -16,7 +16,6 @@
 from collections.abc import Callable
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache
 from transformers.configuration_utils import PreTrainedConfig
@@ -42,22 +41,15 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
-from .modeling_lfm3 import create_masks_by_layer_type
+from .modeling_lfm3 import Lfm3MLP, create_masks_by_layer_type
 
 
 class Lfm3VlRMSNorm(LlamaRMSNorm):
     pass
 
 
-class Lfm3VlMLP(nn.Module):
-    def __init__(self, config: Lfm3VlVisionConfig):
-        super().__init__()
-        self.w1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.w3 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.w2 = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
-
-    def forward(self, x):
-        return self.w2(F.silu(self.w1(x)) * self.w3(x))
+class Lfm3VlMLP(Lfm3MLP):
+    pass
 
 
 class Lfm3VlVisionRotaryEmbedding(nn.Module):

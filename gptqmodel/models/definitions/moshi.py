@@ -6,7 +6,7 @@ from ..local import DecoderCheckpointLoader
 
 class MoshiQModel(BaseQModel):
     lazy_checkpoint_aliases = (
-        (r"\.up\.", ".fc1."),
+        (r"\.fused_gate_up\.", ".fc1."),
         (r"\.down\.", ".fc2."),
     )
     loader = DecoderCheckpointLoader(
@@ -18,8 +18,20 @@ class MoshiQModel(BaseQModel):
         "input_layernorm": ("input_layernorm:!:norm",),
         "self_attn": {key: (f"linear:{int(key == 'out')}",) for key in ("q", "k", "v", "out")},
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-        "mlp": ("up:0", "down:1"),
+        "mlp": ("fused_gate_up:0", "down:1"),
     }]
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        return (
+            name.replace(".mlp.fc1.", ".mlp.fused_gate_up.")
+            .replace(".mlp.up.", ".mlp.fused_gate_up.")
+            .replace(".mlp.fc2.", ".mlp.down.")
+        )
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        return name.replace(".mlp.fused_gate_up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
 
     def awq_fold_declarations(self, layer):
         return []

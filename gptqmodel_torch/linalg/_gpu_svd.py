@@ -28,10 +28,18 @@ def svd_supported(matrix: torch.Tensor, *, full_matrices: bool = True) -> bool:
         return False
     m, n = matrix.shape[-2:]
     cols, rows = sorted((m, n))
-    if cols == 0 or rows > 128 or (full_matrices and m != n):
+    if cols == 0 or rows > 256 or (full_matrices and m != n):
         return False
     count = matrix.numel() // (m * n)
     if count > 2**31 - 1:
+        return False
+    if rows > 128:
+        if torch.version.hip:
+            return cols <= 32 and count >= 1
+        if cols <= 16:
+            return count >= (1 if rows <= 224 else 2)
+        if cols <= 32:
+            return count >= (3 if cols <= 24 else 4)
         return False
     if cols <= 8 and rows <= 16:
         return True

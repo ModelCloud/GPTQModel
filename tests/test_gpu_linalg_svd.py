@@ -150,3 +150,23 @@ def test_small_batch_rectangular_floor_and_full_matrix_fallback(device):
     assert _gpu_svd.svd_supported(matrix, full_matrices=False) is bool(torch.version.hip)
     assert not _gpu_svd.svd_supported(matrix, full_matrices=True)
     assert not _gpu_svd.pinv_supported(matrix, hermitian=True)
+
+
+@pytest.mark.parametrize("shape", [(137, 12), (3, 16, 207), (7, 239, 24), (7, 32, 256)])
+def test_long_rectangular_dispatch_with_rank_deficiency(device, shape):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    rng = torch.Generator().manual_seed(149)
+    matrix = torch.randn(shape, generator=rng)
+    oriented = matrix if matrix.shape[-2] > matrix.shape[-1] else matrix.mT
+    oriented[..., :, -1] = 2 * oriented[..., :, 0]
+    source = matrix.to(device)
+    result = try_gpu("svd", source, full_matrices=False)
+    assert result is not None
+    _check_factors(matrix, result)
+    inverse = try_gpu("pinv", source)
+    assert inverse is not None
+    threshold = max(shape[-2:]) * torch.finfo(matrix.dtype).eps
+    expected = torch.linalg.pinv(matrix.double(), rtol=threshold)
+    torch.testing.assert_close(inverse.cpu().double(), expected, atol=1e-7, rtol=1e-6)
+    assert not _gpu_svd.svd_supported(source, full_matrices=True)

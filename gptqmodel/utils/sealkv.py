@@ -3,7 +3,7 @@
 """SealKV reference cache for arXiv:2612.02036."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 
 import torch
@@ -19,21 +19,87 @@ from .turboquant import (
 )
 
 
-@dataclass(frozen=True)
-class SealKVConfig:
-    """Payload width per coordinate. Means, scales and protected tokens are extra."""
+# CPTC Table 6 coefficients for L=10. Each preset produces one table
+# shared by keys and values independently of their packed bit widths.
+_CPTC_TAPS = {
+    "cptc": (0x39C0, 0x4E00),
+    "cptc-rate2": (0x41C0, 0x41C0),
+    "cptc-rate3": (0x8A80, 0x9540),
+}
 
-    key_bits: int = 4
-    value_bits: int = 4
-    seed: int = 0
-    codebook: str = "cptc"
+
+@dataclass(frozen=True)
+class KVBitsConfig:
+    key: int = 4
+    value: int = 4
 
     def __post_init__(self):
-        for bits in (self.key_bits, self.value_bits):
-            if type(bits) is not int or bits not in (2, 3, 4):
-                raise ValueError("SealKV key_bits and value_bits must be integers from 2 through 4")
-        if self.codebook not in ("cptc", "1mad"):
-            raise ValueError("SealKV codebook must be cptc or 1mad")
+        for width in (self.key, self.value):
+            if type(width) is not int or width not in (2, 3, 4):
+                raise ValueError("SealKV key and value widths must be integers from 2 through 4")
+
+
+@dataclass(frozen=True, kw_only=True)
+class SealKVConfig:
+    """Shared cache settings and optional per-attention-module feature overrides."""
+
+    bits: KVBitsConfig = field(default_factory=KVBitsConfig)
+    seed: int = 0
+    codebook: str = "cptc"
+    balance: bool = False
+    two_direction_fit: bool = False
+    dynamic: dict[str, dict[str, bool]] | None = None
+
+    def for_module(self, name):
+        if self.dynamic is None:
+            return self
+        from ..quantization.config import dynamic_get
+
+        features = dynamic_get(self.dynamic, name)
+        if features is False:
+            features = {"balance": False, "two_direction_fit": False}
+        return replace(self, dynamic=None, **(features or {}))
+
+    @classmethod
+    def qk_balanced_rate2(cls, *, seed=0):
+        """Qubitium's experimental Qwen3 MLX preset for RoPE-pair balancing."""
+        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", balance=True)
+
+    @classmethod
+    def qk_balanced_rate3(cls, *, seed=0):
+        """Experimental K3V3 with the rate-3 CPTC table and QK balancing."""
+        return cls(bits=KVBitsConfig(3, 3), seed=seed, codebook="cptc-rate3", balance=True)
+
+    @classmethod
+    def qk_balanced_rate4(cls, *, seed=0):
+        """Experimental K4V4 with the stock rate-4 CPTC table and QK balancing."""
+        return cls(bits=KVBitsConfig(4, 4), seed=seed, codebook="cptc", balance=True)
+
+    @classmethod
+    def value_contrast_rate2(cls, *, seed=0):
+        """Qubitium's experimental two-direction key-scale fit for MLX K2V2."""
+        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", two_direction_fit=True)
+
+    def __post_init__(self):
+        if not isinstance(self.bits, KVBitsConfig):
+            raise TypeError("bits must be a KVBitsConfig")
+        if type(self.balance) is not bool or type(self.two_direction_fit) is not bool:
+            raise TypeError("balance and two_direction_fit must be boolean")
+        if self.dynamic is not None:
+            if not isinstance(self.dynamic, dict) or not all(isinstance(key, str) for key in self.dynamic):
+                raise TypeError("dynamic must map module patterns to feature overrides")
+            for overrides in self.dynamic.values():
+                if not isinstance(overrides, dict) or overrides.keys() - {"balance", "two_direction_fit"}:
+                    raise ValueError("SealKV dynamic rules accept balance and two_direction_fit")
+                replace(self, dynamic=None, **overrides)
+        if self.two_direction_fit and (self.bits.key, self.bits.value, self.codebook) != (2, 2, "cptc-rate2"):
+            raise ValueError("SealKV value contrast requires shared cptc-rate2 K2V2")
+        if self.codebook not in (*_CPTC_TAPS, "1mad"):
+            raise ValueError("SealKV codebook must be cptc, cptc-rate2, cptc-rate3 or 1mad")
+        if self.balance and (
+            self.bits.key != self.bits.value or self.codebook != {2: "cptc-rate2", 3: "cptc-rate3", 4: "cptc"}[self.bits.key]
+        ):
+            raise ValueError("QK balancing requires matching K/V widths and the corresponding CPTC table")
         if type(self.seed) is not int:
             raise TypeError("SealKV seed must be an integer")
 
@@ -82,10 +148,9 @@ def _codec_tables(width, seed, codebook):
         byte_sum = sum((hashed >> shift) & 255 for shift in (0, 8, 16, 24))
         book = (byte_sum - 510) * (2 / 147.800537109375)
     else:
-        # CPTC Algorithm 1, Table 6 (L=10, default K=4 pair). Construct
-        # the Gaussian conditional-mean table from Eq. 2 on the CPU.
-        taps = [((windows * a) & 0xFFFF) >> 10 for a in (0x39C0, 0x4E00)]
-        indices = taps[0] + taps[1]
+        # CPTC Algorithm 1 and Eq. 2, using Gaussian conditional means.
+        a, b = _CPTC_TAPS[codebook]
+        indices = (((windows * a) & 0xFFFF) >> 10) + (((windows * b) & 0xFFFF) >> 10)
         counts = torch.bincount(indices, minlength=127).double()
         edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
         density = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / (2 * torch.pi) ** 0.5
@@ -129,6 +194,13 @@ class _PackedBlock(dict):
         self.group = None
 
 
+def _packed_blocks(packed):
+    return (
+        _PackedBlock(zip(packed, fields), packed, index)
+        for index, fields in enumerate(zip(*(tensor.unbind(0) for tensor in packed.values())))
+    )
+
+
 class _ArenaBlock(Mapping):
     """Resolve packed field views only when a consumer reads this block."""
 
@@ -170,6 +242,12 @@ class _SealKVState(_TurboQuantState):
     """Immutable codec tensors and attention workspace owned by one cache."""
 
     def __init__(self, config):
+        if config.dynamic:
+            raise ValueError("SealKV dynamic feature selection requires MLX generation")
+        if config.two_direction_fit:
+            raise ValueError("SealKV value contrast requires an MLX cache")
+        if config.balance:
+            raise ValueError("SealKV QK-Balanced Rate requires Qwen3 MLX generation")
         super().__init__(config)
         self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
         self.attention_workspace = []
@@ -212,30 +290,52 @@ class SealKVLayer(TurboQuantLayer):
 
     def _seal(self, block):
         record = {}
-        for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits)):
-            rows = block[name]
-            if self.cuda_backend and rows.numel():
-                rotated = self.cuda_backend.rotate_for_sealing(rows, self.signs)
-            else:
-                rotated = _unrotate(rows.float(), self.signs)
-            mean = rotated.mean(-2, keepdim=True)
-            cuda_block = self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size
-            if cuda_block:
-                residual, packed_mean, step = self.cuda_backend.center_for_sealing(rotated, mean)
+        key_bits, value_bits = self.state.config.bits.key, self.state.config.bits.value
+        keys, values = block["k"], block["v"]
+        paired = None
+        if (
+            self.cuda_backend and keys.numel() and keys.shape == values.shape
+            and keys.dtype == values.dtype and keys.device == values.device
+            and keys.stride() == values.stride()
+        ):
+            paired = self.cuda_backend.rotate_pair_for_sealing(keys, values, self.signs)
+        rotated = {}
+        for index, (name, rows) in enumerate((("k", keys), ("v", values))):
+            rotated[name] = paired[index] if paired is not None else (
+                self.cuda_backend.rotate_for_sealing(rows, self.signs)
+                if self.cuda_backend and rows.numel()
+                else _unrotate(rows.float(), self.signs)
+            )
+        means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
+        encoded = None
+        if (
+            paired is not None and key_bits == value_bits
+            and rotated["k"].shape[-2] == self.block_size
+            and rotated["k"].numel() // self.head_dim <= 512
+        ):
+            encoded = self.cuda_backend.center_encode_pair(
+                rotated["k"], rotated["v"], means["k"], means["v"], key_bits, self.book,
+            )
+        for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
+            rows, mean = block[name], means[name]
+            if encoded is not None:
+                codes, packed_mean, step, scale = encoded[index]
+            elif self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size:
+                codes, packed_mean, step, scale = self.cuda_backend.center_encode(
+                    rotated[name], mean, bits, self.book,
+                )
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
                 levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
-                residual = rotated - levels * step.float()
+                residual = rotated[name] - levels * step.float()
                 packed_mean = _pack_codes(levels + 8, 4)
-            rho = residual.std(-1, correction=0, keepdim=True)
-            if self.cuda_backend and residual.numel():
-                normalized, scale = self.cuda_backend.normalize_residual(residual, rho)
-                encoder = self.cuda_backend.encode
-            else:
-                rho = rho.clamp_min(1e-12)
+                rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
                 normalized, scale = 2 * residual / rho, (rho / 2).bfloat16()
-                encoder = self.mlx_backend.encode_torch if self.mlx_backend and residual.numel() else _encode
-            record[name + "_codes"] = encoder(normalized, bits, self.book)
+                if self.mlx_backend and normalized.numel():
+                    codes = self.mlx_backend.encode_torch(normalized, bits, self.book)
+                else:
+                    codes = _encode(normalized, bits, self.book)
+            record[name + "_codes"] = codes
             record[name + "_scale"] = scale
             record[name + "_mean"] = packed_mean
             record[name + "_step"] = step
@@ -269,7 +369,7 @@ class SealKVLayer(TurboQuantLayer):
         # Newly sealed blocks may still be in separate allocations.
         cached = self._arena_used if self._arena is not None else 0
         suffixes = ("_codes", "_mean", "_scale", "_step")
-        widths = (self.state.config.key_bits, self.state.config.value_bits)
+        widths = (self.state.config.bits.key, self.state.config.bits.value)
         output = []
         for name, bits in zip(("k", "v"), widths):
             dense = prefix[name].new_empty(shape)
@@ -285,6 +385,8 @@ class SealKVLayer(TurboQuantLayer):
             output.append(dense)
         output = tuple(output)
         if cached < len(middle):
+            # Longer contexts benefit from fewer launches despite the extra packed pointers.
+            max_replay_groups = 16 if shape[-2] >= 32768 else 8
             fields = tuple(name + suffix for name in ("k", "v") for suffix in suffixes)
             i = cached
             while i < len(middle):
@@ -295,16 +397,17 @@ class SealKVLayer(TurboQuantLayer):
                     groups = (packed,)
                 else:
                     groups = (packed,)
-                    # Combine complete encoder groups when all packed storage can be reused.
-                    if i + 4 * group_size <= len(middle):
+                    # Keep launch variants to powers of two and reuse only intact groups.
+                    remaining_groups = (len(middle) - i) // group_size
+                    if remaining_groups >= 2:
+                        group_count = min(max_replay_groups, 1 << (remaining_groups.bit_length() - 1))
                         views = [packed]
-                        for offset in range(i + group_size, i + 4 * group_size, group_size):
+                        for offset in range(i + group_size, i + group_count * group_size, group_size):
                             view = _packed_group_view(middle[offset:offset + group_size], fields)
                             if view is None:
                                 break
                             views.append(view)
-                        if len(views) == 4:
-                            groups = tuple(views)
+                        groups = tuple(views[:1 << (len(views).bit_length() - 1)])
                 self.cuda_backend.replay_pairs(
                     groups, *widths, self.book, self.signs, self.dtype,
                     out=output, token_offset=start + i * self.block_size,
@@ -317,7 +420,7 @@ class SealKVLayer(TurboQuantLayer):
             return self._materialize_cuda(chunks)
         return tuple(
             torch.cat([self._read(chunk, name, bits) for chunk in chunks], dim=-2)
-            for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits))
+            for name, bits in (("k", self.state.config.bits.key), ("v", self.state.config.bits.value))
         )
 
     def materialize(self):
@@ -327,7 +430,7 @@ class SealKVLayer(TurboQuantLayer):
 
     def _cuda_block_group_limit(self):
         rows_per_block = self.batch_size * self.num_heads * self.block_size
-        return max(8, min(32, 4096 // max(1, rows_per_block)))
+        return max(8, min(64, 8192 // max(1, rows_per_block)))
 
     def _extend_dense_tail(self, tail, incoming):
         old_length = tail["k"].shape[-2]
@@ -396,10 +499,7 @@ class SealKVLayer(TurboQuantLayer):
                     for name, value in tensors.items()
                 }
                 packed = self._seal(grouped)
-                chunks.extend(
-                    _PackedBlock(zip(packed, fields), packed, index)
-                    for index, fields in enumerate(zip(*(x.unbind(0) for x in packed.values())))
-                )
+                chunks.extend(_packed_blocks(packed))
         if length > sealed:
             chunks.append(
                 {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
@@ -489,20 +589,65 @@ class SealKVLayer(TurboQuantLayer):
         self._attention_workspace.clear()
         super().reset()
 
-    def _detach_arena(self):
+    def _transform_packed_batch(self, transform, batch_size):
+        used = self._arena_used
+        arena = None
+        chunks = [{name: transform(tensor, 0) for name, tensor in self._chunks[0].items()}]
         if self._arena is not None:
-            end = 1 + self._arena_used
-            self._chunks[1:end] = [dict(block) for block in self._chunks[1:end]]
-            self._arena = None
-            self._arena_used = 0
+            arena = {name: transform(tensor[:used], 1) for name, tensor in self._arena.items()}
+            chunks.extend(_ArenaBlock(arena, i) for i in range(used))
+        groups = []
+        for _, records in groupby(self._chunks[1 + used:], key=lambda block: id(getattr(block, "group", None))):
+            records = list(records)
+            groups.append((records, _packed_group_view(records, tuple(records[0]))))
+        i = 0
+        while i < len(groups):
+            records, packed = groups[i]
+            if packed is None:
+                chunks.extend({name: transform(tensor, 0) for name, tensor in record.items()} for record in records)
+                i += 1
+                continue
+            # A prefill can contain many independently sealed packed groups.
+            # Merge up to 128 before transforming so each field uses one CUDA
+            # launch instead of one launch per group while bounding scratch.
+            batch = [packed]
+            fields = tuple(packed)
+            signature = {name: (tensor.shape[1:], tensor.dtype, tensor.device) for name, tensor in packed.items()}
+            i += 1
+            while i < len(groups) and len(batch) < 128:
+                _, candidate = groups[i]
+                if candidate is None or tuple(candidate) != fields:
+                    break
+                if any(
+                    (candidate[name].shape[1:], candidate[name].dtype, candidate[name].device) != signature[name]
+                    for name in fields
+                ):
+                    break
+                batch.append(candidate)
+                i += 1
+            if len(batch) == 1:
+                merged = packed
+            else:
+                merged = {name: torch.cat([item[name] for item in batch], dim=0) for name in fields}
+            chunks.extend(_packed_blocks({name: transform(tensor, 1) for name, tensor in merged.items()}))
+        if self._mu_k is not None:
+            self._mu_k = transform(self._mu_k, 0)
+        self._arena = arena
+        self._chunks = chunks
+        self.batch_size = batch_size
 
     def reorder_cache(self, beam_idx):
-        self._detach_arena()
-        super().reorder_cache(beam_idx)
+        if not self.cuda_backend or not self._chunks:
+            return super().reorder_cache(beam_idx)
+        indices = beam_idx.to(self.device)
+        self._transform_packed_batch(lambda tensor, dim: tensor.index_select(dim, indices), indices.numel())
 
     def batch_repeat_interleave(self, repeats):
-        self._detach_arena()
-        super().batch_repeat_interleave(repeats)
+        if not self.cuda_backend or not self._chunks:
+            return super().batch_repeat_interleave(repeats)
+        self._transform_packed_batch(
+            lambda tensor, dim: tensor.repeat_interleave(repeats, dim=dim), self.batch_size * repeats,
+        )
 
     def storage_bytes(self):
         if self._arena is None:
@@ -563,8 +708,8 @@ class SealKVLayer(TurboQuantLayer):
             len(chunks) - 2,
             self.book,
             self.signs,
-            self.state.config.key_bits,
-            self.state.config.value_bits,
+            self.state.config.bits.key,
+            self.state.config.bits.value,
             mask,
             scale,
             workspace=self._attention_workspace,

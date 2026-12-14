@@ -22,12 +22,15 @@ def tiny_config(**kwargs):
 
 def released_layout(model):
     # The Iris release stores three linears per expert; the module stacks gate and up rows.
+    # Accept both the port's canonical fused name and the Transformers oracle's
+    # published one so this helper serves both callers.
+    fused = ("fused_gate_up", "gate_up_proj")
     result = {}
     for name, value in model.state_dict().items():
-        if name.endswith((".experts.gate_up_proj", ".experts.down_proj")):
+        if name.endswith(tuple(f".experts.{projection}" for projection in (*fused, "down_proj"))):
             base, projection = name.rsplit(".", 1)
             for index, expert in enumerate(value.unbind(0)):
-                if projection == "gate_up_proj":
+                if projection in fused:
                     gate, up = expert.chunk(2, 0)
                     result[f"{base}.{index}.up_proj.weight"] = up
                     result[f"{base}.{index}.gate_proj.weight"] = gate

@@ -19,7 +19,7 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 # sha256 of the canonical layers/blocks plan of both aliases; the live owner test below checks semantics.
-PLAN_SHA256 = "d5ea95556906ffd441d7c1fb3aaec3ca43e0340debb01d660b05ef79d7ff6d65"
+PLAN_SHA256 = "3e0be145983860a59389a291d1e016f8c5dbbda68cdef7005948757d4db1822a"
 
 
 def test_port_registry_plan_is_pinned_for_both_aliases():
@@ -33,6 +33,24 @@ def test_port_registry_plan_is_pinned_for_both_aliases():
     assert hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() == PLAN_SHA256
 
 
+def test_routed_expert_checkpoint_leaves_map_to_canonical_roles():
+    prefix = "language_model.model.layers.1.block_sparse_moe.experts.7"
+    for released, canonical in (("w1", "gate"), ("w3", "up"), ("w2", "down")):
+        key = f"{prefix}.{released}.weight"
+        runtime = f"{prefix}.{canonical}.weight"
+        assert KimiK3QModel.checkpoint_key_for_load(key) == runtime
+        assert KimiK3QModel.checkpoint_key_for_save(runtime) == key
+
+    untouched = (
+        "language_model.model.layers.0.mlp.up.weight",
+        "language_model.model.layers.1.block_sparse_moe.shared_experts.up.weight",
+        "language_model.model.layers.1.block_sparse_moe.routed_expert_up_proj.weight",
+    )
+    for name in untouched:
+        assert KimiK3QModel.checkpoint_key_for_load(name) == name
+        assert KimiK3QModel.checkpoint_key_for_save(name) == name
+
+
 @pytest.mark.parametrize("mode", ["mla", "hybrid", "kda"])
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("device", ["cpu", "meta"])
@@ -43,10 +61,10 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
         model = (KimiK3ForConditionalGeneration if nested else KimiLinearForCausalLM)(config).eval()
     decoder = model.language_model.model if nested else model.model
     plan = ModulePlan.from_tree(definition.module_tree)
-    routed = {f"block_sparse_moe.experts.{i}.{projection}" for i in range(4) for projection in ("w1", "w3", "w2")}
+    routed = {f"block_sparse_moe.experts.{i}.{projection}" for i in range(4) for projection in ("gate", "up", "down")}
     qnames = {name for group in definition.simple_layer_modules(config, QuantizeConfig()) for name in group}
     assert qnames == routed
-    assert plan.find("block_sparse_moe.experts.1.w1.undeclared") is None
+    assert plan.find("block_sparse_moe.experts.1.gate.undeclared") is None
     for index, layer in enumerate(decoder.layers):
         expected = {
             f"{name}.weight"
@@ -105,7 +123,7 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
             }
             expected.add("block_sparse_moe.router.e_score_correction_bias")
             expert = layer.block_sparse_moe.experts[0]
-            assert expert.w1.weight.shape == (12, 8) and expert.w2.weight.shape == (8, 12)
+            assert expert.gate.weight.shape == (12, 8) and expert.down.weight.shape == (8, 12)
         assert set(layer.state_dict()) == expected
         for key in layer.state_dict():
             owner = key.rsplit(".", 1)[0]
@@ -116,9 +134,7 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
             if not spec.quantize:
                 assert "!" in spec.flags
             else:
-                assert spec.roles == (
-                    ("gate",) if owner.endswith("w1") else ("up",) if owner.endswith("w3") else ("down",)
-                )
+                assert spec.roles == (owner.rsplit(".", 1)[-1],)
     prefix = "language_model." if nested else ""
     allowed = {
         prefix + name

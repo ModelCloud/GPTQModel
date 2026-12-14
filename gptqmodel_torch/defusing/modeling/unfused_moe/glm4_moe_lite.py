@@ -10,10 +10,10 @@
 import torch
 import torch.nn as nn
 
-from .common import DefusedGatedMLP, DefusedSigmoidRouter, router_logits_from_output
+from .common import DefusedGatedMLP, DefusedGroupedSigmoidRouting, DefusedSigmoidRouter
 
 
-class LinearGlm4MoeLiteMoE(nn.Module):
+class LinearGlm4MoeLiteMoE(DefusedGroupedSigmoidRouting, nn.Module):
     """
     A mixed expert module containing shared experts.
     """
@@ -66,11 +66,6 @@ class LinearGlm4MoeLiteMoE(nn.Module):
             final_hidden_states.index_add_(0, token_idx, current_hidden_states.to(final_hidden_states.dtype))
 
         return final_hidden_states
-
-    def route_tokens_to_experts(self, router_logits):
-        """Keep the released Defuser grouped selection mask for the routed block."""
-        weights, indices = self.gate.select(router_logits_from_output(router_logits), inactive_score=0)
-        return indices, weights
 
     def forward(self, hidden_states):
         residuals = hidden_states

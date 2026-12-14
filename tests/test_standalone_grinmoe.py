@@ -57,6 +57,7 @@ def test_grin_moe_packed(grin_moe_checkpoint, tmp_path, device):
 
 
 def test_grin_moe_release_tensor_shapes():
+    """Pin every released header's shape under the canonical runtime names."""
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.llama import decoder_class
 
@@ -83,6 +84,9 @@ def test_grin_moe_release_tensor_shapes():
     assert model.layer_windows == (2048,) * 32
     assert len(shapes) == 1957
     assert len(packed) == 32 * (4 + 16 * 3)
+    assert "model.layers.0.block_sparse_moe.experts.0.gate.weight" in shapes
+    assert "model.layers.0.block_sparse_moe.experts.0.up.weight" in shapes
+    assert "model.layers.0.block_sparse_moe.experts.0.down.weight" in shapes
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
-        "736aeb342bbb6b692726395d00c424f1fb179a3cefb5ae3a6b53de30d85779c2"
+        "ca1979ddf62cfd2206fedd4b9664fbec429615e39dc3dc1989f6d7fb3ac199f4"
     )

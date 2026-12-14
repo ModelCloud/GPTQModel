@@ -37,14 +37,14 @@ class AriaExperts(nn.Module):
         super().__init__()
         self.num_experts = config.moe_num_experts
         self.act_fn = ACT2FN[config.hidden_act]
-        self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
+        self.fused_gate_up = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
         self.down = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
 
     def forward(self, x, indices, scores):
         result = torch.zeros_like(x)
         for expert in indices.unique().tolist():
             rows, slots = torch.where(indices == expert)
-            gate, up = (x[rows] @ self.gate_up_proj[expert]).chunk(2, dim=-1)
+            gate, up = (x[rows] @ self.fused_gate_up[expert]).chunk(2, dim=-1)
             output = (self.act_fn(gate) * up) @ self.down[expert]
             result.index_add_(0, rows, (output * scores[rows, slots, None]).to(result.dtype))
         return result
@@ -94,7 +94,7 @@ class AriaTextModel(LlamaPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, AriaExperts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.fused_gate_up, std=self.config.initializer_range)
             nn.init.normal_(module.down, std=self.config.initializer_range)
 
 

@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
-from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_eigh import eigh, eigh_supported
 
 
@@ -14,15 +14,25 @@ def gpu():
     if not torch.cuda.is_available():
         pytest.skip("requires a CUDA or ROCm device")
     device = torch.device("cuda", torch.cuda.current_device())
-    if not supported_device(torch.empty((), device=device)):
-        pytest.skip("requires an RTX 4090 or Radeon AI PRO R9700")
+    if not supported_device(torch.empty((), device=device), kernel="eigh"):
+        pytest.skip("requires an RTX 4090, RTX 5090, or Radeon AI PRO R9700")
     return device
 
 
-def _shape_limit(dtype):
+def _shape_limit(dtype, batch=1):
     if torch.version.hip:
-        return 44 if dtype == torch.float64 else 36
-    return 20 if dtype == torch.float64 else 4
+        if dtype == torch.float64:
+            return 48
+        if batch >= 16:
+            return 48
+        return 44 if batch >= 8 else 40
+    if torch.cuda.get_device_capability() == (12, 0):
+        if dtype == torch.float64:
+            return 22
+        return 6 if batch == 1 else 2
+    if dtype == torch.float64:
+        return 24 if batch >= 32 else 22
+    return 6
 
 
 def test_eigh_cpu_stays_on_torch():
@@ -37,12 +47,16 @@ def test_eigh_envelope(gpu, dtype):
     limit = _shape_limit(dtype)
     assert eigh_supported(torch.empty((limit, limit), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((limit + 1, limit + 1), dtype=dtype, device=gpu))
+    for batch in (8, 15, 16, 31, 32):
+        batched_limit = _shape_limit(dtype, batch=batch)
+        assert eigh_supported(torch.empty((batch, batched_limit, batched_limit), dtype=dtype, device=gpu))
+        assert not eigh_supported(torch.empty((batch, batched_limit + 1, batched_limit + 1), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((0, 0), dtype=dtype, device=gpu))
     assert eigh_supported(torch.empty((1, 4, 4), dtype=dtype, device=gpu))
-    assert eigh_supported(torch.empty((64, 4, 4), dtype=dtype, device=gpu))
+    assert eigh_supported(torch.empty((64, 2, 2), dtype=dtype, device=gpu))
     assert eigh_supported(torch.empty((8, 1, 1), dtype=dtype, device=gpu)) == (torch.version.hip is None)
     assert not eigh_supported(torch.empty((0, 4, 4), dtype=dtype, device=gpu))
-    assert not eigh_supported(torch.empty((65, 4, 4), dtype=dtype, device=gpu))
+    assert not eigh_supported(torch.empty((65, 2, 2), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((2, 2, 4, 4), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=torch.complex64, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=dtype, device=gpu), UPLO="X")
@@ -55,14 +69,14 @@ def test_eigh_envelope(gpu, dtype):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("layout", ["strided", "broadcast"])
 def test_eigh_batched_strides(gpu, dtype, layout, monkeypatch):
-    rows = _shape_limit(dtype)
-    samples = torch.randn(5, rows, rows, generator=torch.Generator().manual_seed(26), dtype=torch.float64)
+    rows = _shape_limit(dtype, batch=9)
+    samples = torch.randn(9, rows, rows, generator=torch.Generator().manual_seed(26), dtype=torch.float64)
     symmetric = (samples + samples.mT).to(dtype)
     if layout == "broadcast":
         symmetric = symmetric[:1].expand_as(symmetric)
     expected = torch.linalg.eigvalsh(symmetric.double())
     triangle = symmetric.triu().masked_fill(torch.ones(rows, rows, dtype=torch.bool).tril(-1), float("nan"))
-    view = torch.empty((10, rows * 2, rows * 3), dtype=dtype, device=gpu)[::2, ::2, ::3]
+    view = torch.empty((18, rows * 2, rows * 3), dtype=dtype, device=gpu)[::2, ::2, ::3]
     view.copy_(triangle)
     if layout == "broadcast":
         view = view[:1].expand_as(view)
@@ -133,7 +147,7 @@ def test_eigh_stably_orders_tied_diagonal(gpu):
 def test_eigh_nonfinite_status_uses_torch(gpu, monkeypatch, batched):
     matrix = torch.tensor([[1.0, 0.0], [float("nan"), 1.0]], device=gpu)
     if batched:
-        matrix = torch.stack((torch.eye(2, device=gpu), matrix, torch.eye(2, device=gpu)))
+        matrix = torch.cat((torch.eye(2, device=gpu).expand(63, -1, -1), matrix.unsqueeze(0)))
     expected = object()
 
     def torch_eigh(operand, *, UPLO):
@@ -178,3 +192,60 @@ def test_eigh_keeps_small_eigenvalue_of_unbalanced_pair(gpu, dtype, diagonal, mo
     # The diagonal-dominant matrix makes the valid rotation tiny but exact;
     # even a small sine is significant for the off-diagonal residual.
     assert vectors[0, 0].abs().item() == 2.0**-55
+
+
+@pytest.mark.parametrize("uplo", ["L", "U"])
+@pytest.mark.parametrize("order", [9, 20, None])
+def test_eigh_reconstructs_a_mixed_batch_with_inactive_rounds(gpu, uplo, order):
+    rows = order if order is not None else _shape_limit(torch.float64) - 1
+    diagonal = torch.linspace(-3.0, 2.0, rows, dtype=torch.float64)
+    expected = torch.diag_embed(diagonal.expand(3, -1)).clone()
+    expected[1, 0, -1] = expected[1, -1, 0] = 1.25
+    expected[2, -3, -2] = expected[2, -2, -3] = 0.125
+    expected[2, 0, -1] = expected[2, -1, 0] = -0.75
+    matrix = expected.to(gpu)
+    if uplo == "U":
+        matrix = matrix.triu().masked_fill(torch.ones_like(matrix, dtype=torch.bool).tril(-1), float("nan"))
+    else:
+        matrix = matrix.tril().masked_fill(torch.ones_like(matrix, dtype=torch.bool).triu(1), float("nan"))
+    factors = try_gpu("eigh", matrix, UPLO=uplo)
+    assert factors is not None
+    eigenvalues, vectors = (tensor.cpu() for tensor in factors)
+    torch.testing.assert_close(eigenvalues, torch.linalg.eigvalsh(expected), atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(
+        (vectors * eigenvalues.unsqueeze(-2)) @ vectors.mT, expected, atol=1e-12, rtol=1e-12,
+    )
+
+
+def test_eigh_out_uses_torch(gpu):
+    matrix = torch.tensor([[3.0, 2.0], [2.0, 1.0]], dtype=torch.float64, device=gpu)
+    values = torch.empty(2, dtype=matrix.dtype, device=gpu)
+    vectors = torch.empty_like(matrix)
+    result = linalg_dispatch("eigh", matrix, UPLO="U", out=(values, vectors))
+    assert result.eigenvalues is values
+    assert result.eigenvectors is vectors
+    torch.testing.assert_close((vectors * values) @ vectors.mT, matrix)
+
+    native = try_gpu("eigh", matrix, UPLO="U", out=None)
+    assert native is not None
+    torch.testing.assert_close(native.eigenvalues, values)
+
+
+def test_eigh_uses_input_device_in_mixed_cuda_process(gpu):
+    if torch.version.hip:
+        pytest.skip("requires both CUDA targets")
+    devices = {torch.cuda.get_device_capability(index): index for index in range(torch.cuda.device_count())}
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("requires an RTX 4090 and RTX 5090 in one process")
+    source = torch.randn((5, 19, 19), generator=torch.Generator().manual_seed(185), dtype=torch.float64)
+    matrix = source + source.mT
+    for target, current in [((12, 0), (8, 9)), ((8, 9), (12, 0))]:
+        operand = matrix.to(torch.device("cuda", devices[target]))
+        with torch.cuda.device(devices[current]):
+            result = try_gpu("eigh", operand)
+            assert result is not None
+            assert torch.cuda.current_device() == devices[current]
+        assert result.eigenvalues.device == result.eigenvectors.device == operand.device
+        values, vectors = (tensor.cpu() for tensor in result)
+        torch.testing.assert_close(values, torch.linalg.eigvalsh(matrix), atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close((vectors * values.unsqueeze(-2)) @ vectors.mT, matrix, atol=1e-12, rtol=1e-12)

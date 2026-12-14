@@ -2,6 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint spellings for canonical embedding, feed-forward, and norm leaves."""
 
+# GLM2/3/4 store gate and up rows in one matrix. The generic FFN alias
+# dense_h_to_4h -> up identifies a different layout in other families.
+CHATGLM_FUSED_GATE_UP = ".mlp.fused_gate_up."
+CHATGLM_FUSED_GATE_UP_ALIASES = (".mlp.dense_h_to_4h.", ".mlp.up.")
+
+
+def chatglm_checkpoint_key_for_load(name):
+    for source in CHATGLM_FUSED_GATE_UP_ALIASES:
+        name = name.replace(source, CHATGLM_FUSED_GATE_UP)
+    return name
+
+
+def chatglm_checkpoint_key_for_save(name):
+    return name.replace(CHATGLM_FUSED_GATE_UP, CHATGLM_FUSED_GATE_UP_ALIASES[0])
+
+
 TOKEN_EMBEDDING_ALIASES = (
     "embed_tokens",
     "word_embeddings",

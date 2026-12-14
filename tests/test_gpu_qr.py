@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_qr import qr, qr_supported
 
@@ -14,8 +14,8 @@ def gpu_device():
     if not torch.cuda.is_available():
         pytest.skip("CUDA or ROCm is required")
     device = torch.device("cuda", torch.cuda.current_device())
-    if not supported_device(torch.empty(0, device=device)):
-        pytest.skip("native QR requires a validated RTX 4090 or Radeon AI PRO R9700")
+    if not supported_device(torch.empty(0, device=device), kernel="qr"):
+        pytest.skip("native QR requires RTX 4090, RTX 5090, or Radeon AI PRO R9700")
     return device
 
 
@@ -48,7 +48,8 @@ def _check_factors(matrix, q, r, tolerance):
 @pytest.mark.parametrize(
     "shape",
     [(4, 4), (2, 3, 31, 19), (48, 16), (8, 64, 64), (64, 48),
-     (2, 96, 48), (8, 128, 128), (4, 191, 64), (8, 256, 256)],
+     (2, 96, 48), (8, 128, 128), (4, 191, 64), (8, 256, 256),
+     (257, 7), (3, 336, 32), (4, 479, 48), (8, 512, 64)],
 )
 def test_qr_reconstructs_and_matches_torch(gpu_device, dtype, tolerance, shape):
     generator = torch.Generator().manual_seed(42)
@@ -89,8 +90,8 @@ def test_qr_preserves_triangular_identity_reflectors(gpu_device):
 def test_qr_rejects_unsupported_metadata(gpu_device):
     matrix = torch.empty(16, 16, device=gpu_device)
     for unsupported in (matrix.cpu(), matrix.to(torch.float16), matrix.mT, matrix[:0], matrix[:8],
-                        matrix.unsqueeze(0)[:0], torch.empty(257, 16, device=gpu_device),
-                        torch.empty(256, 256, device=gpu_device), torch._neg_view(matrix)):
+                        matrix.unsqueeze(0)[:0], torch.empty(513, 16, device=gpu_device),
+                        torch.empty(257, 65, device=gpu_device), torch._neg_view(matrix)):
         assert not qr_supported(unsupported)
         with pytest.raises(ValueError, match="Native QR"):
             qr(unsupported)
@@ -107,37 +108,33 @@ def test_qr_rejects_unsupported_metadata(gpu_device):
         assert not qr_supported(dual)
 
 
-def test_qr_replays_with_changed_input(gpu_device):
+@pytest.mark.parametrize("shape,dtype", [((8, 64, 64), torch.float32), ((224, 224), torch.float64)])
+def test_qr_replays_with_changed_input(gpu_device, shape, dtype):
     stream = torch.cuda.Stream(device=gpu_device)
     with torch.cuda.stream(stream):
-        matrix = torch.randn((8, 64, 64), device=gpu_device)
+        matrix = torch.randn(shape, dtype=dtype, device=gpu_device)
         qr(matrix)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=stream):
             q, r = qr(matrix)
         matrix.normal_()
         graph.replay()
-        _check_factors(matrix, q, r, 1e-6)
+        _check_factors(matrix, q, r, 1e-6 if dtype == torch.float32 else 1e-13)
 
 
-@pytest.mark.parametrize("size", [320, 1024, 1792, 2048])
+@pytest.mark.parametrize("size", [160, 224, 320, 1024, 1280, 1792, 2048, 2304])
 def test_blocked_qr_gpu_dispatch(gpu_device, size):
     generator = torch.Generator().manual_seed(91)
     matrix = torch.randn((size, size), generator=generator, dtype=torch.float64).to(gpu_device)
-    if torch.version.hip is None:
-        assert not qr_supported(matrix)
-        assert try_gpu("qr", matrix) is None
-    else:
-        assert qr_supported(matrix)
-        assert try_gpu("qr", matrix) is not None
+    eligible = torch.version.hip is not None or size <= 2048
+    assert qr_supported(matrix) is eligible
+    assert (try_gpu("qr", matrix) is not None) is eligible
     q, r = linalg_dispatch("qr", matrix)
     _check_factors(matrix, q, r, 1e-13)
 
 
 @pytest.mark.parametrize("rank_deficient", [False, True])
 def test_blocked_qr_ill_conditioned(gpu_device, rank_deficient):
-    if torch.version.hip is None:
-        pytest.skip("blocked FP64 QR is enabled on R9700")
     generator = torch.Generator().manual_seed(21)
     left, _ = torch.linalg.qr(torch.randn((256, 256), generator=generator, dtype=torch.float64))
     right, _ = torch.linalg.qr(torch.randn((256, 256), generator=generator, dtype=torch.float64))
@@ -149,3 +146,43 @@ def test_blocked_qr_ill_conditioned(gpu_device, rank_deficient):
     assert qr_supported(matrix)
     _check_factors(matrix, *qr(matrix), 1e-13)
     torch.testing.assert_close(matrix, original, rtol=0, atol=0)
+
+
+
+@pytest.mark.parametrize("size", [203, 333])
+def test_blocked_qr_handles_a_partial_last_panel(gpu_device, size):
+    generator = torch.Generator().manual_seed(198)
+    matrix = torch.randn((size, size), generator=generator, dtype=torch.float64).to(gpu_device)
+    factor, triangular = load_kernel("qr", matrix.device).qr_blocked(matrix)
+    _check_factors(matrix, factor, triangular, 1e-13)
+
+
+def test_qr_out_and_positional_mode(gpu_device):
+    matrix = torch.randn((17, 9), generator=torch.Generator().manual_seed(246), dtype=torch.float64).to(gpu_device)
+    q_out = torch.empty_like(matrix)
+    r_out = torch.empty((9, 9), device=gpu_device, dtype=matrix.dtype)
+    factors = linalg_dispatch("qr", matrix, mode="reduced", out=(q_out, r_out))
+    assert factors.Q is q_out and factors.R is r_out
+    _check_factors(matrix, q_out, r_out, 1e-13)
+
+    native = try_gpu("qr", matrix, "reduced", out=None)
+    assert native is not None
+    _check_factors(matrix, *native, 1e-13)
+
+
+def test_qr_uses_input_device_in_mixed_cuda_process(gpu_device):
+    if torch.version.hip:
+        pytest.skip("requires both CUDA targets")
+    devices = {torch.cuda.get_device_capability(index): index for index in range(torch.cuda.device_count())}
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("requires an RTX 4090 and RTX 5090")
+    generator = torch.Generator().manual_seed(974)
+    for shape in ((3, 384, 32), (192, 192)):
+        source = torch.randn(shape, generator=generator, dtype=torch.float64)
+        for target, current in [((12, 0), (8, 9)), ((8, 9), (12, 0))]:
+            matrix = source.to(torch.device("cuda", devices[target]))
+            with torch.cuda.device(devices[current]):
+                result = try_gpu("qr", matrix)
+                assert result is not None
+                assert torch.cuda.current_device() == devices[current]
+            _check_factors(matrix, *result, 1e-13)

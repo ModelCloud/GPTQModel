@@ -13,6 +13,7 @@ from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from ..native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextConfig
 from ..native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration, Qwen2VLTextModel
 from ..native.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor
+from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
 
 
 __all__ = [
@@ -40,6 +41,12 @@ class Qwen2VLProcessorLoader:
     def from_pretrained(cls, model_id_or_path, **kwargs):
         kwargs.pop("code_revision", None)
         return NativeProcessor.from_pretrained(model_id_or_path, **kwargs)
+
+
+class Qwen2VLTokenizer:
+    @classmethod
+    def from_pretrained(cls, model_id_or_path, **kwargs):
+        return load_owned_qwen2_provider(Qwen2Tokenizer, model_id_or_path, **kwargs)
 
 
 class Qwen2VLModelLoader:

@@ -48,10 +48,8 @@ def expected_tokenizer_module(architecture):
     if architecture == "InternLM2ForCausalLM":
         return "gptqmodel.models.ports.internlm2"
     if architecture in {"LlamaForCausalLM", "Phi3ForCausalLM"}:
-        # The vendored LlamaTokenizer, registered with Tokenicer as
-        # Transformers' own class by load_hf_tokenizer.
-        return "gptqmodel.models.ports.native.llama."
-    return "gptqmodel.models.ports.native.qwen2."
+        return ("gptqmodel.models.ports.native.llama.", "gptqmodel.models.ports.llama_byte_fallback")
+    return ("gptqmodel.models.ports.native.qwen2.", "gptqmodel.models.ports.qwen.tokenization_qwen2")
 
 
 def source_token_ids(architecture, text):
@@ -205,6 +203,37 @@ def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, n
     config.save_pretrained(tmp_path)
     restored = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert restored(text)["input_ids"] == native_ids
+
+
+def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path):
+    from tokenicer import EngineConfig
+    from tokenicer.engines._jit import native
+    from tokenizers import decoders
+
+    from gptqmodel.utils.hf import load_hf_tokenizer
+
+    encoder = getattr(native(EngineConfig()), "Encoder", None)
+    if not (hasattr(encoder, "_try_decode_compact_strict") or hasattr(encoder, "decode_small_batch")):
+        pytest.skip("TokeNicer compact decoder unavailable")
+    assets = tokenizer_asset_dir("Phi3ForCausalLM")
+    config = InternVLChatConfig.from_pretrained(assets)
+    tokenizer = load_hf_tokenizer(assets, model_config=config, local_files_only=True)
+    reference = load_hf_tokenizer(assets, model_config=config, local_files_only=True).backend_tokenizer
+    ids = tokenizer.encode("  spaces\n中文 café 🐍 123 " * 20, add_special_tokens=False)
+    assert len(ids) >= 128
+    for skip in (False, True):
+        assert tokenizer.decode(ids, skip_special_tokens=skip) == reference.decode(ids, skip_special_tokens=skip)
+        state = getattr(tokenizer, "_owned_decode", None)
+        assert state is not None and callable(state.get_warm(skip))
+
+    tokenizer.save_pretrained(tmp_path)
+    config.save_pretrained(tmp_path)
+    restored = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    assert restored.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+    raw = restored.backend_tokenizer
+    raw.decoder = decoders.WordPiece()
+    assert restored._owned_decode is None
+    assert restored.decode(ids) == raw.decode(ids, skip_special_tokens=False)
 
 
 @pytest.mark.parametrize("architecture", [name for name in ARCHITECTURES if name not in SOURCE_FAST_REFERENCE])

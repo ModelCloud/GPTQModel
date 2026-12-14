@@ -69,7 +69,7 @@ class InternVLChatModel(TypedPreTrainedModel, GenerationMixin):
         self.conv_template = template
         self.system_message = config.system_message
         if architecture == "InternLM2ForCausalLM":
-            self._tied_weights_keys = {"language_model.output.weight": "language_model.model.tok_embeddings.weight"}
+            self._tied_weights_keys = {"language_model.output.weight": "language_model.model.token_embedding.weight"}
         self.post_init()
 
     def _image_embeddings(self, input_ids, pixel_values=None, image_flags=None, visual_features=None, *, img_context_token_id=None):

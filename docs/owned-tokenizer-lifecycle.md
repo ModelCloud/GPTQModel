@@ -56,6 +56,39 @@ flowchart TD
 
 The installation includes tokenizer support for original decoder vocabularies and the Emu3 visual token set. The in-tree readers handle binary SentencePiece model files and tiktoken-format rank files. Install `gptqmodel[moses]` for the Moses processing used by original XLM and BioGPT vocabularies, or `gptqmodel[roformer]` for RoFormer segmentation.
 
+## DeepSeek ByteLevel release defaults
+
+The DeepSeek V2 and V3 loaders apply the saved BOS and EOS settings when a
+checkpoint declares the historical Llama fast tokenizer with the published
+ByteLevel BPE post-processor. Explicit load-time BOS/EOS settings take
+precedence. Passing `add_special_tokens=False` still omits inserted tokens.
+The same provider uses TokeNicer's native ByteLevel decoder when available.
+Offsets, token insertion, padding and truncation use the saved framework
+provider.
+
+## Whisper transcript decode
+
+The vendored Whisper tokenizer uses the shared native ByteLevel table for
+eligible transcript IDs. Its existing provider still strips prompts, handles
+timestamp tokens and offsets, and applies optional transcript normalization.
+Explicit tokenizer pipelines and an exposed mutable decoder use the
+framework's decoder.
+
+```mermaid
+flowchart TD
+    A["WhisperTokenizer.decode"] --> B["Existing prompt and timestamp handling"]
+    B --> C{"Owned ByteLevel table accepts the IDs?"}
+    C -->|Yes| D["TokeNicer text reconstruction"]
+    C -->|No| E["Framework text reconstruction"]
+    D --> F["Existing normalization and timestamp output"]
+    E --> F
+```
+
+| Case | Earlier provider | Updated provider |
+| --- | --- | --- |
+| Eligible transcript IDs | Framework ByteLevel decoder | TokeNicer ByteLevel decoder |
+| Explicit pipeline or exposed mutable decoder | Framework decoder | Framework decoder |
+
 ## Marian, PLBART, and BertGeneration decode
 
 The original Marian and PLBART providers remap ordinary token IDs to TokeNicer
@@ -79,6 +112,29 @@ flowchart TD
 | --- | --- | --- |
 | Ordinary IDs | Convert each ID to a spelling and join | Decode the SentencePiece IDs in TokeNicer |
 | Retained special, added, or nonordinary pieces | Existing provider formatter | Existing provider formatter |
+
+## Bounded Llama ByteFallback decode
+
+Once GPT-QModel has loaded and normalized a checkpoint's vendored Llama
+tokenizer, a bounded ByteFallback graph can use TokeNicer for eligible ID rows.
+This includes the released InternVL2-4B tokenizer. GPT-QModel keeps the
+checkpoint's selected whitespace and special-token behavior. The framework
+decoder handles larger vocabularies, explicitly supplied tokenizers, mutable
+decoder access, and malformed byte runs that require the original replacement
+rules.
+
+```mermaid
+flowchart TD
+    A["Normalized vendored Llama provider"] --> B{"Bounded ByteFallback decoder available?"}
+    B -->|Yes| C["TokeNicer decode for eligible rows"]
+    B -->|No| D["Framework decode"]
+    C -->|Unsupported row| D
+```
+
+| Decode case | Earlier provider | Updated provider |
+| --- | --- | --- |
+| Bounded ByteFallback graph and qualified IDs | Framework decode | TokeNicer reconstruction |
+| Larger graph, explicit backend, or malformed byte run | Framework decode | Framework decode |
 
 ## Salesforce CTRL
 
@@ -108,22 +164,23 @@ flowchart TD
 | Special-token overrides and mutable vocabulary | Existing CTRL provider rules | Existing CTRL provider rules |
 | Raw token strings and checkpoint saving | Existing CTRL provider rules | Existing CTRL provider rules |
 
-## BioGPT and original XLM
+## BlenderBot Small, BioGPT, and original XLM
 
-The BioGPT and original XLM providers keep their Moses word-tokenization and
-language-specific normalization. When TokeNicer exposes the native pair engine,
-uncached words with spellings the engine can represent use native BPE and enter
-the existing word cache. Unseen Unicode scalars use the reference word
-segmenter so the raw spelling is preserved. GPT-QModel still converts the
-result against the provider’s current vocabulary and performs the model’s
-original decoding and detokenization.
+BlenderBot Small keeps its case, punctuation, and newline rules. BioGPT and
+original XLM keep their Moses word-tokenization and language-specific
+normalization. With TokeNicer's native pair engine, each provider segments
+representable uncached words in native code and caches the original spellings.
+The reference segmenter preserves words with unseen Unicode scalars and
+handles BlenderBot Small's live merge ranks after the provider exposes them
+to a caller. GPT-QModel converts spellings against the current vocabulary and
+applies each model's original decode and detokenization rules.
 
 ```mermaid
 flowchart TD
-    A["BioGPT or XLM text"] --> B["Moses or configured word tokenizer"]
+    A["BlenderBot Small, BioGPT or XLM text"] --> B["Existing model word tokenizer"]
     B --> C{"Word cached?"}
     C -->|Yes| F["Return saved word pieces"]
-    C -->|No| D{"Native pair engine supports the word?"}
+    C -->|No| D{"Native table available for the word and merge ranks?"}
     D -->|Yes| E["TokeNicer pair BPE"]
     D -->|No| G["Reference pair BPE"]
     E --> H["Cache original word pieces"]
@@ -135,7 +192,46 @@ flowchart TD
 | --- | --- | --- |
 | Uncached word segmentation | Reference BPE | TokeNicer C for representable words |
 | Cached words | Existing word cache | Existing word cache |
-| Moses and language processing | Existing provider | Existing provider |
+| Word splitting, normalization, and ID mapping | Existing provider | Existing provider |
+
+BlenderBot Small also uses TokeNicer to reconstruct sufficiently long ordinary
+ID rows. The decoder builds its native spelling table when an eligible row
+reaches 32 IDs and reuses that table from eight IDs onward. The provider keeps
+its continuation-marker removal and optional text cleanup. Exposing the
+decoder vocabulary, overriding token conversion, or adding entries that
+differ from the native table activates the reference formatter. Unknown IDs
+still resolve through the provider’s unknown-token rules.
+
+```mermaid
+flowchart TD
+    A["BlenderBot Small decode"] --> B{"Eligible row and standard token rules?"}
+    B -->|Yes| C["TokeNicer joined token spellings"]
+    B -->|No| D["PythonBackend conversion and formatting"]
+    C -->|Missing token ID| D
+    C -->|Complete| E["Original continuation removal and cleanup"]
+```
+
+| Decode case | Earlier provider | Native reconstruction |
+| --- | --- | --- |
+| Ordinary long ID row | Python lookup and join | TokeNicer join with original continuation handling |
+| Short cold row, mutable decoder, or custom token rules | Reference formatter | Reference formatter |
+
+## Released TokeNicer ByteLevel decoding
+
+Package-owned ByteLevel providers can use the TokeNicer C decoder from the
+published wheel. TokeNicer's compact scalar decoder takes precedence when
+available. The published bounded batch decoder can also decode a single row
+using the same vocabulary bytes. The provider's existing Rust decoder handles
+other ID containers and rows outside the native decoder's budget.
+
+The same route accepts a serialized decoder sequence containing one ByteLevel
+stage, as found in the released LFM2 and LFM2-VL tokenizer graphs. Sequences
+with additional decoder stages use their existing provider.
+
+| TokeNicer capability | Earlier decode route | Current decode route |
+| --- | --- | --- |
+| Bounded native batch decoder only | Provider's Rust decoder | TokeNicer C for eligible rows |
+| Compact scalar decoder with bounded batch decoder | Compact scalar, then Rust | Compact scalar, then bounded native batch, then Rust |
 
 ## Upstream provenance
 
@@ -165,6 +261,69 @@ other selected asset options reach the tokenizer for paths and constructed insta
 An arbitrary remote JSON-only instance created outside this selection context
 cannot reveal its original revision: supply that revision explicitly instead
 of assuming the repository's default branch.
+
+## Fuyu and Persimmon ByteFallback decode
+
+Fuyu selects the checkpoint tokenizer through the existing native selector.
+Persimmon attaches the same decode state after its existing provider and
+serialized pipeline have been resolved. When TokeNicer provides compact
+ByteFallback decode, both providers can use one lazily built table for both
+special-token modes. The table streams the effective Unigram spellings and uses the exact saved
+Replace, ByteFallback, Fuse, and optional Strip stages. A read-only Rust
+probe records skipped IDs in context so an ordinary metaspace remains a
+space inside a decoded row.
+
+The generic serialized provider also uses this table for BPE graphs with
+the same decoder stages and up to 32,768 vocabulary entries. The vocabulary
+limit bounds the first long request's table construction cost. When the
+provider cannot establish the skip-special mask, filtered rows continue
+through its existing decoder.
+
+```mermaid
+flowchart TD
+    A["FuyuTokenizer.from_pretrained or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}
+    B -->|Yes| C["OwnedByteFallbackDecode captures effective spellings"]
+    B -->|Other providers or explicit pipeline| D["Existing tokenizer decode"]
+    C --> E{"Warm table or first long row?"}
+    E -->|Yes| F["One native table with a shared skip mask"]
+    E -->|Short cold row| D
+    F -->|Valid compact IDs and UTF-8| G["Return decoded text"]
+    F -->|Malformed bytes, unsupported IDs, or backend exposure| D
+```
+
+| Request | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Warm decode of a qualified Fuyu or Persimmon row | Rust reconstructs and decodes the pieces | TokeNicer reconstructs bytes and decodes UTF-8 in C |
+| Tokenization, padding, paired offsets and Fuyu image processing | Existing providers and processor | Existing providers and processor |
+| Malformed byte runs, explicit tokenizer pipelines and older TokeNicer installs | Existing provider | Existing provider |
+
+Cold requests shorter than 128 IDs use the existing provider. The same native
+table serves both special-token settings, and token mutation, decoder exposure,
+or raw backend access releases the table. Save and copy use the inherited
+snapshot ownership rule. TokeNicer 0.1.6 uses its bounded native decoder for
+rows up to 2,048 IDs when the output fits its scratch buffer. The existing
+provider handles longer rows, unsupported IDs and any result containing
+U+FFFD so malformed byte-run replacement follows the saved graph.
+
+## XVERSE Metaspace and ByteFallback decode
+
+`load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned
+XVERSE BPE tokenizers with the saved `Metaspace` (`never`) and `ByteFallback`
+sequence. Legacy `add_prefix_space: false` resolves to the same sequence.
+Explicit pipeline overrides and installations without that native TokeNicer
+profile retain the existing provider, including TokeNicer 0.1.6.
+
+The XVERSE route allows up to 131,072 vocabulary entries. Its 100,534-entry
+MoE A4.2B asset takes approximately 52 ms to build the shared table on the
+measured machine, when a qualifying decode first needs it. Short cold requests
+use the existing decoder. Warm requests use the shared table in both special
+token modes, and malformed byte runs retain the saved decoder's replacement
+rules. The generic BPE ByteFallback vocabulary limit remains 32,768.
+
+| XVERSE load | Earlier decode | Current decode |
+| --- | --- | --- |
+| Released Metaspace graph and native capability | Rust saved decoder | Native decode for eligible rows |
+| Explicit pipeline, other graph or older TokeNicer | Rust saved decoder | Rust saved decoder |
 
 ## Historical validation
 

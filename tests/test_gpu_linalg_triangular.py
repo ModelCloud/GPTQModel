@@ -14,12 +14,19 @@ def device():
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA or ROCm")
     device = torch.device("cuda", torch.cuda.current_device())
-    if not supported_device(torch.empty((), device=device)):
-        pytest.skip("requires an RTX 4090 or Radeon AI PRO R9700")
+    if not supported_device(torch.empty((), device=device), kernel="solve_triangular"):
+        pytest.skip("requires an RTX 4090, RTX 5090, or Radeon AI PRO R9700")
     try:
-        native.load_kernel("solve_triangular")
+        native.load_kernel("solve_triangular", device)
     except KernelBuildError as error:
         pytest.skip(str(error))
+    return device
+
+
+@pytest.fixture
+def batched_device(device):
+    if not supported_device(torch.empty((), device=device)):
+        pytest.skip("batched and fused feedback kernels require RTX 4090 or Radeon AI PRO R9700")
     return device
 
 
@@ -38,7 +45,8 @@ def _operands(width, rows, device, interleaved):
 @pytest.mark.parametrize("interleaved", [False, True])
 @pytest.mark.parametrize("width,rows", [(520, 8), (768, 16), (2048, 16)])
 @pytest.mark.parametrize("upper,unit", [(True, False), (False, True)])
-def test_triangular_matches_cpu_oracle(device, interleaved, width, rows, upper, unit):
+def test_triangular_matches_cpu_oracle(batched_device, interleaved, width, rows, upper, unit):
+    device = batched_device
     system, rhs = _operands(width, rows, device, interleaved)
     if not upper:
         system = system.mT.clone()
@@ -54,7 +62,7 @@ def test_triangular_matches_cpu_oracle(device, interleaved, width, rows, upper, 
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-@pytest.mark.parametrize("rows,width", [(7, 31), (16, 257), (24, 1025), (32, 193)])
+@pytest.mark.parametrize("rows,width", [(7, 31), (16, 257), (24, 1025), (31, 65), (32, 193)])
 @pytest.mark.parametrize("column_major,upper", [(False, False), (True, True)])
 def test_matrix_solve_reads_sliced_factor_and_dense_rhs(device, dtype, rows, width, column_major, upper):
     generator = torch.Generator().manual_seed(rows)
@@ -81,11 +89,49 @@ def test_matrix_solve_reads_sliced_factor_and_dense_rhs(device, dtype, rows, wid
     torch.testing.assert_close(result.cpu().double(), expected, atol=tolerance, rtol=tolerance)
 
 
+@pytest.mark.parametrize("rows,width", [(25, 7), (28, 65), (24, 1025), (28, 1025)])
+@pytest.mark.parametrize("column_major", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_matrix_solve_reads_padded_rhs_views(device, dtype, rows, width, column_major):
+    stream = torch.cuda.Stream(device=device)
+    with torch.cuda.stream(stream):
+        rng = torch.Generator(device=device).manual_seed(697)
+        factor = torch.randn((rows, rows), device=device, dtype=dtype, generator=rng) * 0.04
+        factor.diagonal().fill_(1.5)
+        if column_major:
+            storage = torch.full((width + 2, rows + 5), torch.nan, device=device, dtype=dtype)
+            rhs = storage[1:-1, 2:rows + 2].mT
+        else:
+            storage = torch.full((rows + 2, width + 5), torch.nan, device=device, dtype=dtype)
+            rhs = storage[1:-1, 2:width + 2]
+        rhs.copy_(torch.randn(rhs.shape, device=device, dtype=dtype, generator=rng))
+        assert not rhs.is_contiguous()
+        actual = try_gpu("solve_triangular", factor, rhs, upper=column_major)
+        blackwell = not supported_device(factor)
+        if blackwell and dtype == torch.float64 and rows == 28 and width == 1025:
+            assert actual is None
+            actual = linalg_dispatch("solve_triangular", factor, rhs, upper=column_major)
+        else:
+            assert actual is not None and actual.is_contiguous()
+    stream.synchronize()
+    expected = torch.linalg.solve_triangular(factor.cpu().double(), rhs.cpu().double(), upper=column_major)
+    tolerance = 1e-6 if dtype == torch.float32 else 1e-13
+    torch.testing.assert_close(actual.cpu().double(), expected, rtol=tolerance, atol=tolerance)
+    assert storage[0].isnan().all() and storage[-1].isnan().all()
+
+
+def test_triangular_rejects_rhs_without_a_unit_stride(device):
+    matrix = torch.eye(28, device=device)
+    rhs = torch.empty((56, 128), device=device)[::2, ::2]
+    assert not native.solve_triangular_supported(matrix, rhs)
+
+
 @pytest.mark.parametrize("dtype,exponents", [(torch.float32, (-130, 127)), (torch.float64, (-1025, 1023))])
-def test_matrix_solve_extreme_reciprocal_preserves_quotient(device, dtype, exponents):
-    diagonal = torch.tensor([2.0**power for power in exponents] * 2, dtype=dtype, device=device)
+@pytest.mark.parametrize("rows,width", [(4, 257), (24, 65)])
+def test_matrix_solve_extreme_reciprocal_preserves_quotient(device, dtype, exponents, rows, width):
+    diagonal = torch.tensor([2.0**power for power in exponents] * (rows // 2), dtype=dtype, device=device)
     factor = torch.diag(diagonal)
-    rhs = diagonal.expand(257, -1).contiguous().mT
+    rhs = diagonal.expand(width, -1).contiguous().mT
     result = native.solve_triangular(factor, rhs)
     torch.testing.assert_close(result, torch.ones_like(rhs), atol=0, rtol=0)
 
@@ -107,7 +153,8 @@ def test_quantizer_dispatch_uses_matrix_view_kernel(device, monkeypatch):
     torch.testing.assert_close(result, rhs, atol=0, rtol=0)
 
 
-def test_triangular_extreme_reciprocal_preserves_quotient(device):
+def test_triangular_extreme_reciprocal_preserves_quotient(batched_device):
+    device = batched_device
     batch, rows, width = 64, 8, 512
     diagonal = torch.tensor([2.0**-1025, 2.0**1023] * 4, dtype=torch.float64, device=device)
     system = torch.diag(diagonal).expand(batch, -1, -1)
@@ -126,17 +173,18 @@ def test_triangular_fallback_envelope(device):
         native.solve_triangular(system, rhs)
 
 
-def test_triangular_yaqa_dispatch_uses_view_kernel(device, monkeypatch):
+def test_triangular_yaqa_dispatch_uses_view_kernel(batched_device, monkeypatch):
     from gptqmodel.utils.triangular import solve_triangular
 
+    device = batched_device
     system, rhs = _operands(512, 8, device, True)
     expected = torch.linalg.solve_triangular(system.cpu(), rhs.cpu(), upper=True)
     load_kernel = native.load_kernel
     seen = []
 
-    def record(name):
+    def record(name, device=None):
         seen.append(name)
-        return load_kernel(name)
+        return load_kernel(name, device)
 
     monkeypatch.setattr(native, "load_kernel", record)
     actual = solve_triangular(system, rhs, upper=True)
@@ -145,7 +193,8 @@ def test_triangular_yaqa_dispatch_uses_view_kernel(device, monkeypatch):
     torch.testing.assert_close(actual.cpu(), expected, rtol=1e-13, atol=1e-14)
 
 
-def test_triangular_captures_current_stream(device):
+def test_triangular_captures_current_stream(batched_device):
+    device = batched_device
     system, rhs = _operands(512, 8, device, True)
     expected = native.solve_triangular(system, rhs, upper=True)
     stream = torch.cuda.Stream(device=device)
@@ -157,9 +206,49 @@ def test_triangular_captures_current_stream(device):
     torch.testing.assert_close(captured, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("dtype,rows,width", [(torch.float64, 24, 65), (torch.float32, 24, 1025)])
+def test_matrix_solve_captures_padded_rhs_and_replays_new_values(device, dtype, rows, width):
+    factor = torch.eye(rows, dtype=dtype, device=device) * 2
+    rhs = torch.empty((width, rows + 3), dtype=dtype, device=device)[:, :rows].mT
+    rhs.fill_(2)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(stream):
+        assert try_gpu("solve_triangular", factor, rhs) is not None
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        captured = linalg_dispatch("solve_triangular", factor, rhs)
+    rhs.fill_(6)
+    graph.replay()
+    torch.testing.assert_close(captured, torch.full_like(rhs, 3), rtol=0, atol=0)
+
+
+def test_matrix_solve_uses_the_input_cuda_architecture():
+    if torch.version.hip or not torch.cuda.is_available():
+        pytest.skip("requires both CUDA architectures")
+    devices = {
+        torch.cuda.get_device_capability(ordinal): torch.device("cuda", ordinal)
+        for ordinal in range(torch.cuda.device_count())
+        if supported_device(torch.empty(0, device=f"cuda:{ordinal}"), kernel="solve_triangular")
+    }
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("requires both RTX 4090 and RTX 5090")
+
+    ada, blackwell = devices[(8, 9)], devices[(12, 0)]
+    for current, operand in ((ada, blackwell), (blackwell, ada)):
+        with torch.cuda.device(current):
+            factor = torch.eye(24, device=operand) * 2
+            rhs = torch.full((65, 24), 6.0, device=operand).mT
+            solution = try_gpu("solve_triangular", factor, rhs)
+            assert solution is not None and solution.device == operand
+            torch.testing.assert_close(solution, torch.full_like(rhs, 3), rtol=0, atol=0)
+            assert torch.cuda.current_device() == current.index
+
+
 @pytest.mark.parametrize("interleaved", [False, True])
 @pytest.mark.parametrize("width,rows", [(520, 8), (528, 16), (768, 8), (1024, 16), (2048, 8), (4096, 16)])
-def test_fused_feedback_matches_strided_fp64_solve(device, interleaved, width, rows):
+def test_fused_feedback_matches_strided_fp64_solve(batched_device, interleaved, width, rows):
+    device = batched_device
     system, rhs = _operands(width, rows, device, interleaved)
     factor = rhs.permute(2, 0, 1).reshape(width, width)
     groups = width // rows
@@ -171,7 +260,8 @@ def test_fused_feedback_matches_strided_fp64_solve(device, interleaved, width, r
     torch.testing.assert_close(actual, expected.float(), rtol=0, atol=0)
 
 
-def test_fused_feedback_preserves_nonfinite_propagation(device):
+def test_fused_feedback_preserves_nonfinite_propagation(batched_device):
+    device = batched_device
     width, rows = 512, 8
     system, rhs = _operands(width, rows, device, True)
     factor = rhs.permute(2, 0, 1).view(width, width)
@@ -184,7 +274,8 @@ def test_fused_feedback_preserves_nonfinite_propagation(device):
     torch.testing.assert_close(actual, expected.float(), rtol=0, atol=0, equal_nan=True)
 
 
-def test_fused_feedback_replays_on_the_current_stream(device):
+def test_fused_feedback_replays_on_the_current_stream(batched_device):
+    device = batched_device
     width, rows = 512, 16
     _, rhs = _operands(width, rows, device, True)
     factor = rhs.permute(2, 0, 1).reshape(width, width)

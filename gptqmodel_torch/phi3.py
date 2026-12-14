@@ -77,6 +77,11 @@ class StandalonePhi3(_Phi3Backbone):
     attention_class = _CanonicalPhi3Attention
     checkpoint_attention_aliases = FUSED_PROJECTION_ALIASES
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Publish the released fused ``gate_up_proj`` leaf."""
+        return name.replace(".mlp.fused_gate_up.", ".mlp.gate_up_proj.")
+
     def __init__(self, config, *, fused_layers=()):
         super().__init__(config, fused_layers=fused_layers)
         describe_text_model(self)
@@ -86,5 +91,8 @@ def fused_gate_up_layers(config, index, prefix="model.layers"):
     # A packed gate/up operand may share AWQ words or a GPTQ group map.
     return [
         i for i in range(config["layers_hidden"])
-        if f"{prefix}.{i}.mlp.gate_up_proj.qweight" in index.refs
+        if any(
+            f"{prefix}.{i}.mlp.{name}.qweight" in index.refs
+            for name in ("gate_up_proj", "fused_gate_up")
+        )
     ]

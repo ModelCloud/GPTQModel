@@ -4,9 +4,12 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 import torch
+
+from gptqmodel_torch.attention_keys import resolve_projection
 
 from ..nn_modules.qlinear.w4a_activation import W4AActivation
 from ..nn_modules.qlinear.w4a_boundary import NVFP4BoundaryQuantizer, boundary_group, nvfp4_producer_specs
@@ -43,14 +46,35 @@ class _LayerSample:
 
 class BoundaryMaximum:
     def __init__(self):
-        self.amax = 0.0
+        self._amax = 0.0
+        self._amax_tensor: torch.Tensor | None = None
         self.tokens = 0
         self.calls = 0
 
+    @property
+    def amax(self) -> float:
+        if self._amax_tensor is not None:
+            observed = float(self._amax_tensor)
+            if not math.isfinite(observed):
+                raise ValueError("Activation calibration requires nonempty finite token tensors")
+            self._amax = max(self._amax, observed)
+            self._amax_tensor = None
+        return self._amax
+
     def observe(self, value):
-        if value.ndim < 2 or not value.numel() or not bool(torch.isfinite(value).all()):
+        if value.ndim < 2 or not value.numel():
             raise ValueError("Activation calibration requires nonempty finite token tensors")
-        self.amax = max(self.amax, float(value.detach().abs().amax()))
+        # Retain one device-side scalar with a NaN/inf-propagating maximum so
+        # per-sample observation neither allocates a finiteness mask nor forces
+        # a host-device synchronization until the producer scale is finalized.
+        sample_amax = value.detach().abs().amax()
+        if self._amax_tensor is None:
+            self._amax_tensor = sample_amax
+        elif sample_amax.device == self._amax_tensor.device:
+            self._amax_tensor = torch.maximum(self._amax_tensor, sample_amax)
+        else:
+            _ = self.amax
+            self._amax_tensor = sample_amax
         self.tokens += value.numel() // value.shape[-1]
         self.calls += 1
 
@@ -74,7 +98,7 @@ def _capture_inputs(core, samples):
         raise _CaptureComplete
     handle = core.model.layers[0].register_forward_pre_hook(capture, with_kwargs=True)
     try:
-        device = core.model.embed_tokens.weight.device
+        device = core.get_input_embeddings().weight.device
         for ids in samples:
             if ids.ndim != 1 or not ids.numel():
                 raise ValueError("Calibration samples must be unpadded nonempty token vectors")
@@ -149,7 +173,10 @@ def calibrate_nvfp4_producers(core, samples, *, quantize_config=None, progress=N
     try:
         cached = _capture_inputs(core, samples)
         for index, layer in enumerate(layers):
-            device = layer.self_attn.q_proj.qweight.device
+            query = resolve_projection(layer.self_attn, "q")
+            if query is None:
+                raise ValueError(f"Producer calibration cannot resolve the query projection for layer {index}")
+            device = query.qweight.device
             prefix = f"model.layers.{index}."
             for key, producer in producers:
                 if not key.startswith(prefix):
@@ -229,7 +256,7 @@ def measure_nvfp4_producers(core, samples) -> dict:
         for module in core.modules():
             if isinstance(module, NVFP4BoundaryQuantizer):
                 handles.append(module.register_forward_hook(measure))
-        device = core.model.embed_tokens.weight.device
+        device = core.get_input_embeddings().weight.device
         for ids in samples:
             core.model(input_ids=ids[None].to(device), use_cache=False)
     finally:

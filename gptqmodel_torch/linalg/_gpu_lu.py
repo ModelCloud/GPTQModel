@@ -9,12 +9,12 @@ import math
 
 import torch
 
-from ._gpu_bridge import load_kernel, supported_device
+from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
 def _matrix_supported(matrix: torch.Tensor) -> bool:
     return (
-        supported_device(matrix)
+        supported_device(matrix, kernel="lu")
         and matrix.layout == torch.strided
         and matrix.dtype in (torch.float32, torch.float64)
         and not matrix.requires_grad
@@ -55,10 +55,11 @@ def solve_ex_supported(
     batch = math.prod(matrix.shape[:-2])
     if not 1 <= batch <= 512:
         return False
+    target = _device_target(matrix.device)
     if n > 32:
         if rhs.shape[-1] != 1 or n not in (33, 36, 40, 44, 48, 52, 56, 60, 64) or batch % 64:
             return False
-        if not torch.version.hip:
+        if target != "gfx1201":
             return matrix.dtype == torch.float32 or batch <= 256
         if n in (48, 64) and batch in (256, 512):
             return True
@@ -66,17 +67,25 @@ def solve_ex_supported(
             return batch <= 192 or (n in (48, 56, 60, 64) and batch <= 448)
         return batch == 64 or (n in (56, 60, 64) and 192 <= batch <= 448)
     if rhs.shape[-1] == 1:
-        # Small batches do not amortize FP64 division throughput on RDNA 4.
-        return not (torch.version.hip and matrix.dtype == torch.float64 and n > 16 and batch < 256)
-    if not 2 <= rhs.shape[-1] <= 8:
+        if matrix.dtype == torch.float64 and n > 16:
+            if target == "gfx1201":
+                return batch >= 256
+            if target == "sm_120" and n <= 24:
+                return batch >= 32 or batch == 1
+        return True
+    if not 2 <= rhs.shape[-1] <= 64:
         return False
+    if target == "sm_120":
+        if matrix.dtype == torch.float64:
+            return n <= 16
+        return n <= 8 or (n <= 16 and batch >= 8) or (n <= 32 and batch >= 128)
     if matrix.dtype == torch.float32:
-        return n <= 16
-    return n <= 8 and (not torch.version.hip or n <= 2 or batch <= 128)
+        return target != "gfx1201" or n <= 16 or batch <= 128
+    return n <= 16
 
 
 def _unchecked_solve_ex(matrix, rhs, *, left=True, check_errors=False, out=None):
-    result, info = load_kernel("lu").solve_ex(matrix, rhs)
+    result, info = load_kernel("lu", matrix.device).solve_ex(matrix, rhs)
     if check_errors:
         torch._linalg_check_errors(info, "torch.linalg.solve_ex", is_matrix=matrix.ndim == 2)
     return torch.return_types.linalg_solve_ex((result, info))
@@ -97,7 +106,7 @@ def solve_supported(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = Tru
 
 
 def _unchecked_solve(matrix, rhs, *, left=True, out=None):
-    result, info = load_kernel("lu").solve_ex(matrix, rhs)
+    result, info = load_kernel("lu", matrix.device).solve_ex(matrix, rhs)
     torch._linalg_check_errors(info, "torch.linalg.solve", is_matrix=matrix.ndim == 2)
     return result
 
@@ -113,14 +122,22 @@ def solve(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True) -> torc
 def inv_ex_supported(matrix: torch.Tensor, *, check_errors: bool = False, out=None) -> bool:
     """Return whether the native inverse covers the supplied matrix."""
 
-    if out is not None or not _matrix_supported(matrix) or matrix.dtype != torch.float32:
+    if out is not None or not _matrix_supported(matrix):
         return False
-    max_batch = 1024 if matrix.shape[-1] <= 16 else 512
-    return matrix.shape[-1] <= 32 and 1 <= math.prod(matrix.shape[:-2]) <= max_batch
+    n = matrix.shape[-1]
+    batch = math.prod(matrix.shape[:-2])
+    if matrix.dtype == torch.float64:
+        target = _device_target(matrix.device)
+        if target == "gfx1201":
+            return n <= 16 and 1 <= batch <= 128
+        if target == "sm_120":
+            return n <= 16 and 1 <= batch <= 512
+        return 1 <= batch <= 512 and (n <= 24 or (n <= 32 and batch >= 8))
+    return n <= 32 and 1 <= batch <= (1024 if n <= 16 else 512)
 
 
 def _unchecked_inv_ex(matrix, *, check_errors=False, out=None):
-    inverse, info = load_kernel("lu").inv_ex(matrix)
+    inverse, info = load_kernel("lu", matrix.device).inv_ex(matrix)
     if check_errors:
         torch._linalg_check_errors(info, "linalg.inv_ex", is_matrix=matrix.ndim == 2)
     return torch.return_types.linalg_inv_ex((inverse, info))
@@ -130,7 +147,7 @@ def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
     """Invert matrices and return LAPACK pivot status."""
 
     if not inv_ex_supported(matrix):
-        raise ValueError("native inv_ex requires supported FP32 GPU matrices")
+        raise ValueError("native inv_ex requires supported FP32 or FP64 GPU matrices")
     return _unchecked_inv_ex(matrix, check_errors=check_errors)
 
 
@@ -141,7 +158,7 @@ def inv_supported(matrix: torch.Tensor, *, out=None) -> bool:
 
 
 def _unchecked_inv(matrix, *, out=None):
-    inverse, info = load_kernel("lu").inv_ex(matrix)
+    inverse, info = load_kernel("lu", matrix.device).inv_ex(matrix)
     torch._linalg_check_errors(info, "linalg.inv", is_matrix=matrix.ndim == 2)
     return inverse
 
@@ -150,5 +167,5 @@ def inv(matrix: torch.Tensor) -> torch.Tensor:
     """Invert matrices, checking for singularity."""
 
     if not inv_supported(matrix):
-        raise ValueError("native inv requires supported FP32 GPU matrices")
+        raise ValueError("native inv requires supported FP32 or FP64 GPU matrices")
     return _unchecked_inv(matrix)

@@ -1051,7 +1051,7 @@
         ["self_attn.v.linear"],
         ["self_attn.out.linear"],
         ["post_attention_layernorm:!"],
-        ["mlp.up"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },
@@ -1636,8 +1636,8 @@
         ["block_sparse_moe.routed_expert_down_proj:!"],
         ["block_sparse_moe.routed_expert_up_proj:!"],
         ["block_sparse_moe.routed_expert_norm:!"],
-        ["block_sparse_moe.experts.{expert_index}.w1", "block_sparse_moe.experts.{expert_index}.w3"],
-        ["block_sparse_moe.experts.{expert_index}.w2"],
+        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
+        ["block_sparse_moe.experts.{expert_index}.down"],
         ["block_sparse_moe.shared_experts.gate:!", "block_sparse_moe.shared_experts.up:!", "block_sparse_moe.shared_experts.down:!"]
       ]
     },
@@ -1657,8 +1657,8 @@
         ["block_sparse_moe.routed_expert_down_proj:!"],
         ["block_sparse_moe.routed_expert_up_proj:!"],
         ["block_sparse_moe.routed_expert_norm:!"],
-        ["block_sparse_moe.experts.{expert_index}.w1", "block_sparse_moe.experts.{expert_index}.w3"],
-        ["block_sparse_moe.experts.{expert_index}.w2"],
+        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
+        ["block_sparse_moe.experts.{expert_index}.down"],
         ["block_sparse_moe.shared_experts.gate:!", "block_sparse_moe.shared_experts.up:!", "block_sparse_moe.shared_experts.down:!"]
       ]
     },
@@ -2072,7 +2072,7 @@
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.up"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },
@@ -3486,8 +3486,8 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.experts.{expert_index}.w1", "block_sparse_moe.experts.{expert_index}.w3"],
-        ["block_sparse_moe.experts.{expert_index}.w2"]
+        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
+        ["block_sparse_moe.experts.{expert_index}.down"]
       ]
     },
     "MLlamaQModel/gptq": {
@@ -4231,8 +4231,8 @@
         ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
-        ["mlp.w1", "mlp.w3"],
-        ["mlp.w2"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "LFM3VLQModel/gptq": {

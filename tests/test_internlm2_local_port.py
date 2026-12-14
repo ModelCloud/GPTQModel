@@ -82,7 +82,7 @@ def test_definition_loader_ignores_hostile_checkpoint_and_retry(tmp_path, monkey
 def reference_logits(model, ids, mask=None, positions=None):
     """Independent, direct tensor oracle for the pinned upstream eager computation."""
     c, weights = model.config, model.state_dict()
-    x = F.embedding(ids, weights["model.tok_embeddings.weight"])
+    x = F.embedding(ids, weights["model.token_embedding.weight"])
     batch, length, _ = x.shape
     if positions is None:
         positions = torch.arange(length).unsqueeze(0)
@@ -227,7 +227,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, dtype, tied):
             assert not any("inv_freq" in key for key in f.keys())
         model = InternLM2QModel.loader.from_pretrained(path, dtype=dtype).eval()
         assert all(p.dtype == dtype and not p.is_meta for p in model.parameters())
-        assert (model.output.weight is model.model.tok_embeddings.weight) is tied
+        assert (model.output.weight is model.model.token_embedding.weight) is tied
         for key, value in model.state_dict().items():
             torch.testing.assert_close(value, before[key], atol=0, rtol=0)
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, atol=0, rtol=0)
@@ -324,6 +324,14 @@ def test_public_awq_scales_quantizes_packs_and_reloads(tmp_path, heads, bias):
     saved = tmp_path / "quantized"
     wrapper.save_quantized(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
+    from safetensors.torch import load_file
+
+    saved_keys = set()
+    for shard in saved.glob("*.safetensors"):
+        saved_keys |= set(load_file(str(shard)))
+    # The canonical runtime table is exported under the released name.
+    assert "model.tok_embeddings.weight" in saved_keys
+    assert "model.token_embedding.weight" not in saved_keys
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert type(reloaded.model) is InternLM2ForCausalLM
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 10

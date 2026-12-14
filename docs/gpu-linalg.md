@@ -1,13 +1,16 @@
 # CUDA and HIP linear algebra
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
-GeForce RTX 4090 and AMD Radeon AI PRO R9700. Both platforms compile the same
-CUDA source at first use, with HIP translation for AMD. The integrated and
-standalone wheels both include the source.
+GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
+inverse, symmetric eigendecomposition, reduced QR, pivoted LU, vector norms,
+and rank-2 triangular solves have measured coverage on the RTX 5090.
+Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
+The integrated and standalone wheels both include the source.
 
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
+| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, reduced QR, pivoted LU, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -109,13 +112,113 @@ PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --r
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --feedback-sweep --repetitions 15
 ```
 
+### Padded RHS views and intermediate orders
+
+The direct rank-2 solver reads the actual leading stride of a row-major
+or column-major RHS view. Each CTA determines once per factor row
+whether it can multiply by its reciprocal. A dedicated 28-row capacity
+also reduces substitution work around the 24- and 32-row boundaries.
+
+| Input or stage | Before | Current |
+| --- | --- | --- |
+| RHS with padding along its leading dimension | General solver or PyTorch | Native loads through the RHS stride |
+| Order 28 | Pad the substitution to a 32-row capacity | Dedicated 28-row capacity |
+| Reciprocal validation | Each RHS repeats the finite/normal check | Factor load makes the decision once per row |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{solve_triangular_supported}
+    G -- Rank-2 factor and eligible RHS stride --> S[solve_matrix]
+    S --> L[Load factor and classify diagonal reciprocals]
+    L --> R[Read RHS using its leading stride]
+    R --> O[Write the row-major solution]
+    G -- Qualified CPTC batch --> B[solve_triangular batched kernel]
+    G -- Otherwise --> T[PyTorch fallback]
+```
+
+The public dispatch qualification swept 15 factor orders through 32,
+RHS widths 1–16384, FP32 and FP64, both triangles, both diagonal modes,
+and dense and padded row-major and column-major RHS views. On R9700, the
+new FP64 order-29–31 path requires more than one RHS column. On RTX 4090,
+FP64 orders 29–32 use the direct solver with row-major RHS views.
+
+| GPU | Cases with padded RHS | Median / minimum vs Torch | Newly selected dense cases | Median / minimum vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 2,480 | 2.33× / 1.04× | 304 | 1.38× / 1.03× |
+| Radeon AI PRO R9700 | 2,616 | 2.00× / 1.06× | 1,208 | 1.97× / 1.15× |
+
+The padded solutions matched the preceding dense native solver bitwise on
+the same logical operands. Maximum normalized error against an FP64
+Torch oracle was below `6.4e-8` for the newly enabled shapes.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --padded-rhs-sweep --repetitions 15
+```
+
+### Warp and thread tiles for rank-2 triangular solves
+
+FitQ and Tetra pass a sliced triangular factor and a dense or padded RHS.
+The rank-2 solver now selects the CUDA or HIP extension from the factor's
+device. The RTX 5090 uses its own `sm_120` extension for qualified FP32 and
+FP64 systems. Loaded modules are cached for repeated calls on each device.
+
+| Stage | Prior kernel | Current kernel |
+| --- | --- | --- |
+| Larger factors with narrow RHS matrices | Each thread solves a complete RHS column | A 32-lane group shares a column and broadcasts the solved pivots |
+| Wider row-major RHS | Process 64 columns per block | Use 128-column tiles for larger FP32 factors and larger FP64 factors on R9700 |
+| Wider column-major RHS | Stage columns through shared memory | Read the columns directly in measured size ranges |
+| FP64 factors of order 29–32 with a column-major RHS on CUDA | Use the fallback | Solve natively through 128 RHS columns |
+
+For factor orders 20–32, the grouped kernel covers up to 768 FP32 RHS
+columns, 256 FP64 columns on CUDA, and 128 FP64 columns on R9700. Each lane
+accumulates one row, and the block computes the diagonal reciprocals once.
+Exceptional reciprocals keep the direct divide. The upper solve visits
+pivots in descending order, which changes FP32 and FP64 rounding at some
+entries. The output remains row-major on every rank-2 native path.
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{solve_triangular_supported?}
+    B -- no --> T[torch.linalg.solve_triangular]
+    B -- yes --> C[load_kernel selects the input device target]
+    C -- build unavailable --> T
+    C -- rank 2 --> M[solve_matrix]
+    C -- qualified batch --> H[Existing batched solve]
+    M --> V{Measured narrow RHS range?}
+    V -- yes --> W[solve_rhs_warp broadcasts pivots]
+    V -- no --> P[solve_matrix_columns reads the RHS tile]
+    W --> O[Write the row-major solution]
+    P --> O
+```
+
+The dispatch sweep crossed factor orders 2–32, 18 RHS widths from 1 through
+16384, FP32 and FP64, and both dense and padded layouts. A repeat also measured
+both diagonal modes with both triangles. Wide FP64 cases on RTX 5090 use a
+smaller qualified envelope at orders above 24.
+
+| Device | Repeat cases | Median vs PyTorch | Minimum vs PyTorch | Median vs previous native FP64 warp range |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 4,800 | 2.51× | 1.05× | 1.39× over 656 cases |
+| RTX 5090 | 4,608 | 2.51× | 1.57× | Previously on PyTorch |
+| Radeon AI PRO R9700 | 4,928 | 2.30× | 1.60× | 1.50× over 560 cases |
+
+Across both sweeps, relative Frobenius error stayed below `9.3e-8` for
+FP32 and `3.7e-16` for FP64 against an FP64 PyTorch reference. The tiled path
+retains the previous arithmetic. The grouped path changes upper-triangle
+accumulation order, with a maximum relative drift of `1.1e-7` against the
+previous native FP32 solve in the repeat.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --padded-rhs-sweep --repetitions 15
+```
+
 ## Tall and blocked QR
 
-Reduced QR uses the compact Householder kernel for measured tall matrix
-families through 256 rows and 96 columns. The dispatcher checks dtype,
-row and column bounds, and batch count for each GPU. On R9700, unbatched
-FP64 square matrices use blocked QR at all 64-aligned orders from 256
-through 2048.
+The first tall QR qualification used the compact Householder kernel
+through 256 rows and 96 columns. It checked dtype, row and column
+bounds, and batch count for each GPU. The first blocked FP64 range on
+R9700 included 64-aligned square orders from 256 through 2048.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
@@ -156,6 +259,115 @@ respectively, stayed below `4.8e-7` for FP32 and `1.8e-15` for FP64.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall
 PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked
+```
+
+### Taller reduced QR and wider FP64 panels
+
+The compact solver now covers measured inputs from 257 through 512 rows
+with up to 64 columns. The Q formation kernel reserves extra per-lane
+workspace only for the taller inputs. The blocked solver uses 16-column
+panels on RTX 4090 and through order 512 on R9700. Larger R9700 matrices
+use eight-column panels. A projection grid can span multiple column
+tiles when building or applying the wider panels.
+
+| Case | Before | Current |
+| --- | --- | --- |
+| Thin or tall reduced QR at 257–512 rows | PyTorch | Compact native QR with measured batch and column limits |
+| Unbatched FP64 square QR on RTX 4090 | PyTorch | Blocked QR at 32-aligned orders 192–1280 |
+| Unbatched FP64 square QR on R9700 | Eight-column panels at 64-aligned orders 256–2048 | Two panel widths and qualified orders from 192 through 2560 |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{qr_supported}
+    G -- Outside measured range --> T[torch.linalg.qr]
+    G -- Compact shape --> F[factor_kernel]
+    F -- Tall shape --> Q[form_q_kernel with tall workspace]
+    F -- Fused small shape --> R[Return reduced Q and R]
+    Q --> R
+    G -- Blocked FP64 square --> P[qr_blocked chooses panel width]
+    P --> W[panel_kernel, projection and WY update]
+    W --> R
+```
+
+The tall sweep used 12 row orders, short dimensions 1–64, and unbatched
+inputs plus batches from 1 through 32. The square sweep tested every
+newly qualified alignment, including 35 orders on RTX 4090 and 14 new
+orders on R9700.
+
+| New native cases | GPU | Timed cases | Median vs PyTorch | Minimum vs PyTorch |
+| --- | --- | ---: | ---: | ---: |
+| Tall FP32 | RTX 4090 | 1,152 | 6.08× | 1.09× |
+| Tall FP64 | RTX 4090 | 1,440 | 7.36× | 1.18× |
+| Tall FP32 | Radeon AI PRO R9700 | 1,584 | 10.24× | 1.92× |
+| Tall FP64 | Radeon AI PRO R9700 | 1,584 | 7.61× | 1.24× |
+| Blocked FP64 square | RTX 4090 | 35 | 1.33× | 1.08× |
+| Additional FP64 square orders | Radeon AI PRO R9700 | 14 | 1.21× | 1.09× |
+
+On five already selected R9700 square shapes through order 512, QR
+ran 1.08× faster at the median than the preceding native path. The
+QR and sign normalization used for an orthogonal rotation ran 1.41×
+on RTX 4090 and 1.18× on R9700 at the median versus the preceding
+dispatch on newly selected square orders in the rotation sweep.
+
+Relative reconstruction and orthogonality errors were below `3.2e-7`
+for FP32 and `2.0e-15` for FP64. Sign-normalized FP64 rotation factors
+differed from the preceding implementation by at most `1.2e-14`
+relative to the factor norm.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-long-tall --iterations 3 --samples 5
+PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked --iterations 1 --samples 5
+```
+
+### Register Q formation and fused FP64 panel updates
+
+The compact Householder solver sizes its per-lane Q registers to the input
+height and uses more warps for independent column updates on wider matrices.
+Each lane applies the same reflectors in descending pivot order. Small
+inputs can still write both factors in the factorization block.
+
+Blocked QR uses eight-column panels. As a warp factors a column in
+`panel_kernel`, other warps compute its dot products with earlier reflectors and
+update the remaining panel columns. The upper Gram entries go directly
+to `wy_kernel`. `apply_wy_kernel` projects and updates each row inside one block,
+with a barrier between the projection reads and the writes. Both the
+forward factorization and reverse Q formation use that fused update.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Compact Q | Iterate over a per-lane array with runtime indexing | Use height-specific register slots |
+| Wider compact factors | Eight warps update independent columns | Sixteen warps for matrices of at least 48 columns |
+| Panel Gram | Project the finished reflector panel in a separate launch | Compute the upper Gram entries in `panel_kernel` |
+| Apply a blocked panel | Allocate a projection and apply it with a matrix multiplication | Project and update the row inside `apply_wy_kernel` |
+| RTX 5090 | Torch | Measured compact and blocked reduced QR use the `sm_120` extension |
+| Explicit output buffers | Native predicate could reject the keyword | Torch writes the destination tensors |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> S{qr_supported}
+    S -- Outside measured range or with out --> T[torch.linalg.qr]
+    S -- Eligible --> L[load_kernel on input ordinal]
+    L -- Build unavailable --> T
+    L -- Compact --> C[factor_kernel]
+    C --> Q[form_q with height-specific registers]
+    Q --> O[Return Q and R]
+    L -- Blocked --> P[panel_kernel writes reflectors and upper Gram]
+    P --> W[wy_kernel]
+    W --> A[apply_wy_kernel updates trailing rows]
+    A -- More panels --> P
+    A -- All panels --> R[Replay panels in reverse with apply_wy_kernel]
+    R --> O
+```
+
+The compact path accepts measured FP32 and FP64 reduced shapes through
+512 rows, including tall and batched inputs. The blocked path accepts
+unbatched square FP64 inputs with the alignment and order limits in
+`_blocked_supported`.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall --iterations 3 --samples 7
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-long-tall --iterations 3 --samples 7
+PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked --iterations 1 --samples 7
 ```
 
 ## Vector norm row coverage
@@ -225,6 +437,57 @@ that energy in FP32 and BF16 inputs by reaccumulating the row in FP64.
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-transposed --iterations 10
 ```
 
+### Column tiles for wide calibration rows
+
+Long feature-major rows can leave too few blocks active when each block
+owns every column of a few rows. For measured shapes, `split_column_major_norm`
+assigns a separate block to each column tile and produces one FP32 sum
+per row and tile. The final block combines those sums and applies the
+range check to the full row. A row whose total overflows or risks losing
+subnormal square energy is recomputed from the input in FP64. Padded
+column-major views and tail tiles follow the same rule. The calibration
+caller uses the result directly when a batch contains one chunk. For
+multiple chunks, it concatenates their results once.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Wide feature-major calibration rows | Each block visits all columns of its rows | Blocks visit separate column tiles and the final kernel combines their sums |
+| Short feature-major rows and larger row groups | Fixed block geometry within the coalesced region | Choose direct block width and rows per block from the measured shape and device family |
+| Calibration chunk results | Copy each chunk into a preallocated row vector | Return the single chunk or concatenate the chunk outputs once |
+| RTX 5090 | Torch norms | Measured row and global norms and range-safe calibration norms use the `sm_120` extension |
+| Explicit `out` for `vector_norm` | Native predicate could reject the keyword | Torch writes the destination tensor |
+
+```mermaid
+flowchart TD
+    D["Vector norm or range_safe_vector_norm_rows"] --> T{Eligible device and input}
+    T -- Torch path --> O[torch.linalg.vector_norm]
+    T -- Eligible --> L[load_kernel on input ordinal]
+    L -- Build unavailable --> O
+    L -- Ready --> P{Range-safe column tiles}
+    P -- Wide qualified shapes --> S[split_column_major_norm]
+    S --> F[Combine float sums in range_safe_column_major_norm]
+    P -- Other range-safe inputs --> F2[Reduce in one block per row group]
+    P -- Ordinary norm --> N[Row or global reduction]
+    F --> Q{Full row sum in range}
+    F2 --> Q
+    Q -- Yes --> V[Return FP64-stored row norm]
+    Q -- Exceptional --> R[Recompute affected row in FP64]
+    R --> V
+    V --> C[Use a single calibration chunk or concatenate the chunks]
+```
+
+RTX 5090 row dispatch covers aligned contiguous FP32, FP16, and BF16
+projections from width 6,144 through 14,336 within the shape limits in
+`_blackwell_rows_supported`. The global L2 route covers 16 Mi-element FP32
+and 32 Mi-element FP16 or BF16 inputs. The range-safe helper also supports
+strided layouts. The benchmarks sweep padded and aligned column-major views
+across small chunk sizes and wider batches.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-transposed --iterations 10
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
+```
+
 ## Cholesky inverse at small aligned widths
 
 For measured aligned widths from 256 through 1024, the Cholesky inverse
@@ -262,13 +525,13 @@ PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major --up
 
 ## Packed Cholesky inverse workspace and aligned Hessians
 
-The CUDA/HIP FP32 Cholesky inverse accepts measured multiples of 32 from
+The first packed CUDA/HIP Cholesky inverse added FP32 multiples of 32 from
 256 through 8192. Intervening orders have a shorter trailing block in
 one or more merge levels. At each level the right product writes only
 the rectangles consumed by the left product. The packed path reuses
 one allocation sized for the largest level.
 
-| Stage | Previous | Current |
+| Stage | Original kernel | First packed kernel |
 | --- | --- | --- |
 | Merge workspace | Reserve a square matrix and write each product into its original lower-left coordinates | Pack products by block pair and reuse the largest level's buffer |
 | Product depth on R9700 | Load 16 elements at each depth step | Load 32 at measured orders 1536–3072 and distribute shared reads across banks |
@@ -310,6 +573,121 @@ resulting upper factors differed from the previous dispatch by at most
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 288 64 8192)
+```
+
+## Narrow update tiles and vectorized Cholesky inverse
+
+On RTX 4090 and R9700, the native FP32 inverse covers multiples of 16 from
+128 through 1536 and multiples of 32 through 8192. The merge products and
+symmetric Gram use 32×32 output tiles through order 1280 on RTX 4090 and
+1152 on R9700, giving each GPU more independent blocks at these orders.
+Larger aligned outputs use vector loads and stores in the 64×64 Gram
+kernel. An unaligned output uses scalar accesses. All merge levels use
+packed workspace. At order 5632, peak temporary allocation with a
+preallocated output fell from 244 MiB to 146 MiB on R9700.
+
+This revision also introduced a single-tile diagonal kernel for FP64 orders
+1–32 on RTX 4090 and 17–32 on R9700, as well as FP32 orders 1–32 on RTX 4090.
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{cholesky_inverse_supported?}
+    B -- no --> T[torch.cholesky_inverse]
+    B -- yes --> C{Order at most 32?}
+    C -- yes --> D[invert_diagonal_tiles writes the inverse and pivot status]
+    C -- no --> E[Invert diagonal tiles and merge eligible pairs]
+    E --> F{Within the GPU's 32-tile range?}
+    F -- yes --> G[multiply_tiles uses 32 by 32 tiles]
+    F -- no --> H[multiply_tiles uses 64 by 64 tiles and vectorizes aligned Gram outputs]
+    G --> I[Merge blocks in packed workspace and form the symmetric Gram]
+    H --> I
+    D --> J[Return the inverse or report the first zero pivot]
+    I --> J
+```
+
+The sweep covered both triangles, row-major and column-major factors, and
+allocated and preallocated outputs. Each row reports the warmed median.
+
+| Orders and dtype | Reference | Cases per GPU | RTX 4090 | R9700 |
+| --- | --- | ---: | ---: | ---: |
+| Previously native FP32, 256–1152 | Previous native | 232 | 1.21× | 1.37× |
+| Newly native FP32, 128–1536 | PyTorch | 384 | 2.41× | 3.86× |
+| Sampled FP32, 3840–8192 | Previous native | 24 | 1.04× | 1.09× |
+| Small FP64, RTX 4090 1–32 and R9700 17–32 | PyTorch | 256 / 128 | 1.75× | 1.46× |
+
+Previously native FP32 cases in the medium and large sweeps were bitwise
+equal to the previous kernel. FP32 relative Frobenius error stayed below
+`2.7e-7` against the FP64 PyTorch oracle. Small FP64 error stayed below
+`3.7e-16` against PyTorch.
+
+The full GPT-QModel Hessian recovery sequence improved 1.05× at the median on
+both GPUs for 22 previously native FP32 cases from orders 256 through 1152.
+The recovered upper factor changed by at most `4.8e-7` in relative norm
+across the full sweep, and previously native cases were bitwise equal.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 128 16 1536)
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes $(seq 17 32)
+```
+
+## Cholesky inverse on RTX 5090 and factors through order 64
+
+Cholesky inverse selects a JIT extension from the input tensor's GPU. The
+extension cache distinguishes `sm_89`, `sm_120`, and `gfx1201`. One CUDA
+process can call the RTX 4090 and RTX 5090 extensions with either GPU current.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| RTX 5090 Cholesky inverse | PyTorch | Measured FP32 and FP64 cases use the `sm_120` extension |
+| Small FP32 factors | Single-tile kernel through 32 on RTX 4090 | Orders 1–63 on RTX 4090 and RTX 5090, and 47–64 on R9700 |
+| Small FP64 factors | Orders 1–32 on RTX 4090 and 17–32 on R9700 | Orders 1–64 on RTX 4090 and RTX 5090, and 17–64 on R9700 |
+| First FP32 merge | Fuse only complete diagonal pairs | Fuse a trailing pair with a shorter second tile when present |
+
+The small kernel stages the selected triangle in shared memory. The grouped
+path broadcasts each solved pivot to later rows and keeps their residuals in
+registers. Each path writes the transposed inverse into the unused half of the
+shared tile, then forms the symmetric Gram output after all readers finish.
+The input is fully staged before any output is written, including with in-place
+`out=`. CUDA FP64 uses a thread per inverse column at orders 33–64, where it
+benchmarked faster than the grouped path.
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{cholesky_inverse_supported on input GPU?}
+    B -- no --> T[torch.cholesky_inverse]
+    B -- yes --> C[load_kernel selects extension by input GPU target]
+    C -- build unavailable --> T
+    C -- loaded --> D{Order at most 64?}
+    D -- yes --> E[Invert the factor and form the Gram output in one block]
+    D -- no --> F[Invert diagonal tiles and fuse eligible pairs including partial tails]
+    F --> G[Merge remaining levels and form the symmetric Gram]
+    E --> H[Return result or report the first zero pivot]
+    G --> H
+```
+
+Both triangles, both dense factor layouts, and allocated and preallocated
+outputs were measured. The small sweep covered every eligible order. The FP32
+medium sweep used 16-order increments from 128 through 1536 and additional
+orders through 3072. Large samples covered 3072 through 8192.
+
+| Shape family | Reference | RTX 4090 | RTX 5090 | R9700 |
+| --- | --- | ---: | ---: | ---: |
+| FP32 orders 33–63 on CUDA and 47–64 on R9700 | PyTorch | 1.35× | 1.31× | 1.17× |
+| FP64 orders 33–64 | PyTorch | 1.72× | 1.66× | 1.57× |
+| 112 medium FP32 cases with a partial diagonal pair | Previous native kernel | 1.03× | Previously on PyTorch | 1.02× |
+| 800 medium FP32 cases | PyTorch | 2.44× | 2.58× | 3.69× |
+| 38 large FP32 cases | PyTorch | 3.05× | 3.05× | 5.78× |
+
+Values are warmed medians. On RTX 5090, the slowest medium case measured
+1.11× versus PyTorch and the slowest large case measured 2.59×. Previously
+native FP32 cases in the medium and large sweeps stayed bitwise equal to the
+previous kernel. Relative Frobenius error was below `2.7e-7` for FP32
+against an FP64 PyTorch reference and below `5.9e-16` for small FP64 factors.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 17 64)
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --dtype float64 --sizes $(seq 17 64)
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --sizes $(seq 128 16 1536)
 ```
 
 ## Cholesky batches and blocked FP64 factors
@@ -355,6 +733,63 @@ timed cases. The largest normalized reconstruction residuals were below
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --sizes 17 20 22 25 28 32
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes 384 448 512 640 768 896 1024
+```
+
+## Cholesky batches through order 64 and additional blocked Hessians
+
+The native Cholesky dispatcher now admits measured medium matrix orders
+for both checked and unchecked calls. The selected input triangle and
+first failing pivot determine the same factor and status contracts as
+the existing paths.
+
+| Stage | Before | Current |
+| --- | --- | --- |
+| R9700 at orders up to 8 | One block and shared diagonal tile per matrix | One eight-lane subgroup holds each matrix in registers |
+| Qualified orders 33–64 | PyTorch factorization | One block per matrix, with a 48- or 64-wide shared tile |
+| Unbatched FP64 Hessians | 64-aligned orders and a narrower range | Additional 32-aligned orders and qualified upper and lower ranges on each GPU |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{Cholesky dtype, order, batch and triangle supported?}
+    G -- Outside measured range --> T[PyTorch]
+    G -- R9700 order 1 through 8 --> S[factor_subgroup]
+    G -- Other small or medium order --> M[factor_diagonal per matrix]
+    G -- Large unbatched FP64 --> B[copy_triangle, factor_diagonal, solve_panel, update_trailing]
+    S --> I[Factor and first failing pivot]
+    M --> I
+    B --> I
+    I -- Checked call --> C[torch._linalg_check_errors]
+```
+
+In that revision, RTX 4090 used the medium path through order 44 for FP64 and through 48
+for FP32 batches of at least three matrices. R9700 used it through order
+64 for FP64. For FP32 on R9700, it covered orders through 40 and extended
+through 48 for batches of at least 64 matrices. The R9700 blocked solver
+also used its fused trailing update for a wider range, with PyTorch selected
+for upper factors above order 1088 at the time.
+
+The sweeps crossed consecutive medium orders, both selected triangles,
+unbatched row-major and column-major layouts, and batch counts up to 128.
+The public dispatch timings alternated with the matching PyTorch operation.
+
+| GPU | Newly enabled path | Cases per API | Median checked / unchecked vs Torch |
+| --- | --- | ---: | ---: |
+| RTX 4090 | Medium FP32 and FP64 | 488 | 1.24× / 1.41× |
+| Radeon AI PRO R9700 | Medium FP32 and FP64 | 912 | 1.41× / 1.69× |
+| RTX 4090 | Blocked FP64 | 32 | 1.54× / 1.58× |
+| Radeon AI PRO R9700 | Blocked FP64 | 50 | 1.74× / 1.76× |
+
+Previously unsupported FP64 shapes that now use the blocked path improved
+the full GPTQ Hessian recovery sequence by 1.34× on RTX 4090 and 1.13× on
+R9700 at the median versus the preceding dispatch. This sequence includes
+factorization, inversion and the final upper factor. Its maximum relative
+error against the independently damped FP64 inverse was below `1e-6`.
+The direct Cholesky sweeps had maximum factor reconstruction residuals of
+`1.31e-7` in FP32 and `8.87e-16` in FP64.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 64 --sizes $(seq 33 64)
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes $(seq 192 32 512)
 ```
 
 ## FP32 diagonal factorization and aligned FP64 Cholesky
@@ -406,6 +841,114 @@ PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --si
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 256 64 2048)
 ```
 
+## Fused diagonal tiles and RTX 5090 Cholesky factorization
+
+Blocked Cholesky factors the first diagonal tile while the other blocks copy
+the selected input triangle. Each later panel solve is followed by a trailing
+update that also factors the next diagonal tile. CUDA uses a 32-lane group
+with one row per lane for that factorization. On R9700, the leading update
+block reuses its shared tile for the diagonal factorization and writes the
+result to global memory once.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| First blocked diagonal tile | Copy the input, then launch a diagonal factorization | The first copy block factors the diagonal directly from the input |
+| Following diagonal tiles on CUDA | Launch the diagonal factorization separately | The leading trailing-update block factors the diagonal with a 32-lane group |
+| Following diagonal tiles on R9700 | Write the update to global memory and reload it inside the same block | Factor the updated tile in shared memory |
+| Small FP32 matrices on RTX 5090 | PyTorch | Use register subgroups through order 32 |
+| Pivot status | Publish success or the first failing pivot | Each blocked level reads the previous pivot status and publishes its own |
+
+```mermaid
+flowchart TD
+    A[linalg_dispatch] --> B{Measured Cholesky shape on the input GPU?}
+    B -- no --> T[PyTorch Cholesky]
+    B -- yes --> L[Load the GPU-specific Cholesky extension]
+    L -- build unavailable --> T
+    L -- loaded --> C{Blocked factorization?}
+    C -- no --> D[factor_subgroup or factor_diagonal]
+    C -- yes --> E[copy_and_factor forms the first diagonal tile]
+    E --> F[solve_panel reads pivot status and solves the panel]
+    F --> G[update_trailing updates the matrix and factors the next diagonal tile]
+    G -- more panels --> F
+    G -- final tile --> H[Return factor and first failing pivot]
+    D --> H
+    H -- checked call --> I[torch._linalg_check_errors]
+```
+
+The FP64 blocked path covers measured aligned orders through 2048 on all
+three GPUs. CUDA also qualifies measured FP32 upper factors. Checked and
+unchecked calls have separate eligibility limits where the cost of the status
+read changes the result of the performance comparison. Calls with preallocated
+`out=` buffers use the PyTorch implementation.
+
+The blocked sweep ran from orders 96 through 2048 and crossed both selected
+triangles, row-major and column-major inputs, and `cholesky`, `cholesky_ex`,
+and `cholesky_ex(check_errors=True)`. Speeds are warmed wall-time medians.
+
+| Blocked FP64 | Cases | Median vs PyTorch | Median vs prior native on overlapping cases |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 456 | 1.97× | 1.09× |
+| RTX 5090 | 400 | 1.76× | Previously on PyTorch |
+| Radeon AI PRO R9700 | 528 | 2.65× | 1.54× |
+
+For FP32, 48 blocked upper cases on RTX 4090 and 120 on RTX 5090 measured
+median speedups of 1.16× and 1.19× over PyTorch. A separate RTX 5090 sweep
+of 756 FP32 calls at sampled orders through 32 measured 1.78× at the median.
+Previously native blocked factors and statuses matched bitwise. Maximum
+normalized reconstruction errors for the blocked sweep were `1.03e-7` in
+FP32 and `1.11e-15` in FP64.
+
+The full GPT-QModel FP64 Hessian recovery sequence improved 1.04× on RTX 4090,
+1.29× on RTX 5090, and 1.36× on R9700 at the median over the sampled orders
+96 through 2048, relative to the previous dispatch. The resulting factors
+changed by at most `1.4e-15` in relative Frobenius norm.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 160 32 512)
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes $(seq 576 64 2048)
+```
+
+## SVD and pseudoinverse with a long dimension up to 256
+
+The reduced FP32 SVD and pseudoinverse use FP64 Jacobi arithmetic for
+long dimensions 129–256 and short dimensions up to 32. RTX 4090 uses
+a batch floor by short dimension. R9700 qualified single matrices
+throughout this range. Both orientations use the same solver.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Long dimension 129–256 | PyTorch | Native for the qualified reduced shapes |
+| Rank-deficient SVD scratch | Fixed shared allocation | Tail of the per-matrix workspace |
+| Pseudoinverse product | Compute the weight in each output dot product | Scale each work value once in FP64 |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{svd_supported or pinv_supported}
+    G -- Outside supported range --> T[PyTorch]
+    G -- Eligible --> K[jacobi_svd_kernel]
+    K -- SVD --> F[Reduced factors]
+    K -- pinv --> P[Scale work columns and form inverse]
+    K -- Nonconvergence or ambiguous rank cutoff --> T
+```
+
+The shape sweep crossed 12 long dimensions, 11 short dimensions, both
+orientations, and eight batch forms through 32 matrices.
+
+| GPU | Cases per API | Median SVD / pinv vs Torch | Minimum SVD / pinv vs Torch |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 1,568 | 7.83× / 7.35× | 1.06× / 1.12× |
+| Radeon AI PRO R9700 | 2,112 | 6.21× / 6.90× | 1.11× / 1.10× |
+
+The maximum relative SVD reconstruction error was `7.37e-8`.
+The maximum relative pseudoinverse error against the FP64 oracle
+was `3.18e-8`. Tests also exercise rank-deficient inputs and the
+full-factor fallback.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-long-rectangular --iterations 2
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-long-rectangular --iterations 2
+```
+
 ## Smaller rectangular SVD and pseudoinverse batches
 
 The existing FP64 Jacobi kernel now handles more low-batch FP32 input
@@ -427,6 +970,53 @@ or pseudoinverse error against the FP64 reference was below `5.2e-8`.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batches --iterations 5
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
+```
+
+## Inverse of strided EXL3 blocks
+
+EXL3 supplies diagonal Cholesky blocks as a strided batch. For each
+block, the kernel tests whether it is finite, lower triangular, and
+would keep every diagonal pivot. It forms the LU multipliers in
+parallel and applies forward substitution in pivot order to the
+identity. Per-block pivot status and the column-major output are
+available to the same checked and unchecked callers.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Eligible strided lower blocks | Pivot scan and dense elimination | Form multipliers and apply forward substitution |
+| Block that requires pivoting | Pivoted LU | Pivoted LU |
+| Qualified FP64 inverse | PyTorch | Native up to order 24 on RTX 4090 or 16 on R9700, with measured batch caps |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{inv_ex_supported}
+    G -- Outside supported range --> T[PyTorch]
+    G -- Eligible --> K[lu_solve_kernel]
+    K --> L{Strided lower block with stable pivots?}
+    L -- Yes --> F[Form multipliers and forward substitute]
+    L -- Dense, singular, or requires a swap --> P[Pivoted LU]
+    F --> C[Column-major inverse and pivot status]
+    P --> C
+    C -- Checked call --> E[torch._linalg_check_errors]
+```
+
+The FP64 sweep crossed dense, lower-triangular and upper-triangular
+matrices, unbatched inputs and batches up to 512. Ratios compare warmed
+public dispatch with the matching PyTorch call.
+
+| GPU | New FP64 cases per API | Median inv / inv_ex | Minimum inv / inv_ex | EXL3 inverse plus BMM median vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 180 | 2.03× / 3.06× | 1.27× / 1.26× | 1.66× |
+| Radeon AI PRO R9700 | 92 | 1.54× / 3.10× | 1.17× / 1.83× | 1.42× |
+
+For the 17 EXL3 inverse plus BMM cases per GPU, spanning block widths
+6–32 and batches 32–512, the median speedup over the preceding native
+implementation was 1.18× on RTX 4090 and 1.08× on R9700. The resulting
+products matched the previous implementation, with maximum relative
+error `1.09e-7` against the FP64 oracle.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
 ```
 
 ## Single-RHS LU solve coverage
@@ -458,13 +1048,105 @@ PYTHONPATH=. python scripts/bench_gpu_lu.py --small
 PYTHONPATH=. python scripts/bench_gpu_lu.py
 ```
 
+### Matrix right-hand sides
+
+TWLA's Cayley transform supplies a square RHS. The same dispatcher
+also covers dense RHS widths 2 through 64. The qualified order limit is
+32 for FP32 and 16 for FP64. On R9700, the limits above order 16 in FP32
+and above order 2 in FP64 also depend on batch size. The packed
+single-RHS kernels keep their original launch and coverage.
+
+| Input | Previous native coverage | Current native coverage |
+| --- | --- | --- |
+| FP32 multiple RHS | Order ≤16, width ≤8 | Order ≤32, width ≤64 |
+| FP64 multiple RHS | Order ≤8, width ≤8 | Order ≤16, width ≤64 |
+| R9700 shared LU at orders 20–32 | Serial pivot scan | Subgroup reduction with the same pivot tie order |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{solve_ex_supported}
+    G -- Outside supported range --> T[PyTorch]
+    G -- Single RHS --> V[lu_vector_kernel or lu_vector_large_kernel]
+    G -- Multiple RHS --> M[lu_solve_kernel]
+    M --> P[Pivoted LU and substitution per RHS column]
+    V --> C[Solution and pivot status]
+    P --> C
+    C -- Checked call --> E[torch._linalg_check_errors]
+```
+
+The sweep covered dense pivoted systems and Cayley transforms, orders
+2–32, RHS widths 2–64, and batches up to 512. Each ratio compares warmed
+public dispatch with the matching PyTorch call.
+
+| GPU | Newly qualified cases per API | Median solve / solve_ex | Minimum solve / solve_ex |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 1,488 | 1.78× / 2.75× | 1.05× / 1.08× |
+| Radeon AI PRO R9700 | 1,220 | 1.41× / 2.37× | 1.03× / 1.10× |
+
+The maximum relative solution error across these cases was `3.01e-7`
+against the FP64 oracle. The checked TWLA Cayley sequence, including the
+formation of its operands, had a median 1.56× speedup on RTX 4090 and
+1.53× on R9700.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
+```
+
+### Register LU for solves and inverses
+
+For qualified matrix sizes, the register path of `lu_solve_kernel` assigns one physical row
+to each lane and tracks the pivot order in registers. Ties choose the first
+logical row. A block publishes the factors and permutation once, then
+its threads reuse the same substitution routine for all RHS columns.
+Strided EXL3 blocks retain the lower-triangular check where it was
+already selected. On R9700, a wave can also solve four small FP32
+single-RHS systems using independent eight-lane groups.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| General factorization for selected matrix RHS and inverse shapes | Shared LU updates and physical row swaps | Warp-local registers and logical row swaps |
+| R9700 single-RHS FP32 systems through order 8 | One system per wave | Four independent systems per wave |
+| Qualified RTX 5090 LU | PyTorch | Native `sm_120` extension selected on the input device |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{Measured device and operands}
+    G -- Outside measured range --> T[torch.linalg]
+    G -- Eligible --> L[load_kernel on input ordinal]
+    L -- Build unavailable --> T
+    L -- Single right-hand side --> V[lu_vector_kernel or lu_vector_large_kernel]
+    L -- Measured matrix right-hand sides or inverse --> W[lu_solve_kernel with register factorization]
+    L -- Other eligible matrix right-hand sides or inverse --> S[lu_solve_kernel]
+    W --> P[Publish LU and permutation to shared memory]
+    P --> U[Forward and backward substitution]
+    S --> U
+    S -- Qualified lower-triangular inverse --> R[Return result and pivot status]
+    V --> R
+    U --> R
+    R -- Checked call --> I[torch._linalg_check_errors]
+```
+
+RTX 4090 FP64 inversion extends through order 32 for batches of at
+least eight. R9700 now accepts FP64 matrix right-hand sides through order
+16 with up to 512 systems. The RTX 5090 uses the measured FP32 and FP64
+ranges in `solve_ex_supported` and `inv_ex_supported`, including batches
+of single-RHS systems through order 64.
+
+The benchmark selects shapes through the production dispatcher and compares
+checked and unchecked calls with the corresponding PyTorch operation.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --small
+PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
+PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
+```
+
 ## Small batched symmetric eigensolve
 
 `linalg_dispatch("eigh", matrix, UPLO=...)` uses the native Jacobi solver
 for square FP32 and FP64 matrices and one-dimensional batches of up to 64.
-On RTX 4090 the order limits are 4 for FP32 and 20 for FP64. On R9700
-the limits are 36 and 44, respectively. R9700 uses Torch for batches
-containing multiple order-1 matrices.
+The order limits depend on dtype, GPU, and batch size. R9700 uses Torch
+for batches containing multiple order-1 matrices.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
@@ -497,4 +1179,125 @@ against a CPU FP64 reference.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches
+```
+
+### Fewer operations per Jacobi round
+
+The kernel assigns each pair of rotations directly to a distinct
+upper 2×2 tile and precomputes its pair indices. A round with no active
+rotation skips the matrix and eigenvector updates. The rotation order,
+pivot cutoff, FP64 arithmetic, and status check continue to apply.
+On R9700 at orders 9–20, a square pair traversal with a triangular
+predicate is faster. The same kernel specializes the traversal and
+barrier sequence for those orders.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Pair traversal | Visit square pair coordinates and filter one triangle | Precompute the coordinates of distinct rotation pairs |
+| Inactive round | Visit matrix and basis updates and synchronize again | Skip both updates after the block-wide activity check |
+| Largest native FP32 orders | 4 on RTX 4090 and 36 on R9700 | 6 on RTX 4090 and 44 on R9700 with at least eight matrices |
+| Largest native FP64 orders | 20 on RTX 4090 and 44 on R9700 | 22 on RTX 4090, 24 with at least 32 matrices, and 48 on R9700 |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> E{eigh_supported}
+    E -- Outside measured range --> T[torch.linalg.eigh]
+    E -- Eligible --> K[symmetric_eigh]
+    K --> H{R9700 order 9 through 20?}
+    H -- Yes --> R[Update distinct matrix tiles and basis]
+    H -- No --> A{Any active rotation in this round?}
+    A -- Yes --> R[Update distinct matrix tiles and basis]
+    R --> S[Finish round]
+    A -- No --> S
+    S -- More rounds --> H
+    S -- Converged --> F[Sort and return eigenpairs]
+    S -- Failure status --> T
+```
+
+The expanded range was swept with dense symmetric, clustered, and
+diagonal spectra, both selected triangles, and unbatched inputs and
+batches of 1, 2, 3, 7, 8, 9, 16, 17, 32 and 64.
+
+| Device | Dtype | Newly enabled cases | Median vs Torch | Minimum vs Torch |
+| --- | --- | ---: | ---: | ---: |
+| RTX 4090 | FP32 | 132 | 1.24× | 1.06× |
+| RTX 4090 | FP64 | 156 | 1.69× | 1.15× |
+| Radeon AI PRO R9700 | FP32 | 288 | 1.63× | 1.04× |
+| Radeon AI PRO R9700 | FP64 | 264 | 1.98× | 1.35× |
+
+Existing dense FP64 orders 9–20 on RTX 4090 ran 1.09× faster than the prior
+native dispatch at the median. On R9700, existing dense FP32 and FP64
+orders 22–44 ran 1.17× faster at the median. The new solver matched the
+previous kernel's eigenvalues and eigenvectors exactly in the sweeps.
+Maximum normalized reconstruction error was `9.52e-8` and maximum
+orthogonality residual was `5.96e-8`. An additional R9700 sweep covered
+every order 9–20, both dtypes, and unbatched and batched systems through
+64 matrices. The tuned traversal was 1.05× faster at the median than the
+initial compact traversal in both dtypes, with identical eigenpairs.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U
+```
+
+
+### Consecutive eigenvector storage and sweep completion
+
+`symmetric_eigh` stores each eigenvector contiguously in shared memory so
+adjacent lanes work on adjacent coefficients. It precomputes lane coordinates
+before the rotation loop and uses wider blocks for larger matrices. The R9700
+keeps a smaller block at orders 9–12.
+
+Diagonal inputs go straight to sorting. For orders above eight, a block-wide
+scan checks every remaining pivot against the same `needs_rotation` predicate
+as the solver. When the next sweep would contain no active rotations, the
+solver can sort immediately. The scan retains the correction for small
+eigenvalues in ill-scaled systems. The final sweep and nonfinite checks apply
+the original fallback policy. A single solver flag uses a scalar read. For
+batched inputs the solver copies the flags on the input stream and checks
+them in a bounded host buffer.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| RTX 5090 | Torch | Measured shapes use the `sm_120` extension |
+| Shared eigenvector updates | Strided coefficients and per-round indexing | Contiguous coefficients and precomputed lane coordinates |
+| Convergence | Full inactive sweep | One block-wide pivot scan for orders above eight |
+| Batched status | Device reduction followed by a scalar read | Copy status flags and check them on the host |
+| Explicit `out` buffers | Dispatch could reject the keyword | Torch writes the destination tensors |
+
+```mermaid
+flowchart TD
+    E[linalg_dispatch] --> S{eigh_supported}
+    S -- Eligible --> J[load_kernel on input ordinal]
+    S -- Outside envelope or out buffers --> T[torch.linalg.eigh]
+    J -- Build unavailable --> T
+    J -- Launched --> V{symmetric_eigh input}
+    V -- Nonfinite --> F[Failure flag]
+    V -- Diagonal --> B[Sort eigenpairs]
+    V -- Other --> R[Jacobi sweep]
+    R --> C{Inactive pivots or sweep limit}
+    C -- All inactive --> B
+    C -- Active and budget remains --> R
+    C -- Failure --> F
+    B --> H[Copy status flags on the input stream]
+    F --> H
+    H -- Any failed system --> T
+    H -- Success --> O[Return sorted eigenpairs]
+```
+
+
+| Device | FP32 maximum order | FP64 maximum order |
+| --- | --- | --- |
+| RTX 4090 | 6 | 22, or 24 with at least 32 systems |
+| RTX 5090 | 6 for a single system, or 2 otherwise | 22 |
+| Radeon AI PRO R9700 | 40 through seven systems, 44 through 15, or 48 with at least 16 | 48 |
+
+The native solver accepts up to 64 systems per call. Larger orders use Torch.
+The benchmark sweeps dimensions and batches with several spectra and both
+memory layouts. It alternates the timing order to reduce clock and
+temperature effects.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle L
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U --strided
 ```

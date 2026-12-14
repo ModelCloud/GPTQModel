@@ -294,8 +294,11 @@ def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
 
     tables = llvq_tables(torch.device("cuda"))
     kernels = codec._kernels(tables.offsets)
-    # Cover both boundaries of every coset and a partial final GPU warp.
-    words = torch.cat([tables.offsets[:-1], tables.offsets[1:] - 1, tables.offsets[:1]])
+    # Cover every coset and directory-bucket boundary, plus a partial final warp.
+    bucket_size = 1 << codec.COSET_BUCKET_SHIFT
+    bucket_starts = torch.arange(bucket_size, codec.SHAPE_COUNT, bucket_size, device="cuda")
+    words = torch.cat((tables.offsets[:-1], tables.offsets[1:] - 1, bucket_starts - 1, bucket_starts,
+                       tables.offsets[:1]))
     cosets = torch.searchsorted(tables.offsets[1:], words, right=True)
     points = _walk(tables, cosets, rank=words - tables.offsets[cosets])
     assert torch.equal(kernels.walk(words | GAIN_BIT, None, tables), points)

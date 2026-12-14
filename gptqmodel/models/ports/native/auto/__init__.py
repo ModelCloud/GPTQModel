@@ -36,8 +36,15 @@ class NativePreTrainedModel(TypedPreTrainedModel):
     """
 
     # The canonical runtime leaf is ``token_embedding``; the aliases cover the
-    # handful of ports that still keep their released spelling.
-    _INPUT_EMBEDDING_NAMES = ("token_embedding", *TOKEN_EMBEDDING_ALIASES)
+    # handful of ports that still keep their released spelling. ``tokens_embed``
+    # (OpenAI GPT) and ``input_embedding`` (CPM-Ant) are released spellings
+    # that have no shared alias yet.
+    _INPUT_EMBEDDING_NAMES = (
+        "token_embedding",
+        *TOKEN_EMBEDDING_ALIASES,
+        "tokens_embed",
+        "input_embedding",
+    )
     _INPUT_EMBEDDING_OWNERS = ("embeddings", "model", "language_model", "base_model")
 
     @staticmethod
@@ -58,12 +65,18 @@ class NativePreTrainedModel(TypedPreTrainedModel):
         ``model.model``), so one level of lookup is not enough.
         """
 
+        owners = self._INPUT_EMBEDDING_OWNERS
+        # A LM-head wrapper stores its backbone under ``base_model_prefix``,
+        # which is ``transformer`` for GPT-2/OpenAI GPT and ``cpmant`` here.
+        prefix = getattr(self, "base_model_prefix", None)
+        if isinstance(prefix, str) and prefix and prefix not in owners:
+            owners = (*owners, prefix)
         seen = {id(self)}
         queue = [self]
         while queue:
             owner = queue.pop(0)
             yield owner
-            for attribute in self._INPUT_EMBEDDING_OWNERS:
+            for attribute in owners:
                 child = getattr(owner, attribute, None)
                 if isinstance(child, nn.Module) and id(child) not in seen:
                     seen.add(id(child))
@@ -516,6 +529,43 @@ def _tokenizer_by_name(name):
     return None
 
 
+def _prefer_fast_tokenizer(tokenizer_class, use_fast):
+    """Apply ``AutoTokenizer``'s default slow-to-fast upgrade.
+
+    AutoTokenizer builds the ``*TokenizerFast`` counterpart when ``use_fast``
+    is not disabled. The package selection previously returned the declared
+    slow class, which tokenizes some SentencePiece assets differently (#9266).
+    """
+
+    if tokenizer_class is None or use_fast is False:
+        return tokenizer_class
+    name = getattr(tokenizer_class, "__name__", "")
+    if not name.endswith("Tokenizer"):
+        return tokenizer_class
+    fast = _tokenizer_by_name(name + "Fast")
+    if fast is not None and fast is not tokenizer_class and fast.__name__.endswith("Fast"):
+        return fast
+    if name == "LlamaTokenizer":
+        # The package alias for ``LlamaTokenizerFast`` is the slow class, while
+        # Transformers builds its tokenizer backend from the SentencePiece
+        # model. Match AutoTokenizer's default for these checkpoints (#9266).
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+        return TokenizersBackend
+    return tokenizer_class
+
+
+def _tokenizer_model_type(model_id_or_path, model_type, config, selection):
+    if model_type is None:
+        model_type = getattr(config, "model_type", None)
+    if model_type is None:
+        try:
+            model_type = _checkpoint_model_type(model_id_or_path, **selection)
+        except (OSError, ValueError):
+            return None
+    return _canonical_model_type(model_type) if model_type is not None else None
+
+
 class NativeTokenizer:
     """Vendored or framework tokenizer class; checkpoint Python is never imported."""
 
@@ -539,14 +589,7 @@ class NativeTokenizer:
 
         selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
         tokenizer_config = _checkpoint_json(model_id_or_path, "tokenizer_config.json", **selection)
-        if model_type is None:
-            model_type = getattr(config, "model_type", None)
-        if model_type is None:
-            try:
-                model_type = _checkpoint_model_type(model_id_or_path, **selection)
-            except (OSError, ValueError):
-                model_type = None
-        model_type = _canonical_model_type(model_type) if model_type is not None else None
+        model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
         model_name = getattr(config, "model_name", None)
         overridden = model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _registry.TOKENIZER_HUB_CLASS_OVERRIDES
         entry = _local.TOKENIZER.get(model_type)
@@ -581,12 +624,12 @@ class NativeTokenizer:
             if registered_name.removesuffix("Fast") not in _GENERIC_TOKENIZER_NAMES:
                 found = registered if overridden else _tokenizer_by_name(hub_class) or registered
                 if found is not None and found.__name__ not in _GENERIC_TOKENIZER_NAMES:
-                    return found
+                    return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             return TokenizersBackend
         if hub_class is not None:
             found = _tokenizer_by_name(hub_class)
             if found is not None:
-                return found
+                return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             auto_map = tokenizer_config.get("auto_map")
             if isinstance(auto_map, (list, tuple)) or (isinstance(auto_map, dict) and "AutoTokenizer" in auto_map):
                 import transformers
@@ -604,11 +647,24 @@ class NativeTokenizer:
     @classmethod
     def from_pretrained(cls, model_id_or_path, *, model_type=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
+        from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         tokenizer_class = cls.tokenizer_class(model_id_or_path, model_type=model_type, config=config, **kwargs)
-        return Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
+        if tokenizer_class.__name__ == "Qwen2Tokenizer":
+            selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
+            model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
+            if model_type in {
+                "internvl", "jev", "ovis2_5",
+                "qwen2_audio", "qwen2_vl", "qwen2_5_vl", "qwen2_5_omni",
+                "qwen3_5_text", "qwen3_vl", "qwen3_vl_moe", "qwen3_omni_moe",
+            }:
+                from ...qwen.tokenization_qwen2 import load_owned_qwen2_provider
+
+                return load_owned_qwen2_provider(tokenizer_class, model_id_or_path, **kwargs)
+        tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
+        return enable_owned_serialized_decode(tokenizer, tokenizer_class, kwargs)
 
 
 _SUB_PROCESSOR_TABLES = {

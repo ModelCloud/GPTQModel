@@ -79,9 +79,19 @@ def test_fuyu_packed_media(tmp_path, device):
 
 
 def test_fuyu_8b_release_schema():
-    from gptqmodel_torch.checkpoint import CheckpointIndexView, _source_shapes
+    from gptqmodel_torch.checkpoint import _source_shapes, runtime_checkpoint_key_map
     from gptqmodel_torch.fuyu import StandaloneFuyu
 
+    # The released checkpoint keeps the original Persimmon/Fuyu spellings.
+    released = (
+        (".token_embedding.", ".embed_tokens."),
+        (".self_attn.fused_qkv.", ".self_attn.query_key_value."),
+        (".self_attn.out.", ".self_attn.dense."),
+        (".self_attn.q_norm.", ".self_attn.q_layernorm."),
+        (".self_attn.k_norm.", ".self_attn.k_layernorm."),
+        (".mlp.up.", ".mlp.dense_h_to_4h."),
+        (".mlp.down.", ".mlp.dense_4h_to_h."),
+    )
     with torch.device("meta"):
         model = StandaloneFuyu(
             {
@@ -100,9 +110,13 @@ def test_fuyu_8b_release_schema():
             key = key.removeprefix("model.")
         else:
             key = "language_model." + key
+        for runtime, published in released:
+            key = key.replace(runtime, published)
         release[key] = shape
     assert release["vision_embed_tokens.weight"] == (4096, 2700)
-    assert model.normalize_checkpoint_index(CheckpointIndexView(release)).refs == shapes
+    mapped = runtime_checkpoint_key_map(model, release)
+    assert set(mapped.values()) == set(shapes)
+    assert {mapped[key]: shape for key, shape in release.items()} == shapes
     assert len(release) == 582
     assert (
         hashlib.sha256("\n".join(sorted(release)).encode()).hexdigest()

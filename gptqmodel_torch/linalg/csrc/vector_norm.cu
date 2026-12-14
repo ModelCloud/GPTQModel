@@ -172,10 +172,11 @@ __device__ Acc accumulate_column_major(
   return sum;
 }
 
-template <typename T, int RowsPerBlock>
+template <typename T, int RowsPerBlock, int Threads = kThreads, bool Split = false>
 __global__ void range_safe_column_major_norm(
-    const T* input, double* output, int rows, int width, int64_t column_stride) {
-  constexpr int Partitions = kThreads / RowsPerBlock;
+    const T* input, double* output, int rows, int width, int64_t column_stride,
+    const float* partial_sums, int tiles) {
+  constexpr int Partitions = Threads / RowsPerBlock;
   __shared__ float partial[Partitions][RowsPerBlock];
   __shared__ double wide_partial[Partitions][RowsPerBlock];
   __shared__ bool exceptional[RowsPerBlock];
@@ -185,8 +186,18 @@ __global__ void range_safe_column_major_norm(
   const bool active = row < rows;
   const T* data = input + (active ? row : 0);
 
-  partial[partition][local_row] = accumulate_column_major<T, float, Partitions>(
-      data, width, column_stride, partition, active);
+  float narrow = 0;
+  if constexpr (Split) {
+    if (active) {
+      for (int tile = partition; tile < tiles; tile += Partitions) {
+        narrow += partial_sums[static_cast<int64_t>(tile) * rows + row];
+      }
+    }
+  } else {
+    narrow = accumulate_column_major<T, float, Partitions>(
+        data, width, column_stride, partition, active);
+  }
+  partial[partition][local_row] = narrow;
   __syncthreads();
   bool retry = false;
   if (partition == 0) {
@@ -215,6 +226,47 @@ __global__ void range_safe_column_major_norm(
       output[row] = sqrt(sum);
     }
   }
+}
+
+// A column tile owns disjoint FP32 partials. The second launch combines
+// those partials before deciding whether the full row needs FP64 arithmetic.
+template <typename T, int RowsPerBlock, int Tile>
+__global__ void split_column_major_norm(
+    const T* input, float* partial, int rows, int width, int64_t column_stride) {
+  constexpr int Partitions = kThreads / RowsPerBlock;
+  __shared__ float shared[Partitions][RowsPerBlock];
+  const int local_row = threadIdx.x % RowsPerBlock;
+  const int partition = threadIdx.x / RowsPerBlock;
+  const int row = blockIdx.x * RowsPerBlock + local_row;
+  const int offset = blockIdx.y * Tile;
+  const bool active = row < rows;
+  const auto* data = input + offset * column_stride + (active ? row : 0);
+  shared[partition][local_row] = accumulate_column_major<T, float, Partitions>(
+      data, min(Tile, width - offset), column_stride, partition, active);
+  __syncthreads();
+  if (partition == 0 && active) {
+    float sum = 0;
+    #pragma unroll
+    for (int p = 0; p < Partitions; ++p) {
+      sum += shared[p][local_row];
+    }
+    partial[static_cast<int64_t>(blockIdx.y) * rows + row] = sum;
+  }
+}
+
+template <typename T, int RowsPerBlock, int Tile>
+void launch_split_norm(const at::Tensor& x, at::Tensor& out, int rows, int width,
+                       int64_t column_stride, cudaStream_t stream) {
+  const int tiles = 1 + (width - 1) / Tile;
+  auto partial = at::empty({tiles, rows}, x.options().dtype(at::kFloat));
+  const dim3 grid(1 + (rows - 1) / RowsPerBlock, tiles);
+  split_column_major_norm<T, RowsPerBlock, Tile><<<grid, kThreads, 0, stream>>>(
+      x.const_data_ptr<T>(), partial.mutable_data_ptr<float>(), rows, width, column_stride);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  constexpr int FinishRows = 8;
+  range_safe_column_major_norm<T, FinishRows, kThreads, true><<<1 + (rows - 1) / FinishRows, kThreads, 0, stream>>>(
+      x.const_data_ptr<T>(), out.mutable_data_ptr<double>(), rows, width, column_stride,
+      partial.const_data_ptr<float>(), tiles);
 }
 
 template <bool Max, typename T, typename Acc>
@@ -344,6 +396,14 @@ at::Tensor vector_norm(const at::Tensor& x, bool global, bool max, bool keepdim,
   return output;
 }
 
+template <typename T, int RowsPerBlock, int Threads>
+void launch_column_norm(const T* input, double* output, int rows, int width,
+                        int64_t column_stride, cudaStream_t stream) {
+  range_safe_column_major_norm<T, RowsPerBlock, Threads>
+      <<<1 + (rows - 1) / RowsPerBlock, Threads, 0, stream>>>(
+          input, output, rows, width, column_stride, nullptr, 0);
+}
+
 template <typename T>
 void launch_range_safe_rows(const at::Tensor& x, at::Tensor& out, cudaStream_t stream) {
   const int width = x.size(1);
@@ -354,21 +414,70 @@ void launch_range_safe_rows(const at::Tensor& x, at::Tensor& out, cudaStream_t s
   double* output = out.data_ptr<double>();
   const bool aligned = column_stride == 1 && row_stride % kVector == 0 && width % kVector == 0 &&
       reinterpret_cast<uintptr_t>(input) % alignof(Vector<T>) == 0;
-#ifdef USE_ROCM
-  const bool coalesced = rows >= 384 && width >= 384;
-#else
-  const bool coalesced = (rows >= 64 && width >= 4096) || (rows >= 128 && width >= 2048) ||
-      (rows >= 256 && width >= 1024) || (rows >= 1024 && width >= 384);
-#endif
-  if (coalesced && row_stride == 1 && column_stride >= rows) {
-    if (rows >= 1024) {
-      range_safe_column_major_norm<T, 8><<<1 + (rows - 1) / 8, kThreads, 0, stream>>>(
-          input, output, rows, width, column_stride);
-    } else {
-      range_safe_column_major_norm<T, 4><<<1 + (rows - 1) / 4, kThreads, 0, stream>>>(
-          input, output, rows, width, column_stride);
+
+  if (row_stride == 1 && column_stride >= rows) {
+    // Short transposed rows need coalesced loads even when their width is
+    // below the projection-size thresholds.
+    if (rows >= 512 && width >= 256 && width < 512) {
+      launch_column_norm<T, 8, kThreads>(input, output, rows, width, column_stride, stream);
+      return;
     }
-  } else if (aligned) {
+#ifdef USE_ROCM
+    const int split_width = rows < 512 ? 5120 : 6144;
+    const bool split_rows = rows >= 16 && rows <= 1024;
+    const bool wide_direct = rows >= 2048 && width >= 4096 && width <= 8192;
+    const bool direct = (rows >= 128 && width >= 2048 && rows < 512) ||
+                        (rows >= 512 && rows < 2048 && width >= 2048 && width <= 8192);
+#else
+    const bool blackwell = at::cuda::getDeviceProperties(x.get_device())->major == 12;
+    const int split_width = rows < 64 ? 12288 : rows < 256 ? (blackwell ? 8192 : 10240) :
+                            rows < 512 ? 8192 : 6144;
+    const bool split_rows = blackwell ? rows >= 16 && rows <= 4096 : rows >= 64 && rows < 1536;
+    const bool wide_direct = rows >= 1024 && width >= 512;
+    const bool direct = (rows >= 64 && width >= 4096) || (rows >= 128 && width >= 2048) ||
+                        (rows >= 256 && width >= 1024) || (rows >= 768 && width >= 512);
+#endif
+    if (split_rows && width >= split_width && width <= 16384) {
+      if (rows < 512) {
+        launch_split_norm<T, 8, 512>(x, out, rows, width, column_stride, stream);
+      } else {
+        launch_split_norm<T, 16, 1024>(x, out, rows, width, column_stride, stream);
+      }
+      return;
+    }
+    if (rows <= 4096 && width <= 16384 && wide_direct) {
+      launch_column_norm<T, 16, 256>(input, output, rows, width, column_stride, stream);
+      return;
+    }
+    if (rows <= 4096 && width <= 16384 && direct) {
+#ifdef USE_ROCM
+      const bool four_rows = rows < 512;
+#else
+      const bool four_rows = rows < (blackwell ? 512 : 256);
+#endif
+      if (four_rows) {
+        launch_column_norm<T, 4, 256>(input, output, rows, width, column_stride, stream);
+      } else {
+        launch_column_norm<T, 8, 256>(input, output, rows, width, column_stride, stream);
+      }
+      return;
+    }
+#ifdef USE_ROCM
+    const bool coalesced = rows >= 384 && width >= 384;
+#else
+    const bool coalesced = (rows >= 64 && width >= 4096) || (rows >= 128 && width >= 2048) ||
+                           (rows >= 256 && width >= 1024) || (rows >= 1024 && width >= 384);
+#endif
+    if (coalesced) {
+      if (rows >= 1024) {
+        launch_column_norm<T, 8, kThreads>(input, output, rows, width, column_stride, stream);
+      } else {
+        launch_column_norm<T, 4, kThreads>(input, output, rows, width, column_stride, stream);
+      }
+      return;
+    }
+  }
+  if (aligned) {
     range_safe_row_norm<T, true><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
   } else {
     range_safe_row_norm<T, false><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);

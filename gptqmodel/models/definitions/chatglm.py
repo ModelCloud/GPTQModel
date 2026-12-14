@@ -4,17 +4,29 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 from typing import List
 
+import pcre
 import torch
+
+from gptqmodel_torch.checkpoint_keys import (
+    CHATGLM_FUSED_GATE_UP,
+    CHATGLM_FUSED_GATE_UP_ALIASES,
+    chatglm_checkpoint_key_for_load,
+    chatglm_checkpoint_key_for_save,
+)
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class ChatGLMQModel(BaseQModel):
+    lazy_checkpoint_aliases = tuple(
+        (pcre.escape(CHATGLM_FUSED_GATE_UP), source) for source in CHATGLM_FUSED_GATE_UP_ALIASES
+    )
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig",
         model_class="gptqmodel.models.ports.chatglm.modeling_chatglm.ChatGLMForConditionalGeneration",
         tokenizer_class="gptqmodel.models.ports.chatglm.tokenization_chatglm.ChatGLMTokenizer",
+        checkpoint_key_for_load=chatglm_checkpoint_key_for_load,
     )
 
     pre_lm_head_norm_module = "transformer.encoder.final_layernorm"
@@ -28,9 +40,12 @@ class ChatGLMQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("up:0", "down:1"),
+            "mlp": ("fused_gate_up:0", "down:1"),
         },
     ]
+
+    checkpoint_key_for_load = staticmethod(chatglm_checkpoint_key_for_load)
+    checkpoint_key_for_save = staticmethod(chatglm_checkpoint_key_for_save)
 
     lm_head = "transformer.output_layer"
 

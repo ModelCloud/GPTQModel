@@ -224,20 +224,20 @@ def test_qwen4_module_tree_covers_gdn_qsa_and_256_experts():
     )
     flat = {name for block in modules for name in block}
 
-    assert "self_attn.q_proj" in flat
-    assert "self_attn.k_proj" in flat
-    assert "self_attn.v_proj" in flat
-    assert "self_attn.o_proj" in flat
+    assert "self_attn.q" in flat
+    assert "self_attn.k" in flat
+    assert "self_attn.v" in flat
+    assert "self_attn.out" in flat
     assert "linear_attn.in_proj_qkv" in flat
     assert "linear_attn.in_proj_z" in flat
     assert "linear_attn.out_proj" in flat
-    assert "mlp.shared_expert.gate_proj" in flat
-    assert "mlp.shared_expert.up_proj" in flat
-    assert "mlp.shared_expert.down_proj" in flat
+    assert "mlp.shared_expert.gate" in flat
+    assert "mlp.shared_expert.up" in flat
+    assert "mlp.shared_expert.down" in flat
     for expert in (0, 7, 255):
-        assert f"mlp.experts.{expert}.gate_proj" in flat
-        assert f"mlp.experts.{expert}.up_proj" in flat
-        assert f"mlp.experts.{expert}.down_proj" in flat
+        assert f"mlp.experts.{expert}.gate" in flat
+        assert f"mlp.experts.{expert}.up" in flat
+        assert f"mlp.experts.{expert}.down" in flat
 
     captured = {
         name
@@ -249,13 +249,13 @@ def test_qwen4_module_tree_covers_gdn_qsa_and_256_experts():
     }
     for name in (
         "self_attn.indexer.index_qk_proj:!",
-        "self_attn.indexer.q_layernorm:!",
-        "self_attn.indexer.k_layernorm:!",
+        "self_attn.indexer.q_norm:!",
+        "self_attn.indexer.k_norm:!",
         "linear_attn.conv1d:!",
         "linear_attn.in_proj_b:!",
         "linear_attn.in_proj_a:!",
         "linear_attn.norm:!",
-        "mlp.gate:!",
+        "mlp.router:!",
         "mlp.shared_expert_gate:!",
     ):
         assert name in captured
@@ -305,10 +305,10 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
     assert model.quantized
 
     rows = {str(row["module"]): row for row in model.quant_log}
-    assert "self_attn.q_proj" in rows
+    assert "self_attn.q" in rows
     assert "linear_attn.in_proj_qkv" in rows
-    assert "mlp.experts.0.gate_proj" in rows
-    assert "mlp.shared_expert.down_proj" in rows
+    assert "mlp.experts.0.gate" in rows
+    assert "mlp.shared_expert.down" in rows
 
     saved = tmp_path / "quantized"
     model.save(str(saved))

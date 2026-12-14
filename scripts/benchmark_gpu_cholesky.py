@@ -48,11 +48,13 @@ def main():
     parser.add_argument("--column-major", action="store_true", help="Use a column-major unbatched matrix")
     parser.add_argument("--dispatch", action="store_true", help="Measure only shapes selected by the dispatcher")
     args = parser.parse_args()
-    device = torch.device("cuda")
-    if not torch.cuda.is_available() or not supported_device(torch.empty((), device=device)):
-        parser.error("this benchmark requires a GeForce RTX 4090 or Radeon AI PRO R9700")
-    if not 1 <= args.batch <= 128 or (args.batch > 1 and max(args.sizes) > 32):
-        parser.error("batched inputs require batch 2 through 128 and sizes up to 32")
+    if not torch.cuda.is_available():
+        parser.error("this benchmark requires CUDA or ROCm")
+    device = torch.device("cuda", torch.cuda.current_device())
+    if not supported_device(torch.empty((), device=device), kernel="cholesky"):
+        parser.error("this benchmark requires an RTX 4090, RTX 5090, or Radeon AI PRO R9700")
+    if not 1 <= args.batch <= 128 or (args.batch > 1 and max(args.sizes) > 64):
+        parser.error("batched inputs require batch 2 through 128 and sizes up to 64")
     if args.column_major and args.batch > 1:
         parser.error("column-major inputs must be unbatched")
     if min(args.sizes) < 1 or max(args.sizes) > 2048:
@@ -60,7 +62,7 @@ def main():
 
     # Load the native entry point directly so exploratory sizes can be timed
     # alongside the production dispatch envelope.
-    kernel = load_kernel("cholesky")
+    kernel = load_kernel("cholesky", device)
     torch.manual_seed(8742)
     print(f"{torch.cuda.get_device_name()}  Torch {torch.__version__}", flush=True)
     print("dtype n batch op torch_gpu_us kernel_gpu_us gpu_speedup wall_speedup factor_error", flush=True)

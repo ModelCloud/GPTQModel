@@ -39,7 +39,12 @@ def _checkpoint_name(name):
     for old, new in (("_frontend.", "frontend."), ("quantizer.fsq.", "quantizer.")):
         if name.startswith(old):
             return new + name[len(old):]
-    return name.replace(".self_attn.gate.", ".self_attn.g_proj.")
+    return (
+        name.replace(".self_attn.gate.", ".self_attn.g_proj.")
+        .replace(".mlp.w1.", ".mlp.gate.")
+        .replace(".mlp.w3.", ".mlp.up.")
+        .replace(".mlp.w2.", ".mlp.down.")
+    )
 
 
 class _FrontEnd(nn.Module):

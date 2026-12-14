@@ -6,7 +6,7 @@ from transformers.image_processing_backends import TorchvisionBackend
 from transformers.image_utils import PILImageResampling, SizeDict, make_flat_list_of_images
 from transformers.processing_utils import ProcessorMixin
 
-from ..native.auto import NativeTokenizer
+from .tokenization_fuyu import FuyuTokenizer
 
 
 class FuyuImageProcessor(TorchvisionBackend):
@@ -50,7 +50,7 @@ class FuyuProcessor(ProcessorMixin):
         tokenizer = kwargs.pop("tokenizer", None)
         processor_dict.update(
             image_processor=FuyuImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
-            tokenizer=tokenizer or NativeTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            tokenizer=tokenizer or FuyuTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs),
         )
         return processor_dict, kwargs
 

@@ -283,25 +283,9 @@ entry here, and do not copy their `*_name` indirection into new code.
 
 | Module | Released runtime names | Canonical target |
 | --- | --- | --- |
-| `gptqmodel_torch/llama.py::_W1W3W2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel_torch/ovis_legacy.py::_AIMFeedForward` | `fc1`, `fc3`, `fc2` | `gate`, `up`, `down` |
-| `gptqmodel_torch/phi3.py::_FusedPhi3MLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel_torch/dots3_note_media.py` (inline `FusedSwiGLU`) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel_torch/zamba2.py::_AdaptedMLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel/models/ports/beam/modeling.py::Experts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
-| `gptqmodel_torch/chatglm.py::_ChatGLMMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
-| `gptqmodel_torch/moshi.py::_MoshiMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
-| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/grinmoe/modeling_grinmoe.py::GRINMoEBlockSparseTop2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/kimi_k3/modeling_kimi_linear.py::KimiBlockSparseMLP` | `w1`, `w2`, `w3` | `gate`, `down`, `up` |
 | `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/internlm2/modeling_internlm2.py::InternLM2Model` | `tok_embeddings` | `token_embedding` |
-| `gptqmodel/models/ports/modernbert_decoder/__init__.py::ModernBertEmbeddings` | `tok_embeddings` | `token_embedding` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
 `down_name` / `up_multiplier` class attributes so the deviations above can
@@ -312,24 +296,23 @@ released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
 own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
 
-Several rows are hand-written ports that duplicate a `gptqmodel_torch` class
-under the same released schema (LFM3-Omni, GRIN-MoE, Kimi-Linear, the DBRX
-converted port). Migrate them together: a boundary adapter that covers only
-the shared class leaves the port's own `w1`/`w2`/`w3` unregistered.
+The remaining hand-written port row duplicates a `gptqmodel_torch` class under
+the same released schema (the DBRX converted port). Migrate them together: a
+boundary adapter that covers only the shared class leaves the port's own
+`w1`/`w2`/`w3` unregistered.
 
-Two deviations need more than a rename and must not be attempted piecemeal:
+One deviation needs more than a rename and must not be attempted piecemeal:
 
-- `_W1W3W2MLP` (LFM2, LFM2-MoE, LFM3-VL, Phi-MoE, GRIN-MoE). The runtime
-  rename also needs a save-side released-name export: `quantize_checkpoint`
-  writes runtime names. LFM2-MoE additionally names its router
-  `feed_forward.gate`, the same leaf a canonical dense FFN would use, so the
-  export has to distinguish dense layers from MoE layers. The defused
-  `_ExpertContainer` also materializes its `down` projection from the fused
-  checkpoint bank; that path must be fixed before the runtime rename or the
-  reloaded expert stays on the meta device.
 - `dbrx.py::_Expert` (`w1`, `v1`, `w2`). Renaming changes the order of the
   routed-expert accumulation, which moves bit-exact logits by ~6e-7. The
   rename needs deterministic accumulation first, not a tolerance change.
+
+`dbrx_converted::DbrxMLP` is blocked by the same bit-exact contract. The
+converted port's round-trip test compares logits with `atol=0`; renaming
+`w1/v1/w2` to `gate/up/down` changes the safetensors key order, so
+`load_state_dict` assigns parameters in a different order and one reduction
+lands one ULP away (~6e-7). The rename needs the loader to materialize into
+preallocated parameters before it can keep the bit-exact round trip.
 
 ### Tower final norms
 

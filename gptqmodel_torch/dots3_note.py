@@ -241,7 +241,7 @@ def _composite_key(name):
             name = "conv_stem." + name
         name = pcre.sub(r"^conv2d([123])\.", lambda m: f"conv_stem.convs.{int(m[1]) - 1}.", name)
         name = (
-            name.replace(".fc1.", ".mlp.gate_up_proj.").replace(".fc2.", ".mlp.down.")
+            name.replace(".fc1.", ".mlp.fused_gate_up.").replace(".fc2.", ".mlp.down.")
             .replace(".self_attn.out.", ".self_attn.out.")
             .replace(".self_attn_layer_norm.", ".input_layernorm.")
             .replace(".final_layernorm.", ".post_attention_layernorm.")

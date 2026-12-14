@@ -373,7 +373,7 @@ def _oracle(weights, config, ids, positions, padding):
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = attention + (residual.float() if config.fp32_residual_connection else residual)
         normalized = norm(hidden, prefix + "post_attention_layernorm")
-        gate, up = linear(normalized, prefix + "mlp.up").chunk(2, -1)
+        gate, up = linear(normalized, prefix + "mlp.fused_gate_up").chunk(2, -1)
         output = linear(F.silu(gate) * up, prefix + "mlp.down")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = output + (residual.float() if config.fp32_residual_connection else residual)
@@ -694,6 +694,82 @@ def _write_tokenizer(path):
     # Use SP's real pad=0 there; the released-asset tests use the full matching
     # GLM2/3/4 vocabularies and assert text/chat/model-consumer parity separately.
     _write_released_tokenizer(path, 'glm3')
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize(
+    "projection", ["dense_h_to_4h", "fused_gate_up", "up"], ids=["released", "canonical", "legacy"],
+)
+def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projection):
+    from safetensors.torch import load_file, save_file
+
+    from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel_torch.checkpoint import checkpoint_tensors, model_dimensions
+    from gptqmodel_torch.llama import decoder_class
+
+    source = tmp_path / "dense"
+    source.mkdir()
+    original = _model(add_bias_linear=True)
+    owner = "transformer.encoder.layers.0.mlp.fused_gate_up"
+    with torch.no_grad():
+        bias = original.get_submodule(owner).bias
+        bias.copy_(torch.linspace(-0.5, 0.5, bias.numel()))
+    original.config.save_pretrained(source)
+    _write_tokenizer(source)
+    weights = {
+        name.replace(".mlp.fused_gate_up.", f".mlp.{projection}."): tensor.contiguous().clone()
+        for name, tensor in original.state_dict().items()
+    }
+    save_file(weights, source / "model.safetensors")
+    wire_owner = f"transformer.encoder.layers.0.mlp.{projection}"
+    eager = GPTQModel.load(str(source), device="cpu", dtype=torch.float32)
+    standalone_config = model_dimensions(original.config.to_dict())
+    standalone_config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 16}
+    with torch.device("meta"):
+        standalone = decoder_class(standalone_config)(standalone_config)
+    standalone_weights = dict(checkpoint_tensors(source, model=standalone))
+    for field in ("weight", "bias"):
+        expected = weights[f"{wire_owner}.{field}"]
+        torch.testing.assert_close(getattr(eager.model.get_submodule(owner), field), expected, rtol=0, atol=0)
+        torch.testing.assert_close(standalone_weights[f"{owner}.{field}"], expected, rtol=0, atol=0)
+
+    model = GPTQModel.load(
+        str(source),
+        quantize_config=QuantizeConfig(bits=4, group_size=16, device="cpu"),
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+    )
+    assert model.checkpoint_source is not None
+    assert model.model.get_submodule(owner).weight.device.type == "meta"
+    resolved = {
+        field: model.checkpoint_source.resolve_tensor_source(owner, field)[0]
+        for field in ("weight", "bias")
+    }
+    ids = torch.tensor([[4, 7, 8, 9]])
+    mask = torch.ones_like(ids)
+    model.quantize(
+        CalibrationConfig(dataset=[{"input_ids": ids, "attention_mask": mask}], batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    assert resolved == {field: f"{wire_owner}.{field}" for field in ("weight", "bias")}
+    packed = model.model.get_submodule(owner)
+    assert isinstance(packed, BaseQuantLinear)
+    assert packed.qweight.device.type == "cpu"
+    torch.testing.assert_close(packed.bias, weights[f"{wire_owner}.bias"].half(), rtol=0, atol=0)
+
+    output = tmp_path / "quantized"
+    model.save(output)
+    saved_weights = load_file(output / "model.safetensors")
+    assert "transformer.encoder.layers.0.mlp.dense_h_to_4h.qweight" in saved_weights
+    assert f"{owner}.qweight" not in saved_weights
+    reloaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+    with torch.inference_mode():
+        logits = model.model(ids, attention_mask=mask).logits
+        assert torch.isfinite(logits).all()
+        torch.testing.assert_close(reloaded.model(ids, attention_mask=mask).logits, logits, rtol=0, atol=0)
+        generated = reloaded.generate(ids, attention_mask=mask, max_new_tokens=2, eos_token_id=None)
+    assert generated.shape == (1, 6)
 
 
 @pytest.mark.parametrize("rope_ratio", [None, 500])

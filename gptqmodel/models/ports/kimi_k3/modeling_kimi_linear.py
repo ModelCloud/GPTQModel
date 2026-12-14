@@ -177,11 +177,15 @@ class KimiDynamicCache(LeapQuantCacheMixin, Cache):
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         self._check_leapquant_reorder(beam_idx)
-        for name in ("multimodal_attention_mask", "multimodal_input_mask"):
-            mask = getattr(self, name)
-            if mask is not None:
-                setattr(self, name, mask.index_select(0, beam_idx.to(mask.device)))
+        self.multimodal_attention_mask = self._reorder_mask(self.multimodal_attention_mask, beam_idx)
+        self.multimodal_input_mask = self._reorder_mask(self.multimodal_input_mask, beam_idx)
         super().reorder_cache(beam_idx)
+
+    @staticmethod
+    def _reorder_mask(mask, beam_idx):
+        if mask is None:
+            return None
+        return mask.index_select(0, beam_idx.to(mask.device))
 
     def reset(self):
         super().reset()
@@ -199,9 +203,9 @@ class KimiBlockSparseMLP(nn.Module):
         self.ffn_dim = config.intermediate_size if intermediate_size is None else intermediate_size
         self.hidden_dim = config.hidden_size if hidden_size is None else hidden_size
 
-        self.w1 = nn.Linear(self.hidden_dim, self.ffn_dim, bias=False)  # gate
-        self.w2 = nn.Linear(self.ffn_dim, self.hidden_dim, bias=False)  # down
-        self.w3 = nn.Linear(self.hidden_dim, self.ffn_dim, bias=False)  # up
+        self.gate = nn.Linear(self.hidden_dim, self.ffn_dim, bias=False)
+        self.down = nn.Linear(self.ffn_dim, self.hidden_dim, bias=False)
+        self.up = nn.Linear(self.hidden_dim, self.ffn_dim, bias=False)
 
         if config.hidden_act == "situ":
             beta, linear_beta = _get_situ_activation_params(config)
@@ -214,11 +218,11 @@ class KimiBlockSparseMLP(nn.Module):
 
     def forward(self, hidden_states):
         if self.config.hidden_act == "situ":
-            gate_up = torch.cat([self.w1(hidden_states), self.w3(hidden_states)], dim=-1)
+            gate_up = torch.cat([self.gate(hidden_states), self.up(hidden_states)], dim=-1)
             current_hidden_states = self.act_fn(gate_up)
         else:
-            current_hidden_states = self.act_fn(self.w1(hidden_states)) * self.w3(hidden_states)
-        current_hidden_states = self.w2(current_hidden_states)
+            current_hidden_states = self.act_fn(self.gate(hidden_states)) * self.up(hidden_states)
+        current_hidden_states = self.down(current_hidden_states)
         return current_hidden_states
 
 

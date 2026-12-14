@@ -44,6 +44,27 @@ with a bounded approximate angular search and native checkpoint indexing.
 Tetra uses a different trellis codebook. The methods share the rotation,
 row-scale fitting and block Hessian compensation in GPT-QModel.
 
+## CUDA coset lookup
+
+The CUDA decoder uses the high 12 bits of the 47-bit shape index to look up
+the first coset in a 16 KiB directory. Each bucket spans at most three coset
+boundaries, so two comparisons give the exact coset. The decoder reuses the
+selected offsets to compute the remaining rank. The directory contains only
+index metadata generated from the existing coset offsets.
+
+| Stage | Previous CUDA decoder | Current CUDA decoder |
+| --- | --- | --- |
+| Select coset | Search all 8,192 cosets in thirteen steps | Look up a directory entry and refine it in two steps |
+| Unrank coordinates | Search suffix counts and reload the chosen offset | Keep the chosen offset from the search |
+
+```mermaid
+flowchart LR
+    A["47-bit shape index"] --> B["Look up the first coset in its bucket"]
+    B --> C["Compare up to two nearby coset offsets"]
+    C --> D["Subtract the selected coset offset"]
+    D --> E["Unrank coordinates using the selected suffix counts"]
+```
+
 ## Accuracy checks
 
 Quiet-column equalization takes the median over output rows with nonzero

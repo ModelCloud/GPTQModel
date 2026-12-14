@@ -141,3 +141,12 @@ def run_routed_experts(
         final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
 
     return final_hidden_states
+
+
+class DefusedGroupedSigmoidRouting:
+    """Grouped sigmoid routing shared by the GLM4 MoE and GLM4-MoE-Lite blocks."""
+
+    def route_tokens_to_experts(self, router_logits):
+        """Keep the released Defuser grouped selection mask for the routed block."""
+        weights, indices = self.gate.select(router_logits_from_output(router_logits), inactive_score=0)
+        return indices, weights

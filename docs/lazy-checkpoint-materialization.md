@@ -145,6 +145,26 @@ flowchart TD
 
 Padding applies to params and buffers alike, so a suffix must name a parameter.
 
+For ChatGLM, the definition derives its lazy aliases and the eager loader's
+key conversion from the same family inventory used by the standalone
+decoder. The fused SwiGLU projection has one runtime owner, `mlp.fused_gate_up`.
+
+| Boundary | Earlier behavior | Current behavior |
+| --- | --- | --- |
+| Eager dense load | The generic FFN mapping failed to bind the released and legacy fused names | `LocalModelLoader` validates the family rename against the runtime shell |
+| Lazy materialization | Only the released `mlp.dense_h_to_4h` alias resolved | The translator tries the released name and the legacy `mlp.up` alias |
+| Packed and standalone checkpoints | Each boundary declared both spellings independently | Both use the shared map, and exports publish the released name |
+
+```mermaid
+flowchart TD
+    A["ChatGLM fused projection checkpoint names"] --> B["LocalModelLoader validates eager source names"]
+    A --> C["CheckpointTranslator resolves lazy payload"]
+    A --> D["Packed loader and StandaloneChatGLM normalize source names"]
+    B --> E["mlp.fused_gate_up runtime owner"]
+    C --> E
+    D --> E
+```
+
 ## Module-scoped checkpoint reads
 
 `CheckpointSession` indexes the tensor names for its selected checkpoint once.

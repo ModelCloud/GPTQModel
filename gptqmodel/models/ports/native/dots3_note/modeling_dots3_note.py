@@ -298,12 +298,12 @@ class Dots3NoteAudioAttention(nn.Module):
 class Dots3NoteAudioMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size)
+        self.fused_gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size)
         self.down = nn.Linear(config.intermediate_size, config.hidden_size)
         self.activation_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
-        gate, up = self.gate_up_proj(hidden_states).chunk(2, -1)
+        gate, up = self.fused_gate_up(hidden_states).chunk(2, -1)
         return self.down(self.activation_fn(gate) * up)
 
 

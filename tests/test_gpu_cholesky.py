@@ -14,11 +14,11 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 def accelerator():
     if not torch.cuda.is_available():
         pytest.skip("requires a CUDA/ROCm GPU")
-    device = torch.device("cuda")
-    if not supported_device(torch.empty((), device=device)):
-        pytest.skip("requires RTX 4090 or R9700")
+    device = torch.device("cuda", torch.cuda.current_device())
+    if not supported_device(torch.empty((), device=device), kernel="cholesky"):
+        pytest.skip("requires RTX 4090, RTX 5090, or R9700")
     try:
-        load_kernel("cholesky")
+        load_kernel("cholesky", device)
     except KernelBuildError as error:
         pytest.skip(str(error))
     return device
@@ -54,7 +54,7 @@ def test_cholesky_ex_against_fp64_factor(accelerator, n, dtype, batch, upper):
     assert not output.L.cpu().masked_select(unused).any().item()
 
 
-@pytest.mark.parametrize("size", [8, 24, 32])
+@pytest.mark.parametrize("size", [8, 9, 16, 24, 31, 32])
 def test_cholesky_ex_batch_failure_status(accelerator, size):
     matrix = torch.eye(size, device=accelerator).expand(3, -1, -1).clone()
     matrix[1, 3, 3] = -1
@@ -108,6 +108,17 @@ def test_cholesky_checks_status_and_returns_factor(accelerator):
         gpu.cholesky(matrix, upper=True)
 
 
+def test_cholesky_dispatch_preserves_preallocated_outputs(accelerator):
+    matrix = 4 * torch.eye(8, device=accelerator)
+    storage = torch.empty_like(matrix)
+    info = torch.empty((), dtype=torch.int32, device=accelerator)
+    assert linalg_dispatch("cholesky", matrix, out=storage) is storage
+    result = linalg_dispatch("cholesky_ex", matrix, out=(storage, info))
+    assert result.L is storage and result.info is info and info.item() == 0
+    torch.testing.assert_close(storage, matrix * 0.5, rtol=0, atol=0)
+    assert linalg_dispatch("cholesky_ex", matrix, out=None).info.item() == 0
+
+
 @pytest.mark.parametrize("n,checked", [(17, True), (22, True), (25, False), (32, False)])
 def test_extended_small_fp32_dispatch(accelerator, n, checked):
     from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
@@ -125,7 +136,7 @@ def test_blocked_status_survives_until_the_last_tile(accelerator, failed):
     # The native entry accepts a partial final tile even when Python gates it.
     matrix = torch.eye(449, device=accelerator, dtype=torch.float64)
     matrix[failed - 1, failed - 1] = 0
-    _, status = load_kernel("cholesky").factor(matrix, False)
+    _, status = load_kernel("cholesky", matrix.device).factor(matrix, False)
     assert status.item() == failed
 
 
@@ -142,3 +153,85 @@ def test_blocked_cholesky_ex_graph_replays_on_the_current_stream(accelerator):
     graph.replay()
     assert result.info.item() == 0
     torch.testing.assert_close(result.L, matrix * 0.5, rtol=0, atol=0)
+    matrix[-2, -2] = -1
+    graph.replay()
+    assert result.info.item() == n - 1
+    matrix[-2, -2] = 4
+    graph.replay()
+    assert result.info.item() == 0
+    torch.testing.assert_close(result.L, matrix * 0.5, rtol=0, atol=0)
+
+
+def test_cholesky_loads_the_input_cuda_architecture():
+    if torch.version.hip or not torch.cuda.is_available():
+        pytest.skip("requires RTX 4090 and RTX 5090 in one CUDA process")
+    devices = {
+        torch.cuda.get_device_capability(ordinal): torch.device("cuda", ordinal)
+        for ordinal in range(torch.cuda.device_count())
+        if supported_device(torch.empty(0, device=f"cuda:{ordinal}"), kernel="cholesky")
+    }
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("requires RTX 4090 and RTX 5090 in one CUDA process")
+    ada, blackwell = devices[(8, 9)], devices[(12, 0)]
+    for current, operand in ((ada, blackwell), (blackwell, ada)):
+        with torch.cuda.device(current):
+            matrix = 4 * torch.eye(288, dtype=torch.float64, device=operand)
+            result = gpu.cholesky_ex(matrix)
+            assert result.L.device == operand and result.info.item() == 0
+            torch.testing.assert_close(result.L, matrix * 0.5, rtol=0, atol=0)
+            assert torch.cuda.current_device() == current.index
+
+
+def test_blocked_fp32_upper_factor(accelerator):
+    order = 640
+    diagonal = 2 * torch.eye(order, device=accelerator)
+    lower = diagonal + diagonal.roll(1, dims=0).tril(-1) / 8
+    matrix = lower @ lower.mT
+    matrix.masked_fill_(torch.ones_like(matrix, dtype=torch.bool).tril(-1), float("nan"))
+    if torch.version.hip:
+        pytest.skip("this FP32 blocked shape is qualified on CUDA")
+    assert gpu.cholesky_supported(matrix, upper=True)
+    actual = linalg_dispatch("cholesky", matrix, upper=True)
+    torch.testing.assert_close(actual, lower.mT, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "n,batch,dtype",
+    [(37, 5, torch.float32), (44, 3, torch.float64), (48, 65, torch.float32)],
+)
+@pytest.mark.parametrize("upper", [False, True])
+def test_medium_cholesky_mixed_batch_reports_first_pivot(accelerator, n, batch, dtype, upper):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    diagonal = 2 * torch.eye(n, dtype=dtype, device=accelerator)
+    lower = diagonal + diagonal.roll(1, dims=0).tril(-1) / 8
+    gram = (lower @ lower.mT).expand(batch, -1, -1).clone()
+    gram[-1, -1, -1] = 0
+    if torch.cuda.get_device_name(accelerator) == "NVIDIA GeForce RTX 5090" and dtype == torch.float32:
+        pytest.skip("the medium FP32 batch is outside the qualified RTX 5090 range")
+    result = try_gpu("cholesky_ex", gram, upper=upper)
+    assert result is not None
+    assert result.info.tolist() == [0] * (batch - 1) + [n]
+    expected = (lower.mT if upper else lower).expand_as(result.L[:-1])
+    torch.testing.assert_close(result.L[:-1], expected, rtol=0, atol=0)
+    with pytest.raises(torch.linalg.LinAlgError, match=rf"Batch element {batch - 1}.+order {n}"):
+        linalg_dispatch("cholesky", gram, upper=upper)
+
+
+@pytest.mark.parametrize("n", [160, 224, 288, 352, 480, 1280])
+@pytest.mark.parametrize("upper", [False, True])
+def test_additional_blocked_orders_fill_the_full_selected_triangle(accelerator, n, upper):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    diagonal = 2 * torch.eye(n, dtype=torch.float64, device=accelerator)
+    lower = diagonal + diagonal.roll(1, dims=0).tril(-1) / 8
+    gram = lower @ lower.mT
+    if not upper:
+        gram = gram.mT.contiguous().mT
+    blackwell = torch.cuda.get_device_name(accelerator) == "NVIDIA GeForce RTX 5090"
+    check_errors = not (blackwell and upper and n <= 512)
+    if not check_errors:
+        assert try_gpu("cholesky_ex", gram, upper=upper, check_errors=True) is None
+    measured = try_gpu("cholesky_ex", gram, upper=upper, check_errors=check_errors)
+    assert measured is not None
+    torch.testing.assert_close(measured.L, lower.mT if upper else lower, rtol=0, atol=0)

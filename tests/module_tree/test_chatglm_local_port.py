@@ -30,7 +30,7 @@ def _released_key(name):
         ("transformer.embedding.token_embedding", "transformer.embedding.word_embeddings"),
         (".self_attn.fused_qkv.", ".self_attention.query_key_value."),
         (".self_attn.out.", ".self_attention.dense."),
-        (".mlp.up.", ".mlp.dense_h_to_4h."),
+        (".mlp.fused_gate_up.", ".mlp.dense_h_to_4h."),
         (".mlp.down.", ".mlp.dense_4h_to_h."),
     ):
         name = name.replace(canonical, released)
@@ -51,13 +51,13 @@ def test_chatglm_pinned_checkpoint_exact_weight_contract(checkpoint):
     released = sorted(_released_key(name) for name in model.state_dict())
     assert len(released) == reference["key_count"]
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == reference["keys_sha256"]
-    canonical = {canonicalize_checkpoint_key(name) for name in released}
+    canonical = {canonicalize_checkpoint_key(ChatGLMQModel.checkpoint_key_for_load(name)) for name in released}
     assert canonical == set(model.state_dict())
     plan = ModulePlan.from_tree(ChatGLMQModel.module_tree)
     declared = {name for group in ChatGLMQModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
                 for name in group}
     for name in released:
-        canonical_name = canonicalize_checkpoint_key(name)
+        canonical_name = canonicalize_checkpoint_key(ChatGLMQModel.checkpoint_key_for_load(name))
         if not canonical_name.startswith("transformer.encoder.layers."):
             continue
         relative = ".".join(canonical_name.split(".")[4:-1])
@@ -84,7 +84,7 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
     linears = {"self_attn.fused_qkv", "self_attn.out",
-               "mlp.up", "mlp.down"}
+               "mlp.fused_gate_up", "mlp.down"}
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == linears
     # Independently audited against THUDM/chatglm3-6b's original
@@ -140,7 +140,7 @@ def test_chatglm_awq_scale_folds_preserve_layer_output(rope_ratio, mqa, rmsnorm)
         # `dense` / `dense_4h_to_h`, so only the two pre-norms fold.
         assert [(source, targets) for source, targets, _consumers in checked] == [
             ("input_layernorm", ["self_attn.fused_qkv"]),
-            ("post_attention_layernorm", ["mlp.up"]),
+            ("post_attention_layernorm", ["mlp.fused_gate_up"]),
         ]
         _reference, features = _capture(layer, forward)
         features = _quantized_features(layer, features, ChatGLMQModel.module_tree)
@@ -182,5 +182,5 @@ def test_chatglm_registry_alias_inventory_and_unchanged_plan():
         "layers": ["transformer.encoder.layers"],
         "blocks": [["input_layernorm:!"], ["self_attn.fused_qkv"],
                    ["self_attn.out"], ["post_attention_layernorm:!"],
-                   ["mlp.up"], ["mlp.down"]],
+                   ["mlp.fused_gate_up"], ["mlp.down"]],
     }

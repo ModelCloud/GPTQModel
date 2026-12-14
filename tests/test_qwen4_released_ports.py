@@ -3,14 +3,16 @@
 
 import hashlib
 import json
+import pickle
+from copy import copy
 from pathlib import Path
 
 import pytest
 import torch
 from datashoal import SafeTensors
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
+from tokenizers import AddedToken, Tokenizer, decoders
+from tokenizers.models import BPE, WordLevel
+from tokenizers.pre_tokenizers import ByteLevel, Whitespace
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from gptqmodel import GPTQModel
@@ -45,6 +47,37 @@ _VISION = {
     "patch_size": 2, "spatial_merge_size": 1, "temporal_patch_size": 1, "out_hidden_size": 32, "num_position_embeddings": 16,
 }
 
+# The native port uses canonical runtime names. The pinned oracle and checkpoint
+# manifests were produced from the released Transformers spelling, so map back
+# before seeding parameters or hashing a manifest.
+_UPSTREAM_RENAMES = (
+    (".self_attn.fused_qkv.", ".attn.qkv."),
+    (".self_attn.proj.", ".attn.proj."),
+    (".input_layernorm.", ".norm1."),
+    (".post_attention_layernorm.", ".norm2."),
+    (".token_embedding.", ".embed_tokens."),
+    (".mlp.gate.", ".mlp.gate_proj."),
+    (".mlp.up.", ".mlp.up_proj."),
+    (".mlp.down.", ".mlp.down_proj."),
+    (".self_attn.q.", ".self_attn.q_proj."),
+    (".self_attn.k.", ".self_attn.k_proj."),
+    (".self_attn.v.", ".self_attn.v_proj."),
+    (".self_attn.out.", ".self_attn.o_proj."),
+    (".indexer.q_norm.", ".indexer.q_layernorm."),
+    (".indexer.k_norm.", ".indexer.k_layernorm."),
+    (".mlp.router.", ".mlp.gate."),
+    (".experts.down", ".experts.down_proj"),
+    (".shared_expert.gate.", ".shared_expert.gate_proj."),
+    (".shared_expert.up.", ".shared_expert.up_proj."),
+    (".shared_expert.down.", ".shared_expert.down_proj."),
+)
+
+
+def upstream_name(name):
+    for runtime, released in _UPSTREAM_RENAMES:
+        name = name.replace(runtime, released)
+    return name
+
 
 def text_config(moe, **overrides):
     options = dict(_TEXT)
@@ -75,10 +108,10 @@ def test_upstream_text_inventory_and_logits_with_cached_decode(moe):
     model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
     model = model_cls._from_config(text_config(moe), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(91)
-    for _, param in sorted(model.named_parameters()):
+    for _, param in sorted(model.named_parameters(), key=lambda item: upstream_name(item[0])):
         param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
     expected = _REFERENCE["cases"]["moe" if moe else "dense"]
-    manifest = {k: list(v.shape) for k, v in model.state_dict().items()}
+    manifest = {upstream_name(k): list(v.shape) for k, v in model.state_dict().items()}
     assert hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest() == expected["manifest_sha256"]
 
     ids = torch.tensor([[0, 0, 6, 7, 13, 9], [0, 14, 4, 22, 5, 11]])
@@ -91,13 +124,158 @@ def test_upstream_text_inventory_and_logits_with_cached_decode(moe):
     assert model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False).tolist() == expected["generated"]
 
 
+@pytest.mark.parametrize("operation", ["reorder", "repeat", "select"])
+@pytest.mark.parametrize("moe", [False, True], ids=["dense", "moe"])
+@torch.inference_mode()
+def test_qwen4_cache_batch_operations_match_fresh_decode(operation, moe):
+    torch.manual_seed(9352)
+    model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
+    model = model_cls._from_config(text_config(moe, indexer_budget=2), attn_implementation="eager").eval()
+    prompt = torch.tensor([[0, 4, 5, 6], [7, 8, 9, 10]])
+    cache = model(input_ids=prompt, attention_mask=prompt.ne(0), use_cache=True).cache
+    tails = cache.get_compression_tail(2)
+    indices = {
+        "reorder": torch.tensor([1, 0]),
+        "repeat": torch.tensor([0, 0, 1, 1]),
+        "select": torch.tensor([1]),
+    }[operation]
+    if operation == "reorder":
+        cache.reorder_cache(indices)
+    elif operation == "repeat":
+        cache.batch_repeat_interleave(2)
+    else:
+        cache.batch_select_indices(indices)
+
+    prompt = prompt[indices]
+    suffix = torch.arange(14, 14 + len(indices))[:, None]
+    mask = torch.cat((prompt, suffix), dim=1).ne(0)
+    fresh = model(input_ids=prompt, attention_mask=prompt.ne(0), use_cache=True).cache
+    torch.testing.assert_close(cache.get_compression_tail(2), tails[indices], atol=0, rtol=0)
+    torch.testing.assert_close(
+        cache.layers[2].compressed_states["indexer"], fresh.layers[2].compressed_states["indexer"],
+        atol=2e-6, rtol=1e-5,
+    )
+    continued = model(input_ids=suffix, attention_mask=mask, cache=cache, use_cache=True)
+    expected = model(input_ids=suffix, attention_mask=mask, cache=fresh, use_cache=True)
+    torch.testing.assert_close(continued.logits, expected.logits, atol=2e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize("prefix_length", [4, 5], ids=["completed-group", "partial-group"])
+@torch.inference_mode()
+def test_qwen4_cache_rejects_crop_before_mutation_and_continues(prefix_length):
+    torch.manual_seed(9352)
+    # Put indexed attention first so a failed rollback of the following
+    # recurrent layer cannot leave the preceding KV tensors shorter.
+    config = text_config(False, layer_types=["indexed_attention", "linear_attention", "linear_attention"])
+    model = Qwen4ForCausalLM._from_config(config, attn_implementation="eager").eval()
+    tokens = torch.tensor([[4, 5, 6, 7, 8, 9], [10, 11, 12, 13, 14, 15]])
+    prefix, suffix = tokens[:, :prefix_length], tokens[:, prefix_length:]
+    cache = model(input_ids=prefix, use_cache=True).cache
+    fresh = model(input_ids=prefix, use_cache=True).cache
+    with pytest.raises(ValueError, match="Qwen4 cache cannot roll back"):
+        cache.crop(-1)
+    with pytest.raises(ValueError, match="Qwen4 cache cannot roll back"):
+        cache.activate_past_recording()
+    cache.crop(0)
+
+    assert not cache.is_croppable
+    assert cache.get_seq_length() == prefix_length
+    torch.testing.assert_close(cache.layers[0].keys, fresh.layers[0].keys, atol=0, rtol=0)
+    torch.testing.assert_close(cache.get_compression_tail(0), fresh.get_compression_tail(0), atol=0, rtol=0)
+    torch.testing.assert_close(
+        cache.layers[0].compressed_states["indexer"], fresh.layers[0].compressed_states["indexer"], atol=0, rtol=0,
+    )
+    continued = model(input_ids=suffix, cache=cache, use_cache=True)
+    expected = model(input_ids=suffix, cache=fresh, use_cache=True)
+    torch.testing.assert_close(continued.logits, expected.logits, atol=2e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize("retained", [4, 5], ids=["even-length", "odd-length"])
+@torch.inference_mode()
+def test_qwen4_indexed_cache_restores_group_after_row_selection_and_crop(retained):
+    torch.manual_seed(9352)
+    config = text_config(False, num_hidden_layers=2, layer_types=["indexed_attention"] * 2, indexer_budget=2)
+    model = Qwen4ForCausalLM._from_config(config, attn_implementation="eager").eval()
+    tokens = torch.tensor([[0, 4, 5, 6, 7, 8, 9], [10, 11, 12, 13, 14, 15, 16]])
+    prompt = tokens[:, :3]
+    cache = model(input_ids=prompt, attention_mask=prompt.ne(0), use_cache=True).cache
+    assert cache.is_croppable
+    cache.activate_past_recording()
+    model(input_ids=tokens[:, 3:], attention_mask=tokens.ne(0), cache=cache, use_cache=True)
+    with pytest.raises(ValueError, match="beyond the recorded compression history"):
+        cache.crop(-5)
+    assert cache.get_seq_length() == tokens.size(1)
+
+    indices = torch.tensor([1, 0, 1])
+    cache.batch_select_indices(indices)
+    cache.crop(retained - tokens.size(1))
+    prefix = tokens[indices, :retained]
+    fresh = model(input_ids=prefix, attention_mask=prefix.ne(0), use_cache=True).cache
+    for layer_idx in range(config.layers_hidden):
+        torch.testing.assert_close(cache.get_compression_tail(layer_idx), fresh.get_compression_tail(layer_idx))
+    suffix = torch.tensor([[25], [26], [27]])
+    mask = torch.cat((prefix, suffix), dim=1).ne(0)
+    continued = model(input_ids=suffix, attention_mask=mask, cache=cache, use_cache=True)
+    expected = model(input_ids=suffix, attention_mask=mask, cache=fresh, use_cache=True)
+    torch.testing.assert_close(continued.logits, expected.logits, atol=2e-6, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_qwen4_cache_reset_releases_compression_state():
+    torch.manual_seed(9352)
+    model = Qwen4ForCausalLM._from_config(text_config(False), attn_implementation="eager").eval()
+    cache = model(input_ids=torch.tensor([[4, 5, 6, 7, 8]]), use_cache=True).cache
+    cache.reset()
+    assert not cache.layers[2].compressed_states
+    assert cache.get_compression_tail(2) is None
+
+    continued = model(input_ids=torch.tensor([[14, 15, 16]]), cache=cache, use_cache=True)
+    expected = model(input_ids=torch.tensor([[14, 15, 16]]), use_cache=True)
+    torch.testing.assert_close(continued.logits, expected.logits, atol=2e-6, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_qwen4_indexed_cache_can_prefill_a_new_batch_after_full_crop():
+    from gptqmodel.models.ports.qwen4.modeling_qwen4 import Qwen4Cache
+
+    config = text_config(False, num_hidden_layers=1, layer_types=["indexed_attention"])
+    model = Qwen4ForCausalLM._from_config(config, attn_implementation="eager").eval()
+    cache = Qwen4Cache(config=config)
+    cache.activate_past_recording()
+    model(input_ids=torch.tensor([[4, 5, 6]]), cache=cache, use_cache=True)
+    cache.crop(-3)
+    assert cache.get_seq_length() == 0
+    cache.batch_repeat_interleave(2)
+
+    tokens = torch.tensor([[10, 11], [12, 13]])
+    continued = model(input_ids=tokens, cache=cache, use_cache=True)
+    expected = model(input_ids=tokens, use_cache=True)
+    torch.testing.assert_close(continued.logits, expected.logits, atol=2e-6, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_qwen4_assisted_generation_rejects_cache_rollback_before_forward():
+    model = Qwen4ForCausalLM._from_config(text_config(False), attn_implementation="eager").eval()
+    prompt = torch.tensor([[4, 5, 6, 7]])
+
+    def forbid_forward(*_):
+        pytest.fail("Assisted generation reached the model forward")
+
+    handle = model.register_forward_pre_hook(forbid_forward)
+    try:
+        with pytest.raises(ValueError, match="Qwen4 does not support assisted generation"):
+            model.generate(prompt, attention_mask=prompt.ne(0), assistant_model=model, max_new_tokens=3)
+    finally:
+        handle.remove()
+
+
 @pytest.mark.parametrize("moe", [False, True], ids=["dense", "moe"])
 @torch.inference_mode()
 def test_upstream_vision_logits_and_generation(moe):
     cls = Qwen4MoeForConditionalGeneration if moe else Qwen4ForConditionalGeneration
     model = cls._from_config(multimodal_config(moe), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(91)
-    for _, param in sorted(model.named_parameters()):
+    for _, param in sorted(model.named_parameters(), key=lambda item: upstream_name(item[0])):
         param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
     ids = torch.tensor([[9, 38, 36, 36, 36, 36, 39, 6, 7]])
     inputs = {
@@ -136,9 +314,101 @@ def test_public_35b_checkpoint_manifest(tmp_path):
     config = definition.loader.load_config(tmp_path)
     with torch.device("meta"):
         model = definition.loader.from_config(config)
-    shapes = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
+    shapes = {upstream_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(shapes) == 1308
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == release["runtime_shapes_sha256"]
+
+
+def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.qwen4 import tokenization_qwen4
+
+    config = multimodal_config(True)
+    config.save_pretrained(tmp_path)
+    serialized = tmp_path / "tokenizer-compat"
+    model = BPE({"[UNK]": 0, "a": 1, "b": 2, "Ġ": 3, "e": 4, "h": 5, "l": 6, "o": 7}, [], unk_token="[UNK]")
+    backend = Tokenizer(model)
+    backend.pre_tokenizer = ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.add_special_tokens([AddedToken("<extra>", special=True, normalized=False)])
+    TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]").save_pretrained(serialized)
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Qwen4Tokenizer"}))
+
+    calls = []
+
+    class NativeDecoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            calls.append(tuple(ids))
+            if all(token_id in self.pieces for token_id in ids):
+                return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+            return None
+
+    monkeypatch.setattr(tokenization_qwen4, "_native_decoder_builder", lambda: NativeDecoder, raising=False)
+    baseline = TokenizersBackend.from_pretrained(serialized)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, return_tokenicer=True)
+    owned = tokenizer.tokenizer
+    encode_options = {"return_offsets_mapping": True, "return_special_tokens_mask": True, "return_token_type_ids": True}
+    encoded = tokenizer("a b<extra>", **encode_options)
+    reference = baseline("a b<extra>", **encode_options)
+    assert encoded.data == reference.data
+    assert encoded.tokens() == reference.tokens()
+    assert encoded.word_ids() == reference.word_ids()
+    assert encoded.sequence_ids() == reference.sequence_ids()
+
+    ids = encoded.input_ids
+    long_ids = ids * 128
+    assert owned.decode(long_ids) == baseline.decode(long_ids)
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == baseline.decode(long_ids, skip_special_tokens=True)
+    assert owned.decode(ids) == baseline.decode(ids) == "a b<extra>"
+    assert tokenizer.decode(ids, skip_special_tokens=True) == baseline.decode(ids, skip_special_tokens=True) == "a b"
+    assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
+
+    restored = pickle.loads(pickle.dumps(owned))
+    assert restored.decode(ids) == baseline.decode(ids)
+    tokenizer.save_pretrained(tmp_path / "saved")
+    saved = TokenizersBackend.from_pretrained(tmp_path / "saved")
+    assert saved("a b<extra>", **encode_options).data == reference.data
+    assert saved.decode(ids) == baseline.decode(ids)
+    assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
+
+    for export_backend in (
+        lambda provider: provider.backend_tokenizer,
+        lambda provider: copy(provider).backend_tokenizer,
+        lambda provider: provider.__getstate__()["_tokenizer"],
+    ):
+        tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+        assert tokenizer.decode(long_ids) == baseline.decode(long_ids)
+        alias = export_backend(tokenizer)
+        alias.decoder = decoders.WordPiece()
+        assert tokenizer.decode(ids) == alias.decode(ids, skip_special_tokens=False)
+        assert tokenizer.decode(ids) != baseline.decode(ids)
+    expected_calls = [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids), *([tuple(long_ids)] * 3)]
+    assert calls == expected_calls
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer.add_special_tokens({"additional_special_tokens": ["<more>"]})
+    assert tokenizer.decode(tokenizer.encode("<more>a"), skip_special_tokens=True) == "a"
+    assert calls == expected_calls
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    assert isinstance(tokenizer.decoder, decoders.ByteLevel)
+    assert tokenizer.decode(ids) == baseline.decode(ids)
+    assert calls == expected_calls
+
+    supplied = load_hf_tokenizer(tmp_path, model_config=config, tokenizer_object=backend)
+    assert type(supplied) is TokenizersBackend
+    assert supplied.decode(ids) == baseline.decode(ids)
+
+    extra_id = baseline.convert_tokens_to_ids("<extra>")
+    override = {extra_id: AddedToken("<extra>", special=False, normalized=True)}
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, added_tokens_decoder=override)
+    assert tokenizer.added_tokens_decoder[extra_id].special is False
+    assert tokenizer._tokenizer.decode(ids, skip_special_tokens=True) == "a b"
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == "a b" * 128
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "a b"
+    assert calls == [*expected_calls, tuple(long_ids), tuple(ids)]
 
 
 def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):

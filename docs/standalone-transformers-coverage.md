@@ -784,6 +784,8 @@ The runtime accepts `image_pixel_values`, `image_sizes`, and `image_attention_ma
 
 The published `phi4mm` layout covers 2,047 tensors with a canonical name and shape SHA-256 digest of `bfb6eef2cf1ba2091699da5ccb02b76a612a3126a4647325eda8f08be4135f75`. The integrated legacy audio path also applies the checkpoint's mean and inverse standard deviation once, matching the standalone path and the published reference.
 
+The legacy `phi4mm` tokenizer loader and processor can use TokeNicer C for eligible long ByteLevel decode rows. Both use the released serialized tokenizer for text, image, and audio inputs. A processor given a tokenizer keeps that instance.
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
@@ -2595,6 +2597,16 @@ The seven ChatGLM3-6B shard headers contain 200 tensors, including 112 packable 
 Read ChatGLM3's `tokenizer.model` with `load_tokenizer(path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
+
+The standard GPT-QModel loaders for Qwen2 and Qwen3 can use TokeNicer for compact ByteLevel decode through the vendored Qwen2 tokenizer. Qwen4 can use the same path with its released `tokenizer-compat` provider. TokeNicer builds a table for each `skip_special_tokens` setting on the first eligible row of at least 128 IDs. Shorter rows can reuse a warm table. The Rust provider supplies encoding metadata, saves the tokenizer, and handles decoding after the live Rust backend or tokenizer state is exposed or added tokens change. When Qwen2 selects an authoritative serialized tokenizer in place of the vendored tokenizer, the selected provider handles decoding.
+
+The released Qwen2-VL, dense Qwen3-VL, and Qwen2-Audio providers can use the same native decoder when the loader selects the vendored Qwen2 tokenizer. Their processors retain the selected tokenizer and its image, video, or audio metadata. Caller-supplied pipelines and TokeNicer releases without compact decode use the existing provider.
+
+Qwen2.5-VL, Qwen3-VL MoE, Qwen2.5-Omni, and Qwen3-Omni MoE use the same decoder under the same provider condition. Qwen2.5-VL retains the serialized graph when that graph is authoritative for the checkpoint.
+
+The InternVL Chat factory can use the same decoder after qualifying the released Qwen2 or Qwen3 text architecture. The standard InternVL and Ovis2.5/Ovis2.6 loaders also use it when they retain the vendored Qwen2 tokenizer. Ovis keeps the checkpoint's authoritative serialized graph when selected, and the media processor retains the selected tokenizer.
+
+Qwen1.5-MoE, Qwen3-MoE, Qwen3-Next, and LLaVA-OneVision-1.5 can use the same decoder when the loader retains the vendored Qwen2 tokenizer. LLaVA-OneVision-1.5 continues using its package processor to prepare image and video inputs.
 
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |

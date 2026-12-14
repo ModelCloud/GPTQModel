@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Benchmark the resident FP32 CUDA/HIP Cholesky inverse against PyTorch."""
+"""Benchmark the resident CUDA/HIP Cholesky inverse against PyTorch."""
 
 from __future__ import annotations
 
@@ -38,29 +38,35 @@ def _median_us(call, device, repeats):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=torch.device, default=torch.device("cuda"))
-    parser.add_argument(
-        "--sizes", type=int, nargs="+",
-        default=[*range(256, 1025, 64), 1280, 1536, 1792, 2048, 2560, 3072, 4096, 5120, 6144, 7168, 8192],
-    )
+    parser.add_argument("--sizes", type=int, nargs="+")
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--row-major", action="store_true", help="Use a contiguous row-major factor")
     parser.add_argument("--upper", action="store_true")
     parser.add_argument("--out", action="store_true", help="Reuse a preallocated output tensor")
     args = parser.parse_args()
+    dtype = getattr(torch, args.dtype)
+    sizes = args.sizes
+    if sizes is None:
+        if dtype == torch.float64:
+            sizes = range(1, 65)
+        else:
+            sizes = [*range(256, 1025, 64), 1280, 1536, 1792, 2048, 2560, 3072, 4096, 5120, 6144, 7168, 8192]
 
     print(torch.cuda.get_device_name(args.device), torch.__version__, flush=True)
     print("size   rel_error    torch_us   kernel_us   wall_ratio  event_ratio", flush=True)
     with torch.cuda.device(args.device):
         generator = torch.Generator(device=args.device).manual_seed(5)
-        for n in args.sizes:
+        for n in sizes:
             samples = torch.randn(n // 2, n, dtype=torch.float64, device=args.device, generator=generator)
             hessian = samples.mT @ samples + 0.02 * n * torch.eye(n, dtype=torch.float64, device=args.device)
-            factor = torch.linalg.cholesky(hessian, upper=args.upper).float()
+            factor = torch.linalg.cholesky(hessian, upper=args.upper).to(dtype)
             if args.row_major:
                 factor = factor.contiguous()
-            if not cholesky_inverse_supported(factor, upper=args.upper):
+            output = torch.empty_like(factor) if args.out else None
+            if not cholesky_inverse_supported(factor, upper=args.upper, out=output):
                 print(f"{n:5d}  unsupported", flush=True)
                 continue
-            out = {"out": torch.empty_like(factor)} if args.out else {}
+            out = {"out": output} if output is not None else {}
 
             def native():
                 return torch.cholesky_inverse(factor, upper=args.upper, **out)

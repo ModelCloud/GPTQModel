@@ -571,14 +571,35 @@ stores `[out, in]` blocked along inputs, while `block_axis="out"` stores
 Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
 [Tenstorrent block-float](tenstorrent.md#apple-silicon-mlxmetal).
 
+### SealKV encoder quality on Qwen models
+
+Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-Contrast Rate-2). The table reports median reductions in attention-output normalized mean squared error (NMSE) against **stock K2V2** on the same fixed activations. These measurements cover individual attention layers. End-to-end generation quality remains unmeasured.
+
+| Checkpoint | Encoder and layer | KV context | Output error reduction vs stock K2V2 |
+|---|---|---|---|
+| Qwen3-0.6B | QK-Balanced Rate-2, layer 0 | 32K / 64K / 128K | 85.8% / 81.0% / 88.4%. All eight KV heads improved at each length. |
+| Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
+| Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 6.3% at layer 3 and 3.0% at layer 7. At each layer, 7/12 document/head pairs improved. |
+| Qwen4-35B-A3B | Two-direction fit, layers 3 and 7 | 768 | 22.8% at layer 3 and 20.7% at layer 7. At each layer, 10/12 document/head pairs improved. |
+
+The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. The Qwen4 two-direction fit used a directly constructed MLX cache on captured activations. Qwen4 long-context and generation quality remain unmeasured.
+
+[QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit quality data](../research/sealkv_value_contrast_metal_quality.csv) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
+
 ### SealKV codec on Metal
 
-The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is
-a pure-MLX 10-bit circular-window Viterbi pass. Replay is a single Metal kernel
-that unpacks the circular codes, adds the packed block mean and per-token
-scale, and applies the signed Walsh-Hadamard rotation in one threadgroup pass.
-Both directions exchange tensors with Torch through DLPack, synchronizing MPS
-before the copy.
+The Torch `SealKVLayer` uses the MLX codec when its device is MPS. One Metal
+threadgroup per row runs the two Viterbi passes, keeps the packed backtrace in
+threadgroup memory and writes the circular codes. Replay reads the 10-bit
+windows directly from the packed bytes and loads each block's mean and step
+in place. It performs the Walsh-Hadamard rotation with SIMD shuffles and writes
+the requested dtype. Both directions exchange tensors with Torch through
+DLPack, synchronizing MPS before the copy. The
+[rate-2 and rate-3 codec](../gptqmodel/utils/sealkv_mlx.py)
+compares the fused kernels with the previous Metal backend.
+
+The following measurements used the earlier Metal backend, which ran
+Viterbi as an MLX graph.
 
 | Codec step | Rows | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -587,17 +608,39 @@ before the copy.
 | Replay, 4-bit, width 128 | 128 | 0.27 ms | 0.46 ms | **0.18 ms** | **1.5x** |
 | Replay, 4-bit, width 128 | 1,024 | 1.87 ms | 0.50 ms | **0.18 ms** | **2.8x** |
 
-Encode reproduces the Torch Viterbi codes bit-for-bit for 2-, 3- and 4-bit
-payloads at widths 8, 32 and 64 (the codec accepts any power-of-two width from
-8 through 256). Replay matches the Torch decode within `2.4e-7` absolute
-error. `GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` now installs
+The fused encode tests reproduce the Torch Viterbi codes bit-for-bit for
+2-, 3- and 4-bit payloads at widths 8, 32, 64, 128 and 256. Replay matches
+the FP32 Torch reference within `2e-6` absolute error in the tested cases.
+`GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` installs
 `SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
 (128-token dense sink, 16-token packed blocks, 256-token dense tail) and
-materializes keys and values for the stock `mlx_lm` attention path, so no
-model port changes are needed. Its materialized output is bit-identical to the
-Torch `SealKVLayer` for 2-, 3- and 4-bit payloads and both codebooks. Sliding
-window models are rejected because the SealKV window would conflict with the
-model's own cache policy.
+materializes keys and values for the stock `mlx_lm` attention path. At head
+widths 32, 64, 128 and 256, the Metal cache replay writes the protected and
+packed spans directly into the attention tensors. Each SIMD group reconstructs
+one row, including the full Hadamard transform. See the
+[direct replay implementation](../gptqmodel/utils/sealkv_mlx_cache.py).
+The tested FP32 cache outputs match the Torch
+`SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
+codebooks. Sliding-window models are rejected because the SealKV window
+would conflict with the model's own cache policy.
+
+For Qwen3 generation, GPT-QModel also supports packed Metal attention at
+4K or longer with a 128-wide head and K2V2 or K3V2. A generation-scoped view
+shares the Qwen3 weights and rotary modules. Eligible BF16 or FP16 decode
+steps rotate the query and compute attention on the FP32 coefficients read
+from packed rows. Metal includes the protected regions in the same tile
+launch and rotates the merged value back before projection. Prefill,
+explicit masks and other geometries use the original MLX attention path.
+See the [packed attention implementation](../gptqmodel/utils/sealkv_mlx_attention.py).
+
+```mermaid
+flowchart LR
+    G["mlx_generate with SealKV"] --> V["Qwen3 generation view"]
+    V --> E{"Eligible single-token decode"}
+    E -->|Yes| P["SealKVMlxCache.attend_packed"]
+    P --> M["Merge packed tile and protected-region outputs"]
+    E -->|No| R["Cache replay and MLX attention"]
+```
 
 | Cache step | Context | Torch CPU | MLX Metal | Speedup |
 | --- | ---: | ---: | ---: | ---: |
@@ -606,6 +649,18 @@ model's own cache policy.
 
 Measured at head width 128, 2 KV heads, 4-bit keys and values. Sealing batches
 all 16-token blocks into one MLX encode pass instead of one launch per block.
+
+### Two-direction fit timing against native K2V2
+
+Warm per-layer medians on an Apple M5 Ultra, batch size 1. Cache build measures prompt encoding. Decode measures 128 subsequent one-token cache updates and attention calls, including incremental seals.
+
+| KV context | Cache build, native → fit (ms) | 128 decode steps, native → fit (ms) |
+|---|---:|---:|
+| 32K | 15.78 → 17.25 | 47.59 → 47.57 |
+| 64K | 31.31 → 34.66 | 72.68 → 73.53 |
+| 128K | 62.57 → 69.31 | 119.40 → 121.36 |
+
+The fit added about 10–11% to cache construction. Decode totals ranged from roughly even to 1.6% higher. These timings apply to the two-direction fit on one layer. [Benchmark setup and results](https://github.com/ModelCloud/GPTQModel/pull/9416)
 
 ### TurboQuant cache on Metal
 

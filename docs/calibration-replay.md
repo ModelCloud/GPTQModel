@@ -488,3 +488,26 @@ flowchart TD
     C --> S
     S --> F["Forward into the first-layer capture hook"]
 ```
+
+## Final norm placement during endpoint replay
+
+Output-embedding and language-head calibration apply the final norm to the
+decoder's replay batches. The small-module release path can leave the norm's
+payload on CPU while its resident dispatch hook still owns an accelerator
+ordinal. Staging on the default ordinal in that case split the payload from
+the input movement performed by the hook.
+
+| Step | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Norm staging | Reload the released payload on the default quantization device. | Use the resident hook's execution device when it owns placement. |
+| Batch normalization | Call the norm with the cached tensor on its current device. | Stage each tensor on the norm's device and restore the normalized result to the batch's original device. |
+| Release | Release the norm after the final batch. | Release the norm when the pass finishes or unwinds. |
+
+```mermaid
+flowchart LR
+    Old["Released norm with resident hook"] --> Default["Stage payload on the default device"]
+    Default --> Mixed["Hook still sends input to its original device"]
+    New["Released norm with resident hook"] --> Owner["Stage on the resident execution device"]
+    Owner --> Normalized["Normalize each row on the norm device"]
+    Normalized --> Output["Return the result to the replay batch device"]
+```
