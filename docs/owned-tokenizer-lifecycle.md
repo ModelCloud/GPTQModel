@@ -392,6 +392,24 @@ characters through the loaded provider, against 779.6 ms for the Rust
 provider (`523x`). Its graph build took 1.09 s. Persimmon crosses the single-row
 build budget on its first qualifying row, so later rows take the native path.
 
+### Short calibration rows
+
+`calibration_encode_ids` uses the saved graph for every plain row once one is
+verified; the 256-character floor only decides whether a row may trigger the
+one-time build. Before that change, a dataset of short rows kept paying the
+provider even after a long row had built and verified the graph.
+
+| Row length | Provider pipeline | Verified graph | Speedup |
+| ---: | ---: | ---: | ---: |
+| Fuyu 128 characters | 25.9 µs | 8.2 µs | 3.2× |
+| Fuyu 256 characters | 47.4 µs | 11.8 µs | 4.0× |
+| Persimmon 128 characters | 14.95 ms | 29.3 µs | 510× |
+| Persimmon 256 characters | 24.92 ms | 49.1 µs | 508× |
+
+Both columns call `tokenize_calibration_text` on a warm tokenizer, so the
+per-row wrapper (tensor construction and the long-sequence warning) is
+included. The graph was built by one longer row before the measurement.
+
 ## XVERSE Metaspace and ByteFallback decode
 
 `load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned

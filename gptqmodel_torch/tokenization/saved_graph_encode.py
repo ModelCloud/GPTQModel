@@ -158,9 +158,7 @@ def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed):
 def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
     """Return provider or native ids for one plain string, or None if ineligible."""
 
-    if type(text) is not str or len(text) < min_chars:
-        return None
-    if type(add_special_tokens) is not bool:
+    if type(text) is not str or type(add_special_tokens) is not bool:
         return None
     backend = _backend(tokenizer)
     if backend is None:
@@ -175,7 +173,7 @@ def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
             with_added_tokens=True
         ):
             _retire(state)
-            return None
+            graph = None
 
     if graph is not None:
         with state.lock:
@@ -186,6 +184,11 @@ def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
             except Exception:
                 _retire(state)
                 return None
+
+    # Only a row long enough to amortize the build may trigger one. A shorter
+    # row uses the verified graph once it exists, and the provider until then.
+    if len(text) < min_chars:
+        return None
 
     from time import perf_counter
 
@@ -208,6 +211,8 @@ def calibration_encode_ids(tokenizer, text, add_special_tokens):
     path so no large graph is retained. A slow provider pays a one-time graph
     build, verified against the provider on probes and the row itself. A row
     that does not trigger a build returns the provider ids already computed.
+    Only the build is gated on row length: once a graph is verified, shorter
+    rows use it as well.
     """
 
     return _encode_ids(tokenizer, text, add_special_tokens, _MIN_ROW_CHARS)

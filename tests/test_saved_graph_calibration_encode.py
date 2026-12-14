@@ -129,7 +129,11 @@ def test_vocabulary_growth_retires_the_snapshot(build_immediately):
 
     provider._tokenizer.add_tokens(["brand-new-token"])
 
-    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
+    # The retired snapshot still returns the provider result for this row, so
+    # the caller does not encode it a second time.
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) == (
+        provider._tokenizer.encode(_ROW, add_special_tokens=True).ids
+    )
     assert state.disabled is True
     assert state.graph is None
     assert state.vocab_size is None
@@ -163,6 +167,36 @@ def test_short_rows_and_ineligible_state_use_the_provider(build_immediately):
     provider = _Provider(_build_backend())
     provider.split_special_tokens = True
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
+
+
+def test_short_rows_use_an_existing_verified_graph(build_immediately):
+    provider = _Provider(_build_backend())
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is not None
+    state = saved_graph_encode._cache[provider]
+    assert state.graph is not None
+
+    calls = []
+    original = state.graph.encode
+
+    class _CountingGraph:
+        def encode(self, *args, **kwargs):
+            calls.append(args[0])
+            return original(*args, **kwargs)
+
+    state.graph = _CountingGraph()
+    short = "Two cats drink café."
+    assert saved_graph_encode.calibration_encode_ids(provider, short, True) == (
+        provider._tokenizer.encode(short, add_special_tokens=True).ids
+    )
+    assert calls == [short]
+
+
+def test_short_rows_do_not_build_a_graph(monkeypatch):
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+    provider = _Provider(_build_backend())
+
+    assert saved_graph_encode.calibration_encode_ids(provider, "Two cats.", True) is None
+    assert saved_graph_encode._cache[provider].graph is None
 
 
 def test_calibration_dispatch_matches_the_provider(build_immediately):
