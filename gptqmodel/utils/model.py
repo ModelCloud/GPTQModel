@@ -3412,9 +3412,12 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
     ``0x6F6F6F6F`` (zero point 111 instead of 127/128), which decoded the
     affected layers into garbage on CPU while CUDA AUTO stayed correct.
 
-    Only a **single uniform** non-midpoint word is repaired. A data-dependent
-    table means the checkpoint really did store per-group zero points, so a
-    ``sym=True`` flag that disagrees with them is not ours to rewrite.
+    ``sym=True`` makes the midpoint authoritative, so the stored table is
+    redundant whatever it holds. A data-dependent table under ``sym=True``
+    would otherwise decode differently on the symmetric Marlin scalar types
+    (which ignore ``qzeros``) and on the portable kernels (which read it), so
+    the whole packed buffer is normalized. A checkpoint that really stores
+    per-group zero points must declare ``sym=False``.
     """
 
     repaired = []
@@ -3484,38 +3487,35 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
         expected = qzeros_symmetric_word(bits, module.pack_dtype_bits, stored=runtime_format == 1)
         expected &= 0xFFFFFFFF
         words = qzeros.detach().to(torch.int64) & 0xFFFFFFFF
-        # When ``out_features`` is not a multiple of the lanes per word, the
-        # last word of each row carries padding lanes that no kernel reads; a
-        # v1->v2 load leaves them at a different value than the real lanes
-        # (``0xFFFF7777`` stored -> ``0x00008888`` at runtime for 4 real
-        # 4-bit lanes). Compare only the real lanes of that word.
+        # ``sym=True`` makes the midpoint the only valid zero point, so a
+        # stored table whose *real* lanes differ from it -- in any group -- is
+        # normalized to one uniform midpoint word. Deciding this from the
+        # first distinct word would leave a data-dependent table untouched,
+        # and the symmetric Marlin scalar types would then ignore it while the
+        # portable kernels applied it, giving different outputs for the same
+        # checkpoint. The padding lanes of the last word are not read, so a
+        # clean word whose padding is zero is left byte-identical.
         tail_lanes = module.out_features % (module.pack_dtype_bits // bits)
         if tail_lanes:
             lane_mask = (1 << (bits * tail_lanes)) - 1
-            tail = torch.unique(words[:, -1] & lane_mask)
-            if tail.numel() != 1:
-                continue
-            if words.shape[1] > 1:
-                distinct = torch.unique(words[:, :-1])
-                if distinct.numel() != 1 or int(distinct[0]) & lane_mask != int(tail[0]):
-                    continue
-                stored_word = int(distinct[0])
-            else:
-                stored_word = int(tail[0])
-                expected_lanes = expected & lane_mask
-                if stored_word == expected_lanes:
-                    continue
+            real_words = words[:, :-1]
+            clean = bool((real_words == expected).all()) and bool(
+                ((words[:, -1] & lane_mask) == (expected & lane_mask)).all()
+            )
         else:
-            distinct = torch.unique(words.reshape(-1))
-            if distinct.numel() != 1:
-                continue
-            stored_word = int(distinct[0])
-        if stored_word == expected:
+            clean = bool((words == expected).all())
+        if clean:
             continue
+
+        distinct = torch.unique(words)
 
         with torch.no_grad():
             qzeros.data.fill_(qzeros_word_for_dtype(expected, qzeros.dtype))
-        repaired.append(f"{name} ({bits}-bit: {stored_word:#010x} -> {expected:#010x})")
+        if distinct.numel() == 1:
+            detail = f"{int(distinct[0]):#010x} -> {expected:#010x}"
+        else:
+            detail = f"{int(distinct.numel())} distinct words -> {expected:#010x}"
+        repaired.append(f"{name} ({bits}-bit: {detail})")
 
     if repaired:
         preview = ", ".join(repaired[:3])

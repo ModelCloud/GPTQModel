@@ -33,7 +33,7 @@ class NewGELUActivation(nn.Module):
 
 class _AccurateGELU(nn.Module):
     def forward(self, x):
-        return _tanh_gelu(x)
+        return F.gelu(x)
 
 
 class GELUTanh(nn.Module):

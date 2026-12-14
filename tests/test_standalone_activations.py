@@ -17,6 +17,11 @@ from gptqmodel_torch.activations import ACT2FN
 def test_activation_forward_gradient_and_state(device, dtype):
     assert set(ACT2FN) == set(reference)
     for name in reference:
+        if name == "gelu_accurate":
+            # Intentional deviation: Transformers 5.26's AccurateGELUActivation
+            # is the tanh approximation, while this entry promises exact erf
+            # GELU. Covered by test_gelu_accurate_uses_exact_erf_gelu.
+            continue
         actual, expected = ACT2FN[name].to(device, dtype), reference[name].to(device, dtype)
         torch.testing.assert_close(actual.state_dict(), expected.state_dict(), rtol=0, atol=0)
         x = torch.linspace(-12, 12, 65, device=device, dtype=dtype).reshape(1, 5, 13).requires_grad_()
@@ -28,6 +33,34 @@ def test_activation_forward_gradient_and_state(device, dtype):
         torch.testing.assert_close(x.grad, y.grad, atol=0, rtol=0, msg=name)
         for param, target in zip(actual.parameters(), expected.parameters()):
             torch.testing.assert_close(param.grad, target.grad, atol=0, rtol=0, msg=name)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_gelu_accurate_uses_exact_erf_gelu(dtype):
+    x = torch.linspace(-12, 12, 20001, dtype=dtype)
+    actual = ACT2FN["gelu_accurate"](x)
+    expected = torch.nn.functional.gelu(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    oracle = torch.nn.functional.gelu(x.double()).to(dtype)
+    max_abs = (actual.float() - oracle.float()).abs().max().item()
+    # The float32 op differs from the correctly rounded float64 result by at
+    # most one ULP of the largest output in this range; half dtypes stay within
+    # two ULP because the kernel widens internally.
+    limits = {torch.float32: 2e-6, torch.float16: 4e-5, torch.bfloat16: 2e-5}
+    assert max_abs <= limits[dtype]
+
+    if dtype == torch.float32:
+        # The two public entries must not collapse onto the same formula.
+        tanh_gelu = ACT2FN["gelu_pytorch_tanh"](x)
+        assert not torch.allclose(tanh_gelu, actual, rtol=0, atol=1e-6)
+
+        worst = torch.tensor([2.694], dtype=torch.float32)
+        tanh_error = (
+            torch.nn.functional.gelu(worst, approximate="tanh") - torch.nn.functional.gelu(worst)
+        ).abs().item()
+        assert tanh_error > 4e-4
 
 
 def test_activations_load_without_model_frameworks():
