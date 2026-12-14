@@ -128,9 +128,8 @@ class LayerCache:
     attention (DeepSeek V4 and friends) additionally emits pooled entries every
     ``compress_rate`` source tokens, which is the part that grows unbounded.
     ``compressed_dims`` counts every pooled stream (CSA keeps a compressor and a
-    Lightning Indexer), ``buffer_dims`` the per-source-token scratch held between
-    windows, and ``overlap_dims`` the fixed state the two-series CSA window
-    carries across a forward boundary. An ``indexed`` layer additionally keeps
+    Lightning Indexer), and ``tail_dims`` the fixed per-sequence tail buffer each
+    stream keeps across a forward boundary. An ``indexed`` layer additionally keeps
     ``indexer_dims`` per token; ``indexer_dtype`` is the dtype that stream was
     allocated with (``None`` means the estimate's cache dtype). ``state_bytes``
     is the fixed per-sequence state of a recurrent branch (Mamba conv/SSM,
@@ -146,8 +145,7 @@ class LayerCache:
     compressed_dims: int = 0        # elements per compressed entry, all streams
     compress_rate: int = 0          # source tokens per compressed entry
     compressed_streams: int = 1     # pooled streams folded into compressed_dims
-    buffer_dims: int = 0            # elements per buffered source token, all streams
-    overlap_dims: int = 0           # fixed elements retained, all streams
+    tail_dims: int = 0              # fixed elements retained by the compression tail
     indexer_dims: int = 0           # indexer elements cached per token
     indexer_dtype: Optional[torch.dtype] = None  # dtype of the indexer stream
     state_bytes: int = 0            # fixed bytes per sequence (recurrent state)
@@ -286,18 +284,14 @@ class KVCacheEstimate:
                 if layer.indexer_dims:
                     total += layer.indexer_dims * span * self._indexer_element_bytes(layer)
             if layer.compress_rate and layer.compressed_dims:
-                entries = context_tokens // layer.compress_rate
+                # The compressor writes the in-progress group as well, so the
+                # entry count rounds up rather than down.
+                entries = (context_tokens + layer.compress_rate - 1) // layer.compress_rate
                 elements += layer.compressed_dims * entries
-                if entries:
-                    elements += layer.overlap_dims
-                if context_tokens and layer.compress_rate > 1:
-                    # The window buffer holds up to ``compress_rate - 1`` source
-                    # tokens. Plan for a full buffer: that is the peak a run of
-                    # this length reaches, and a constant (rather than
-                    # ``context_tokens % compress_rate``) keeps this function
-                    # monotonic for ``max_context_tokens``'s binary search.
-                    elements += layer.buffer_dims * min(
-                        context_tokens, layer.compress_rate - 1)
+            if context_tokens:
+                # The compression tail is a fixed buffer per stream, allocated
+                # with the first token and reused across forwards.
+                elements += layer.tail_dims
             total += elements * self.kv_element_bytes
             if context_tokens > 0:
                 # Recurrent (Mamba/linear-attention) state is constant per
@@ -990,18 +984,20 @@ def _estimate_for_stack(
                         _safe_get(layer_cfg, "index_head_dim",
                                   _safe_get(source, "index_head_dim"))) or int(head_dim)
                 pooled = int(head_dim) + indexer_dims
+                # Each stream retains its sliding keys and values separately,
+                # then a tail of ``rate * (1 + overlap)`` projected source
+                # tokens (K and gate) that carries the unfinished window into
+                # the next forward. CSA keeps two streams (compressor and
+                # indexer), each with the same two-window tail.
+                overlap = 1 if csa else 0
                 resolved.append(LayerCache(
                     kind="compressed",
-                    dims=int(head_dim),
+                    dims=2 * int(head_dim),
                     window=int(window) if window else None,
                     compressed_dims=pooled,
                     compress_rate=int(rate),
                     compressed_streams=2 if csa else 1,
-                    # The CSA two-series projector writes ``2 * head_dim`` per
-                    # source token for each stream and keeps a K and a gate
-                    # buffer; HCA writes ``head_dim`` and has no overlap state.
-                    buffer_dims=(4 if csa else 2) * pooled,
-                    overlap_dims=2 * int(rate) * pooled if csa else 0,
+                    tail_dims=2 * int(rate) * pooled * (1 + overlap) ** 2,
                 ))
             else:
                 unclassified.append(layer_type)

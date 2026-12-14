@@ -246,23 +246,21 @@ def test_compressed_attention_counts_sliding_branch_plus_pooled_entries():
     assert estimate.growing_layers == 4
     assert estimate.is_exact is True
 
-    # HCA keeps one pooled stream, a K+gate buffer of 2 * head_dim per buffered
-    # source token, and no overlap state.
+    # HCA keeps one pooled stream, the sliding keys and values separately, and
+    # a fixed tail of rate * head_dim projected source tokens (K and gate).
     def hca(tokens):
-        entries = tokens // 128
-        buffered = min(tokens, 127) if tokens else 0
-        return 512 * min(tokens, 128) + 512 * entries + 2 * 512 * buffered
+        entries = (tokens + 128 - 1) // 128 if tokens else 0
+        tail = 2 * 128 * 512 if tokens else 0
+        return 2 * 512 * min(tokens, 128) + 512 * entries + tail
 
     # CSA keeps a compressor and a Lightning Indexer stream (head_dim and
-    # index_head_dim), the two-series projector's 4 * pooled elements per
-    # buffered source token, and 2 * rate * pooled of fixed overlap state.
+    # index_head_dim), each with a fixed two-window tail of rate * pooled.
     pooled = 512 + 128
 
     def csa(tokens):
-        entries = tokens // 4
-        buffered = min(tokens, 3) if tokens else 0
-        fixed = 2 * 4 * pooled if entries else 0
-        return 512 * min(tokens, 128) + pooled * entries + 4 * pooled * buffered + fixed
+        entries = (tokens + 4 - 1) // 4 if tokens else 0
+        tail = 2 * 4 * pooled * 4 if tokens else 0
+        return 2 * 512 * min(tokens, 128) + pooled * entries + tail
 
     def expected(tokens):
         return (2 * hca(tokens) + 2 * csa(tokens)) * 2
@@ -290,12 +288,11 @@ def test_csa_indexer_is_counted_at_its_own_head_dim():
     small = estimate_for(32)
     large = estimate_for(64)
     delta = 64 - 32
-    # One extra entry per window, the full two-series buffer (rate - 1 tokens),
-    # and the fixed overlap state, all at the indexer's own head_dim.
+    # One extra pooled element per completed group, plus the indexer's own
+    # two-window tail at its head_dim.
     expected_delta = (
-        delta * (64 // 4)
-        + 4 * delta * 3
-        + 2 * 4 * delta
+        delta * ((64 + 4 - 1) // 4)
+        + 2 * 4 * delta * 4
     ) * 2
     assert large.kv_bytes_for(64) - small.kv_bytes_for(64) == expected_delta
 
