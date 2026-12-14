@@ -654,6 +654,43 @@ def test_failed_safetensor_load_repair_state_assignment_and_subfolder(tmp_path, 
         torch.testing.assert_close(loaded(ids).logits, model(ids).logits, rtol=1e-6, atol=1e-6)
 
 
+def test_subfolder_released_projection_keys_use_the_direct_loader_mapping(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    nested = tmp_path / "nested"
+    model = tiny_model()
+    model.save_pretrained(nested)
+
+    aliases = {
+        ".self_attn.q.": ".self_attn.q_proj.",
+        ".self_attn.k.": ".self_attn.k_proj.",
+        ".self_attn.v.": ".self_attn.v_proj.",
+        ".self_attn.out.": ".self_attn.o_proj.",
+        ".mlp.gate.": ".mlp.gate_proj.",
+        ".mlp.up.": ".mlp.up_proj.",
+        ".mlp.down.": ".mlp.down_proj.",
+    }
+    released = {}
+    for key, value in load_file(nested / "model.safetensors").items():
+        for canonical, published in aliases.items():
+            key = key.replace(canonical, published)
+        released[key] = value
+    save_file(released, nested / "model.safetensors", metadata={"format": "pt"})
+
+    loaded, info = XverseQModel.loader.from_pretrained(
+        tmp_path,
+        subfolder="nested",
+        output_loading_info=True,
+        attn_implementation="eager",
+    )
+
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    assert not info["mismatched_keys"]
+    for key, value in model.state_dict().items():
+        torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
+
+
 def test_invalid_foreign_cache_rejection_then_reuse():
     model = tiny_model()
     ids = torch.tensor([[4, 8]])
