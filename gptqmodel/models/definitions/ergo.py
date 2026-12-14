@@ -23,7 +23,7 @@ class ErgoQModel(BaseQModel):
             "self_attn": ("fused_qkv:0", "q_norm:!", "k_norm:!", "out:1"),
             "mlp": {
                 "": ("up:0", "down:1"),
-                "gate": ("linear:!", "e_score_correction_bias:!"),
+                "router": ("linear:!", "e_score_correction_bias:!"),
                 "experts": ("up:!", "down:!", "up_proj_scale:!", "down_proj_scale:!", "post_expert_norm:!"),
                 "shared_experts": ("up:0", "down:1", "norm:!"),
             },

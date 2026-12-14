@@ -1428,8 +1428,8 @@
         ["self_attn.out"],
         ["post_attention_residual_scale:!"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate:!"],
-        ["mlp.gate.down:!", "mlp.gate.router_mlp.norm:!", "mlp.gate.router_mlp.fc1:!", "mlp.gate.router_mlp.fc2:!", "mlp.gate.router_mlp.out_proj:!"],
+        ["mlp.router:!"],
+        ["mlp.router.down:!", "mlp.router.router_mlp.norm:!", "mlp.router.router_mlp.fc1:!", "mlp.router.router_mlp.fc2:!", "mlp.router.router_mlp.out_proj:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
         ["post_mlp_residual_scale:!"]
@@ -1968,7 +1968,7 @@
         ["self_attn.out"],
         ["mlp.up"],
         ["mlp.down"],
-        ["mlp.gate.linear:!", "mlp.gate.e_score_correction_bias:!"],
+        ["mlp.router.linear:!", "mlp.router.e_score_correction_bias:!"],
         ["mlp.experts.up:!", "mlp.experts.down:!", "mlp.experts.up_proj_scale:!", "mlp.experts.down_proj_scale:!", "mlp.experts.post_expert_norm:!"],
         ["mlp.shared_experts.up", "mlp.shared_experts.norm:!"],
         ["mlp.shared_experts.down"]
