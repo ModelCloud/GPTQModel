@@ -1507,18 +1507,11 @@ def save_blockfloat_checkpoint(
                 summary[key]["bias_dtype"] = _dtype_name(stored_bias)
 
     os.makedirs(output_dir, exist_ok=True)
+    import tempfile
+
+    from ..models.writer import _publish_staged_checkpoint
     from .safe import safetensors_save_file as save_file
 
-    save_file(
-        {key: value.contiguous() for key, value in tensors.items()},
-        os.path.join(output_dir, BLOCKFLOAT_PAYLOAD),
-        metadata={
-            "format": "tt-blockfloat",
-            "version": str(BLOCKFLOAT_SAVE_FORMAT_VERSION),
-            "bits": str(default_bits),
-            "block": str(BLOCKFLOAT_BLOCK),
-        },
-    )
     # Caller metadata goes first: the format fields below describe how the payload
     # is encoded and are what the loader dispatches on, so they must win. A caller
     # that passed ``bits`` or ``layers`` would otherwise silently corrupt the file.
@@ -1540,8 +1533,28 @@ def save_blockfloat_checkpoint(
         meta["bits_per_layer"] = {
             key: entry["bits"] for key, entry in quantized.items()
         }
-    with open(os.path.join(output_dir, "blockfloat.json"), "w") as handle:
-        json.dump(meta, handle, indent=1)
+    # Publish the payload and its manifest as one staged generation. Writing the
+    # payload first and the manifest second used to leave a failed save with a
+    # new payload beside the old manifest, or a new manifest beside the old
+    # payload.
+    with tempfile.TemporaryDirectory(
+        prefix=".gptqmodel-blockfloat-payload-stage-", dir=output_dir
+    ) as stage:
+        save_file(
+            {key: value.contiguous() for key, value in tensors.items()},
+            os.path.join(stage, BLOCKFLOAT_PAYLOAD),
+            metadata={
+                "format": "tt-blockfloat",
+                "version": str(BLOCKFLOAT_SAVE_FORMAT_VERSION),
+                "bits": str(default_bits),
+                "block": str(BLOCKFLOAT_BLOCK),
+            },
+        )
+        with open(os.path.join(stage, "blockfloat.json"), "w") as handle:
+            json.dump(meta, handle, indent=1)
+        _publish_staged_checkpoint(
+            stage, output_dir, BLOCKFLOAT_PAYLOAD, remove_index=False
+        )
     # Count what actually reaches disk: packed codes and exponents, the dense
     # fallback weights, and every bias.
     total = sum(t.numel() * t.element_size() for t in tensors.values())
@@ -1769,51 +1782,63 @@ def _write_shards(
 
     import json
     import os
+    import tempfile
 
     from ..models.writer import (
+        _publish_staged_checkpoint,
         _read_safetensors_weight_map,
         _remove_weight_files,
         _retire_superseded_weight_shards,
         _stream_state_dict_to_layer_dirs,
         _tensor_source_from_tensor,
     )
-    from .model import _atomic_shard_path, streaming_state_dict_to_shards
+    from .model import streaming_state_dict_to_shards
 
     header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
     header_metadata["format"] = "pt"
+    os.makedirs(output_dir, exist_ok=True)
     previous = _read_safetensors_weight_map(output_dir) or {}
     state_dict = {
         name: _tensor_source_from_tensor(name, tensors[name])
         for name in sorted(tensors)
     }
-    if layer_prefixes is not None:
-        files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
-            state_dict,
-            save_dir=output_dir,
-            model_base_name="layer",
-            metadata=header_metadata,
-            max_shard_size=max_shard_bytes,
-            layer_prefixes=layer_prefixes,
-            model=model,
-            retire_old_shards=False,
-        )
-    else:
-        files, weight_map, total_bytes = streaming_state_dict_to_shards(
-            state_dict,
-            save_dir=output_dir,
-            model_base_name="model",
-            single_file_name=SINGLE_SHARD_FILE,
-            metadata=header_metadata,
-            max_shard_size=max_shard_bytes,
-        )
+    # Stage every shard and the index before publishing any of them. A write
+    # failure (or a full disk) must leave the previous checkpoint loadable
+    # instead of replacing one shard of an older generation.
+    with tempfile.TemporaryDirectory(prefix=".gptqmodel-blockfloat-stage-", dir=output_dir) as stage:
+        if layer_prefixes is not None:
+            files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
+                state_dict,
+                save_dir=output_dir,
+                model_base_name="layer",
+                metadata=header_metadata,
+                max_shard_size=max_shard_bytes,
+                layer_prefixes=layer_prefixes,
+                model=model,
+                retire_old_shards=False,
+                staging_dir=stage,
+            )
+        else:
+            files, weight_map, total_bytes = streaming_state_dict_to_shards(
+                state_dict,
+                save_dir=output_dir,
+                model_base_name="model",
+                single_file_name=SINGLE_SHARD_FILE,
+                metadata=header_metadata,
+                max_shard_size=max_shard_bytes,
+                staging_dir=stage,
+            )
 
-    with _atomic_shard_path(os.path.join(output_dir, INDEX_FILE)) as temporary:
-        with open(temporary, "w", encoding="utf-8") as handle:
+        index_path = os.path.join(stage, INDEX_FILE)
+        os.makedirs(os.path.dirname(index_path), exist_ok=True)
+        with open(index_path, "w", encoding="utf-8") as handle:
             json.dump(
                 {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
                 handle,
                 indent=2,
             )
+        _publish_staged_checkpoint(stage, output_dir, INDEX_FILE, remove_index=False)
+
     _remove_weight_files(output_dir, "model", keep=[*files, INDEX_FILE])
     _retire_superseded_weight_shards(output_dir, previous.values(), files)
     return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
@@ -2169,8 +2194,21 @@ def save_blockfloat_model(
         default_bits = Counter(bits_per_layer.values()).most_common(1)[0][0]
     stored_embed_bits = bits_per_layer.get(embedding_path, embed_bits)
 
+    # Caller metadata must not claim a different encoding. The payload's own
+    # format fields are authoritative, as they are in the native payload above.
+    header_metadata = {
+        str(key): str(value) for key, value in (safetensors_metadata or {}).items()
+    }
+    header_metadata.update(
+        {
+            "format": "pt",
+            "bits": str(default_bits),
+            "block": str(BLOCKFLOAT_BLOCK),
+            "version": str(BLOCKFLOAT_SAVE_FORMAT_VERSION),
+        }
+    )
     written = _write_shards(
-        tensors, output_dir, max_shard_bytes, safetensors_metadata,
+        tensors, output_dir, max_shard_bytes, header_metadata,
         model=model, layer_prefixes=layer_prefixes,
     )
 
