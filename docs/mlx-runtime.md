@@ -581,10 +581,12 @@ Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-C
 | Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
 | Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 8.9% at layer 3 and 6.4% at layer 7. At each layer, 7/12 document/head pairs improved. |
 | Qwen4-35B-A3B | Two-direction fit, layers 3 and 7 | 768 | 22.8% at layer 3 and 20.7% at layer 7. At each layer, 10/12 document/head pairs improved. |
+| Qwen4-35B-A3B | Two-direction fit, layers 3 and 7, documentation stream | 32K / 64K / 128K | Layer 3 improved 20.0% / 10.7% / 13.7%. Layer 7 improved 18.7% / 15.7% / 8.6%. |
+| Qwen4-35B-A3B | Two-direction fit, layers 3 and 7, source-code stream | 32K | 18.5% at layer 3 and 9.7% at layer 7. |
 
-The Qwen3 long contexts are nested prefixes of one stream per checkpoint. The Qwen4 rows use the same six documents and both KV heads. The worst layer-7 pair had 37.1% higher output error than stock with balancing and 22.7% higher error with the fit. Qwen4 balancing used a research transform for 256-wide heads. The fit used the MLX cache on captured activations. Qwen4 generation quality and long-context gains remain unmeasured.
+The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The two 768-token Qwen4 comparisons use the same six documents. Qwen4 balancing used a research transform for 256-wide heads. The longer Qwen4 sweeps use the MLX cache on captured activations from two continuous streams. All 36 head/layer/context comparisons improved with the fit.
 
-Use `SealKVConfig.dynamic` to reproduce the Qwen3 layer selections. The named presets enable their feature across eligible modules. [Configuration and module patterns](sealkv-k2v2-research.md#shared-tables-in-the-runtime) · [Checkpoint validation](sealkv-k2v2-research.md#validating-module-selection-on-checkpoints) · [Paired Qwen4 results](../research/sealkv_policy_q4.csv)
+Use `SealKVConfig.dynamic` to reproduce the Qwen3 layer selections. The named presets enable their feature across eligible modules. [Configuration and module patterns](sealkv-k2v2-research.md#shared-tables-in-the-runtime) · [Checkpoint validation](sealkv-k2v2-research.md#validating-module-selection-on-checkpoints) · [Qwen4 long-context sweep](sealkv-k2v2-research.md#qwen4-two-direction-fit-at-long-context)
 
 ### SealKV codec on Metal
 
@@ -660,7 +662,7 @@ Warm per-layer medians on an Apple M5 Ultra, batch size 1. Cache build measures 
 | 64K | 31.31 → 34.66 | 72.68 → 73.53 |
 | 128K | 62.57 → 69.31 | 119.40 → 121.36 |
 
-The fit added about 10–11% to cache construction. Decode totals ranged from roughly even to 1.6% higher. These timings apply to the two-direction fit on one layer. [Benchmark setup and results](https://github.com/ModelCloud/GPTQModel/pull/9416)
+The fit added about 10–11% to cache construction. Decode totals ranged from roughly even to 1.6% higher in this single-layer benchmark. Run-to-run variation can be hard to distinguish from a difference that small. Longer continuations spread the one-time prompt encoding cost over more tokens. Further kernel fusion could reduce the work for prompt encoding and incremental seals. [Benchmark setup and results](https://github.com/ModelCloud/GPTQModel/pull/9416)
 
 ### TurboQuant cache on Metal
 
