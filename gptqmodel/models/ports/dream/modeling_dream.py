@@ -28,7 +28,6 @@ from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.processing_utils import Unpack
 from transformers.utils import logging
-from transformers.utils.output_capturing import capture_outputs
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import (
@@ -49,6 +48,7 @@ from ..runtime import (
     MaskedLMOutput,
     TransformersKwargs,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

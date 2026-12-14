@@ -7,15 +7,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-    can_return_tuple,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
 from gptqmodel_torch.attention import qwen_eager_attention as eager_attention_forward
@@ -27,9 +18,15 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
     GradientCheckpointingLayer,
-    slice_logits_to_keep,
+    can_return_tuple,
+    capture_outputs,
+    deprecate_kwarg,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..auto import NativePreTrainedModel
 from ..decoder_forward import PreNormDecoderForward

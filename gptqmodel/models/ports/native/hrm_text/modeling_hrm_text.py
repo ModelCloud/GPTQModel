@@ -6,13 +6,13 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.nn import rms_norm
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

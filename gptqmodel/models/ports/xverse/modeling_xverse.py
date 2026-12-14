@@ -8,7 +8,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
@@ -23,7 +22,9 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

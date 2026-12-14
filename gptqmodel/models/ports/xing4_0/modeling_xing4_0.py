@@ -15,7 +15,6 @@ from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 from transformers.utils.generic import is_flash_attention_requested
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
@@ -37,6 +36,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

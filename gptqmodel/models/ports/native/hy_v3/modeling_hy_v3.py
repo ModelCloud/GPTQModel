@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder
 
+from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..dots1.modeling_dots1 import Dots1Attention
 from ..mistral import modeling_mistral as mistral

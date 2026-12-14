@@ -4,16 +4,16 @@
 
 
 from torch import nn
+
+from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
+
 from ...runtime import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
+    MoeModelOutputWithPast,
+    OutputRecorder,
 )
-from transformers.utils.output_capturing import OutputRecorder
-
-from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
-
-from ...runtime import MoeModelOutputWithPast
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_hybrid import (
     HybridAttention,

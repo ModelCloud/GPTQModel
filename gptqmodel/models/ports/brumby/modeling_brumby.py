@@ -15,7 +15,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.generation import GenerationMixin
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.power_retention import exponential_retention
 from gptqmodel_torch.power_retention import power_retention as power_retention
@@ -31,6 +30,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

@@ -20,7 +20,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
 from transformers.cache_utils import Cache, CacheLayerMixin, DummyLayer, DynamicLayer
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
@@ -37,6 +36,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

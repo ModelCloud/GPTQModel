@@ -8,12 +8,11 @@ import torch
 from torch import nn
 from transformers import initialization as init
 from transformers.integrations.moe import use_experts_implementation
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
-from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast
+from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as deepseek
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
 from ..jamba.modeling_jamba import JambaAttention

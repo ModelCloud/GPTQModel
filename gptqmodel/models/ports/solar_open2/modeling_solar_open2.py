@@ -21,7 +21,6 @@ from transformers.cache_utils import Cache, DynamicCache, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.processing_utils import Unpack
-from transformers.utils.output_capturing import capture_outputs
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
@@ -44,6 +43,7 @@ from ..runtime import (
     MoeModelOutputWithPast,
     TransformersKwargs,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

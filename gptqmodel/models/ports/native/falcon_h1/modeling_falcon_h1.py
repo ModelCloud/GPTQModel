@@ -11,7 +11,6 @@ from transformers.masking_utils import (
     create_causal_mask,
     create_recurrent_attention_mask,
 )
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -21,9 +20,10 @@ from ...runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
-    slice_logits_to_keep,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..auto import NativePreTrainedModel
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward

@@ -5,7 +5,6 @@
 from dataclasses import field
 
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
 from ..configuration import ModelingConfig
 from ..native.glm4_moe.modeling_glm4_moe import (
@@ -19,7 +18,7 @@ from ..native.glm4_moe.modeling_glm4_moe import (
     Glm4MoeTopkRouter,
 )
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class MiniCPM5MoeConfig(ModelingConfig):

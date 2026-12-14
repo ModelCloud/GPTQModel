@@ -12,17 +12,18 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.utils import ModelOutput
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
 from ...runtime import (
     GradientCheckpointingLayer,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
-    slice_logits_to_keep,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm

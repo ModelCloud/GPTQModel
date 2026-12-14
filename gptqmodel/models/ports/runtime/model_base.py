@@ -20,9 +20,9 @@ from torch import nn
 from transformers.distributed.mixin import DistributedMixin
 from transformers.generation import GenerationConfig
 from transformers.loss.loss_utils import LOSS_MAPPING
-from transformers.utils.output_capturing import _CAN_RECORD_REGISTRY
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
+from .output_capturing import _CAN_RECORD_REGISTRY
 
 
 def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:

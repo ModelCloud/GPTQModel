@@ -13,13 +13,13 @@ import torch
 from torch import nn
 from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache
-from transformers.utils.output_capturing import capture_outputs
 
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

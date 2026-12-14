@@ -8,7 +8,6 @@ from torch import nn
 from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
 
@@ -16,7 +15,9 @@ from ..native.bart.modeling_bart import BartAttention, BartDecoderLayer, BartPre
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )

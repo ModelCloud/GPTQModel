@@ -10,7 +10,6 @@ from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.expert_selection import typed_selection
@@ -22,10 +21,12 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
-    slice_logits_to_keep,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..mistral import modeling_mistral as mistral
 from .configuration_deepseek_v3 import DeepseekV3Config

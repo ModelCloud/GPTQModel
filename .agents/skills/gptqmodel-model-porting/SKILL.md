@@ -101,8 +101,9 @@ vocabulary before publishing.
 
 Import framework primitives from `gptqmodel/models/ports/runtime`, not from
 `transformers.modeling_*`. That package owns the attention backends, gradient
-checkpointing layer, flash-attention kwargs, output dataclasses, and generic
-task heads. Ports inherit the package-owned base in `runtime/model_base.py`.
+checkpointing layer, forward decorators, output-capture hooks
+(`capture_outputs`, `OutputRecorder`), flash-attention kwargs, output
+dataclasses, and generic task heads. Ports inherit the package-owned base in `runtime/model_base.py`.
 The framework loader and saver are confined to `runtime/_framework_io.py`, the
 single checkpoint-boundary bridge; do not add a second import of
 `transformers.modeling_utils` anywhere in the package.

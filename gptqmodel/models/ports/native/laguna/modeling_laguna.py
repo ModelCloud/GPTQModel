@@ -5,11 +5,15 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import GradientCheckpointingLayer, MoeCausalLMOutputWithPast, MoeModelOutputWithPast
+from ...runtime import (
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    OutputRecorder,
+)
 from ..dense_mlp import ActivatedGatedMLP
 from ..lfm2.modeling_lfm2 import Lfm2Attention, Lfm2RMSNorm, Lfm2RotaryEmbedding
 from ..lfm2_moe.modeling_lfm2_moe import (

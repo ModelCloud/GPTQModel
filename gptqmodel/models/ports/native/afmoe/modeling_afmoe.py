@@ -9,11 +9,12 @@ from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import (
     create_masks_for_generate,
 )
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     MoeModelOutputWithPast,
+    OutputRecorder,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

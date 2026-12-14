@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Solar Open grouped-query decoder with shared and routed experts."""
 
-from transformers.utils.output_capturing import OutputRecorder
-
+from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as moe
 from ..llama.modeling_llama import (
     LlamaAttention,

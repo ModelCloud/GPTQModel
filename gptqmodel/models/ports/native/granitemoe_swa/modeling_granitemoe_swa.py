@@ -4,11 +4,10 @@
 
 import torch
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import FlashAttentionKwargs, MoeModelOutputWithPast
+from ...runtime import FlashAttentionKwargs, MoeModelOutputWithPast, OutputRecorder
 from ..granite_swa.modeling_granite_swa import (
     GraniteSWAAttention,
     GraniteSWAModel,

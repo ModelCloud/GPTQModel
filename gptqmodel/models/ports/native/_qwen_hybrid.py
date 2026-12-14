@@ -6,7 +6,6 @@ import torch
 from torch import nn
 from transformers import initialization as init
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel.utils.leapquant import make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.nn import apply_rotary_prefix
@@ -15,6 +14,7 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

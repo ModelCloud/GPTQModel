@@ -34,7 +34,6 @@ from transformers.masking_utils import create_causal_mask, create_recurrent_atte
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring, torch_compilable_check
 from transformers.utils.generic import accepts_precomputed_kwargs
-from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import (
     get_vision_attention_seqlens,
     get_vision_interpolation_indices_and_weights,
@@ -62,6 +61,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

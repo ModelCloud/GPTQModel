@@ -5,20 +5,18 @@
 from dataclasses import dataclass
 
 from torch import nn
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-)
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
 from ...runtime import (
     BaseModelOutputWithPooling,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
+    OutputRecorder,
 )
 from .._qwen_delta import (
     GatedDeltaNet,

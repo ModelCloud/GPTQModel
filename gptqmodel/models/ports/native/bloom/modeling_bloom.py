@@ -8,20 +8,17 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
+
 from gptqmodel_torch.attention import alibi_key_padding
 
 from ...runtime import (
+    BaseModelOutputWithPastAndCrossAttentions,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
-from transformers.utils.output_capturing import capture_outputs
-
-from ...runtime import (
-    BaseModelOutputWithPastAndCrossAttentions,
     GradientCheckpointingLayer,
+    capture_outputs,
+    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativePreTrainedModel

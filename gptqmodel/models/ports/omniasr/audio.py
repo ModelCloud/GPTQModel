@@ -6,7 +6,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.masking_utils import create_bidirectional_mask
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -15,6 +14,8 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
+    OutputRecorder,
+    capture_outputs,
     merge_with_config_defaults,
 )
 from .configuration import OmniASRAudioConfig

@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mixtral import select_expert_scores
@@ -18,7 +17,7 @@ from ..native.llama.modeling_llama import (
     eager_attention_forward,
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoePreTrainedModel
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class JetMoeConfig(LlamaConfig):

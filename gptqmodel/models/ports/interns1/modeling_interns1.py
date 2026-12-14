@@ -26,7 +26,6 @@ from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
 from transformers.utils import ModelOutput, is_torchdynamo_compiling, torch_int
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
@@ -41,6 +40,7 @@ from ..runtime import (
     FlashAttentionKwargs,
     GradientCheckpointingLayer,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

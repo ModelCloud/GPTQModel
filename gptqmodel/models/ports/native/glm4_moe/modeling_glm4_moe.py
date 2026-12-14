@@ -4,9 +4,8 @@
 
 import torch
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, deprecate_kwarg
+from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder, deprecate_kwarg
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..llama.modeling_llama import eager_attention_forward

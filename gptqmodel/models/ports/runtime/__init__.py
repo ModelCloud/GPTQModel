@@ -20,6 +20,15 @@ from .layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
+from .output_capturing import (
+    OutputRecorder,
+    capture_outputs,
+    install_all_output_capturing_hooks,
+    maybe_install_capturing_hooks,
+    resolve_hidden_states_indices,
+    select_hidden_states,
+    selected_hidden_states,
+)
 from .outputs import (
     BaseModelOutput,
     BaseModelOutputWithNoAttention,
@@ -63,6 +72,13 @@ __all__ = [
     "can_return_tuple",
     "deprecate_kwarg",
     "merge_with_config_defaults",
+    "OutputRecorder",
+    "capture_outputs",
+    "select_hidden_states",
+    "selected_hidden_states",
+    "resolve_hidden_states_indices",
+    "maybe_install_capturing_hooks",
+    "install_all_output_capturing_hooks",
     "GradientCheckpointingLayer",
     "GenericForQuestionAnswering",
     "GenericForSequenceClassification",

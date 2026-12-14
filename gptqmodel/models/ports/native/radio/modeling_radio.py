@@ -7,7 +7,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.utils import ModelOutput
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,6 +15,7 @@ from ...runtime import (
     BaseModelOutput,
     GradientCheckpointingLayer,
     can_return_tuple,
+    capture_outputs,
     merge_with_config_defaults,
 )
 from ..auto import NativePreTrainedModel

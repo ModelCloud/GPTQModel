@@ -9,7 +9,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
@@ -21,7 +20,9 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
+    OutputRecorder,
     PreTrainedModel,
+    capture_outputs,
     merge_with_config_defaults,
 )
 from .checkpoint import weight_mapping

@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM mixture-of-experts decoder built on the shared grouped router and expert kernels."""
 
-from transformers.utils.output_capturing import OutputRecorder
-
 from gptqmodel_torch.mla import scaled_index_scores
 
+from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from .configuration_glm_moe_dsa import GlmMoeDsaConfig

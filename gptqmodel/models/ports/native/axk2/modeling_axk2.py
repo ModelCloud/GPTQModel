@@ -5,13 +5,12 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.attention import split_gated_query
 from gptqmodel_torch.axk2 import _AXK2GatedNorm, _AXK2GateMLP
 from gptqmodel_torch.mla import scaled_index_scores
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS
+from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from ..mistral import modeling_mistral as mistral
