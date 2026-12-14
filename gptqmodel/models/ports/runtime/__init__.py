@@ -42,6 +42,7 @@ from .masking import (
     find_first_full_attention_index,
     sliding_window_bidirectional_overlay,
 )
+from .moe import ALL_EXPERTS_FUNCTIONS, ExpertsInterface, use_experts_implementation
 from .output_capturing import (
     OutputRecorder,
     capture_outputs,
@@ -120,6 +121,9 @@ __all__ = [
     "get_vision_position_ids",
     "get_vision_window_index",
     "ALL_MASK_ATTENTION_FUNCTIONS",
+    "ALL_EXPERTS_FUNCTIONS",
+    "ExpertsInterface",
+    "use_experts_implementation",
     "LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING",
     "create_bidirectional_mask",
     "create_causal_mask",

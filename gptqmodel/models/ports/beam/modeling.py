@@ -8,7 +8,6 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter, WeightRenaming
 from transformers.generation import GenerationMixin
-from transformers.integrations import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.beam import (
@@ -37,6 +36,7 @@ from ..runtime import (
     create_causal_mask,
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
 from ..runtime import initialization as init
 from .configuration import BeamConfig

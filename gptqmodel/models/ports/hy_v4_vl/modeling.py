@@ -8,7 +8,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin
-from transformers.integrations import use_experts_implementation
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
@@ -32,6 +31,7 @@ from ..runtime import (
     can_return_tuple,
     create_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
 from ..runtime._framework_io import load_pretrained_model
 from .checkpoint import checkpoint_mapping

@@ -152,7 +152,9 @@ interpolation taps), the mask builders (`runtime.masking`:
 `create_causal_mask`, `create_sliding_window_causal_mask`,
 `create_bidirectional_mask`, `create_chunked_causal_mask`,
 `create_recurrent_attention_mask`, `create_compression_mask`,
-`create_masks_for_generate`), and the generic task heads. It never imports
+`create_masks_for_generate`), the MoE expert dispatch
+(`use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS`),
+and the generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
 that every port inherits. The framework loader and saver are confined to
