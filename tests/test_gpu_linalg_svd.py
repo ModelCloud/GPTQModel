@@ -33,7 +33,7 @@ def _check_factors(matrix, result):
     assert (s >= 0).all()
 
 
-@pytest.mark.parametrize("shape", [(4, 3), (4, 8), (7, 8), (8, 8), (2, 6, 16, 48), (16, 32, 64), (32, 64, 32), (8, 64, 64), (16, 96, 96), (32, 128, 128)])
+@pytest.mark.parametrize("shape", [(4, 3), (4, 8), (7, 8), (8, 8), (2, 6, 16, 48), (16, 32, 64), (32, 64, 32), (12, 64, 64), (16, 96, 96), (32, 128, 128)])
 def test_svd_factors(device, shape):
     generator = torch.Generator().manual_seed(71)
     matrix = torch.randn(shape, generator=generator).to(device)
@@ -88,7 +88,7 @@ def test_svd_rejects_unsupported_and_keeps_empty_batch_shape(device):
     torch.testing.assert_close(result, torch.linalg.svd(matrix, full_matrices=False))
 
 
-@pytest.mark.parametrize("shape", [(8, 8), (4, 8), (8, 4), (8, 64, 64), (16, 64, 32)])
+@pytest.mark.parametrize("shape", [(8, 8), (4, 8), (8, 4), (12, 64, 64), (16, 64, 32)])
 @pytest.mark.parametrize("rank_deficient", [False, True])
 def test_pinv_factors(device, shape, rank_deficient):
     generator = torch.Generator().manual_seed(81)
@@ -206,6 +206,13 @@ def test_blackwell_long_rectangular_batch_floors(device):
         assert _gpu_svd.svd_supported(eligible, full_matrices=False)
 
 
+@pytest.mark.parametrize("order", [49, 56, 63, 64])
+def test_square_jacobi_batch_floor(device, order):
+    matrix = torch.empty((12, order, order), device=device)
+    assert _gpu_svd.svd_supported(matrix, full_matrices=False)
+    assert _gpu_svd.svd_supported(matrix[:11], full_matrices=False) is (torch.version.hip is not None)
+
+
 def test_native_svd_and_pinv_on_noncurrent_device(device):
     other = next((
         torch.device("cuda", index) for index in range(torch.cuda.device_count())
@@ -217,7 +224,7 @@ def test_native_svd_and_pinv_on_noncurrent_device(device):
 
     stream = torch.cuda.Stream(device=other)
     generator = torch.Generator().manual_seed(687)
-    matrix = torch.randn((2, 4, 64, 64), generator=generator)
+    matrix = torch.randn((3, 4, 64, 64), generator=generator)
     matrix += 16 * torch.eye(64)
     with torch.cuda.stream(stream):
         source = matrix.to(other)

@@ -60,6 +60,10 @@ def svd_supported(
         floor = 1 if torch.version.hip else _CUDA_RECTANGULAR_BATCH_FLOORS[cols]
         return count >= floor
     if cols <= 64:
+        if torch.version.hip is None and 49 <= cols == rows:
+            # Square CUDA inputs with a wide singular spectrum need a larger
+            # batch to amortize the Jacobi work through order 64.
+            return count >= 12
         return count >= 8
     return count >= (16 if cols <= 96 else 32)
 

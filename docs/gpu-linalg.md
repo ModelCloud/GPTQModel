@@ -915,6 +915,8 @@ The FP32 SVD and pseudoinverse share FP64 one-sided Jacobi rotations.
 The RTX 5090 uses the input device's `sm_120` build. The R9700 also
 qualifies additional matrices with up to 32 rows and columns through
 128 batch entries. Long rectangles have batch floors by GPU and shape.
+On CUDA, square orders 49–64 need a batch of at least 12 to amortize
+the Jacobi work on inputs with a wide singular spectrum.
 Explicit Torch driver and output options follow the Torch path.
 
 | Stage | Before | After |
@@ -946,8 +948,8 @@ qualified random-input sweep.
 
 | GPU | Timed calls | Minimum vs Torch | Median vs Torch | Median vs previous native for orders through 16 |
 | --- | ---: | ---: | ---: | ---: |
-| RTX 4090 | 2,024 | 1.06× | 6.48× | 1.06× |
-| RTX 5090 | 1,994 | 1.19× | 6.17× | — |
+| RTX 4090 | 2,016 | 1.16× | 6.52× | 1.06× |
+| RTX 5090 | 1,986 | 1.19× | 6.19× | — |
 | Radeon AI PRO R9700 | 2,770 | 1.49× | 9.45× | 1.18× |
 
 The 740 newly covered small R9700 calls had a median speedup of

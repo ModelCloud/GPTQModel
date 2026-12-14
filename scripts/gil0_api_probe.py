@@ -953,7 +953,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
 
         device = svd_thread.device
         torch.cuda.set_device(device)
-        for shape in ((3, 8, 8), (2, 4, 64, 64), (4, 16, 224)):
+        for shape in ((3, 8, 8), (3, 4, 64, 64), (4, 16, 224)):
             matrix = torch.randn(shape, generator=svd_thread.generator)
             if shape[-2] == shape[-1]:
                 matrix += (2.0 * shape[-1] ** 0.5) * torch.eye(shape[-1])
