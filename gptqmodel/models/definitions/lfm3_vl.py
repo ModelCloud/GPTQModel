@@ -30,6 +30,7 @@ class LFM3VLQModel(LFM3QModel):
         config_class="gptqmodel.models.ports.lfm3_vl.native.Lfm3VlConfig",
         model_class="gptqmodel.models.ports.lfm3_vl.native.Lfm3VlForConditionalGeneration",
         processor_class="gptqmodel.models.ports.lfm3_vl.native.Lfm3VlNativeProcessor",
+        checkpoint_key_for_load=LFM3QModel.checkpoint_key_for_load,
     )
 
     pre_lm_head_norm_module = "model.language_model.embedding_norm"
@@ -59,7 +60,7 @@ class LFM3VLQModel(LFM3QModel):
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
-            "mlp": ("w1:0", "w3:0", "w2:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

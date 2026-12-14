@@ -2318,8 +2318,8 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.w1",
-            "mlp.w3"
+            "mlp.gate",
+            "mlp.up"
           ],
           "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
@@ -2408,8 +2408,8 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.w1",
-            "mlp.w3"
+            "mlp.gate",
+            "mlp.up"
           ],
           "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }

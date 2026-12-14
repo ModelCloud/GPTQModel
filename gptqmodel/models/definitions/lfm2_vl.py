@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import torch
 from transformers.masking_utils import create_causal_mask
 
+from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
+
 from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -23,7 +25,10 @@ class LFM2VLQModel(BaseQModel):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        checkpoint_key_for_load=import_lfm_mlp_key,
     )
+    checkpoint_key_for_load = staticmethod(import_lfm_mlp_key)
+    checkpoint_key_for_save = staticmethod(export_lfm_mlp_key)
     HF_CONVERSION_MAP_REVERSED = (
         # LFM2-VL mounts `Siglip2VisionModel` directly at `model.vision_tower`.
         # Runtime shell paths therefore expose `model.vision_tower.*`, while
@@ -56,7 +61,7 @@ class LFM2VLQModel(BaseQModel):
                 "out:1",
             ),
             "ffn_norm": ("ffn_norm:!",),
-            "mlp": ("w1:0", "w3:0", "w2:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
