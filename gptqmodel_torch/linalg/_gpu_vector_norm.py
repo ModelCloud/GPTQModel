@@ -16,11 +16,25 @@ _FP32_ROWS = frozenset({(1024, 11008), (4096, 4096)})
 _LOW_PRECISION_ROWS = frozenset({(2048, 8192), (4096, 8192)})
 _HIP_SMALL_ROWS = frozenset({(32, 4096), (64, 4096), (128, 4096), (256, 4096)})
 _HIP_WIDE_ROWS = frozenset({(128, 8192), (256, 8192)})
-_HIP_GLOBAL_COUNTS = {
-    torch.float32: (8 << 20, 16 << 20),
-    torch.float16: (8 << 20, 16 << 20, 32 << 20),
-    torch.bfloat16: (8 << 20,),
+#: Measured element-count ranges for whole-tensor L2 norms. The RTX 4090 and
+#: RTX 5090 keep winning while the tensor fits their L2 cache; the R9700 wins
+#: further out but loses at a few intermediate sizes, so its low-precision
+#: ranges leave those gaps on Torch.
+_CUDA_GLOBAL_BANDS = {
+    torch.float32: ((1 << 20, 16 << 20),),
+    torch.float16: ((1 << 20, 64 << 20),),
+    torch.bfloat16: ((1 << 20, 64 << 20),),
 }
+_HIP_GLOBAL_BANDS = {
+    torch.float32: ((1 << 20, 128 << 20),),
+    torch.float16: ((1 << 20, 2 << 20), (8 << 20, 12 << 20), (32 << 20, 128 << 20)),
+    torch.bfloat16: ((1 << 20, 2 << 20), (8 << 20, 12 << 20), (32 << 20, 128 << 20)),
+}
+
+
+def _global_norm_supported(count: int, dtype: torch.dtype) -> bool:
+    bands = _HIP_GLOBAL_BANDS if torch.version.hip else _CUDA_GLOBAL_BANDS
+    return any(low <= count <= high for low, high in bands.get(dtype, ()))
 
 
 # The row sweeps measure both L2 and max-absolute reductions through dispatch.
@@ -207,11 +221,7 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dt
     if dim is None:
         if ord != 2:
             return False
-        count = x.numel()
-        if torch.version.hip:
-            supported = count in _HIP_GLOBAL_COUNTS[x.dtype]
-        else:
-            supported = count == (16 << 20 if fp32 else 32 << 20)
+        supported = _global_norm_supported(x.numel(), x.dtype)
     elif type(dim) is int and dim in (-1, x.dim() - 1) and x.shape[-1] > 0:
         width = x.shape[-1]
         shape = (x.numel() // width, width)
