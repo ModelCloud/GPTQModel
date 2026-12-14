@@ -23,13 +23,15 @@ from transformers.core_model_loading import (
 )
 from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
 
+from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
+
 
 _GATED_BANKS = ("gate_up_proj", "fused_gate_up")
 _SINGLE_BANKS = (
-    ("down_proj", ("down", "down_proj", "w2"), ("down_proj_bias",)),
-    ("down", ("down", "down_proj", "w2"), ("down_bias", "down_proj_bias")),
-    ("up", ("up", "up_proj"), ("up_bias", "up_proj_bias")),
-    ("up_proj", ("up", "up_proj"), ("up_proj_bias",)),
+    ("down_proj", ("down", "down_proj", "w2"), expert_projection_bias_candidates("down_proj")),
+    ("down", ("down", "down_proj", "w2"), expert_projection_bias_candidates("down")),
+    ("up", ("up", "up_proj"), expert_projection_bias_candidates("up")),
+    ("up_proj", ("up", "up_proj"), expert_projection_bias_candidates("up_proj")),
 )
 _GATED_SPLIT_PAIRS = (("gate", "up"), ("gate_proj", "up_proj"), ("w1", "w3"))
 
