@@ -527,9 +527,10 @@ def gptq_block_update_mlx(
     ``fit`` asks the kernel to fit the segment's grid itself, which is the only
     part of the column loop that is not already here. It is a
     :class:`BlockFit` naming the segment's group width and grid options;
-    ``origin`` is then the block's *original* weights (the fit reads ``W``,
-    which the block pass does not modify, while ``weight`` carries the
-    in-block updates). The fitted grid comes back as
+    ``origin`` is then the block's group-entry weights. Dynamic scheduling
+    starts each processing block on a group boundary, so ``origin`` is the
+    current ``W`` before this segment's in-block updates reach ``weight``. The
+    fitted grid comes back as
     ``(fit_scale, fit_zero, fit_code_lo, fit_code_hi)``, each ``[rows, 1]``.
     """
     if mx is None:
@@ -560,7 +561,7 @@ def gptq_block_update_mlx(
 
     if fit is not None:
         if origin is None or origin.shape != weight.shape:
-            raise ValueError("fit needs origin to hold the block's original weights")
+            raise ValueError("fit needs origin to hold the block's group-entry weights")
         if fit.width != stop - start:
             raise ValueError(
                 f"fit width {fit.width} must span the segment [{start}, {stop})"

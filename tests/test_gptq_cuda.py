@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.gptq import GPTQ, _dynamic_group_processing_blocks
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 
 
@@ -84,7 +84,14 @@ def test_fused_gptq_matches_eager_exactly(
     fused = quantize(disable_fusion=False)
     torch.cuda.synchronize(device)
 
-    assert len(launches) == columns // 128
+    processing_group_size = -1 if static_groups else group_size
+    expected_launches = sum(
+        stop - start == 128
+        for start, stop in _dynamic_group_processing_blocks(
+            columns, 128, processing_group_size
+        )
+    )
+    assert len(launches) == expected_launches
     for index in (0, 1, 2, 3):
         torch.testing.assert_close(fused[index], eager[index], rtol=0, atol=0)
     assert fused[5] == eager[5]

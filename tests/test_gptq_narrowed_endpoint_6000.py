@@ -28,7 +28,7 @@ import torch.nn as nn
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.gptq import GPTQ, _dynamic_group_processing_blocks
 
 
 WIDTH = 32
@@ -255,14 +255,19 @@ def test_cuda_eager_and_fused_paths_agree_and_stay_finite(monkeypatch, sym, fuse
     layer = nn.Linear(width, width, bias=False, dtype=torch.float16, device=device)
     with torch.no_grad():
         layer.weight.copy_(weight)
-    task = GPTQ(layer, _config(4, sym=sym, group_size=32))
+    task = GPTQ(layer, _config(4, sym=sym, group_size=128))
     task.quantizer.configure(perchannel=True)
     task.add_batch(torch.eye(width, dtype=torch.float16, device=device).unsqueeze(0), None)
     quantized, scale, zero, g_idx, *_rest = task.quantize(blocksize=128)
     torch.cuda.synchronize(device)
 
-    # The trigger must actually run: two 128-column blocks.
-    assert len(launches) == (2 if fused else 0)
+    # The fused trigger must actually run: two 128-column processing blocks.
+    expected_launches = sum(
+        stop - start == 128
+        for start, stop in _dynamic_group_processing_blocks(256, 128, 128)
+    )
+    assert expected_launches == 2
+    assert len(launches) == (expected_launches if fused else 0)
     assert quantized.dtype == torch.float16
     assert torch.isfinite(quantized).all(), f"sym={sym} fused={fused} amax={magnitude}"
     assert quantized.abs().max().item() <= FP16_MAX
