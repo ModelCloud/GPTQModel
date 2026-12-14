@@ -7,7 +7,7 @@ import copy
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
+from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
 from .. import _qwen2_vision as vision

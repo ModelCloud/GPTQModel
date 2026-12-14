@@ -145,7 +145,9 @@ dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
 `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), the
 `torch.compile` helpers (`is_torchdynamo_compiling`, `is_tracing`, `torch_int`,
 `torch_compilable_check`), the guarded initializers
-(`runtime.initialization`, imported as `init`), and the generic task heads. It never imports
+(`runtime.initialization`, imported as `init`), the vision precompute helpers
+(`runtime.vision`: packed attention bounds, rotary position ids, window indices,
+interpolation taps), and the generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
 that every port inherits. The framework loader and saver are confined to
