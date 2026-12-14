@@ -372,6 +372,8 @@ encoding and decoding. The bit widths control the packed payload independently
 of the table. Stock `cptc` is the default. See the
 [SealKV configuration reference](sealkv-k2v2-research.md#shared-tables-in-the-runtime) for the `balance`, `two_direction_fit`, and `dynamic` fields and the measured Qwen module-selection patterns.
 
+On MLX, `SealKVConfig.value_contrast_rate2()` selects the key-only two-direction fit. Pass `value_scales="per-token"` or `value_scales="four-token"` to fit value scales as well. Both presets improved all 60 comparisons against the key-only fit on Qwen4-35B-A3B layers 3 and 7, using the existing K2V2 layout. [Value-scale presets and Qwen4 results](sealkv-k2v2-research.md#value-scale-presets)
+
 The cache protects the first 128 tokens and a recent window
 of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
 Block means, per-token scales and protected tokens add to the payload size.
