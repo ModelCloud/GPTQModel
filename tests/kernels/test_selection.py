@@ -2623,3 +2623,62 @@ def test_auto_placement_without_a_visible_device_falls_back_to_cpu(monkeypatch, 
     monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
 
     assert normalize_device_placement(None, "accel") is DEVICE.CPU
+
+
+def test_mlx_auto_selection_honors_model_dtype(monkeypatch):
+    """MLX AUTO must not commit to a holder that rejects the model dtype."""
+
+    import sys
+    from types import ModuleType
+
+    from gptqmodel.models import loader
+    from gptqmodel.nn_modules.qlinear.mlx import GPTQMarlinMlxQuantLinear
+
+    mlx_lm = ModuleType("mlx_lm")
+    mlx_lm_utils = ModuleType("mlx_lm.utils")
+    mlx_lm_utils._get_classes = lambda _config: (object, object)
+    mlx_lm.utils = mlx_lm_utils
+    monkeypatch.setitem(sys.modules, "mlx_lm", mlx_lm)
+    monkeypatch.setitem(sys.modules, "mlx_lm.utils", mlx_lm_utils)
+
+    # Keep this policy regression runnable on non-Apple CI. The real selector
+    # still performs its dtype check; only the host/runtime availability gates
+    # are replaced with the conditions present on supported Metal hardware.
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        GPTQMarlinMlxQuantLinear,
+        "cached_validate_once",
+        classmethod(lambda cls: (True, None)),
+    )
+
+    qcfg = SimpleNamespace(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        pack_dtype=torch.int32,
+        dynamic=None,
+        rotation=None,
+    )
+
+    def select(dtype):
+        config = SimpleNamespace(
+            dtype=dtype,
+            to_dict=lambda: {"model_type": "qwen3_5"},
+        )
+        return loader._auto_select_mlx_backend(
+            BACKEND.AUTO,
+            DEVICE.MPS,
+            config,
+            qcfg,
+            METHOD.GPTQ,
+            FORMAT.MARLIN,
+            None,
+        )
+
+    clear_validation_cache()
+    try:
+        assert select(torch.float16) is BACKEND.MLX
+        assert select(torch.bfloat16) is BACKEND.AUTO
+    finally:
+        clear_validation_cache()

@@ -586,10 +586,21 @@ def _admit_checkpoint_backend(entry, backend, qcfg):
     raise error(message.format(backend=backend, auto=auto))
 
 
-def _auto_select_mlx_backend(backend, device, config, qcfg, quant_method, format_code, adapter):
+def _auto_select_mlx_backend(
+    backend,
+    device,
+    config,
+    qcfg,
+    quant_method,
+    format_code,
+    adapter,
+    dtype: Optional[torch.dtype] = None,
+):
     """Select MLX when its Metal runtime can use the checkpoint directly."""
     if backend != BACKEND.AUTO or adapter is not None or qcfg.dynamic or resolve_model_rotation(qcfg):
         return backend
+    if dtype is None:
+        dtype = get_hf_config_dtype(config)
     if quant_method == METHOD.GGUF and getattr(getattr(qcfg, "runtime_bits", None), "name", None) not in {
             "q1_0", "q1_0_g128", "q2_0", "q4_0", "q8_0", "q4_k", "q4_k_s", "q4_k_m",
             "q5_k", "q5_k_s", "q5_k_m", "q6_k"}:
@@ -616,6 +627,7 @@ def _auto_select_mlx_backend(backend, device, config, qcfg, quant_method, format
             quant_method=quant_method,
             device=DEVICE.MPS,
             pack_dtype=qcfg.pack_dtype,
+            dtype=dtype,
         )
         _get_classes(config.to_dict())
     except (ImportError, ValueError, NotImplementedError):
@@ -4239,7 +4251,7 @@ def ModelLoader(cls):
         backend = normalize_backend(backend, quant_method=export_quant_method)
         backend = backend_for_activation(qcfg.activation_mode, backend)
         backend = _auto_select_mlx_backend(
-            backend, device, config, qcfg, export_quant_method, format_code, adapter
+            backend, device, config, qcfg, export_quant_method, format_code, adapter, dtype
         )
 
         admission_key = native_gguf_qspec.tensor_qtype.name if native_gguf_qspec is not None else format_code
