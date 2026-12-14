@@ -2208,6 +2208,16 @@ def _stream_state_dict_to_layer_dirs(
     layer_groups: Dict[str, bool] = {}
     for tensor_name, tensor_source in state_dict.items():
         group_name, is_layer_group = _resolve_layer_split_group(tensor_name, layer_prefixes)
+        if group_name:
+            try:
+                validate_relative_checkpoint_path(
+                    group_name, kind="split_by='layer' group name"
+                )
+            except CheckpointPathError as exc:
+                raise CheckpointPathError(
+                    f"Unsafe split_by='layer' group derived from checkpoint tensor "
+                    f"{tensor_name!r}: {exc}"
+                ) from exc
         group = grouped_state_dict.setdefault(group_name, {})
         group[tensor_name] = tensor_source
         layer_groups[group_name] = is_layer_group
@@ -2244,7 +2254,17 @@ def _stream_state_dict_to_layer_dirs(
 
         if staging_dir is None:
             os.makedirs(group_dir, exist_ok=True)
-        staged_group = None if staging_dir is None else join(staging_dir, relative_prefix)
+            staged_group = None
+        elif relative_prefix:
+            # The group name came from a checkpoint tensor. Re-resolve it at the
+            # write boundary so staging cannot be redirected through a symlink.
+            staged_group = resolve_checkpoint_path(
+                staging_dir,
+                group_dir_name,
+                kind="split_by='layer' staged group path",
+            )
+        else:
+            staged_group = staging_dir
 
         group_expected_files, group_tensor_to_filename, group_total_size = streaming_state_dict_to_shards(
             group_state_dict,
