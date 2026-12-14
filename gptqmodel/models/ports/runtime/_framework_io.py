@@ -16,6 +16,7 @@ from dataclasses import replace
 import torch
 from transformers.core_model_loading import (
     Concatenate,
+    Interleave,
     MergeModulelist,
     Transpose,
     WeightConverter,
@@ -99,6 +100,7 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
     converters = []
     for prefix, module, params in fused_modules:
         is_transposed = bool(getattr(module, "is_transposed", False))
+        is_concatenated = bool(getattr(module, "is_concatenated", True))
         prefixes = _candidate_prefixes(prefix, base_prefix)
 
         # 1. Gated fused banks (gate_up_proj / fused_gate_up) + optional 2D bias.
@@ -131,6 +133,8 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
                 existing_mapping, target_key, (f".{gate_leaf}.weight", f".{up_leaf}.weight")
             ):
                 ops = [MergeModulelist(dim=0), Concatenate(dim=1)]
+                if not is_concatenated:
+                    ops.append(Interleave(dim=1, inverse=True))
                 if is_transposed:
                     ops.append(Transpose(dim0=1, dim1=2))
                 converters.append(
@@ -159,6 +163,9 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
                 if not _existing_converter_matches(
                     existing_mapping, bias_target, (f".{gate_leaf}.bias", f".{up_leaf}.bias")
                 ):
+                    bias_ops = [MergeModulelist(dim=0), Concatenate(dim=1)]
+                    if not is_concatenated:
+                        bias_ops.append(Interleave(dim=1, inverse=True))
                     converters.append(
                         WeightConverter(
                             source_patterns=[
@@ -166,7 +173,7 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
                                 f"{matched_prefix}.*.{up_leaf}.bias",
                             ],
                             target_patterns=bias_target,
-                            operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
+                            operations=bias_ops,
                         )
                     )
 

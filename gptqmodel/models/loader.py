@@ -1865,7 +1865,9 @@ def _routed_experts_forward(self, hidden_states, top_k_index, top_k_weights):
             gate_out = expert.gate(current_state)
             up_out = expert.up(current_state)
             if hasattr(self, "_apply_gate"):
-                current = self._apply_gate(torch.cat([gate_out, up_out], dim=-1))
+                from gptqmodel_torch.defusing.modeling.moe_experts_interface import _fuse_gate_up
+
+                current = self._apply_gate(_fuse_gate_up(self, gate_out, up_out))
             else:
                 current = self.act_fn(gate_out) * up_out
         else:

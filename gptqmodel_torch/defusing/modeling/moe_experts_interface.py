@@ -75,12 +75,29 @@ def _apply_expert_gate(
         return act_fn(up_out)
 
     if hasattr(module, "_apply_gate"):
-        return module._apply_gate(torch.cat([gate_out, up_out], dim=-1))
+        return module._apply_gate(_fuse_gate_up(module, gate_out, up_out))
 
     act_fn = getattr(module, "act_fn", None)
     if act_fn is None:
         raise AttributeError(f"{module.__class__.__name__} must define either `_apply_gate` or `act_fn`.")
     return act_fn(gate_out) * up_out
+
+
+def _fuse_gate_up(
+    module: nn.Module,
+    gate_out: torch.Tensor,
+    up_out: torch.Tensor,
+) -> torch.Tensor:
+    """Rebuild the fused gate/up layout a module's ``_apply_gate`` expects.
+
+    Most expert banks concatenate ``[gate; up]``. GPT-OSS stores the fused
+    projection interleaved as ``[gate_0, up_0, gate_1, up_1, ...]`` and marks
+    that with ``is_concatenated = False`` on the experts module.
+    """
+
+    if getattr(module, "is_concatenated", True):
+        return torch.cat([gate_out, up_out], dim=-1)
+    return torch.stack((gate_out, up_out), dim=-1).flatten(-2)
 
 
 def linear_loop_experts_forward(
@@ -525,6 +542,7 @@ def _unfuse_experts_weights_inplace(
     # Phase 1: Split fused projections (e.g., gate_up_proj -> gate + up) into separate 3D tensors
     extra_projections = {}
     fused_to_remove = []
+    is_concatenated = bool(getattr(module, "is_concatenated", True))
     for proj_name, config in detected_projections.items():
         split_into = config.get("split_into")
         if not split_into:
@@ -534,14 +552,29 @@ def _unfuse_experts_weights_inplace(
             continue
         # Split along output dimension
         split_dim = 2 if is_transposed else 1
-        split_params = param.chunk(len(split_into), dim=split_dim)
+        if is_concatenated:
+            split_params = param.chunk(len(split_into), dim=split_dim)
+        else:
+            # Interleaved bank: [gate_0, up_0, gate_1, up_1, ...].
+            if len(split_into) != 2:
+                raise ValueError(
+                    f"Interleaved fused expert projection {proj_name!r} expects two targets, "
+                    f"got {len(split_into)}."
+                )
+            if is_transposed:
+                split_params = (param[..., ::2], param[..., 1::2])
+            else:
+                split_params = (param[:, ::2, :], param[:, 1::2, :])
 
         # Also split bias if present (e.g., gate_up_proj_bias -> gate_proj_bias + up_proj_bias)
         bias_name = f"{proj_name}_bias"
         bias_param = _get_registered_tensor(module, bias_name)
         bias_splits = None
         if isinstance(bias_param, torch.Tensor) and bias_param.dim() == 2:
-            bias_splits = bias_param.chunk(len(split_into), dim=1)
+            if is_concatenated:
+                bias_splits = bias_param.chunk(len(split_into), dim=1)
+            else:
+                bias_splits = (bias_param[:, ::2], bias_param[:, 1::2])
 
         for i, (split_name, split_param) in enumerate(zip(split_into, split_params)):
             # Avoid .contiguous() here — _unfuse_single_projection will handle it
