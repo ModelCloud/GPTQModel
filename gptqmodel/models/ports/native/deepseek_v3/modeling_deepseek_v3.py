@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from ...runtime import initialization as init
 from transformers.cache_utils import DynamicCache
-from transformers.integrations.moe import use_experts_implementation
+from ...runtime import use_experts_implementation
 from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN

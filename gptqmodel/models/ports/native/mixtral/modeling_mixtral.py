@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.integrations.moe import use_experts_implementation
+from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 

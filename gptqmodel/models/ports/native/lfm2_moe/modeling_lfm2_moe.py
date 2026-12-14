@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.integrations.moe import use_experts_implementation
+from ...runtime import use_experts_implementation
 
 from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, OutputRecorder
 from ..lfm2.modeling_lfm2 import (

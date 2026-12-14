@@ -12,7 +12,6 @@ from gptqmodel.models.ports.runtime import (
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
 )
-
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
 from ...utils.device import get_device

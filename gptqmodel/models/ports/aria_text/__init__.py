@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from transformers.integrations import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -19,7 +18,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import GradientCheckpointingLayer, use_experts_implementation
 
 
 class AriaTextConfig(LlamaConfig):

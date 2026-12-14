@@ -32,7 +32,6 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.integrations import use_experts_implementation
 
 from gptqmodel_torch.inkling2_layers import Inkling2LoopSoftcap, Inkling2LoopSoftcappedSwiGLU
 
@@ -44,6 +43,7 @@ from ....utils.nvfp4_triton import (
     scaled_wxa16_available,
 )
 from ....utils.refusion import RefusionContractError, assert_refusable
+from ..runtime import use_experts_implementation
 
 
 def _expert_activation(config) -> Inkling2LoopSoftcappedSwiGLU:

@@ -7,7 +7,7 @@ import math
 import torch
 from torch import nn
 from ...runtime import initialization as init
-from transformers.integrations.moe import use_experts_implementation
+from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
