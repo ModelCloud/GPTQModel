@@ -310,7 +310,8 @@ U+FFFD so malformed byte-run replacement follows the saved graph.
 The native calibration encoder introduced by #9474 retains one verified
 `SavedGraph` through a weak-key cache. A provider vocabulary change or a graph
 encode failure permanently disqualifies that snapshot: the state must stop
-using the graph and release it before falling back to provider encoding.
+using the graph and release it before falling back to provider encoding. The
+retirement lifecycle is introduced by #9505.
 
 ```mermaid
 flowchart TD
@@ -334,9 +335,9 @@ flowchart TD
 
 | Lifecycle state | Earlier behavior | Current behavior | Code evidence |
 | --- | --- | --- | --- |
-| Vocabulary growth after the direct graph lookup | Disabled dispatch but retained `state.graph` and `state.vocab_size` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:43-48`, `:151-160` |
-| Graph encode exception | Disabled dispatch but retained `state.graph` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:162-170` |
-| Vocabulary mismatch during graph construction | Cleared the graph but kept the obsolete vocabulary size | The same retirement path clears all retained snapshot state | `gptqmodel_torch/tokenization/saved_graph_encode.py:121-132` |
+| Vocabulary growth after the direct graph lookup | Disabled dispatch but retained `state.graph` and `state.vocab_size` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:46-51`, `:163-167` |
+| Graph encode exception | Disabled dispatch but retained `state.graph` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:174-178` |
+| Vocabulary mismatch during graph construction | Cleared the graph but kept the obsolete vocabulary size | The same retirement path clears all retained snapshot state | `gptqmodel_torch/tokenization/saved_graph_encode.py:124-136` |
 
 ## XVERSE Metaspace and ByteFallback decode
 
