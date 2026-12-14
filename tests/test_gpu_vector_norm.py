@@ -220,7 +220,20 @@ def test_new_swept_row_norm_regions_use_native_dispatch(device):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize(
     ("rows", "width"),
-    [(170, 4096), (384, 4096), (170, 5120), (170, 6144), (256, 8192), (1024, 8192)],
+    [
+        (170, 2048),
+        (256, 3072),
+        (384, 3584),
+        (170, 4096),
+        (384, 4096),
+        (170, 5120),
+        (170, 6144),
+        (256, 8192),
+        (1024, 8192),
+        (170, 11008),
+        (1024, 12288),
+        (2048, 16384),
+    ],
 )
 def test_low_precision_row_norm_regions_use_native_dispatch(device, dtype, rows, width):
     x = torch.randn((rows, width), device=device, dtype=dtype)

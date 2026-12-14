@@ -463,22 +463,22 @@ PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 3
 ### Low-precision projection rows
 
 The FP16 and BF16 row tables now cover the projection widths that GPTQ,
-GPTAQ, and FOEM actually meet, from 4096 through 16384. Rows were measured
+GPTAQ, and FOEM actually meet, from 2048 through 16384. Rows were measured
 from 16 through 3072 on every device; each entry won on both low-precision
 dtypes before it was admitted. The Blackwell table also drops a stale
 rejection at 1536 rows for width 6144, which now wins 2.3×, and lowers the
 minimum row count for the widest projections.
 
-| Device | Widths with expanded coverage | Measured cases | Minimum | Median | Maximum |
+| Device | Widths covered | Measured cases | Minimum | Median | Maximum |
 | --- | --- | ---: | ---: | ---: | ---: |
-| RTX 4090 | 4096, 5120, 6144, 8192 | 142 | 1.14× | 2.12× | 5.17× |
-| RTX 5090 | 4096, 5120, 6144, 8192, 11008, 12288, 14336, 16384 | 246 | 1.15× | 1.52× | 5.85× |
-| Radeon AI PRO R9700 | 4096, 5120, 6144, 8192 | 150 | 1.06× | 2.14× | 3.26× |
+| RTX 4090 | 2048–16384 | 382 | 1.11× | 1.51× | 5.16× |
+| RTX 5090 | 2048–16384 | 374 | 1.13× | 2.07× | 5.74× |
+| Radeon AI PRO R9700 | 2048–16384 | 286 | 1.06× | 1.89× | 3.26× |
 
-The RTX 5090 L2 sweep covers 246 FP16/BF16 cases and the maximum-absolute
-sweep covers the same 246, both with a 1.14× minimum. R9700 row counts
-stay an explicit list because its reductions lose to Torch near 512 and
-1024 rows at these widths.
+The RTX 5090 maximum-absolute sweep covers the same 374 FP16/BF16 cases
+with a 1.13× minimum and a 2.14× median. R9700 row counts stay an explicit
+list because its reductions lose to Torch near 512, 1024, 1536, and 2048
+rows at the narrow widths.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
