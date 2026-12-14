@@ -14,6 +14,7 @@ from .owned_bytelevel import _UNSET, _DecodeVocabulary, _OwnedDecode, _supports_
 
 # Larger BPE tables can cost hundreds of milliseconds on the first long row.
 _MAX_BPE_VOCAB_SIZE = 32_768
+_MAX_AMORTIZED_BPE_VOCAB_SIZE = 262_144
 
 
 def _native_decoder_builders():
@@ -28,13 +29,13 @@ def _native_decoder_builders():
     return _native_byte_fallback_decoder, _decode_skip_bits
 
 
-def _byte_fallback_descriptor(backend):
+def _byte_fallback_descriptor(backend, *, max_bpe_vocab_size=_MAX_BPE_VOCAB_SIZE):
     decoder = backend.decoder
     if type(decoder) is not decoders.Sequence:
         return None
     model = type(backend.model)
     if model is not models.Unigram and (
-        model is not models.BPE or backend.get_vocab_size() > _MAX_BPE_VOCAB_SIZE
+        model is not models.BPE or backend.get_vocab_size() > max_bpe_vocab_size
     ):
         return None
     node = json.loads(decoder.__getstate__())
@@ -97,10 +98,13 @@ def _decode_row(decode, strip, ids, *, skip_bits=None):
 
 
 class _OwnedByteFallbackDecode(_OwnedDecode):
-    def __init__(self, backend, build_decoder, build_skip_mask, build_limit=sys.maxsize, *, descriptor=None):
+    def __init__(
+        self, backend, build_decoder, build_skip_mask, build_limit=sys.maxsize, *, descriptor=None, build_after_ids=0,
+    ):
         super().__init__(backend, build_decoder)
         self.build_limit = build_limit
         self._descriptor = descriptor
+        self._remaining_build_ids = build_after_ids
         self._build_locks[True] = self._build_locks[False]
         self._build_skip_mask = build_skip_mask
         self._shared = _UNSET
@@ -132,3 +136,14 @@ class _OwnedByteFallbackDecode(_OwnedDecode):
         elif (decode := getattr(decoder, "_try_decode_compact_strict", None)) is not None:
             return partial(_decode_row, decode, strip)
         return None
+
+
+def owned_serialized_byte_fallback_decode(backend):
+    descriptor = _byte_fallback_descriptor(backend, max_bpe_vocab_size=_MAX_AMORTIZED_BPE_VOCAB_SIZE)
+    if descriptor is None or (builders := _native_decoder_builders()) is None:
+        return None
+    size = backend.get_vocab_size() if type(backend.model) is models.BPE else 0
+    # Avoid building a large table for a handful of requests. Wait until
+    # measured decode volume can pay for the vocabulary pass.
+    build_after_ids = 2 * size if size > _MAX_BPE_VOCAB_SIZE else 0
+    return _OwnedByteFallbackDecode(backend, *builders, descriptor=descriptor, build_after_ids=build_after_ids)

@@ -11,15 +11,16 @@ from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
 from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
 from gptqmodel.models.ports.persimmon import PersimmonConfig
 from gptqmodel.utils.hf import load_hf_tokenizer
-from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized
+from gptqmodel_torch.tokenization import owned_byte_fallback
 
 
-def _checkpoint(path, config_cls, *, duplicate_special=False):
+def _checkpoint(path, config_cls, *, duplicate_special=False, extra_pieces=0):
     config = config_cls()
     config.save_pretrained(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "▁a", "b", "<0xC3>", "<0xA9>", "<0xFF>")]
     if config_cls is Phi3Config:
         pieces = [piece for piece, _ in vocab] + ["▁", "a"]
+        pieces.extend(f"extra-{index}" for index in range(extra_pieces))
         model = models.BPE(
             {piece: index for index, piece in enumerate(pieces)},
             [("▁", "a")],
@@ -85,7 +86,7 @@ def _test_builders(monkeypatch, calls, owner):
 
 @pytest.mark.parametrize(
     "config_cls, owner",
-    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized), (Phi3Config, owned_serialized)],
+    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_byte_fallback), (Phi3Config, owned_byte_fallback)],
     ids=["fuyu", "persimmon", "phi3"],
 )
 def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch, config_cls, owner):
@@ -149,7 +150,7 @@ def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_p
 
 @pytest.mark.parametrize(
     "config_cls, owner",
-    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized), (Phi3Config, owned_serialized)],
+    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_byte_fallback), (Phi3Config, owned_byte_fallback)],
     ids=["fuyu", "persimmon", "phi3"],
 )
 def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch, config_cls, owner):
@@ -176,8 +177,8 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
 def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, Phi3Config)
     calls = []
-    _test_builders(monkeypatch, calls, owned_serialized)
-    monkeypatch.setattr(owned_byte_fallback, "_MAX_BPE_VOCAB_SIZE", 1)
+    _test_builders(monkeypatch, calls, owned_byte_fallback)
+    monkeypatch.setattr(owned_byte_fallback, "_MAX_AMORTIZED_BPE_VOCAB_SIZE", 1)
 
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
@@ -185,8 +186,32 @@ def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypat
     assert calls == []
 
 
+def test_large_bpe_byte_fallback_waits_for_decode_volume(tmp_path, monkeypatch):
+    config = _checkpoint(tmp_path, Phi3Config, extra_pieces=200)
+    reference = RustTokenizer.from_pretrained(tmp_path)
+    calls = []
+    _test_builders(monkeypatch, calls, owned_byte_fallback)
+    monkeypatch.setattr(owned_byte_fallback, "_MAX_BPE_VOCAB_SIZE", 128)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    row = [1, 2] * 64
+
+    for _ in range(5):
+        assert tokenizer.decode(row[:-1]) == reference.decode(row[:-1])
+    for skip in (False, True, False):
+        assert tokenizer.decode(row, skip_special_tokens=skip) == reference.decode(row, skip_special_tokens=skip)
+    assert calls == []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows = list(pool.map(tokenizer.decode, [row] * 8))
+    assert rows == [reference.decode(row)] * 8
+    assert tokenizer.decode(row, skip_special_tokens=True) == reference.decode(row, skip_special_tokens=True)
+    assert tokenizer.decode(row[:-1], skip_special_tokens=True) == reference.decode(row[:-1], skip_special_tokens=True)
+    assert [call[0] for call in calls].count("build") == 1
+    assert ("decode", True) in calls
+
+
 @pytest.mark.parametrize(
-    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized)],
+    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_byte_fallback)],
     ids=["fuyu", "persimmon"],
 )
 def test_owned_byte_fallback_filters_every_id_for_a_special_spelling(tmp_path, monkeypatch, config_cls, owner):

@@ -145,6 +145,7 @@ class _OwnedDecode:
         self._build_locks = {False: Lock(), True: Lock()}
         self.publish_lock = Lock()
         self.released = False
+        self._remaining_build_ids = 0
 
     def get_warm(self, skip_special_tokens):
         return self._decoder_skip if skip_special_tokens else self._decoder_keep
@@ -164,11 +165,11 @@ class _OwnedDecode:
     def _build_compact(self, pieces):
         return getattr(self.build_decoder(pieces), "_try_decode_compact", None)
 
-    def get_or_build(self, owner, skip_special_tokens, *, allow_build):
+    def get_or_build(self, owner, skip_special_tokens, *, row_size):
         decode = self.get_warm(skip_special_tokens)
         if decode is not _UNSET:
             return decode
-        if not allow_build or self.released:
+        if not _MIN_IDS_TO_BUILD <= row_size <= self.build_limit or self.released:
             return None
 
         with self._build_locks[skip_special_tokens]:
@@ -178,6 +179,10 @@ class _OwnedDecode:
             with self.publish_lock:
                 if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
                     return None
+                if self._remaining_build_ids:
+                    self._remaining_build_ids = max(0, self._remaining_build_ids - row_size)
+                    if self._remaining_build_ids:
+                        return None
                 # The skip metadata probes the live decoder. Keep it private
                 # until these calls finish, then build the table outside the lock.
                 build = self._capture_decoder(skip_special_tokens)
@@ -294,7 +299,7 @@ class OwnedByteLevelDecode:
                     decode = state.get_or_build(
                         self,
                         skip_special_tokens,
-                        allow_build=_MIN_IDS_TO_BUILD <= len(ids) <= state.build_limit,
+                        row_size=len(ids),
                     )
                     if decode is not None and (text := decode(ids)) is not None:
                         if ignore_cleanup:
