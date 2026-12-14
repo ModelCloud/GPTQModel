@@ -13,14 +13,14 @@ from transformers.cache_utils import DynamicCache, StaticCache
 
 
 def norm(x, module):
-    return (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + module.eps)).to(
+    return (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + module.variance_epsilon)).to(
         x.dtype
     ) * module.weight
 
 
 @torch.inference_mode()
 def oracle(model, ids, mask):
-    x = F.embedding(ids, model.model.embed_tokens.weight)
+    x = F.embedding(ids, model.model.token_embedding.weight)
     if model.config.embed_scale is not None:
         x = x * model.config.embed_scale
     seed = x
@@ -30,17 +30,17 @@ def oracle(model, ids, mask):
         h = norm(x, layer.input_layernorm)
         att = layer.self_attn
         q = norm(
-            F.linear(h, att.q_proj.weight).reshape(batch, length, att.num_heads, att.head_dim), att.q_norm
+            F.linear(h, att.q.weight).reshape(batch, length, att.num_heads, att.head_dim), att.q_norm
         ).transpose(1, 2)
         k = norm(
-            F.linear(h, att.k_proj.weight).reshape(batch, length, att.num_kv_heads, att.head_dim), att.k_norm
+            F.linear(h, att.k.weight).reshape(batch, length, att.num_kv_heads, att.head_dim), att.k_norm
         ).transpose(1, 2)
         value_input = h
         if model.config.use_valres:
             blend = att.value_res_lambda[0].sigmoid()
             value_input = seed + blend * (h - seed)
         v = (
-            F.linear(value_input, att.v_proj.weight)
+            F.linear(value_input, att.v.weight)
             .reshape(batch, length, att.num_kv_heads, att.head_dim)
             .transpose(1, 2)
         )
@@ -66,15 +66,15 @@ def oracle(model, ids, mask):
         values = (weights @ v).transpose(1, 2).reshape(batch, length, -1)
         if model.config.use_gated_attention:
             values *= F.linear(h, att.g_proj.weight).sigmoid()
-        x = x + norm(F.linear(values, att.o_proj.weight), layer.post_attention_layernorm)
+        x = x + norm(F.linear(values, att.out.weight), layer.post_attention_layernorm)
         h = norm(x, layer.pre_feedforward_layernorm)
-        gate = F.linear(h, layer.mlp.gate_proj.weight)
-        up = F.linear(h, layer.mlp.up_proj.weight)
+        gate = F.linear(h, layer.mlp.gate.weight)
+        up = F.linear(h, layer.mlp.up.weight)
         clamp = model.config.ffn_clamp_threshold
         if clamp:
             gate = gate.clamp(max=clamp)
             up = up.clamp(min=-clamp, max=clamp)
-        output = F.linear(F.silu(gate) * up, layer.mlp.down_proj.weight)
+        output = F.linear(F.silu(gate) * up, layer.mlp.down.weight)
         x += norm(output, layer.post_feedforward_layernorm)
     return F.linear(norm(x, model.model.norm), model.lm_head.weight)
 
