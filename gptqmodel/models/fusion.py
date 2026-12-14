@@ -23,6 +23,8 @@ from types import CellType, FunctionType, MethodType
 
 import torch
 from transformers.integrations import use_kernelized_func
+from transformers.utils.deprecation import deprecate_kwarg as _hf_deprecate_kwarg
+from transformers.utils.generic import can_return_tuple as _hf_can_return_tuple
 
 from ..nn_modules.qlinear import _check_forward_dtype
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
@@ -55,13 +57,20 @@ def _supported_forward_wrappers():
 
     kernelized = use_kernelized_func([])(Parent).forward
     deprecated = deprecate_kwarg("_deprecated", "0")(lambda: None)
+    # A parent that still carries the framework's decorator (a stock
+    # Transformers module rather than a GPT-QModel port) must be stripped the
+    # same way; otherwise fusion silently declines on every such model.
+    hf_deprecated = _hf_deprecate_kwarg("_deprecated", "0")(lambda: None)
     tuple_output = can_return_tuple(lambda self: None)
+    hf_tuple_output = _hf_can_return_tuple(lambda self: None)
     # Attention and MLP parents carry the package decorators, so both wrappers
     # must be stripped before the projection calls can be rewritten.
     return (
         (kernelized.__code__, "orig_forward"),
         (deprecated.__code__, "func"),
+        (hf_deprecated.__code__, "func"),
         (tuple_output.__code__, "func"),
+        (hf_tuple_output.__code__, "func"),
     )
 
 

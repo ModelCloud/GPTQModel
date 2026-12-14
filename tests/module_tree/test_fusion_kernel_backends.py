@@ -17,7 +17,7 @@ from torch.utils.cpp_extension import CUDA_HOME
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.models._const import DEVICE
-from gptqmodel.models.fusion import FusionDecision, _FusionGroup, _incompatible
+from gptqmodel.models.fusion import FusionDecision, _FusionGroup, _incompatible, _parent_template
 from gptqmodel.models.fusion_kernels import kernel_specs
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
@@ -84,6 +84,25 @@ def test_zero_free_kernel_contracts_never_include_a_zero_operand():
             if spec.layout == "int8":
                 expected.add("int8_group_offset")
             assert set(dict(spec.axes)) == expected, cls.__name__
+
+
+def test_stock_transformers_forward_wrappers_remain_rewritable():
+    """Fusion must strip the framework's decorators, not only the package's.
+
+    A stock Transformers parent carries ``transformers.utils`` wrappers. If
+    ``_parent_template`` only fingerprints the package-owned copies it returns
+    ``None`` and fusion silently declines for every such model.
+    """
+
+    config = LlamaConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=1,
+                         num_attention_heads=4, num_key_value_heads=4, vocab_size=32,
+                         attention_bias=True, mlp_bias=True)
+    config._attn_implementation = "eager"
+    layer = LlamaForCausalLM(config).model.layers[0]
+    assert _parent_template(layer.self_attn.forward.__func__,
+                            ("q_proj", "k_proj", "v_proj")) is not None
+    assert _parent_template(layer.mlp.forward.__func__,
+                            ("gate_proj", "up_proj")) is not None
 
 
 def _cases():
