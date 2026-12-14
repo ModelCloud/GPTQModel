@@ -218,7 +218,7 @@ class GRINMoESparseMoeBlock(nn.Module):
         self.num_experts = config.local_experts
         self.top_k = config.experts_per_token
         # gating
-        self.gate = nn.Linear(self.hidden_dim, self.num_experts, bias=False)
+        self.router = nn.Linear(self.hidden_dim, self.num_experts, bias=False)
 
         self.experts = nn.ModuleList([GRINMoEBlockSparseTop2MLP(config) for _ in range(self.num_experts)])
 
@@ -234,7 +234,7 @@ class GRINMoESparseMoeBlock(nn.Module):
         hidden_states = hidden_states.view(-1, hidden_dim)
         # router_logits: (batch * sequence_length, n_experts)
 
-        router_logits = self.gate(hidden_states)
+        router_logits = self.router(hidden_states)
 
         routing_weights, selected_experts = sparsemixer(
             router_logits,
