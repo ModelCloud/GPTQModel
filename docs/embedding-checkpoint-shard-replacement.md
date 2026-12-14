@@ -51,49 +51,50 @@ branches, so the two public names cannot disagree.
 
 Introduced by [PR #5480](https://github.com/ModelCloud/GPTQModel/pull/5480).
 
-`save_quantized_embeddings()` copies missing source files, then rewrites only
-the safetensors shards that contain replaced modules. Each rewritten shard is
-read from the existing output when present, or from the source checkpoint
-otherwise. The writer stages the new shard beside its destination so a failed
-serialization leaves that destination shard intact. On a repeated save, indexed
-prior tensor keys under each replaced module prefix, plus matching keys found
-in affected shards, are removed before the current `module.state_dict()` is
+`save_quantized_embeddings()` rewrites only the safetensors shards that contain
+replaced modules, then copies missing source files. Each rewritten shard is
+read from the source checkpoint. The complete set of replacement shards is
+staged before any destination is changed. On a repeated save, indexed prior
+tensor keys under each replaced module prefix, plus matching keys found in
+affected shards, are removed before the current `module.state_dict()` is
 written. An index, when present, is updated to match.
 
 ```mermaid
 flowchart TD
-    A["save_quantized_embeddings"] --> B["_copy_missing_checkpoint_files"]
-    B --> C["_save_module_replacement_safetensors resolves replacement prefixes"]
+    A["save_quantized_embeddings"] --> C["_save_module_replacement_safetensors resolves replacement prefixes"]
     C --> D{"Matching checkpoint shard?"}
     D -- No --> X["ValueError before shard rewrite"]
-    D -- Yes --> E["Collect source and indexed output keys by runtime prefix"]
-    E --> F["Read existing output shard or source shard"]
-    F --> G["Drop old runtime-prefix keys found in the read shard"]
+    D -- Yes --> E["Collect source keys by runtime prefix"]
+    E --> F["Read source shard"]
+    F --> G["Drop source keys under the replacement prefix"]
     G --> H["Insert current module.state_dict replacements"]
-    H --> I["_atomic_shard_path stages sibling temporary with destination mode"]
-    I --> J["save_file writes temporary safetensors shard"]
-    J --> K{"Write completed?"}
-    K -- No --> Y["Remove temporary; current destination shard stays intact; raise"]
-    K -- Yes --> L["os.replace publishes rewritten shard"]
-    L --> M{"More affected shards?"}
-    M -- Yes --> F
-    M -- No --> N["save_quantized_embeddings removes old index keys and adds current keys"]
+    H --> I["Write complete replacement into a private generation stage"]
+    I --> J{"Every shard staged?"}
+    J -- No --> Y["Discard stage; previous shards and index stay intact; raise"]
+    J -- Yes --> K["_publish_staged_checkpoint backs up every destination"]
+    K --> L{"Every staged shard installed?"}
+    L -- No --> Z["Restore every previous shard; raise"]
+    L -- Yes --> B["_copy_missing_checkpoint_files"]
+    B --> N["save_quantized_embeddings removes old index keys and adds current keys"]
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
-    class X,Y failure;
+    class X,Y,Z failure;
 ```
 
 | Step | Prior behavior or issue | Current contract |
 | --- | --- | --- |
-| Rewrite one affected shard | `save_file(tensors, target_path)` opened the destination directly (`gptqmodel/models/writer.py:448` before PR #3623). An I/O failure after opening it could leave a partial shard. | `save_file` writes a sibling temporary under `_atomic_shard_path`; only a successful write reaches `os.replace` (`gptqmodel/models/writer.py:913`). |
-| Existing destination mode | A direct rewrite retained the file's mode. | `_atomic_shard_path` applies the destination's mode to the temporary before replacement (`gptqmodel/utils/model.py:2790-2830`). A new shard follows the process umask. |
-| Failed write | The destination could be truncated, while its index still pointed to it. | The temporary is removed and the destination shard remains readable. The exception stops the save before the index update. |
+| Rewrite replacement shards | `save_file(tensors, target_path)` opened each destination directly (`gptqmodel/models/writer.py:448` before PR #3623). A later-shard I/O failure could leave an earlier replacement visible. | Every shard is written into a private generation stage; no destination changes until the complete set is ready. |
+| Existing destination mode | A direct rewrite retained the file's mode. | `_publish_staged_checkpoint` applies each destination's mode before replacement. A new shard follows the process umask. |
+| Failed write | The destination could be truncated, while its index still pointed to it. | No destination is touched until every replacement shard has been staged successfully. If publication itself fails, `_publish_staged_checkpoint` restores every destination. |
 | Prior module keys on repeated save | Only source checkpoint keys and existing `weight`/`bias` keys were dropped. Old layout keys such as `proj.old_scale` stayed in the shard and index (`gptqmodel/models/writer.py:396-405` before this change). | `_save_module_replacement_safetensors` collects every indexed key under each runtime prefix and also filters such keys while reading a shard (`gptqmodel/models/writer.py:398-405, 442-449`). `save_quantized_embeddings` removes those names from the index before adding current keys (`gptqmodel/models/writer.py:942-945`). |
 
-The guarantee is per shard. If a later shard fails, earlier successfully
-rewritten shards stay published; the export as a whole is not transactional.
-The normal streaming writer has used atomic shard replacement since
+The guarantee covers the complete replacement generation. Before this change,
+a failure on the second shard left the first shard published while the
+unchanged index still named tensors from the previous generation. Replacement
+shards are now staged together and published through the same rollback helper
+as the normal streaming writer. The normal writer has used generation
+transactionality since
 [PR #3584](https://github.com/ModelCloud/GPTQModel/pull/3584).
-The module-replacement writer gained the same per-shard protection in
+The module-replacement writer gained per-shard protection in
 [PR #3623](https://github.com/ModelCloud/GPTQModel/pull/3623).
 Repeated saves also remove keys from prior replacement layouts as described in
 [PR #3624](https://github.com/ModelCloud/GPTQModel/pull/3624).

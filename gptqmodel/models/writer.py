@@ -1306,38 +1306,45 @@ def _save_module_replacement_safetensors(
     tensor_to_filename = {}
     total_size_bytes = 0
     runtime_prefixes = set(prefixes)
-    for shard_name, dropped_names in drop_by_shard.items():
-        if not shard_name.endswith(".safetensors"):
-            raise NotImplementedError("Module replacement save currently supports safetensors checkpoints only.")
-        # `shard_name` comes from the checkpoint's `weight_map`. Reject an
-        # absolute or `..` entry before it is joined to the source or output
-        # directory: the write must never leave `save_dir`.
-        source_path = resolve_checkpoint_path(
-            checkpoint_source.root,
-            shard_name,
-            kind="checkpoint weight_map shard",
-            follow_symlinks=False,
-        )
-        target_path = resolve_checkpoint_path(
-            save_dir, shard_name, kind="checkpoint weight_map shard"
-        )
-        os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        tensors = {}
-        with safe_open(source_path, framework="pt", device="cpu") as handler:
-            for tensor_name in handler.keys():
-                if tensor_name in dropped_names or _tensor_matches_prefixes(tensor_name, runtime_prefixes):
-                    if tensor_name not in removed_tensor_names:
-                        removed_tensor_names.append(tensor_name)
-                    continue
-                tensors[tensor_name] = handler.get_tensor(tensor_name)
+    os.makedirs(save_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".gptqmodel-module-replacement-stage-", dir=save_dir) as stage:
+        for shard_name, dropped_names in drop_by_shard.items():
+            if not shard_name.endswith(".safetensors"):
+                raise NotImplementedError("Module replacement save currently supports safetensors checkpoints only.")
+            # `shard_name` comes from the checkpoint's `weight_map`. Reject an
+            # absolute or `..` entry before it is joined to the source or output
+            # directory: the write must never leave `save_dir`.
+            source_path = resolve_checkpoint_path(
+                checkpoint_source.root,
+                shard_name,
+                kind="checkpoint weight_map shard",
+                follow_symlinks=False,
+            )
+            staged_path = resolve_checkpoint_path(
+                stage, shard_name, kind="checkpoint weight_map shard"
+            )
+            os.makedirs(os.path.dirname(staged_path), exist_ok=True)
+            tensors = {}
+            with safe_open(source_path, framework="pt", device="cpu") as handler:
+                for tensor_name in handler.keys():
+                    if tensor_name in dropped_names or _tensor_matches_prefixes(tensor_name, runtime_prefixes):
+                        if tensor_name not in removed_tensor_names:
+                            removed_tensor_names.append(tensor_name)
+                        continue
+                    tensors[tensor_name] = handler.get_tensor(tensor_name)
+                    tensor_to_filename[tensor_name] = shard_name
+            for tensor_name, tensor in replacements_by_shard.get(shard_name, {}).items():
+                tensors[tensor_name] = tensor
                 tensor_to_filename[tensor_name] = shard_name
-        for tensor_name, tensor in replacements_by_shard.get(shard_name, {}).items():
-            tensors[tensor_name] = tensor
-            tensor_to_filename[tensor_name] = shard_name
-        with _atomic_shard_path(target_path) as temporary:
-            save_file(tensors, temporary, metadata=metadata)
-        rewritten_files.append(shard_name)
-        total_size_bytes += os.path.getsize(target_path)
+            save_file(tensors, staged_path, metadata=metadata)
+            rewritten_files.append(shard_name)
+            total_size_bytes += os.path.getsize(staged_path)
+        _publish_staged_checkpoint(
+            stage,
+            save_dir,
+            ".gptqmodel-module-replacement-no-index.json",
+            remove_index=False,
+        )
     return rewritten_files, tensor_to_filename, total_size_bytes, removed_tensor_names
 
 
