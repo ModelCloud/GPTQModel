@@ -5,12 +5,13 @@
 
 from gptqmodel_torch.tokenization import Tokenicer, owned_bytelevel
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
+from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
 
 from .native.auto import NativeTokenizer
 from .native.qwen3_5.tokenization_qwen3_5 import Qwen3_5Tokenizer as _VendoredQwen3_5Tokenizer
 
 
-class Qwen3_5Tokenizer(owned_bytelevel.OwnedByteLevelDecode, _VendoredQwen3_5Tokenizer):
+class Qwen3_5Tokenizer(OwnedQwenTokenizer, _VendoredQwen3_5Tokenizer):
     # Transformers uses a class-local constructor when preparing its backend.
     __init__ = _VendoredQwen3_5Tokenizer.__init__
 
