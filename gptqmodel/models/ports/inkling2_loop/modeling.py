@@ -30,12 +30,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import (
-    create_causal_mask,
-    create_recurrent_attention_mask,
-    create_sliding_window_causal_mask,
-    find_first_full_attention_index,
-)
 
 from gptqmodel_torch.inkling2_layers import (
     Inkling2DecoderLayer,
@@ -60,7 +54,11 @@ from ..runtime import (
     ModelOutput,
     MoeModelOutputWithPast,
     PreTrainedModel,
+    create_causal_mask,
+    create_recurrent_attention_mask,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
+    find_first_full_attention_index,
     slice_logits_to_keep,
 )
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig

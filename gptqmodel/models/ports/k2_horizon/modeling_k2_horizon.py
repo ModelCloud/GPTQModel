@@ -21,7 +21,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.processing_utils import Unpack
 
 from gptqmodel_torch.activations import ACT2FN
@@ -46,6 +45,8 @@ from ..runtime import (
     TransformersKwargs,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

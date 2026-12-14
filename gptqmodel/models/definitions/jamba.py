@@ -72,7 +72,7 @@ class JambaQModel(BaseQModel):
     def attention_layer_replay_mask(cls, config, hidden_states, attention_mask, position_ids):
         """Rebuild the full-attention causal mask `JambaModel.forward` passes to attention layers."""
 
-        from transformers.masking_utils import create_causal_mask
+        from gptqmodel.models.ports.runtime import create_causal_mask
 
         return create_causal_mask(
             config=config,

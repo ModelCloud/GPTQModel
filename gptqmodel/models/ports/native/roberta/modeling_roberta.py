@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
+from ...runtime import create_bidirectional_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention as eager_attention_forward

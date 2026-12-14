@@ -4,7 +4,7 @@
 
 import torch
 from transformers.cache_utils import DynamicCache
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
+from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...runtime import (
     BaseModelOutputWithPast,

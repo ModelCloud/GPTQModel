@@ -995,7 +995,7 @@ def _is_recurrent_attention_layer_type(layer_type: Optional[str]) -> bool:
     if not layer_type:
         return False
     try:
-        from transformers.masking_utils import (
+        from gptqmodel.models.ports.runtime import (
             LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING,
             create_recurrent_attention_mask,
         )

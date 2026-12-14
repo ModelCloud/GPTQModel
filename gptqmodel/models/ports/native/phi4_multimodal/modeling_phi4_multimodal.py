@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_bidirectional_mask
+from ...runtime import create_bidirectional_mask
 
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, deprecate_kwarg
 from ..clip.modeling_clip import eager_attention_forward as simple_eager_attention_forward

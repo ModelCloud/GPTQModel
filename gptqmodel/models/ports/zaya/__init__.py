@@ -6,11 +6,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
-from transformers.masking_utils import (
-    create_causal_mask,
-    create_recurrent_attention_mask,
-    create_sliding_window_causal_mask,
-)
 
 from ..mellum import MellumPreTrainedModel
 from ..native.laguna.modeling_laguna import LagunaRotaryEmbedding
@@ -23,6 +18,9 @@ from ..runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
+    create_causal_mask,
+    create_recurrent_attention_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 

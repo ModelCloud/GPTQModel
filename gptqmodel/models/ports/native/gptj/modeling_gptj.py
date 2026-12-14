@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
+from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb

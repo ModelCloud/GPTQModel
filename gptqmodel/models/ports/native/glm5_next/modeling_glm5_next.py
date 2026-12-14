@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from ...runtime import initialization as init
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
-from transformers.masking_utils import create_compression_mask
+from ...runtime import create_compression_mask
 from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs

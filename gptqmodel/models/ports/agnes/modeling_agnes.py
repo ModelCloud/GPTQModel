@@ -29,7 +29,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
@@ -56,6 +55,8 @@ from ..runtime import (
     accepts_precomputed_kwargs,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_recurrent_attention_mask,
     deprecate_kwarg,
     get_vision_attention_seqlens,
     get_vision_interpolation_indices_and_weights,

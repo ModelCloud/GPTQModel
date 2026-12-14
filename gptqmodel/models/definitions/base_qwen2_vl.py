@@ -215,11 +215,11 @@ class BaseQwen2VLGPTQ(BaseQModel):
         layer_types = getattr(text_config, "layer_types", None)
         layer_type = layer_types[0] if layer_types else None
         if layer_type == "sliding_attention":
-            from transformers.masking_utils import create_sliding_window_causal_mask
+            from gptqmodel.models.ports.runtime import create_sliding_window_causal_mask
 
             return create_sliding_window_causal_mask
 
-        from transformers.masking_utils import create_causal_mask
+        from gptqmodel.models.ports.runtime import create_causal_mask
 
         return create_causal_mask
 

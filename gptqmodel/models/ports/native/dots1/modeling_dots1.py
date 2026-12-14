@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots1 checkpoint decoder implemented for GPT-QModel."""
 
-from transformers.masking_utils import create_masks_for_generate
+from ...runtime import create_masks_for_generate
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla

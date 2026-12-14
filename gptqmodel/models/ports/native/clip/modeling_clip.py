@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
 from ...runtime import initialization as init
-from transformers.masking_utils import create_causal_mask
+from ...runtime import create_causal_mask
 from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN

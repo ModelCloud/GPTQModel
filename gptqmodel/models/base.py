@@ -6465,7 +6465,7 @@ class BaseQModel(nn.Module):
         if layer_type != _LAYER_TYPE_SLIDING:
             return lambda *args, **kwargs: torch.tensor(True, dtype=torch.bool)
         try:
-            from transformers.masking_utils import sliding_window_bidirectional_overlay
+            from gptqmodel.models.ports.runtime import sliding_window_bidirectional_overlay
         except ImportError:  # pragma: no cover - older transformers
             return None
         window = getattr(text_config, "sliding_window", None)
@@ -6483,7 +6483,7 @@ class BaseQModel(nn.Module):
     ):
         """Rebuild the mask `transformers` would hand to a layer of `layer_type`."""
 
-        from transformers.masking_utils import LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING
+        from gptqmodel.models.ports.runtime import LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING
 
         mask_kwargs = {
             "config": text_config,

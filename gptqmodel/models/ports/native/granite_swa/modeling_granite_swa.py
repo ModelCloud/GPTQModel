@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import torch
 from torch import nn
-from transformers.masking_utils import create_masks_for_generate
+from ...runtime import create_masks_for_generate
 
 from gptqmodel_torch.attention import eager_gqa
 

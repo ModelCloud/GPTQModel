@@ -22,11 +22,6 @@ from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.integrations.accelerate import force_accelerate_hooks
-from transformers.masking_utils import (
-    create_causal_mask,
-    create_recurrent_attention_mask,
-    create_sliding_window_causal_mask,
-)
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
 
@@ -45,6 +40,9 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     capture_outputs,
+    create_causal_mask,
+    create_recurrent_attention_mask,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     is_tracing,
     merge_with_config_defaults,

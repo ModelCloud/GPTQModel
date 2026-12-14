@@ -15,7 +15,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 
 from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -37,6 +36,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

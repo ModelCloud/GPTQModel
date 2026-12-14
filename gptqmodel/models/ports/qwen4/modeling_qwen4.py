@@ -8,7 +8,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache, DynamicCompressedLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin, GenerationMode
-from transformers.masking_utils import create_recurrent_attention_mask
 
 from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
@@ -37,6 +36,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
+    create_recurrent_attention_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )

@@ -6,7 +6,8 @@
 from types import SimpleNamespace
 
 import torch
-from transformers.masking_utils import create_causal_mask
+
+from gptqmodel.models.ports.runtime import create_causal_mask
 
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 

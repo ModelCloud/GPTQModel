@@ -167,7 +167,7 @@ class MLlamaQModel(BaseQModel):
         # Mllama's text model builds the 4-D causal mask itself; the capture
         # path must do the same or the raw `[B, S]` long padding mask reaches
         # the decoder layer and batch_size > 1 calibration fails.
-        from transformers.masking_utils import create_causal_mask
+        from gptqmodel.models.ports.runtime import create_causal_mask
 
         attention_mask = move_to(attention_mask, device=inputs_embeds.device)
         if torch.is_tensor(position_ids):

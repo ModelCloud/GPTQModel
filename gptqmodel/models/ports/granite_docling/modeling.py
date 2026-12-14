@@ -8,7 +8,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask
 
 from ..native.auto import NativePreTrainedModel
 from ..native.granite.modeling_granite import GraniteModel
@@ -20,6 +19,7 @@ from ..runtime import (
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from .configuration import GraniteDoclingConfig, GraniteDoclingTextConfig, GraniteDoclingVisionConfig
