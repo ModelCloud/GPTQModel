@@ -143,7 +143,7 @@ the forward decorators (`can_return_tuple`, `deprecate_kwarg`,
 output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs` and flash-attention kwargs, output
 dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
 `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), the
-`torch.compile` helpers (`is_torchdynamo_compiling`, `torch_int`,
+`torch.compile` helpers (`is_torchdynamo_compiling`, `is_tracing`, `torch_int`,
 `torch_compilable_check`), and the generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
