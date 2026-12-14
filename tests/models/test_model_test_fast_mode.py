@@ -41,6 +41,36 @@ class _FakeQuantModel:
         return "layers"
 
 
+class _VariantLayersCompatModel:
+    """Only the second declared module-tree variant exists on the model."""
+
+    def __init__(self):
+        self.model = SimpleNamespace(
+            thinker=SimpleNamespace(
+                model=SimpleNamespace(
+                    language_model=SimpleNamespace(
+                        layers=nn.ModuleList([nn.Linear(1, 1)])
+                    )
+                )
+            )
+        )
+        self.quantize_config = SimpleNamespace(dynamic=None)
+
+    @staticmethod
+    def extract_layers_node():
+        return ["thinker.model.layers", "thinker.model.language_model.layers"]
+
+
+def test_model_test_fast_mode_resolves_the_present_module_tree_variant():
+    case = _DummyCompatCase(methodName="runTest")
+    model = _VariantLayersCompatModel()
+
+    node, layers = case._resolve_layers_for_fast_model_compat(model)
+
+    assert node == "thinker.model.language_model.layers"
+    assert len(layers) == 1
+
+
 def test_model_test_fast_mode_defaults_to_last_layers(monkeypatch):
     monkeypatch.delenv("GPTQMODEL_FAST_LAYER_POSITION", raising=False)
     case = _DummyCompatCase(methodName="runTest")

@@ -518,13 +518,26 @@ class ModelTest(unittest.TestCase):
         if isinstance(layers_node, (list, tuple)):
             if not layers_node:
                 return None, None
-            layers_node = layers_node[0]
+            candidates = layers_node
+        else:
+            candidates = [layers_node]
 
-        layers = model.model
-        for part in layers_node.split("."):
-            layers = getattr(layers, part)
+        # A definition can declare more than one complete module-tree variant
+        # (for example Qwen3-Omni keeps the pre-5.22 `thinker.model.layers`
+        # and the nested `thinker.model.language_model.layers`). Only the
+        # variant the loaded checkpoint actually uses exists on the runtime
+        # model, so resolve the first candidate that is present instead of
+        # assuming the first declaration matches this Transformers layout.
+        for candidate in candidates:
+            layers = model.model
+            try:
+                for part in candidate.split("."):
+                    layers = getattr(layers, part)
+            except AttributeError:
+                continue
+            return candidate, layers
 
-        return layers_node, layers
+        return None, None
 
     @staticmethod
     def _layer_type_signature(layer) -> tuple:
