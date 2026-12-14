@@ -656,8 +656,8 @@ flowchart TD
 The native paired timing probe is reproducible with:
 
 ```sh
-BASE_CHECKOUT=/tmp/gptqmodel-sealkv-prefix-e0596199
-git worktree add --detach "$BASE_CHECKOUT" e059619957e8a294a2cdade2a8dea2021a67b919
+BASE_CHECKOUT=/tmp/gptqmodel-sealkv-prefix-b8deb844
+git worktree add --detach "$BASE_CHECKOUT" b8deb8444fc5561f5e2cc3770830d574ea998edc
 PYTHONPATH=. python scripts/benchmark_sealkv_mlx_attention.py \
   "$BASE_CHECKOUT/gptqmodel/utils/sealkv_mlx_attention.py"
 ```
