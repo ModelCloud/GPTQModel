@@ -24,10 +24,11 @@ per layer:
                  (Llama 4) uses ``attention_chunk_size`` as its window.
 ``shared``       Gemma 3n/4 tail layers reuse an earlier layer's K/V and add
                  nothing; they are reported but never counted.
-``compressed``   DeepSeek V4 CSA/HCA: a bounded sliding branch plus pooled
+``compressed``   DeepSeek V4 CSA/HCA: a sliding branch plus pooled
                  entries every ``compress_rate`` source tokens. CSA keeps a
                  compressor and a Lightning Indexer stream. HCA keeps only the
                  compressor. Each stream retains a fixed FP32 compression tail.
+                 Sliding views can retain the full prefill allocation.
 
 Stacks that mix those (GLM5, DeepSeek V4.1 Flash, Gemma4 and similar) declare the
 mix either through ``layer_types`` or through a heterogeneous
@@ -147,6 +148,7 @@ class LayerCache:
     compress_rate: int = 0          # source tokens per compressed entry
     compressed_streams: int = 1     # pooled streams folded into compressed_dims
     stores_partial_group: bool = False  # compressed entries include the in-progress group
+    doubles_bank_capacity: bool = False  # grow to at least twice the previous length
     tail_bytes: int = 0             # fixed bytes retained by the compression tail
     buffer_bytes_per_token: int = 0  # bytes per buffered token of an incomplete group
     indexer_dims: int = 0           # indexer elements cached per token
@@ -190,7 +192,7 @@ class KVCacheEstimate:
 
     @property
     def growing_layers(self) -> int:
-        return sum(1 for layer in self.layers if layer.dims > 0)
+        return sum(1 for layer in self.layers if layer.dims > 0 or layer.compressed_dims > 0)
 
     @property
     def sliding_layers(self) -> int:
@@ -262,7 +264,7 @@ class KVCacheEstimate:
 
     @property
     def kv_bytes_per_token(self) -> int:
-        """Asymptotic growth: the sliding branch stops, the compressed one does not."""
+        """Asymptotic growth of the retained-storage budget, in bytes per token."""
 
         elements = 0.0
         indexer_bytes = 0.0
@@ -272,10 +274,12 @@ class KVCacheEstimate:
                 if layer.indexer_dims:
                     indexer_bytes += layer.indexer_dims * self._indexer_element_bytes(layer)
             if layer.compress_rate and layer.compressed_dims:
-                elements += layer.compressed_dims / layer.compress_rate
-        return int(round(elements)) * self.kv_element_bytes + int(round(indexer_bytes))
+                capacity_factor = 2 if layer.doubles_bank_capacity else 1
+                elements += capacity_factor * layer.compressed_dims / layer.compress_rate
+        return round(elements * self.kv_element_bytes + indexer_bytes)
 
     def kv_bytes_for(self, context_tokens: int, *, batch_size: int = 1) -> int:
+        """Budget for retained cache storage across prefill and continuation chunk sizes."""
         context_tokens = max(0, int(context_tokens))
         batch = max(1, int(batch_size))
         total = 0
@@ -289,6 +293,10 @@ class KVCacheEstimate:
             if layer.compress_rate and layer.compressed_dims:
                 rounding = layer.compress_rate - 1 if layer.stores_partial_group else 0
                 entries = (context_tokens + rounding) // layer.compress_rate
+                if layer.doubles_bank_capacity:
+                    # Appending the final group to a full bank of entries - 1
+                    # groups gives the largest capacity reachable at this length.
+                    entries = max(entries, 2 * (entries - 1))
                 elements += layer.compressed_dims * entries
                 # Budget for the largest incomplete buffer this context can reach.
                 total += layer.buffer_bytes_per_token * min(context_tokens, layer.compress_rate - 1)
@@ -970,7 +978,6 @@ def _estimate_for_stack(
             rates = _safe_get(source, "compress_rates") or {}
             rate = _positive_int(rates.get(layer_type)) if isinstance(rates, dict) else None
             head_dim = _positive_int(_safe_get(layer_cfg, "head_dim", _safe_get(source, "head_dim")))
-            window = window or global_window
             if rate and head_dim:
                 csa = layer_type == "compressed_sparse_attention"
                 # CSA adds a Lightning Indexer at its own head width and
@@ -982,12 +989,11 @@ def _estimate_for_stack(
                                   _safe_get(source, "index_head_dim"))) or head_dim
                 pooled = head_dim + indexer_dims
                 tail_elements = 2 * rate * pooled * (4 if csa else 1)
-                # DynamicSlidingWindowLayer stores separate K/V tensors and
-                # retains at most window - 1 logical tokens between forwards.
+                # Sliding K/V are views into separate full prefill allocations.
+                # Budget for one-shot prefill, even after the window fills.
                 resolved.append(LayerCache(
                     kind="compressed",
                     dims=2 * head_dim,
-                    window=window - 1 if window else None,
                     compressed_dims=pooled,
                     compress_rate=rate,
                     compressed_streams=2 if csa else 1,
@@ -1018,7 +1024,8 @@ def _estimate_for_stack(
         known_attention = layer_type in _FULL_ATTENTION_TYPES
         if layer_type in _SLIDING_ATTENTION_TYPES:
             resolved.append(LayerCache(
-                kind=kind, dims=dims, window=window or 1024,
+                kind=kind, dims=dims,
+                window=None if _safe_get(source, "model_type") == "deepseek_v4" else (window or 1024),
                 indexer_dims=indexer_dims, indexer_dtype=indexer_dtype,
                 state_bytes=hybrid_state, state_unsized=hybrid_unsized,
             ))
@@ -1073,6 +1080,7 @@ def _estimate_deepseek_v41(source, layer_count, dtype):
         layers[index] = LayerCache(
             kind="compressed", dims=layers[index].dims, window=window - 1,
             compressed_dims=head_dim + index_dim, compress_rate=ratios[index], compressed_streams=2,
+            doubles_bank_capacity=True,
             # The incomplete pooling group's values and gates remain FP32.
             buffer_bytes_per_token=2 * head_dim * _DTYPE_ITEMSIZE[torch.float32],
         )

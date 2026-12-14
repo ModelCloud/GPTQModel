@@ -232,7 +232,7 @@ def test_format_scales_units():
 
 
 def test_compressed_attention_counts_sliding_branch_plus_pooled_entries():
-    """DeepSeek V4-style: bounded sliding K/V plus pooled entries and their state."""
+    """DeepSeek V4 prefill retains sliding K/V storage, pooled entries and their state."""
     config = SimpleNamespace(
         hidden_size=4096, num_hidden_layers=4, num_attention_heads=64,
         num_key_value_heads=1, head_dim=512, index_head_dim=128, sliding_window=128,
@@ -251,7 +251,7 @@ def test_compressed_attention_counts_sliding_branch_plus_pooled_entries():
     def hca(tokens):
         entries = (tokens + 128 - 1) // 128 if tokens else 0
         tail = 2 * 128 * 512 if tokens else 0
-        return (2 * 512 * min(tokens, 127) + 512 * entries) * 2 + tail * 4
+        return (2 * 512 * tokens + 512 * entries) * 2 + tail * 4
 
     # CSA keeps a compressor and a Lightning Indexer stream (head_dim and
     # index_head_dim), each with a fixed two-window tail of rate * pooled.
@@ -260,14 +260,14 @@ def test_compressed_attention_counts_sliding_branch_plus_pooled_entries():
     def csa(tokens):
         entries = (tokens + 4 - 1) // 4 if tokens else 0
         tail = 2 * 4 * pooled * 4 if tokens else 0
-        return (2 * 512 * min(tokens, 127) + pooled * entries) * 2 + tail * 4
+        return (2 * 512 * tokens + pooled * entries) * 2 + tail * 4
 
     def expected(tokens):
         return 2 * hca(tokens) + 2 * csa(tokens)
 
     assert estimate.kv_bytes_for(128) == expected(128)
     assert estimate.kv_bytes_for(8192) == expected(8192)
-    # The compressed slope dominates long contexts and is far below per-head K/V.
+    # Long prefills retain one K/V head per layer.
     assert estimate.kv_bytes_for(32768) < 32768 * 2 * 64 * 512
     assert estimate.compressed_streams == 6
 
@@ -295,7 +295,7 @@ def test_csa_indexer_is_counted_at_its_own_head_dim():
 
 
 def _retained_cache_bytes(cache_layer):
-    """Logical tensor bytes retained by one cache layer, counting aliases once."""
+    """Backing storage retained by one cache layer, counting shared allocations once."""
 
     seen = set()
     total = 0
@@ -303,11 +303,12 @@ def _retained_cache_bytes(cache_layer):
     def visit(value):
         nonlocal total
         if torch.is_tensor(value):
-            key = (value.data_ptr(), value.numel(), value.dtype)
+            storage = value.untyped_storage()
+            key = (value.device, storage.data_ptr())
             if key in seen:
                 return
             seen.add(key)
-            total += value.numel() * value.element_size()
+            total += storage.nbytes()
         elif isinstance(value, dict):
             for item in value.values():
                 visit(item)
@@ -323,7 +324,7 @@ def _retained_cache_bytes(cache_layer):
     return total
 
 
-@pytest.mark.parametrize("attention", ["compressed_sparse_attention", "heavily_compressed_attention"])
+@pytest.mark.parametrize("attention", ["sliding_attention", "compressed_sparse_attention", "heavily_compressed_attention"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
     from tests.test_deepseek_v4_local_port import native_model
@@ -337,7 +338,9 @@ def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
     estimate = estimate_kv_cache(model.config, dtype=dtype)
     assert estimate is not None
     assert estimate.is_exact
-    assert estimate.compressed_streams == (2 if attention == "compressed_sparse_attention" else 1)
+    assert estimate.compressed_streams == {
+        "sliding_attention": 0, "compressed_sparse_attention": 2, "heavily_compressed_attention": 1,
+    }[attention]
 
     input_ids = torch.arange(3, 11).unsqueeze(0)
     with torch.inference_mode():
@@ -346,10 +349,23 @@ def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
             measured = _retained_cache_bytes(cache.layers[0])
             assert estimate.kv_bytes_for(tokens) == measured, (tokens, measured)
 
-        cache = model(input_ids[:, :3], use_cache=True).past_key_values
-        cache = model(input_ids[:, 3:], cache=cache, use_cache=True).past_key_values
+        cache = model(input_ids[:, :7], use_cache=True).past_key_values
+        cache = model(input_ids[:, 7:], cache=cache, use_cache=True).past_key_values
         assert cache.get_seq_length() == 8
-        assert estimate.kv_bytes_for(8) == _retained_cache_bytes(cache.layers[0])
+        assert _retained_cache_bytes(cache.layers[0]) < estimate.kv_bytes_for(8)
+
+
+def test_v41_compressed_bank_limits_context_with_a_one_token_window():
+    config = SimpleNamespace(
+        model_type="deepseek_v41_text", num_hidden_layers=1, head_dim=8, index_head_dim=4,
+        sliding_window=1, compress_ratios=[2], kv_source_layer_ids=[0], max_position_embeddings=64,
+    )
+    estimate = estimate_kv_cache(config, dtype=torch.float32)
+    # Prefill six tokens (three groups), then append a fourth group. The bank
+    # doubles to six slots and the next incomplete group keeps one FP32 K/gate.
+    budget = 6 * (8 + 4) * 4 + 2 * 8 * 4
+    assert estimate.kv_bytes_for(9) == budget
+    assert estimate.max_context_tokens(budget) == 9
 
 
 def test_chunked_attention_is_capped_at_its_chunk_size():

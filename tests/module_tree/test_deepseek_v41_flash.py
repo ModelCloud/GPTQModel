@@ -295,9 +295,13 @@ def test_v41_attention_variants_and_chunked_cache(model):
     assert cache.layers[5].compressed.length == 0
     assert all(layer.window.size(1) == 3 for layer in cache.layers)
     estimate = model.kv_cache_estimate(dtype=torch.bfloat16)
-    assert estimate.kv_bytes_per_token == 192
-    # Six windows, two compressed banks, and a one-token FP32 pooling tail.
-    assert estimate.kv_bytes_for(5) == 6 * 3 * 32 * 2 + (2 + 5) * 64 * 2 + 2 * 32 * 4
+    assert estimate.kv_bytes_per_token == 384
+    # Peak across chunk sizes: four groups followed by one grow to eight slots.
+    assert estimate.kv_bytes_for(5) == 6 * 3 * 32 * 2 + (2 + 8) * 64 * 2 + 2 * 32 * 4
+    split_cache = model(tokens[:, :4]).past_key_values
+    model(tokens[:, 4:5], past_key_values=split_cache)
+    assert split_cache.layers[3].compressed.storage.size(1) == 8
+    assert split_cache.layers[3].index_keys.storage.size(1) == 8
     final = model(tokens[:, 5:], past_key_values=cache)
     assert final.past_key_values.get_seq_length() == 7
     assert torch.isfinite(full).all()
