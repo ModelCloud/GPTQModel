@@ -460,6 +460,34 @@ flowchart TD
     P --> M["Construct or load the selected text task"]
 ```
 
+### HYV4 split expert checkpoint reload
+
+A defused HY4 checkpoint stores routed experts as canonical per-expert
+`gate`, `up`, and `down` linears. The HY4 text and multimodal loaders first add
+their checkpoint renames, then call the shared package loader bridge so
+`_split_expert_weight_converters()` can assemble index-ordered fused banks.
+The selected `subfolder` supplies the checkpoint files consumed by that
+conversion.
+
+| HY4 checkpoint state | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Complete defused expert tensors | Report every split tensor unexpected and both fused banks missing | Pack complete `gate_up_proj` and `down_proj` banks and load without missing or unexpected keys |
+| One expert tensor group incomplete | Assemble a partial bank or silently initialize the fused target | Report both fused banks as missing so the load cannot be accepted as complete |
+| Already fused expert banks | Direct fused load | Direct fused load remains unchanged |
+
+```mermaid
+flowchart TD
+    H["HYV4ForCausalLM or HYV4VLForConditionalGeneration"] --> R["checkpoint_mapping"]
+    R --> L["runtime load_pretrained_model"]
+    L --> C["_split_expert_weight_converters"]
+    C --> Q{"Every expert has gate, up, and down?"}
+    Q -->|No| M["Report gate_up_proj and down_proj missing"]
+    Q -->|Yes| W["WeightConverter MergeModulelist and Concatenate"]
+    W --> F["Load fused expert banks"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class M failure;
+```
+
 ### Beam split expert checkpoint ingress
 
 Beam's released per-expert `gate_proj`, `up_proj`, and `down_proj`
