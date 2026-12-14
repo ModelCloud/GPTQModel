@@ -15,9 +15,9 @@ The published trigger was a v2->v1 re-serialization that subtracted the 4-bit
 ``0x6F6F6F6F``. The affected layers then produced ``"fade fade fade ..."`` on
 CPU/TORCH/TRITON while CUDA ``AUTO`` (Marlin) stayed correct.
 
-``gptqmodel_post_init`` now normalizes a *single uniform* non-midpoint word back
-to the midpoint, so every kernel decodes the same weights. A data-dependent
-table (a real per-group zero point) and an asymmetric module are left alone.
+``gptqmodel_post_init`` now normalizes every ``sym=True`` table back to the
+midpoint, so every kernel decodes the same weights. An asymmetric module
+(``sym=False``) is left alone because its per-group zero points are real.
 """
 
 import json
@@ -274,20 +274,27 @@ class _Holder(torch.nn.Module):
 
 
 @pytest.mark.parametrize("bits", [4, 8])
-def test_data_dependent_sym_qzeros_is_left_alone(bits):
-    """A real per-group table is not a mis-converted constant; do not rewrite it."""
+def test_data_dependent_sym_qzeros_is_normalized(bits):
+    """A per-group table under ``sym=True`` must not decode differently per kernel.
+
+    Marlin's symmetric scalar types ignore ``qzeros`` and apply the midpoint,
+    while the portable kernels read the table. Leaving a data-dependent table
+    in place therefore makes the same checkpoint produce different weights
+    depending on the backend. ``sym=True`` is authoritative, so normalize it.
+    """
 
     layer = _single_layer(bits, sym=True)
     table = torch.arange(
         layer.qzeros.numel(), dtype=layer.qzeros.dtype, device=layer.qzeros.device
     ).reshape(layer.qzeros.shape)
     layer.qzeros.data.copy_(table)
-    before = layer.qzeros.clone()
 
     model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
 
-    assert torch.equal(layer.qzeros, before), (
-        "a data-dependent symmetric qzeros table must not be normalized"
+    expected = qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=False)
+    assert torch.equal(
+        layer.qzeros,
+        torch.full_like(layer.qzeros, qzeros_word_for_dtype(expected, layer.qzeros.dtype)),
     )
 
 
