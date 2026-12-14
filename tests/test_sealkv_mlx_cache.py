@@ -189,7 +189,7 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     scale = 128**-0.5
     actual = cache.attend_packed(q, k, v, scale)
     expected_matrix = group == 4 and dtype == mx.bfloat16
-    assert modes == [(expected_matrix, 96 if expected_matrix else 48)]
+    assert modes == [(expected_matrix, 96 if expected_matrix else 48), (False, 48)]
     dk, dv = reference.update_and_fetch(k, v)
     expected = mx.fast.scaled_dot_product_attention(q, dk, dv, scale=scale)
     assert cache.size() == reference.size() == context + 1
