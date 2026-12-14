@@ -17,6 +17,7 @@ from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
 from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
 from gptqmodel.nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
 from gptqmodel.nn_modules.qlinear.fp4 import TorchFP4Linear
+from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 from gptqmodel.nn_modules.qlinear.macaq import MacaqTritonLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.nn_modules.qlinear.ttnn_blockfloat import TTNNBlockFloat8Linear
@@ -33,7 +34,7 @@ ROCM_KERNELS = set("""
     TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear SinqLinear
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
     MacaqLinear MacaqTritonLinear TetraLinear TetraTritonLinear TwlaTorchLinear
-    FITQLinear FITQCudaLinear
+    FITQLinear FITQCudaLinear LLVQLinear
     NVFP4Linear
     AwqGEMVFastTorchLinear LLMAwqTorchLinear
     TTBlockfloatLinear
@@ -44,7 +45,7 @@ CUDA_ONLY_KERNELS = set("""
     SwordfishLinear AwqSwordfishLinear BitblasLinear AWQBitBlasKernel
     HummingLinear AwqHummingLinear HummingFP8Linear HummingMXFP4Linear
     AwqGEMMLinear AwqGEMVLinear AwqGEMVFastLinear LLMAwqLinear QQQLinear
-    VPTQCudaLinear GGUFCudaKernel LLVQLinear
+    VPTQCudaLinear GGUFCudaKernel
 """.split())
 OTHER_KERNELS = set("""
     TorchFusedLinear TorchFusedAwqLinear TorchAtenLinear TorchAtenAwqLinear
@@ -222,6 +223,28 @@ def test_bitsandbytes_rocm_selection(bits, backend, device, hip_runtime, monkeyp
         ) is BitsAndBytesLinear
     finally:
         importer.clear_validation_cache()
+
+
+def test_llvq_auto_selects_portable_torch_kernel_on_rocm(hip_runtime):
+    importer.clear_validation_cache()
+    try:
+        selected = importer.select_quant_linear(
+            bits=2,
+            group_size=-1,
+            desc_act=False,
+            sym=True,
+            backend=BACKEND.AUTO,
+            format=FORMAT.LLVQ,
+            quant_method=METHOD.LLVQ,
+            device=model_const.DEVICE.ROCM,
+            pack_dtype=torch.int32,
+            dtype=torch.float16,
+            in_features=24,
+            out_features=2,
+        )
+    finally:
+        importer.clear_validation_cache()
+    assert selected is LLVQLinear
 
 
 @pytest.mark.parametrize("cls", [AllSparkLinear, AllSparkAwqLinear])
