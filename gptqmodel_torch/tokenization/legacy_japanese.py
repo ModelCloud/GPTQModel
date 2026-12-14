@@ -119,6 +119,26 @@ class GPTNeoXJapaneseTokenizer(PythonBackend):
         )
         self._native_decoder, self._native_rendered = self._build_native_decoder()
 
+    def __getstate__(self):
+        # A shallow copy can expose the same mutable vocabulary.
+        self._native_decoder = None
+        self._native_rendered = None
+        state = self.__dict__.copy()
+        state.pop("_native_decoder", None)
+        state.pop("_native_rendered", None)
+        state["canonical"] = state.pop("_canonical")
+        state["emoji_inv"] = state.pop("_emoji_inv")
+        return state
+
+    def __setstate__(self, state):
+        # Preserve the state keys used by the original provider.
+        state = state.copy()
+        self._canonical = state.pop("canonical")
+        self._emoji_inv = state.pop("emoji_inv")
+        self.__dict__.update(state)
+        self._native_decoder = None
+        self._native_rendered = None
+
     def _build_native_decoder(self):
         if type(self) is not GPTNeoXJapaneseTokenizer:
             return None, None

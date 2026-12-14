@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import pickle
 import random
+from copy import copy
 
 import pytest
 from tokenizers import AddedToken
@@ -219,3 +221,19 @@ def test_japanese_decode_observes_mutable_tables_and_save_reload(provider, tmp_p
     assert provider.decode([tok_id, emoji_id]) == "大阪🐱"
     provider.emoji_inv["<EMOJI_CAT>"] = "🐶"
     assert provider.decode([tok_id, emoji_id]) == "大阪🐶"
+
+
+def test_japanese_decode_preserves_pickle_and_copy_contract(provider):
+    _require_native_encoder()
+    token_id = provider.convert_tokens_to_ids("東京")
+    assert provider._native_decoder is not None
+    restored = pickle.loads(pickle.dumps(provider))
+    assert provider._native_decoder is None
+    assert restored.decode([token_id]) == "東京"
+    assert restored.__getstate__()["canonical"][token_id] == "東京"
+    assert "_native_decoder" not in restored.__getstate__()
+
+    shallow = copy(provider)
+    shallow.canonical[token_id] = "大阪"
+    assert provider.decode([token_id]) == shallow.decode([token_id]) == "大阪"
+    assert restored.decode([token_id]) == "東京"
