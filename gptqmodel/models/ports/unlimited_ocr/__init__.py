@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 
 from transformers import PreTrainedConfig
-from transformers import TokenizersBackend as UnlimitedOcrTokenizer
+
+from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as UnlimitedOcrTokenizer
 
 from ..native.unlimited_ocr.configuration_unlimited_ocr import UnlimitedOcrConfig
 from ..native.unlimited_ocr.modeling_unlimited_ocr import (

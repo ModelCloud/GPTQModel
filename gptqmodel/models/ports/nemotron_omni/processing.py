@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bind native components directly; metadata never selects processor code."""
 
-from transformers import TokenizersBackend
+from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
 
 from ..native.nemotron_h_omni.processing_nemotron_h_omni import (
     NemotronH_Omni_Reasoning_V3Processor as NativeProcessor,
