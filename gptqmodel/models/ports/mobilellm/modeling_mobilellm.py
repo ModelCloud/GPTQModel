@@ -18,8 +18,6 @@ from contextlib import contextmanager
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -33,7 +31,10 @@ from ..native.llama.modeling_llama import (
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,

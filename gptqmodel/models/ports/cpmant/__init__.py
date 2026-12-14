@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPM-Ant's prompt-conditioned decoder and segment-relative attention bias."""
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.conversion_mapping import (
     get_checkpoint_conversion_mapping,
     register_checkpoint_conversion_mapping,
 )
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_backbone, decode
 
@@ -17,6 +15,8 @@ from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..runtime import (
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     capture_outputs,
     merge_with_config_defaults,

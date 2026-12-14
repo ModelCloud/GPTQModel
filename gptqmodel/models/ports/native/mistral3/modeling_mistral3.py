@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
 

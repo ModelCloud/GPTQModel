@@ -21,12 +21,10 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import DynamicCache
 from transformers.conversion_mapping import (
     get_checkpoint_conversion_mapping,
     register_checkpoint_conversion_mapping,
 )
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -41,6 +39,8 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,

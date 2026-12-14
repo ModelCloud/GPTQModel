@@ -7,7 +7,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import GenerationConfig, GenerationMixin
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.clip.modeling_clip import CLIPVisionModel
@@ -15,7 +14,7 @@ from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.siglip.modeling_siglip import SiglipVisionModel
-from ..runtime import deprecate_kwarg
+from ..runtime import GenerationConfig, GenerationMixin, deprecate_kwarg
 from ..visual_embedding import VisualEmbedding
 from .configuration_ovis import IGNORE_ID, IMAGE_ATOM_ID, IMAGE_INDICATOR_IDS, IMAGE_TOKEN_ID, OvisConfig
 from .processing_ovis import (

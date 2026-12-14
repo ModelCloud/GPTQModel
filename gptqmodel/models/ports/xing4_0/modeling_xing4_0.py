@@ -8,8 +8,6 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -27,8 +25,11 @@ from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
     FlashAttentionKwargs,
+    GenerationMixin,
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,

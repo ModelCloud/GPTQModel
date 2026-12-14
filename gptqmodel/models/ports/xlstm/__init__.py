@@ -3,7 +3,6 @@
 """xLSTM Large from the stabilized matrix-memory recurrence."""
 
 from torch import nn
-from transformers import GenerationMixin
 
 from gptqmodel_torch.xlstm_blocks import FeedForward as FeedForward
 from gptqmodel_torch.xlstm_blocks import MatrixMemory as MatrixMemory
@@ -11,7 +10,7 @@ from gptqmodel_torch.xlstm_blocks import Norm, soft_cap, xLSTMBlock
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GenerationMixin
 
 
 class xLSTMConfig(ModelingConfig):

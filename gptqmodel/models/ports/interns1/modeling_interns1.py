@@ -21,8 +21,6 @@ from typing import Callable, Optional, Union
 import numpy as np
 import torch
 import torch.nn as nn
-from transformers.cache_utils import Cache
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
@@ -34,7 +32,9 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    Cache,
     FlashAttentionKwargs,
+    GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
     Unpack,

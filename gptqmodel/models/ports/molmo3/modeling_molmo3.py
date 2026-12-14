@@ -5,8 +5,6 @@ from dataclasses import dataclass, replace
 
 import torch
 from torch import nn
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin, LogitsProcessorList
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
@@ -20,7 +18,10 @@ from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LogitsProcessorList,
     ModelOutput,
     can_return_tuple,
     capture_outputs,

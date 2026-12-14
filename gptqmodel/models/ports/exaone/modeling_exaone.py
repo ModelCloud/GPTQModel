@@ -11,8 +11,6 @@ from functools import wraps
 
 import torch
 from torch import nn
-from transformers import GenerationMixin
-from transformers.cache_utils import Cache, DynamicCache, DynamicLayer, StaticLayer
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
@@ -25,8 +23,13 @@ from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    DynamicLayer,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    StaticLayer,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

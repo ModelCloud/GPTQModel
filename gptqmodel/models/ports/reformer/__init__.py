@@ -6,7 +6,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers import GenerationMixin
 
 from gptqmodel_torch.reformer_config import REFORMER_CONFIG_GROUPS, AxialPositionConfig
 from gptqmodel_torch.reformer_layers import ReformerBackbone
@@ -15,7 +14,7 @@ from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.auto import NativePreTrainedModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GenerationMixin
 
 
 class ReformerConfig(GroupedConfigMixin, ModelingConfig):

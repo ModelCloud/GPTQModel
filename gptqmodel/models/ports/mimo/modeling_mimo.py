@@ -11,7 +11,6 @@ rotary pair; speculative decoding and MTP training are not implemented here.
 
 import torch
 from torch import nn
-from transformers.cache_utils import Cache
 
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2Attention,
@@ -21,6 +20,7 @@ from ..native.qwen2.modeling_qwen2 import (
     Qwen2PreTrainedModel,
     Qwen2RMSNorm,
 )
+from ..runtime import Cache
 from .configuration_mimo import MiMoConfig
 
 

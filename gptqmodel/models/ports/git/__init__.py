@@ -3,8 +3,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
-from transformers.generation import GenerationMixin
 
 from ..native.clip.configuration_clip import CLIPVisionConfig
 from ..native.clip.modeling_clip import CLIPVisionModel
@@ -13,6 +11,8 @@ from ..native.roberta.modeling_roberta import RobertaLayer, RobertaPreTrainedMod
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

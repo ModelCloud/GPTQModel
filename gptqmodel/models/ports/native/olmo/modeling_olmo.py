@@ -4,7 +4,7 @@
 
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward

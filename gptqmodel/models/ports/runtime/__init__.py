@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned modeling primitives shared by every port.
 
-These replace the ``transformers.modeling_*`` helper modules that modeling code
-used to import: attention backends, gradient checkpointing, flash-attention
-kwargs and the output dataclasses. Modeling code imports from here, never from
-``transformers.modeling_*``.
+These replace the framework helper modules that modeling code used to import:
+attention backends, gradient checkpointing, flash-attention kwargs, the output
+dataclasses, the mask builders, the MoE expert dispatch, and the cache and
+generation seams. Modeling code imports from here, never from
+``transformers.modeling_*``, ``transformers.masking_utils``,
+``transformers.cache_utils`` or ``transformers.generation``.
 """
 
 from transformers.utils import ModelOutput
@@ -13,8 +15,57 @@ from transformers.utils import ModelOutput
 from . import initialization
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
+from .cache import (
+    ALL_COMPRESSED_CACHES,
+    Cache,
+    CacheLayerMixin,
+    DummyLayer,
+    DynamicCache,
+    DynamicCompressedLayer,
+    DynamicLayer,
+    DynamicSlidingWindowLayer,
+    EncoderDecoderCache,
+    KVSharingDict,
+    LinearAttentionAndFullAttentionLayer,
+    LinearAttentionCacheLayerMixin,
+    LinearAttentionLayer,
+    QuantizedCache,
+    StaticCache,
+    StaticLayer,
+    StaticSlidingWindowLayer,
+)
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
 from .decorators import can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
+from .generation import (
+    ALL_CACHE_IMPLEMENTATIONS,
+    ALL_STATIC_CACHE_IMPLEMENTATIONS,
+    DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
+    LOGITS_PROCESSOR_INPUTS_DOCSTRING,
+    STATIC_CACHE_IMPLEMENTATIONS,
+    BaseStreamer,
+    ClassifierFreeGuidanceLogitsProcessor,
+    EosTokenCriteria,
+    GenerateOutput,
+    GenerationConfig,
+    GenerationMixin,
+    GenerationMode,
+    LogitsProcessor,
+    LogitsProcessorList,
+    MaxLengthCriteria,
+    MinPLogitsWarper,
+    NoRepeatNGramLogitsProcessor,
+    PagedAttentionCache,
+    RepetitionPenaltyLogitsProcessor,
+    StoppingCriteria,
+    StoppingCriteriaList,
+    SuppressTokensAtBeginLogitsProcessor,
+    SuppressTokensLogitsProcessor,
+    TemperatureLogitsWarper,
+    TopKLogitsWarper,
+    TopPLogitsWarper,
+    WhisperNoSpeechDetection,
+    WhisperTimeStampLogitsProcessor,
+)
 from .generic import (
     ExplicitEnum,
     PaddingStrategy,
@@ -120,6 +171,51 @@ __all__ = [
     "get_vision_nearest_position_ids",
     "get_vision_position_ids",
     "get_vision_window_index",
+    "ALL_CACHE_IMPLEMENTATIONS",
+    "ALL_COMPRESSED_CACHES",
+    "ALL_STATIC_CACHE_IMPLEMENTATIONS",
+    "BaseStreamer",
+    "Cache",
+    "CacheLayerMixin",
+    "ClassifierFreeGuidanceLogitsProcessor",
+    "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
+    "DummyLayer",
+    "DynamicCache",
+    "DynamicCompressedLayer",
+    "DynamicLayer",
+    "DynamicSlidingWindowLayer",
+    "EncoderDecoderCache",
+    "EosTokenCriteria",
+    "GenerateOutput",
+    "GenerationConfig",
+    "GenerationMixin",
+    "GenerationMode",
+    "KVSharingDict",
+    "LOGITS_PROCESSOR_INPUTS_DOCSTRING",
+    "LinearAttentionAndFullAttentionLayer",
+    "LinearAttentionCacheLayerMixin",
+    "LinearAttentionLayer",
+    "LogitsProcessor",
+    "LogitsProcessorList",
+    "MaxLengthCriteria",
+    "MinPLogitsWarper",
+    "NoRepeatNGramLogitsProcessor",
+    "PagedAttentionCache",
+    "QuantizedCache",
+    "RepetitionPenaltyLogitsProcessor",
+    "STATIC_CACHE_IMPLEMENTATIONS",
+    "StaticCache",
+    "StaticLayer",
+    "StaticSlidingWindowLayer",
+    "StoppingCriteria",
+    "StoppingCriteriaList",
+    "SuppressTokensAtBeginLogitsProcessor",
+    "SuppressTokensLogitsProcessor",
+    "TemperatureLogitsWarper",
+    "TopKLogitsWarper",
+    "TopPLogitsWarper",
+    "WhisperNoSpeechDetection",
+    "WhisperTimeStampLogitsProcessor",
     "ALL_MASK_ATTENTION_FUNCTIONS",
     "ALL_EXPERTS_FUNCTIONS",
     "ExpertsInterface",

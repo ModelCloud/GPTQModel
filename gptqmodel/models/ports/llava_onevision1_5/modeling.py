@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
 
 from ..native.auto import NativePreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
@@ -14,6 +13,7 @@ from ..native.qwen3_vl.modeling_qwen3_vl import (
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
     BaseModelOutputWithPooling,
+    GenerationMixin,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,

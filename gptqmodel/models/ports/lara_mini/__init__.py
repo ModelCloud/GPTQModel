@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
 
@@ -24,6 +23,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
 )
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,

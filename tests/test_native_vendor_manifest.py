@@ -186,5 +186,5 @@ def test_generator_routes_activation_bindings_to_standalone():
         "from gptqmodel_torch.activations import ACT2FN\n"
         "if enabled:\n"
         "    from gptqmodel_torch.activations import GELUTanh as TanhGELU\n"
-        "from transformers.cache_utils import DynamicCache\n"
+        "from ...runtime import DynamicCache\n"
     )

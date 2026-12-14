@@ -3,7 +3,7 @@
 """Shared audio, image and video conditioning in Qwen Omni thinkers."""
 
 import torch
-from transformers.generation import GenerationMixin
+from ..runtime import GenerationMixin
 from ..runtime import can_return_tuple
 
 from ._qwen2_multimodal import CompositeModel, ConditionalGeneration

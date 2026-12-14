@@ -3,7 +3,7 @@
 """ERNIE 4.5 decoder with interleaved rotary attention."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk

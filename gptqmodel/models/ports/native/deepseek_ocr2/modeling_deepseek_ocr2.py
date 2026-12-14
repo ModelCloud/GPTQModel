@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from ...runtime import initialization as init
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 
 from ...runtime import (
     BaseModelOutput,

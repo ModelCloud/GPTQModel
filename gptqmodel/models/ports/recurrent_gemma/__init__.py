@@ -7,7 +7,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import DynamicCache, GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,7 +15,13 @@ from ..native.gemma.modeling_gemma import GemmaRMSNorm
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaPreTrainedModel
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, create_sliding_window_causal_mask
+from ..runtime import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
+    create_sliding_window_causal_mask,
+)
 
 
 class RecurrentGemmaConfig(LlamaConfig):

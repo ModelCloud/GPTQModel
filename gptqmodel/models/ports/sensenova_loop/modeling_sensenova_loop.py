@@ -21,7 +21,6 @@ import copy
 
 import torch
 from torch import nn
-from transformers.cache_utils import CacheLayerMixin, DynamicCache, LinearAttentionCacheLayerMixin
 
 from gptqmodel_torch.sensenova_loop_ops import MHCRouter, mhc_residual_layer, sinkhorn
 
@@ -38,6 +37,9 @@ from ..native.qwen3_5.modeling_qwen3_5 import (
 )
 from ..runtime import (
     BaseModelOutputWithPast,
+    CacheLayerMixin,
+    DynamicCache,
+    LinearAttentionCacheLayerMixin,
     capture_outputs,
     create_causal_mask,
     create_recurrent_attention_mask,

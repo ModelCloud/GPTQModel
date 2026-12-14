@@ -18,13 +18,9 @@ from typing import Any
 
 import torch
 
-from transformers.generation.configuration_utils import GenerationConfig
-from transformers.generation.logits_process import (
-    LOGITS_PROCESSOR_INPUTS_DOCSTRING,
-    LogitsProcessorList,
-    NoRepeatNGramLogitsProcessor,
-)
-from transformers.generation.utils import GenerationMixin
+from ...runtime import GenerationConfig
+from ...runtime import LOGITS_PROCESSOR_INPUTS_DOCSTRING, LogitsProcessorList, NoRepeatNGramLogitsProcessor
+from ...runtime import GenerationMixin
 from transformers.utils import add_start_docstrings
 
 

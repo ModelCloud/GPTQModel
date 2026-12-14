@@ -7,7 +7,6 @@ from dataclasses import replace
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import DynamicCache, GenerationMixin
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
@@ -25,6 +24,8 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
 from ..native.hunyuan_vl.modeling_hunyuan_vl import HunYuanVLVisionBlock, HunYuanVLVisionPatchEmbed
 from ..runtime import (
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,

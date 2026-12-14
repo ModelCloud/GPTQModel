@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.generation import GenerationMixin
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaModel
@@ -13,6 +12,7 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutput,
     CausalLMOutputWithPast,
+    GenerationMixin,
     can_return_tuple,
     torch_compilable_check,
 )

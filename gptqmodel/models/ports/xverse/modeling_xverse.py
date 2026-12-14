@@ -6,8 +6,6 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import GenerationMixin
-from transformers.cache_utils import Cache, DynamicCache
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
@@ -18,7 +16,10 @@ from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,

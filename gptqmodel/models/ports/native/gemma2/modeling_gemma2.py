@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, can_return_tuple, deprecate_kwarg
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv

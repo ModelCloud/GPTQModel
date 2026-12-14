@@ -22,8 +22,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import Cache, DynamicLayer, LinearAttentionLayer
-from transformers.generation import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -34,7 +32,11 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    Cache,
+    DynamicLayer,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LinearAttentionLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,

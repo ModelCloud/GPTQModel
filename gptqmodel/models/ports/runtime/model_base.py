@@ -18,10 +18,10 @@ from itertools import cycle
 import torch
 from torch import nn
 from transformers.distributed.mixin import DistributedMixin
-from transformers.generation import GenerationConfig
 from transformers.loss.loss_utils import LOSS_MAPPING
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
+from .generation import GenerationConfig
 from .output_capturing import _CAN_RECORD_REGISTRY
 
 

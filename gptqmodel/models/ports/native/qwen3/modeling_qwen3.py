@@ -3,7 +3,7 @@
 """Qwen 3 decoder and task heads."""
 
 from torch import nn
-from transformers.generation import GenerationMixin
+from ...runtime import GenerationMixin
 from ...runtime import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,

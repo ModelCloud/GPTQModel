@@ -16,8 +16,6 @@ from typing import Dict, List, Optional, Tuple, Union
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 from transformers.utils import logging
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
@@ -31,7 +29,10 @@ from ..native.dense_mlp import BiasedDecoderMLP
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
     can_return_tuple,

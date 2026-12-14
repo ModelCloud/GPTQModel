@@ -8,7 +8,7 @@ from math import isqrt
 import torch
 from torch import nn
 from ...runtime import initialization as init
-from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer, StaticCache, StaticSlidingWindowLayer
+from ...runtime import DynamicCache, DynamicSlidingWindowLayer, StaticCache, StaticSlidingWindowLayer
 from ...runtime import create_causal_mask
 
 from ...runtime import (

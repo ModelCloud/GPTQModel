@@ -4,7 +4,6 @@
 
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
@@ -46,6 +45,7 @@ from ..native.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2Model
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
 from ..runtime import (
     CausalLMOutputWithPast,
+    GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
     can_return_tuple,

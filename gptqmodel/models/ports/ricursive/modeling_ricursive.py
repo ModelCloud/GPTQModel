@@ -8,8 +8,6 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 
 from gptqmodel.models.ports.model_entry import TypedPreTrainedModel
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
@@ -19,7 +17,10 @@ from gptqmodel_torch.ricursive import ripple_attention_gate, ripple_rotary, ripp
 
 from ..runtime import (
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,

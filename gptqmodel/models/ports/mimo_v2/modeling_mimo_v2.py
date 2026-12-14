@@ -22,8 +22,6 @@ from typing import Callable, Optional, Union
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers.cache_utils import Cache, DynamicCache
-from transformers.generation import GenerationMixin
 from transformers.utils import logging
 
 from gptqmodel_torch.activations import ACT2FN
@@ -41,7 +39,10 @@ from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,

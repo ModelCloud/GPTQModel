@@ -5,8 +5,6 @@ import math
 
 import torch
 from torch import nn
-from transformers import GenerationMixin
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 
 from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
 
@@ -14,6 +12,9 @@ from ..native.bart.modeling_bart import BartAttention, BartDecoderLayer, BartPre
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,

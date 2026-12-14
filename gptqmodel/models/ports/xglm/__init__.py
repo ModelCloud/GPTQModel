@@ -5,8 +5,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,6 +14,9 @@ from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
     can_return_tuple,

@@ -16,8 +16,6 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.cache_utils import Cache, DynamicCache, LinearAttentionLayer
-from transformers.generation import GenerationMixin
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
@@ -35,8 +33,12 @@ from ..native.solar_open.modeling_solar_open import (
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    Cache,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    LinearAttentionLayer,
     MoeModelOutputWithPast,
     TransformersKwargs,
     Unpack,

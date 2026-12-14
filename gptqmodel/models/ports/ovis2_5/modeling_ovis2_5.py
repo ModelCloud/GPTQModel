@@ -6,11 +6,10 @@
 from typing import Optional, Union
 
 import torch
-from transformers import GenerationMixin
-from transformers.generation.utils import GenerateOutput
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+from ..runtime import GenerateOutput, GenerationMixin
 from ..visual_embedding import VisualEmbedding
 from .configuration_ovis2_5 import Ovis2_5_Config
 from .vision_ovis2_5 import (
