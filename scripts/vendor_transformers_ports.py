@@ -333,6 +333,7 @@ RUNTIME_MOVES = {
             "TensorType",
             "TransformersKwargs",
             "can_return_tuple",
+            "accepts_precomputed_kwargs",
             "is_flash_attention_requested",
             "maybe_autocast",
             "merge_with_config_defaults",
