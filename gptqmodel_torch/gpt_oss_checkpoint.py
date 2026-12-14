@@ -19,7 +19,7 @@ def _split_bank(ref, count, tail, dtypes):
             for i in range(count)]
 
 
-def _normalize_bank(refs, bank, count, inputs, outputs, *, native, interleaved):
+def _normalize_bank(refs, bank, count, inputs, outputs, *, native, interleaved, runtime=None):
     layout = {name: refs.pop(f"{bank}{suffix}", None) for name, suffix in (
         ("weight", ""), ("bias", "_bias"), ("blocks", "_blocks"), ("scales", "_scales"),
     )}
@@ -39,10 +39,11 @@ def _normalize_bank(refs, bank, count, inputs, outputs, *, native, interleaved):
         weights = _split_bank(layout["weight"], count, (inputs, outputs), _FLOAT_TYPES)
     biases = _split_bank(bias, count, (outputs,), _FLOAT_TYPES)
     owner, _, projection = bank.rpartition(".")
+    runtime = runtime or projection
     for expert, bias_ref in enumerate(biases):
         prefix = f"{owner}.{expert}."
         if native:
-            views = {projection: {"blocks": blocks[expert], "scales": scales[expert], "bias": bias_ref}}
+            views = {runtime: {"blocks": blocks[expert], "scales": scales[expert], "bias": bias_ref}}
         else:
             name = f"{prefix}{projection}.weight"
             weight = MxFp4Weight(name, blocks[expert], scales[expert]) if mx else TransposedCheckpointWeight(name, weights[expert])
@@ -70,6 +71,9 @@ def normalize_expert_banks(index, config, *, native):
     count = config["local_experts"]
     for layer in range(config["layers_hidden"]):
         prefix = f"model.layers.{layer}.mlp.experts."
-        _normalize_bank(refs, prefix + "gate_up_proj", count, width, 2 * inner, native=native, interleaved=True)
+        _normalize_bank(
+            refs, prefix + "gate_up_proj", count, width, 2 * inner, native=native, interleaved=True,
+            runtime="fused_gate_up",
+        )
         _normalize_bank(refs, prefix + "down_proj", count, inner, width, native=native, interleaved=False)
     return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)
