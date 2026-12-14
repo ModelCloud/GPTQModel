@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 # -- do not touch
 import copy
+import gc
 import os
 import sys
 
@@ -2189,6 +2190,22 @@ class ModelTest(unittest.TestCase):
     def _current_native_backend(self) -> BACKEND:
         return BACKEND.TORCH
 
+    def _release_quantized_model_for_native_eval(self):
+        """Free the quantized checkpoint before a second full-precision copy is loaded.
+
+        The reconciliation only runs once the metrics have been collected, so the
+        quantized model is no longer needed. Keeping it resident forces the host to
+        hold two checkpoints at once; on devices that cannot, the reload fails with
+        an out-of-memory error and the stale expectation is reported as a
+        regression instead of being verified against the current reference.
+        """
+        if getattr(self, "model", None) is None:
+            return
+        self.model = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def _get_current_native_eval_results(self):
         cached = getattr(self, "_current_native_eval_results", None)
         if cached is not None:
@@ -2202,6 +2219,7 @@ class ModelTest(unittest.TestCase):
         previous_effective_backend = getattr(self, "_effective_load_backend", None)
         self.LOAD_BACKEND = self._current_native_backend()
         self._effective_load_backend = None
+        self._release_quantized_model_for_native_eval()
         try:
             log.warn(
                 "Baseline fallback: evaluating current native model `%s` to verify whether stored expectations are stale.",
@@ -2314,11 +2332,13 @@ class ModelTest(unittest.TestCase):
                         "Post-quant eval results were not produced. "
                         "The Stage-2 evaluation fallback is disabled."
                     )
-        self.check_results(task_results)
         if self.ASSERT_INFERENCE and self.model is not None:
             # Quantize+ARC passes even when `generate()` cannot run at all;
             # assert real generated text before the model is released.
             self.assertInference(self.model)
+        # Metric validation runs last: reconciling a stale stored expectation
+        # reloads the native checkpoint, which releases the quantized model.
+        self.check_results(task_results)
         self._cleanup_quantized_model(self.model, enabled=self.DELETE_QUANTIZED_MODEL)
 
     def check_results(self, task_results):
