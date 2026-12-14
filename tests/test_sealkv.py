@@ -825,3 +825,19 @@ def test_sealkv_dynamic_feature_scope_and_precedence():
         assert (layer.balance, layer.two_direction_fit) == expected
         assert layer.dynamic is None
         assert layer.bits == KVBitsConfig(2, 2)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"key_bits": 2, "value_bits": 2},
+    {"balance_first_layer": True},
+    {"fit_value_contrast": True},
+    {"bits": (2, 2)},
+])
+def test_sealkv_rejects_obsolete_or_untyped_config(kwargs):
+    with pytest.raises(TypeError):
+        SealKVConfig(**kwargs)
+
+
+def test_sealkv_rejects_incompatible_fit_inside_dynamic_rule():
+    with pytest.raises(ValueError, match="shared cptc-rate2 K2V2"):
+        SealKVConfig(dynamic={r"+:model\.layers\.1\.self_attn$": {"two_direction_fit": True}})
