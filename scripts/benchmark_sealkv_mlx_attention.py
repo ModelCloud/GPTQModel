@@ -11,7 +11,7 @@ from time import perf_counter_ns
 import mlx.core as mx
 import numpy as np
 
-from gptqmodel.utils.sealkv import SealKVConfig
+from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_attention import packed_attention
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache
 
@@ -30,7 +30,7 @@ def dense_pair(shape, dtype):
 
 
 def measure(baseline, dtype, context, warmups, repeats):
-    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=dtype)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"), 128, dtype=dtype)
     packed_tokens = context - cache.sink_size - cache.window
     block = dense_pair((1, 1, 1, cache.block_size, 128), dtype)
     packed = {

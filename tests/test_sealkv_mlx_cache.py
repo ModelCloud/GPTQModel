@@ -242,7 +242,7 @@ def test_mlx_sealkv_long_fp16_preserves_wide_protected_values(protected):
 
     from gptqmodel.utils.sealkv_mlx import unrotate
 
-    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.float16)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"), 128, dtype=mx.float16)
     sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
     tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
     token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
@@ -280,7 +280,7 @@ def test_mlx_sealkv_long_fp16_preserves_wide_packed_values():
 
     from gptqmodel.utils.sealkv_mlx import replay, unrotate
 
-    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.float16)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"), 128, dtype=mx.float16)
     sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
     tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
     token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
