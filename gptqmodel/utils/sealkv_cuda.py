@@ -259,8 +259,13 @@ def encode(rows, bits, book):
     return payload.view(*rows.shape[:-1], -1)
 
 
-def center_encode(rotated, mean, bits, book):
-    """Center, normalize and trellis-encode 16-token blocks in one launch per batch."""
+def center_encode(rotated, mean, bits, book, *, out=None):
+    """Center, normalize and trellis-encode 16-token blocks in one launch per batch.
+
+    ``out`` optionally supplies the four `(payload, packed_mean, step, scale)`
+    destination tensors in their final shapes. A steady decode passes arena
+    slices so the sealed block never needs a second copy.
+    """
     if bits not in (2, 3, 4) or rotated.dtype != torch.float32 or not supported(rotated):
         raise ValueError("SealKV CUDA center-encode requires FP32 rows with supported geometry")
     _check_book(book, rotated.device)
@@ -271,13 +276,24 @@ def center_encode(rotated, mean, bits, book):
     flat_mean = mean.contiguous().view(-1, width)
     if len(flat) != len(flat_mean) * tokens:
         raise ValueError("SealKV CUDA center-encode requires one mean per block")
-    payload = rotated.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
-    packed_mean = flat_mean.new_empty((len(flat_mean), width // 2), dtype=torch.uint8)
-    step = flat_mean.new_empty((len(flat_mean), 1), dtype=torch.bfloat16)
-    scale = rotated.new_empty((len(flat), 1), dtype=torch.bfloat16)
+    payload_bytes = width * bits // 8
+    targets = None
+    if out is None:
+        payload = rotated.new_empty((len(flat), payload_bytes), dtype=torch.uint8)
+        packed_mean = flat_mean.new_empty((len(flat_mean), width // 2), dtype=torch.uint8)
+        step = flat_mean.new_empty((len(flat_mean), 1), dtype=torch.bfloat16)
+        scale = rotated.new_empty((len(flat), 1), dtype=torch.bfloat16)
+    else:
+        targets = tuple(out)
+        payload = targets[0].view(len(flat), payload_bytes)
+        packed_mean = targets[1].view(len(flat_mean), width // 2)
+        step = targets[2].view(len(flat_mean), 1)
+        scale = targets[3].view(len(flat), 1)
     if not rotated.numel():
+        if targets is not None:
+            return targets
         return (
-            payload.reshape(*rotated.shape[:-1], width * bits // 8),
+            payload.reshape(*rotated.shape[:-1], payload_bytes),
             packed_mean.reshape(*mean.shape[:-1], width // 2),
             step.reshape(*mean.shape[:-1], 1),
             scale.reshape(*rotated.shape[:-1], 1),
@@ -309,6 +325,8 @@ def center_encode(rotated, mean, bits, book):
                 scale[start:], book, back, payload[start:], width, tokens, bits,
                 num_warps=warps, enable_fp_fusion=False,
             )
+    if targets is not None:
+        return targets
     return (
         payload.view(*rotated.shape[:-1], -1),
         packed_mean.view(*mean.shape[:-1], width // 2),
@@ -317,7 +335,7 @@ def center_encode(rotated, mean, bits, book):
     )
 
 
-def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book):
+def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *, out=None):
     """Center and encode key and value blocks in one paired launch.
 
     Both operands must use the same width. The row reductions are ordered by
@@ -348,15 +366,29 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
     if len(flat_k) != len(flat_mean_k) * tokens:
         raise ValueError("SealKV CUDA paired center-encode requires one mean per block")
     bytes_k, bytes_v = width * key_bits // 8, width * value_bits // 8
-    payload_k = rotated_k.new_empty((len(flat_k), bytes_k), dtype=torch.uint8)
-    payload_v = rotated_k.new_empty((len(flat_v), bytes_v), dtype=torch.uint8)
-    packed_mean_k = flat_mean_k.new_empty((len(flat_mean_k), width // 2), dtype=torch.uint8)
-    packed_mean_v = flat_mean_v.new_empty((len(flat_mean_v), width // 2), dtype=torch.uint8)
-    step_k = flat_mean_k.new_empty((len(flat_mean_k), 1), dtype=torch.bfloat16)
-    step_v = flat_mean_v.new_empty((len(flat_mean_v), 1), dtype=torch.bfloat16)
-    scale_k = rotated_k.new_empty((len(flat_k), 1), dtype=torch.bfloat16)
-    scale_v = rotated_k.new_empty((len(flat_v), 1), dtype=torch.bfloat16)
+    targets = None
+    if out is None:
+        payload_k = rotated_k.new_empty((len(flat_k), bytes_k), dtype=torch.uint8)
+        payload_v = rotated_k.new_empty((len(flat_v), bytes_v), dtype=torch.uint8)
+        packed_mean_k = flat_mean_k.new_empty((len(flat_mean_k), width // 2), dtype=torch.uint8)
+        packed_mean_v = flat_mean_v.new_empty((len(flat_mean_v), width // 2), dtype=torch.uint8)
+        step_k = flat_mean_k.new_empty((len(flat_mean_k), 1), dtype=torch.bfloat16)
+        step_v = flat_mean_v.new_empty((len(flat_mean_v), 1), dtype=torch.bfloat16)
+        scale_k = rotated_k.new_empty((len(flat_k), 1), dtype=torch.bfloat16)
+        scale_v = rotated_v.new_empty((len(flat_v), 1), dtype=torch.bfloat16)
+    else:
+        targets = (tuple(out[0]), tuple(out[1]))
+        payload_k = targets[0][0].view(len(flat_k), bytes_k)
+        packed_mean_k = targets[0][1].view(len(flat_mean_k), width // 2)
+        step_k = targets[0][2].view(len(flat_mean_k), 1)
+        scale_k = targets[0][3].view(len(flat_k), 1)
+        payload_v = targets[1][0].view(len(flat_v), bytes_v)
+        packed_mean_v = targets[1][1].view(len(flat_mean_v), width // 2)
+        step_v = targets[1][2].view(len(flat_mean_v), 1)
+        scale_v = targets[1][3].view(len(flat_v), 1)
     if not rotated_k.numel():
+        if targets is not None:
+            return targets
         return (
             (
                 payload_k.reshape(*rotated_k.shape[:-1], bytes_k),
@@ -411,6 +443,8 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
                 payload_k[start:], payload_v[start:], width, tokens, key_bits, value_bits,
                 num_warps=warps, enable_fp_fusion=False,
             )
+    if targets is not None:
+        return targets
     return (
         (
             payload_k.view(*rotated_k.shape[:-1], -1),

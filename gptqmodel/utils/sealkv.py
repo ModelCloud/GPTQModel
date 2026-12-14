@@ -288,10 +288,14 @@ class SealKVLayer(TurboQuantLayer):
 
             self.mlx_backend = sealkv_mlx
 
-    def _seal(self, block):
+    def _seal(self, block, out=None):
         record = {}
         key_bits, value_bits = self.state.config.bits.key, self.state.config.bits.value
         keys, values = block["k"], block["v"]
+        if out is not None and (
+            self.cuda_backend is None or not keys.numel() or keys.shape[-2] != self.block_size
+        ):
+            raise ValueError("SealKV sealed output buffers require a CUDA block seal")
         paired = None
         stacked = None
         if (
@@ -321,17 +325,28 @@ class SealKVLayer(TurboQuantLayer):
             and rotated["k"].shape[-2] == self.block_size
             and rotated["k"].numel() // self.head_dim <= 512
         ):
+            pair_out = None
+            if out is not None:
+                pair_out = tuple(
+                    tuple(out[name + suffix] for suffix in ("_codes", "_mean", "_step", "_scale"))
+                    for name in ("k", "v")
+                )
             encoded = self.cuda_backend.center_encode_pair(
                 rotated["k"], rotated["v"], means["k"], means["v"],
-                key_bits, value_bits, self.book,
+                key_bits, value_bits, self.book, out=pair_out,
             )
         for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
             rows, mean = block[name], means[name]
             if encoded is not None:
                 codes, packed_mean, step, scale = encoded[index]
             elif self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size:
+                single_out = None
+                if out is not None:
+                    single_out = tuple(
+                        out[name + suffix] for suffix in ("_codes", "_mean", "_step", "_scale")
+                    )
                 codes, packed_mean, step, scale = self.cuda_backend.center_encode(
-                    rotated[name], mean, bits, self.book,
+                    rotated[name], mean, bits, self.book, out=single_out,
                 )
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
@@ -704,6 +719,28 @@ class SealKVLayer(TurboQuantLayer):
                 value.stride(0), value.stride(1), value.stride(3),
                 reserved is not None,
             )
+            arena = self._arena
+        elif (
+            query.shape[-2] == 1
+            and self.cuda_backend is not None
+            and self._arena is not None
+            and self._arena_used == len(chunks) - 2
+            and self._arena["k_codes"].shape[0] > self._arena_used
+            and "k" in tail and tail["k"].shape[-2] == self.window
+            and key.shape[-2] == 1
+        ):
+            # A full tail seals its first block. Write that block directly
+            # into the free arena slot instead of copying it afterwards.
+            used = self._arena_used
+            slot = {
+                name + suffix: self._arena[name + suffix][used]
+                for name in ("k", "v")
+                for suffix in ("_codes", "_mean", "_step", "_scale")
+            }
+            self._validate_update(key, value)
+            self._seal({n: tail[n][..., :self.block_size, :] for n in ("k", "v")}, out=slot)
+            tail = {n: torch.cat((tail[n][..., self.block_size:, :], x), -2) for n, x in (("k", key), ("v", value))}
+            chunks = chunks[:-1] + [_ArenaBlock(self._arena, used), tail]
             arena = self._arena
         else:
             chunks = self._stage(key, value)

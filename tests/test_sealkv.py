@@ -885,6 +885,42 @@ def test_batched_decode_appends_without_copying_the_protected_tail(monkeypatch):
     torch.testing.assert_close(result.float(), expected, rtol=0.01, atol=0.002)
 
 
+@pytest.mark.cuda
+@torch.inference_mode()
+def test_full_tail_seals_straight_into_the_arena(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(41)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    query = torch.randn(2, 16, 1, 128, **options) * 0.125
+    if not sealkv_cuda.supported(query):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    initial = torch.randn(2, 4, 640, 128, **options) * 0.125
+    layer.update(initial, -initial)
+    tokens = (torch.randn(2, 4, 1, 128, **options) * 0.125 for _ in range(64))
+
+    direct = []
+    original = layer._seal
+
+    def counting(block, out=None):
+        if out is not None:
+            direct.append(out)
+        return original(block, out=out)
+
+    monkeypatch.setattr(layer, "_seal", counting)
+    result = None
+    for token in tokens:
+        result = layer._decode_attention(query, token, -token, None, 128**-0.5)
+    assert direct, "a full tail should seal straight into the arena"
+    keys, values = layer.materialize()
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        query.float(), keys.float(), values.float(), enable_gqa=True,
+    )
+    torch.testing.assert_close(result.float(), expected, rtol=0.01, atol=0.002)
+
+
 def test_sealkv_dynamic_feature_scope_and_precedence():
     policy = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", two_direction_fit=True, dynamic={
         r"-:model\.layers\.1\.self_attn$": {},
