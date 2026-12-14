@@ -167,6 +167,10 @@ tests/models:
   test_internvl_chat.py:
     - timm
 
+  test_gemma3n.py:
+    # Gemma 3n builds its vision tower with timm.
+    - timm>=1.0.22
+
   test_ling_2_6_flash_support:
     - flash-linear-attention
 

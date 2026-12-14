@@ -12,11 +12,11 @@ from datashoal.torch_ranges import CheckpointIndex as _DataShoalCheckpointIndex
 
 # DataShoal budgets one materialized tensor at 1 GiB by default. A model can
 # store a larger single weight: Apertus 1.5 keeps a 266752 x 4096 bf16 embedding
-# (2.04 GiB), and a lazy checkpoint shell cannot run the embedding forward
-# without reading it. Model-weight reads use a fixed 2.5 GiB budget, which
-# covers bf16/fp16 checkpoints of that size with headroom while keeping an
-# absolute bound. The same tensor in fp32 needs 4.37 GiB and is not covered.
-MODEL_WEIGHT_MATERIALIZATION_BYTES = int(2.5 * (1 << 30))
+# (2.04 GiB), and Gemma 3n keeps a 262144 x 7680 bf16 per-layer embedding
+# (3.75 GiB). A lazy checkpoint shell cannot run the embedding forward without
+# reading it. Model-weight reads use a fixed 4 GiB budget, which covers those
+# bf16/fp16 checkpoints while keeping an absolute bound.
+MODEL_WEIGHT_MATERIALIZATION_BYTES = int(4 * (1 << 30))
 
 
 def model_weight_limits() -> TensorLimits:

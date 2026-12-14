@@ -20,6 +20,11 @@ class Gemma3nRMSNorm(GemmaScaledRMSNorm):
 class Gemma3nTextMLP(nn.Module):
     def __init__(self, config, layer_idx, *, linear=nn.Linear):
         super().__init__()
+        # Keep the constructor inputs so the loader can rebuild this module's
+        # non-persistent ``std_multiplier`` buffer from a CPU template when the
+        # shell was built on meta and the checkpoint does not own the buffer.
+        self.config = config
+        self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size[layer_idx]
         self.activation_sparsity = config.activation_sparsity_pattern[layer_idx]
