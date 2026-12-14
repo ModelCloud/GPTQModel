@@ -18,7 +18,7 @@ import numpy as np
 
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from transformers.utils import auto_docstring, logging
-from transformers.utils.deprecation import deprecate_attr
+from ...runtime import deprecate_attr
 
 
 logger = logging.get_logger(__name__)

@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptqmodel.models.ports.runtime import can_return_tuple, deprecate_kwarg, merge_with_config_defaults
+from gptqmodel.models.ports.runtime import (
+    can_return_tuple,
+    deprecate_attr,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from gptqmodel.models.ports.runtime.outputs import CausalLMOutputWithPast
 
 
@@ -204,3 +209,26 @@ def test_merge_with_config_defaults_matches_the_framework_decorator():
             ours = _MergedConfig(**config).forward(*args, **kwargs)
             theirs = Framework(**config).forward(*args, **kwargs)
             assert ours == theirs, (config, args, kwargs, ours, theirs)
+
+
+def test_deprecate_attr_resolves_removed_attribute_with_a_future_warning():
+    module = SimpleNamespace()
+    getattr_with_deprecation = deprecate_attr(
+        "demo", remove={"OldName": (module, "5.40.0")}, rename={"NewName": (module, "6.0.0")}
+    )
+
+    with pytest.warns(FutureWarning, match="OldName.*5.40.0"):
+        assert getattr_with_deprecation("OldName") is module
+    with pytest.warns(FutureWarning, match="NewName.*6.0.0"):
+        assert getattr_with_deprecation("NewName") is module
+
+
+def test_deprecate_attr_rejects_overlapping_remove_and_rename():
+    with pytest.raises(ValueError, match="both"):
+        deprecate_attr("demo", remove={"Same": (object, "1.0.0")}, rename={"Same": (object, "2.0.0")})
+
+
+def test_deprecate_attr_raises_for_unknown_attributes():
+    getattr_with_deprecation = deprecate_attr("demo")
+    with pytest.raises(AttributeError, match="module 'demo' has no attribute 'missing'"):
+        getattr_with_deprecation("missing")

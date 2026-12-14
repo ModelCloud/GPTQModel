@@ -30,7 +30,7 @@ from transformers.processing_utils import (
 )
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from transformers.utils import auto_docstring, logging
-from transformers.utils.deprecation import deprecate_attr
+from ...runtime import deprecate_attr
 from transformers.video_utils import VideoInput
 
 

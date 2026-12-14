@@ -25,7 +25,7 @@ from transformers.processing_utils import (
     ProcessorMixin,
 )
 from transformers.utils import auto_docstring, is_vision_available, logging
-from transformers.utils.deprecation import deprecate_attr
+from ...runtime import deprecate_attr
 from transformers.utils.import_utils import requires
 
 

@@ -307,7 +307,7 @@ RUNTIME_MOVES = {
         {"TransformersKwargs", "can_return_tuple", "merge_with_config_defaults"},
         "runtime",
     ),
-    "transformers.utils.deprecation": ({"deprecate_kwarg"}, "runtime"),
+    "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
     "transformers.utils.output_capturing": ({"OutputRecorder", "capture_outputs"}, "runtime"),
 }
 

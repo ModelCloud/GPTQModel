@@ -12,7 +12,7 @@ from transformers.utils import ModelOutput
 
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
-from .decorators import can_return_tuple, deprecate_kwarg, merge_with_config_defaults
+from .decorators import can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
 from .kwargs import FlashAttentionKwargs, TransformersKwargs
 from .layers import (
     GenericForQuestionAnswering,
@@ -70,6 +70,7 @@ __all__ = [
     "FlashAttentionKwargs",
     "TransformersKwargs",
     "can_return_tuple",
+    "deprecate_attr",
     "deprecate_kwarg",
     "merge_with_config_defaults",
     "OutputRecorder",
