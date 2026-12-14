@@ -206,7 +206,7 @@ class ErgoPreTrainedModel(TypedPreTrainedModel):
     _no_split_modules = ["ErgoDecoderLayer"]
     _keep_in_fp32_modules_strict = [
         "post_expert_norm", "pre_feedforward_layernorm", "norm", "token_embedding", "input_layernorm",
-        "mlp.gate.linear.weight", "post_feedforward_layernorm", "q_norm", "attention_residual_gate",
+        "mlp.router.linear.weight", "post_feedforward_layernorm", "q_norm", "attention_residual_gate",
         "k_norm", "e_score_correction_bias", "feedforward_residual_gate", "post_attention_layernorm",
     ]
     _can_record_outputs = {"hidden_states": ErgoDecoderLayer, "attentions": OutputRecorder(ErgoAttention, index=1),

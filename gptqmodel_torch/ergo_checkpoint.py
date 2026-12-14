@@ -37,8 +37,8 @@ def ergo_release_weights(layer_types, *, native):
                           ("mlp.down_proj.weight", "feed_forward.down.weight", False)])
         else:
             names.extend([
-                ("mlp.gate.linear.weight", "feed_forward.gate_kernel", True),
-                ("mlp.gate.e_score_correction_bias", "feed_forward.router_bias", False),
+                ("mlp.router.linear.weight", "feed_forward.gate_kernel", True),
+                ("mlp.router.e_score_correction_bias", "feed_forward.router_bias", False),
                 ("mlp.shared_experts.norm.weight", "feed_forward.shared_expert_output_norm.scale", False),
                 ("mlp.experts.post_expert_norm.weight", "feed_forward.expert_output_norm.scale", False),
             ])

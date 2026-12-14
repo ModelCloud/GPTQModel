@@ -24,8 +24,8 @@ class ZayaQModel(Qwen3MoeQModel):
             "post_attention_residual_scale": ("post_attention_residual_scale:!",),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
             "mlp:moe": {
-                "gate:!": ("down:!", "router_mlp.norm:!", "router_mlp.fc1:!", "router_mlp.fc2:!",
-                           "router_mlp.out_proj:!"),
+                "router:!": ("down:!", "router_mlp.norm:!", "router_mlp.fc1:!", "router_mlp.fc2:!",
+                             "router_mlp.out_proj:!"),
                 "experts": {"#": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc")},
             },
             "post_mlp_residual_scale": ("post_mlp_residual_scale:!",),
