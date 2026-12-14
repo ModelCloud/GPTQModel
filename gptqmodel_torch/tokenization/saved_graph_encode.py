@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native encoding of plain calibration rows through a saved tokenizer graph.
+"""Native ID encoding through a saved tokenizer graph.
 
 The Rust provider serializes every row through its own pre-tokenizer and BPE
 implementation. For graphs with large literal ``Split`` tables that costs
@@ -9,6 +9,12 @@ the same descriptor in native code. This module builds that encoder lazily for
 one tokenizer, verifies it against the Rust provider before trusting it, and
 falls back to the provider whenever the row or the tokenizer state is not
 qualified.
+
+``calibration_encode_ids`` serves calibration rows. ``plain_encode_ids``
+serves the ID-only ``encode()`` contract, where no framework ``Encoding`` is
+needed and the native encoder replaces the provider's full ``encode_plus``
+pipeline. ``SavedGraphEncodeMixin`` narrows that path to plain single-string
+requests; every other call keeps the provider.
 """
 
 import json
@@ -49,6 +55,16 @@ def _retire(state):
     state.graph = None
     state.vocab_size = None
     state.disabled = True
+
+
+def saved_graph_supported():
+    """Whether this installation exposes TokeNicer's saved-graph encoder."""
+
+    try:
+        from tokenicer.engines._saved_graph import SavedGraph  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _saved_graph(serialized):
@@ -139,15 +155,10 @@ def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed):
         return _build(state, backend, text, text_ids, add_special_tokens)
 
 
-def calibration_encode_ids(tokenizer, text, add_special_tokens):
-    """Return native ids for one plain calibration row, or None to use the provider.
+def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
+    """Return provider or native ids for one plain string, or None if ineligible."""
 
-    The first qualifying row is timed; a provider that is already fast keeps its
-    path so no large graph is retained. A slow provider pays a one-time graph
-    build, verified against the provider on probes and the row itself.
-    """
-
-    if type(text) is not str or len(text) < _MIN_ROW_CHARS:
+    if type(text) is not str or len(text) < min_chars:
         return None
     if type(add_special_tokens) is not bool:
         return None
@@ -179,13 +190,93 @@ def calibration_encode_ids(tokenizer, text, add_special_tokens):
     from time import perf_counter
 
     started = perf_counter()
-    reference = backend.encode(text, add_special_tokens=bool(add_special_tokens)).ids
+    reference = list(
+        backend.encode(text, add_special_tokens=add_special_tokens).ids
+    )
     elapsed = perf_counter() - started
 
-    graph = _graph_for(state, backend, text, reference, add_special_tokens, elapsed)
-    if graph is None:
-        return None
-    return list(reference)
+    # The provider result is already correct; return it even when no graph was
+    # built, so the caller never repeats the same encode just to fall back.
+    _graph_for(state, backend, text, reference, add_special_tokens, elapsed)
+    return reference
 
 
-__all__ = ["calibration_encode_ids"]
+def calibration_encode_ids(tokenizer, text, add_special_tokens):
+    """Return ids for one plain calibration row, or None when ineligible.
+
+    The first qualifying row is timed; a provider that is already fast keeps its
+    path so no large graph is retained. A slow provider pays a one-time graph
+    build, verified against the provider on probes and the row itself. A row
+    that does not trigger a build returns the provider ids already computed.
+    """
+
+    return _encode_ids(tokenizer, text, add_special_tokens, _MIN_ROW_CHARS)
+
+
+def plain_encode_ids(tokenizer, text, add_special_tokens=True):
+    """Return ids for the ID-only ``encode()`` contract.
+
+    Returns None only when the request is not a plain string or the tokenizer
+    state is not qualified. The returned list is either the verified native
+    graph result or the provider result, never a second provider encode.
+    """
+
+    return _encode_ids(tokenizer, text, add_special_tokens, 1)
+
+
+class SavedGraphEncodeMixin:
+    """Route plain single-string ``encode()`` calls through the saved graph.
+
+    The native encoder produces the same ID list without building a framework
+    ``Encoding``, which is the expensive part of ``encode_plus``. Paired text,
+    padding, truncation, tensor output, extra encode options and any tokenizer
+    state that alters the graph keep the provider's full path.
+    """
+
+    def encode(
+        self,
+        text,
+        text_pair=None,
+        add_special_tokens=True,
+        padding=False,
+        truncation=None,
+        max_length=None,
+        stride=0,
+        padding_side=None,
+        return_tensors=None,
+        **kwargs,
+    ):
+        if (
+            text_pair is None
+            and type(text) is str
+            and padding is False
+            and truncation is None
+            and max_length is None
+            and stride == 0
+            and padding_side is None
+            and return_tensors is None
+            and not kwargs
+        ):
+            ids = plain_encode_ids(self, text, add_special_tokens)
+            if ids is not None:
+                return ids
+        return super().encode(
+            text,
+            text_pair=text_pair,
+            add_special_tokens=add_special_tokens,
+            padding=padding,
+            truncation=truncation,
+            max_length=max_length,
+            stride=stride,
+            padding_side=padding_side,
+            return_tensors=return_tensors,
+            **kwargs,
+        )
+
+
+__all__ = [
+    "SavedGraphEncodeMixin",
+    "calibration_encode_ids",
+    "plain_encode_ids",
+    "saved_graph_supported",
+]

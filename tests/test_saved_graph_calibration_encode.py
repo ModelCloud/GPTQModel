@@ -94,7 +94,9 @@ def test_fast_provider_keeps_its_own_path(monkeypatch):
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 3600.0)
     provider = _Provider(_build_backend())
 
-    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
+    ids = saved_graph_encode.calibration_encode_ids(provider, _ROW, True)
+
+    assert ids == provider._tokenizer.encode(_ROW, add_special_tokens=True).ids
     assert saved_graph_encode._cache[provider].graph is None
 
 
@@ -112,7 +114,9 @@ def test_accumulated_provider_time_triggers_the_build(monkeypatch):
 def test_verification_failure_disables_the_native_path(build_immediately):
     provider = _Provider(_CorruptBackend(_build_backend()))
 
-    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) == (
+        provider._tokenizer.encode(_ROW, add_special_tokens=True).ids
+    )
     assert saved_graph_encode._cache[provider].disabled is True
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
 
@@ -179,3 +183,75 @@ def test_calibration_dispatch_honours_add_special_tokens(build_immediately):
 
     expected = provider._tokenizer.encode(_ROW, add_special_tokens=False).ids
     assert batch["input_ids"].tolist() == [expected]
+
+def test_plain_encode_builds_on_accumulated_cost_and_skips_the_encoding(monkeypatch):
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 3600.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 1e-9)
+    provider = _Provider(_build_backend())
+
+    first = saved_graph_encode.plain_encode_ids(provider, "plain row", True)
+    second = saved_graph_encode.plain_encode_ids(provider, "another row", True)
+
+    assert first == provider._tokenizer.encode("plain row", add_special_tokens=True).ids
+    assert second == provider._tokenizer.encode("another row", add_special_tokens=True).ids
+    assert saved_graph_encode._cache[provider].graph is not None
+
+
+def test_plain_encode_returns_the_single_provider_result_before_a_build(monkeypatch):
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 3600.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 3600.0)
+    provider = _Provider(_build_backend())
+
+    assert saved_graph_encode.plain_encode_ids(provider, "plain row", True) == (
+        provider._tokenizer.encode("plain row", add_special_tokens=True).ids
+    )
+    assert saved_graph_encode._cache[provider].graph is None
+
+
+class _ProviderBase:
+    """Stand-in for the provider ``encode`` kept for non-plain requests."""
+
+    def __init__(self, provider):
+        self.provider = provider
+        self.calls = []
+
+    def encode(self, text, **kwargs):
+        self.calls.append((text, kwargs))
+        return "provider"
+
+
+class _MixinTokenizer(saved_graph_encode.SavedGraphEncodeMixin, _ProviderBase):
+    is_fast = True
+    split_special_tokens = False
+
+    def __init__(self, backend, provider):
+        _ProviderBase.__init__(self, provider)
+        self._tokenizer = backend
+        self.padding = None
+        self.truncation = None
+
+
+def test_encode_mixin_serves_plain_strings_and_defers_every_other_request(build_immediately):
+    backend = _build_backend()
+    provider = _Provider(backend)
+    tokenizer = _MixinTokenizer(backend, provider)
+
+    assert tokenizer.encode("plain row", add_special_tokens=False) == (
+        backend.encode("plain row", add_special_tokens=False).ids
+    )
+    assert tokenizer.calls == []
+
+    for kwargs in (
+        {"text_pair": "pair"},
+        {"padding": True},
+        {"truncation": True},
+        {"max_length": 8},
+        {"stride": 1},
+        {"padding_side": "left"},
+        {"return_tensors": "pt"},
+        {"return_offsets_mapping": True},
+    ):
+        assert tokenizer.encode("plain row", **kwargs) == "provider"
+
+    assert len(tokenizer.calls) == 8
+    assert {call[0] for call in tokenizer.calls} == {"plain row"}
