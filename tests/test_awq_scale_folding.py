@@ -14,8 +14,6 @@ import types
 import pytest
 import torch
 from torch import nn
-from gptqmodel.models.ports.native.gemma2.configuration_gemma2 import Gemma2Config
-from gptqmodel.models.ports.native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from transformers.models.gemma.modeling_gemma import GemmaRMSNorm
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
@@ -25,6 +23,8 @@ from transformers.models.qwen3_next.modeling_qwen3_next import Qwen3NextRMSNorm
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.models.ports.native.gemma2.configuration_gemma2 import Gemma2Config
+from gptqmodel.models.ports.native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from gptqmodel.quantization.awq.fold_rules import OK, check_replay
 from gptqmodel.quantization.awq.quantize.scale import (
     UnresolvableGainOffset,
