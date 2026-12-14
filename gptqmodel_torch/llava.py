@@ -258,7 +258,7 @@ class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         # prefill, decoding and page-mask routines on these very same modules.
         setattr(self.model, self.text_backbone_name, decoder.model)
         # Accept the checkpoint spelling the text family publishes for attention slots.
-        self.checkpoint_attention_aliases = getattr(decoder, "checkpoint_attention_aliases", None)
+        self.checkpoint_attention_aliases = decoder.checkpoint_attention_aliases
         self.lm_head = decoder.lm_head
         self._text_forward = decoder.forward
         self._text_dispatch = decoder.continuous_dispatch

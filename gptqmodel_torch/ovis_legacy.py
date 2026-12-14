@@ -380,7 +380,7 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
                 raise ValueError("Ovis visual indicator configuration must match the visual vocabulary")
         else:
             self.llm = decoder_class(text)
-            self.checkpoint_attention_aliases = getattr(self.llm, "checkpoint_attention_aliases", None)
+            self.checkpoint_attention_aliases = self.llm.checkpoint_attention_aliases
             self._text_forward = self.llm.forward
             self._text_dispatch = self.llm.continuous_dispatch
             self.visual_tokenizer = visual

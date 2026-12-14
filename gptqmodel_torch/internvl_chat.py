@@ -142,11 +142,11 @@ class StandaloneInternVLChat(_ImageTokenDecoder):
             self.language_model = decoder_class(text)(text)
         # The text backbone may register canonical attention slots; accept the
         # checkpoint spelling its family publishes.
-        self.checkpoint_attention_aliases = getattr(self.language_model, "checkpoint_attention_aliases", None)
-        self.tied_embedding_key = "language_model." + getattr(
-            self.language_model, "tied_embedding_key", "model.token_embedding.weight",
+        self.checkpoint_attention_aliases = self.language_model.checkpoint_attention_aliases
+        self.tied_embedding_key = "language_model." + (
+            self.language_model.tied_embedding_key or "model.token_embedding.weight"
         )
-        self.tied_head_key = "language_model." + getattr(self.language_model, "tied_head_key", "lm_head.weight")
+        self.tied_head_key = "language_model." + (self.language_model.tied_head_key or "lm_head.weight")
         self._text_forward = self.language_model.forward
         self._text_dispatch = self.language_model.continuous_dispatch
         self.vision_model = _ChatVision(vision)

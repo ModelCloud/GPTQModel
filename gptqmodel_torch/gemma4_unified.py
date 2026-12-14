@@ -95,6 +95,10 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
             config.get("audio_token_id", 258881),
         )
         self.model = nn.Module()
+        # Media towers are optional per checkpoint; the composite decoder
+        # registers them when the matching config section is present.
+        self.model.vision_tower = None
+        self.model.audio_tower = None
         self._build_media(config, width)
         self._attach_decoder(text, self.decoder_class)
 

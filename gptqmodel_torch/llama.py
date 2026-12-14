@@ -428,6 +428,9 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     dense_projections = False
     accepts_input_ids = True
     layers_per_block = 1
+    checkpoint_attention_aliases = None
+    tied_embedding_key: str | None = None
+    tied_head_key: str | None = None
 
     def __init__(self, config: dict, *, layer_builder=None):
         super().__init__()
