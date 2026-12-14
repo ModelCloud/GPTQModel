@@ -71,7 +71,7 @@ CONTRACT_REFS = (
      "_build_layer_type_position_embeddings", SYMBOL_CITATION),
     ("docs/fp8-scale-semantics.md", "gptqmodel/models/base.py",
      "_decoder_fp8_scale_semantics", SYMBOL_CITATION),
-    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", 561),
+    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", 570),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
      "_normalize_gguf_config", SYMBOL_CITATION),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
