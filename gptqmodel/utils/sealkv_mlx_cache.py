@@ -11,18 +11,18 @@ requested keys and values directly into the tensors used by ``mlx_lm`` attention
 
 from __future__ import annotations
 
+from functools import lru_cache, partial
+
 import mlx.core as mx
 
-from .sealkv import SealKVConfig, _codec_tables
+from .sealkv import KVBitsConfig, SealKVConfig, _codec_tables
 from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unrotate
 from .sealkv_mlx_attention import packed_attention
+from .sealkv_mlx_fit import adjusted_scale, fit_value_scales, top_two, unpack_rate2
 
 
-def _value_contrast_scale(residual, packed, scale, values, book):
-    # Four 10-bit circular CPTC windows start in each packed byte.
-    words = packed.astype(mx.uint32) | (mx.roll(packed, -1, axis=-1).astype(mx.uint32) << 8)
-    offsets = mx.arange(4, dtype=mx.uint32) * 2
-    codes = book[((words[..., None] >> offsets) & 1023).reshape(residual.shape)]
+def _value_contrast_scale(residual, packed, scale, values, book, fit=True):
+    codes = unpack_rate2(packed, book)
     values = values.astype(mx.float32)
     centered = values - values.mean(axis=-2, keepdims=True)
 
@@ -31,18 +31,18 @@ def _value_contrast_scale(residual, packed, scale, values, book):
 
     gram = centered @ transpose(centered)
     if mx.default_device() == mx.gpu:
-        from .sealkv_mlx_fit import adjusted_scale, top_two
-
         basis = top_two(gram)
     else:
         _, vectors = mx.linalg.eigh(gram, stream=mx.cpu)
         basis = vectors[..., -2:]
     identity = mx.eye(16)
-    metric = identity + 4 * (basis @ transpose(basis))
+    strength = 4 if fit is True else 8
+    damping = 0.25 if fit == "per-token" else 1
+    metric = identity + strength * (basis @ transpose(basis))
     # Solve for a damped adjustment to each of the 16 existing row scales.
     code_gram = codes @ transpose(codes)
     energy = mx.maximum(mx.diagonal(code_gram, axis1=-2, axis2=-1)[..., None], 1e-12)
-    system = metric * code_gram + identity * energy
+    system = metric * code_gram + damping * identity * energy
     error = residual - codes * scale.astype(mx.float32)
     rhs = mx.sum((metric @ error) * codes, axis=-1, keepdims=True)
     if mx.default_device() == mx.gpu:
@@ -58,32 +58,30 @@ def _encode_rows(rows, signs, book, bits):
     return encode(residual, bits, book, rho=rho), scale, mean, step, residual
 
 
-def _seal_block(block, signs, book, key_bits, value_bits, fit):
-    record = {}
-    for name, bits in (("k", key_bits), ("v", value_bits)):
-        codes, scale, mean, step, residual = _encode_rows(block[name], signs, book, bits)
-        if fit and name == "k":
-            scale = _value_contrast_scale(residual, codes, scale, block["v"], book)
-        record[name + "_codes"] = codes
-        record[name + "_scale"] = scale
-        record[name + "_mean"] = mean
-        record[name + "_step"] = step
-    return record
-
-
-@mx.compile
-def _metal_contrast_seal(block, signs, book):
-    # Both streams use the same rate-2 trellis and rotation. Dispatch them
-    # together for incremental seals, where only a few rows are available.
-    if block["k"].shape[-3] != 1:
-        return _seal_block(block, signs, book, 2, 2, True)
-    rows = mx.stack([block["k"], block["v"]])
-    codes, scale, mean, step, residual = _encode_rows(rows, signs, book, 2)
-    key_scale = _value_contrast_scale(residual[0], codes[0], scale[0], block["v"], book)
+def _seal_block(block, signs, book, bits, fit):
+    if fit and block["k"].shape[-3] == 1 and mx.default_device() == mx.gpu:
+        # Share the rate-2 trellis launch on incremental seals.
+        encoded = _encode_rows(mx.stack([block["k"], block["v"]]), signs, book, 2)
+        key = tuple(field[0] for field in encoded)
+        value = tuple(field[1] for field in encoded)
+    else:
+        key = _encode_rows(block["k"], signs, book, bits.key)
+        value = _encode_rows(block["v"], signs, book, bits.value)
+    key_codes, key_scale, key_mean, key_step, key_residual = key
+    value_codes, value_scale, value_mean, value_step, value_residual = value
+    if fit:
+        key_scale = _value_contrast_scale(key_residual, key_codes, key_scale, block["v"], book, fit)
+        if fit is not True:
+            value_scale = fit_value_scales(value_residual, value_codes, book, grouped=fit == "four-token")
     return {
-        "k_codes": codes[0], "k_scale": key_scale, "k_mean": mean[0], "k_step": step[0],
-        "v_codes": codes[1], "v_scale": scale[1], "v_mean": mean[1], "v_step": step[1],
+        "k_codes": key_codes, "k_scale": key_scale, "k_mean": key_mean, "k_step": key_step,
+        "v_codes": value_codes, "v_scale": value_scale, "v_mean": value_mean, "v_step": value_step,
     }
+
+
+@lru_cache(maxsize=3)
+def _compiled_contrast_seal(fit):
+    return mx.compile(partial(_seal_block, bits=KVBitsConfig(2, 2), fit=fit))
 
 
 class SealKVMlxCache:
@@ -111,11 +109,10 @@ class SealKVMlxCache:
 
     # -- codec ---------------------------------------------------------
     def _seal(self, block):
-        if self.config.two_direction_fit and mx.default_device() == mx.gpu:
-            return _metal_contrast_seal(block, self.signs, self.book)
-        return _seal_block(
-            block, self.signs, self.book, self.config.bits.key, self.config.bits.value, self.config.two_direction_fit,
-        )
+        fit = self.config.two_direction_fit
+        if fit and mx.default_device() == mx.gpu:
+            return _compiled_contrast_seal(fit)(block, self.signs, self.book)
+        return _seal_block(block, self.signs, self.book, self.config.bits, fit)
 
     def _read(self, chunk, name, bits):
         if name in chunk:

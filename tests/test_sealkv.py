@@ -1001,6 +1001,24 @@ def test_sealkv_rejects_obsolete_or_untyped_config(kwargs):
         SealKVConfig(**kwargs)
 
 
-def test_sealkv_rejects_incompatible_fit_inside_dynamic_rule():
+@pytest.mark.parametrize("fit", [True, "per-token", "four-token"])
+def test_sealkv_rejects_incompatible_fit_inside_dynamic_rule(fit):
     with pytest.raises(ValueError, match="shared cptc-rate2 K2V2"):
-        SealKVConfig(dynamic={r"+:model\.layers\.1\.self_attn$": {"two_direction_fit": True}})
+        SealKVConfig(dynamic={r"+:model\.layers\.1\.self_attn$": {"two_direction_fit": fit}})
+
+
+@pytest.mark.parametrize("mode", ["per-token", "four-token"])
+def test_value_contrast_preset_selects_value_scales(mode):
+    config = SealKVConfig.value_contrast_rate2(value_scales=mode, seed=7)
+    assert (config.bits, config.codebook, config.seed) == (KVBitsConfig(2, 2), "cptc-rate2", 7)
+    assert config.two_direction_fit == mode
+    assert SealKVConfig.value_contrast_rate2().two_direction_fit is True
+    with pytest.raises(ValueError, match="MLX"):
+        make_kv_quant_cache(LlamaConfig(num_hidden_layers=1), config)
+
+
+def test_value_contrast_rejects_unknown_value_scale_mode():
+    with pytest.raises(ValueError, match="value_scales"):
+        SealKVConfig.value_contrast_rate2(value_scales="eight-token")
+    with pytest.raises(ValueError, match="two_direction_fit"):
+        SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", two_direction_fit=4)

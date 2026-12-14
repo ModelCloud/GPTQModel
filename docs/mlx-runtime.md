@@ -588,6 +588,17 @@ The Qwen3 long-context results use nested prefixes of one stream per checkpoint.
 
 Use `SealKVConfig.dynamic` to reproduce the Qwen3 layer selections. The named presets enable their feature across eligible modules. [Configuration and module patterns](sealkv-k2v2-research.md#shared-tables-in-the-runtime) · [Checkpoint validation](sealkv-k2v2-research.md#validating-module-selection-on-checkpoints) · [Qwen4 long-context sweep](sealkv-k2v2-research.md#qwen4-two-direction-fit-at-long-context)
 
+#### Qwen4 value-scale presets
+
+Both presets improved all 60 head/layer/context comparisons against the key-only two-direction fit and against stock K2V2. The MLX replay used fixed Qwen4-35B-A3B activations in layers 3 and 7, with documentation and code through 128K and prose through 32K.
+
+| `value_scales` preset | Lower median output NMSE vs stock K2V2 | Lower median output NMSE vs key-only fit |
+|---|---:|---:|
+| `"per-token"` | 23.3% | 9.0% |
+| `"four-token"` | 23.2% | 9.2% |
+
+Select either preset with `SealKVConfig.value_contrast_rate2(value_scales=...)`. Both store one BF16 value scale per token in the existing K2V2 layout. [Configuration, method, and timing](sealkv-k2v2-research.md#value-scale-presets) · [Raw results](../research/sealkv_qwen4_value_scales.csv)
+
 ### SealKV codec on Metal
 
 The Torch `SealKVLayer` uses the MLX codec when its device is MPS. One Metal

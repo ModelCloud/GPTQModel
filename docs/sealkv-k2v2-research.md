@@ -59,6 +59,37 @@ Choose `SealKVConfig.value_contrast_rate2()` for the **two-direction fit**. An e
 
 The fit uses the current block at sealing time and requires no training or calibration corpus. The decoder reads the shared rate-2 layout. On the MLX Qwen3.5-MoE model class used for Qwen3.6-35B-A3B, dynamic rules select full-attention layers for fitting. Recurrent layers retain their original caches. The measured configuration enabled the fit at layers 3 and 7. A directly constructed MLX cache with this preset fits every block it seals. [Cache implementation](../gptqmodel/utils/sealkv_mlx_cache.py)
 
+### Value-scale presets
+
+```python
+per_token = SealKVConfig.value_contrast_rate2(value_scales="per-token")
+four_token = SealKVConfig.value_contrast_rate2(value_scales="four-token")
+```
+
+Both presets double the penalty on key error along the two selected directions from 4 to 8. `per-token` uses one-quarter of the default key damping and fits each value scale independently by least squares. `four-token` uses the default key damping and fits four value scales together, minimizing the sum of the individual reconstruction errors plus the squared error of the four-token value sum. This group size matches Qwen4's indexed attention. Both variants clamp the fitted scales to nonnegative values and store one BF16 scale per token.
+
+```mermaid
+flowchart LR
+    A[Seal 16 tokens with shared rate-2 CPTC] --> B[Fit the 16 key scales]
+    B --> C{Value-scale preset}
+    C -->|Default| D[Use original value scales]
+    C -->|Per token| E[Fit each value scale independently]
+    C -->|Four tokens| F[Fit each group of four value scales jointly]
+    D --> G[Write packed K2V2 record]
+    E --> G
+    F --> G
+```
+
+The following paired medians cover 60 head/layer/context comparisons on Qwen4-35B-A3B layers 3 and 7, with documentation and source-code streams through 128K and a prose stream through 32K. Each value-scale preset improved all 60 comparisons over the key-only fit. The replay uses fixed checkpoint activations and the native indexed mask. It exercises the MLX cache encoder directly. [Paired Qwen4 measurements](../research/sealkv_qwen4_value_scales.csv)
+
+| K2V2 encoder | Lower output NMSE vs stock K2V2 | Lower output NMSE vs key-only fit |
+|---|---:|---:|
+| Key-only two-direction fit | 15.1% | — |
+| Two-direction fit with per-token value scales | 23.3% | 9.0% |
+| Two-direction fit with four-token value scales | 23.2% | 9.2% |
+
+On an M5 Ultra, the synthetic MLX benchmark with Qwen4's head geometry measured 32K–128K cache builds within 0.5% of the key-only fit using paired medians. Across 128 subsequent dense attention steps with incremental seals, neither variant increased the paired median time at these lengths. [Timing script](../scripts/benchmark_sealkv_value_contrast.py)
+
 ## Shared tables in the runtime
 
 Pass a `SealKVConfig` instance as `kv=`. Its six constructor fields are listed below. [Configuration source](../gptqmodel/utils/sealkv.py)
@@ -70,7 +101,7 @@ Pass a `SealKVConfig` instance as `kv=`. Its six constructor fields are listed b
 | `seed` | `0` | Integer controlling the signed rotation. |
 | `codebook` | `"cptc"` | One lookup table shared by keys and values. Choices are `"cptc"`, `"cptc-rate2"`, `"cptc-rate3"`, and `"1mad"`. |
 | `balance` | `False` | Enables QK balancing on MLX Qwen3 with head dimension 128. Requires matching bit widths and the table for that rate. |
-| `two_direction_fit` | `False` | Enables the MLX two-direction fit. Requires K2V2 and `"cptc-rate2"`. |
+| `two_direction_fit` | `False` | `True` selects the key-only MLX fit. `"per-token"` and `"four-token"` select the corresponding value-scale preset. Requires K2V2 and `"cptc-rate2"` when enabled. |
 
 | Configuration | Key / value bits | Codebook | Enabled option |
 |---|---|---|---|
@@ -96,6 +127,11 @@ model = GPTQModel.load(model_id, backend="mlx", kv=kv)
 # Qwen3.6 hybrid: fit only the measured full-attention modules.
 kv = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", dynamic={
     r"+:language_model\.model\.layers\.(3|7)\.self_attn$": {"two_direction_fit": True},
+})
+
+# To select a value-scale preset on specific modules, use its name in the same rule.
+kv = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", dynamic={
+    r"+:model\.layers\.3\.self_attn$": {"two_direction_fit": "four-token"},
 })
 ```
 

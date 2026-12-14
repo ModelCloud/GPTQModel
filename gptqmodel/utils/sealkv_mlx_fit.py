@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Batched 16-token value-contrast eigenspace and scale solve on Metal."""
+"""Seal-time key and value scale fits for the MLX SealKV cache."""
 
 from functools import lru_cache
 
 import mlx.core as mx
+
+from .sealkv_mlx import _REPLAY_HELPERS
 
 
 @lru_cache(maxsize=1)
@@ -142,3 +144,112 @@ def adjusted_scale(system, rhs, scale):
         output_shapes=[scale.shape],
         output_dtypes=[mx.bfloat16],
     )[0]
+
+
+def unpack_rate2(packed, book):
+    """Expand the four overlapping CPTC windows that start in each byte."""
+    low = packed.astype(mx.uint32)
+    words = low | (mx.roll(low, -1, axis=-1) << 8)
+    shifts = 2 * mx.arange(4, dtype=mx.uint32)
+    indices = ((words[..., None] >> shifts) & 1023).reshape(*packed.shape[:-1], packed.shape[-1] * 4)
+    return book[indices]
+
+
+@lru_cache(maxsize=1)
+def _value_scale_kernel():
+    return mx.fast.metal_kernel(
+        name="sealkv_fit_value_scales",
+        input_names=["residual", "packed", "book"],
+        output_names=["scales"],
+        header=_REPLAY_HELPERS,
+        source=r"""
+            // One SIMD group reads four contiguous rows. The block size is
+            // divisible by four, so a group never crosses a block or head.
+            const uint group = thread_position_in_grid.x / 32u;
+            const uint lane = thread_index_in_simdgroup;
+            float4 rhs = 0.0f;
+            float4 energy = 0.0f;
+            float3 first = 0.0f;
+            float3 rest = 0.0f;
+            #pragma unroll
+            for (uint col = lane; col < WIDTH; col += 32u) {
+                float4 code, target;
+                #pragma unroll
+                for (uint i = 0u; i < 4u; ++i) {
+                    const ulong row = ulong(group) * 4u + i;
+                    code[i] = book[sealkv_window<2u, WIDTH / 4u>(packed + row * (WIDTH / 4u), col)];
+                    target[i] = residual[row * WIDTH + col];
+                }
+                energy += code * code;
+                if (GROUPED) {
+                    const float sum = target.x + target.y + target.z + target.w;
+                    rhs += code * (target + sum);
+                    first += code.x * code.yzw;
+                    rest += float3(code.y * code.z, code.y * code.w, code.z * code.w);
+                } else {
+                    rhs += code * target;
+                }
+            }
+            energy = simd_sum(energy);
+            rhs = simd_sum(rhs);
+            if (GROUPED) {
+                // The normal matrix is C C^T plus the individual row energies.
+                // Each of the first four lanes owns one row of that system.
+                first = simd_sum(first);
+                rest = simd_sum(rest);
+                const uint row = lane & 3u;
+                const float4 rows[4] = {
+                    float4(2 * energy.x, first.x, first.y, first.z),
+                    float4(first.x, 2 * energy.y, rest.x, rest.y),
+                    float4(first.y, rest.x, 2 * energy.z, rest.z),
+                    float4(first.z, rest.y, rest.z, 2 * energy.w)
+                };
+                float4 a = rows[row];
+                a[row] = max(a[row], 1.e-10f);
+                float b = rhs[row];
+                #pragma unroll
+                for (uint p = 0u; p < 4u; ++p) {
+                    const float inv = 1.0f / simd_shuffle(a[p], p);
+                    const float factor = row == p ? 0.0f : a[p] * inv;
+                    #pragma unroll
+                    for (uint j = p + 1u; j < 4u; ++j)
+                        a[j] -= factor * simd_shuffle(a[j], p);
+                    b -= factor * simd_shuffle(b, p);
+                }
+                if (lane < 4u)
+                    scales[group * 4u + lane] = bfloat16_t(max(0.0f, b / a[row]));
+            } else if (lane < 4u) {
+                scales[group * 4u + lane] = bfloat16_t(max(0.0f, rhs[lane] / max(energy[lane], 1.e-10f)));
+            }
+        """,
+    )
+
+
+def fit_value_scales(residual, packed, book, *, grouped):
+    """Fit the existing BF16 value scales after rate-2 trellis encoding."""
+    width = residual.shape[-1]
+    scale_shape = (*residual.shape[:-1], 1)
+    if not residual.size:
+        return mx.empty(scale_shape, dtype=mx.bfloat16)
+    if mx.default_device() == mx.gpu:
+        return _value_scale_kernel()(
+            inputs=[residual, packed, book],
+            output_shapes=[scale_shape],
+            output_dtypes=[mx.bfloat16],
+            template=[("WIDTH", width), ("GROUPED", grouped)],
+            grid=(residual.size // width * 8, 1, 1),
+            threadgroup=(128, 1, 1),
+        )[0]
+
+    codes = unpack_rate2(packed, book)
+    if grouped:
+        codes = codes.reshape(-1, 4, width)
+        target = residual.reshape(codes.shape)
+        gram = codes @ codes.swapaxes(-1, -2)
+        energy = mx.maximum(mx.diagonal(gram, axis1=-2, axis2=-1)[..., None], 1.e-10 / 2)
+        rhs = mx.sum(codes * (target + target.sum(axis=-2, keepdims=True)), axis=-1, keepdims=True)
+        scales = mx.linalg.solve(gram + mx.eye(4) * energy, rhs, stream=mx.cpu)
+    else:
+        energy = mx.maximum(mx.sum(mx.square(codes), axis=-1, keepdims=True), 1.e-10)
+        scales = mx.sum(residual * codes, axis=-1, keepdims=True) / energy
+    return mx.maximum(scales, 0).astype(mx.bfloat16).reshape(scale_shape)
