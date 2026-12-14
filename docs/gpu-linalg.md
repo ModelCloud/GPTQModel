@@ -460,6 +460,30 @@ their input dtype with autocast disabled.
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
 ```
 
+### Low-precision projection rows
+
+The FP16 and BF16 row tables now cover the projection widths that GPTQ,
+GPTAQ, and FOEM actually meet, from 4096 through 16384. Rows were measured
+from 16 through 3072 on every device; each entry won on both low-precision
+dtypes before it was admitted. The Blackwell table also drops a stale
+rejection at 1536 rows for width 6144, which now wins 2.3×, and lowers the
+minimum row count for the widest projections.
+
+| Device | Widths with expanded coverage | Measured cases | Minimum | Median | Maximum |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 4096, 5120, 6144, 8192 | 142 | 1.14× | 2.12× | 5.17× |
+| RTX 5090 | 4096, 5120, 6144, 8192, 11008, 12288, 14336, 16384 | 246 | 1.15× | 1.52× | 5.85× |
+| Radeon AI PRO R9700 | 4096, 5120, 6144, 8192 | 150 | 1.06× | 2.14× | 3.26× |
+
+The RTX 5090 L2 sweep covers 246 FP16/BF16 cases and the maximum-absolute
+sweep covers the same 246, both with a 1.14× minimum. R9700 row counts
+stay an explicit list because its reductions lose to Torch near 512 and
+1024 rows at these widths.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
+```
+
 ## Feature-axis norms for FP16 and BF16 calibration
 
 GPTAQ and FOEM can reduce the feature axis of a `[features, tokens]`

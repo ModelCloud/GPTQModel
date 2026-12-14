@@ -191,12 +191,31 @@ def test_new_swept_row_norm_regions_use_native_dispatch(device):
     torch.testing.assert_close(actual, expected.float(), rtol=1e-6, atol=1e-6)
 
 
-def test_blackwell_rejected_row_regressions_fall_back(device):
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(
+    ("rows", "width"),
+    [(170, 4096), (384, 4096), (170, 5120), (170, 6144), (256, 8192), (1024, 8192)],
+)
+def test_low_precision_row_norm_regions_use_native_dispatch(device, dtype, rows, width):
+    x = torch.randn((rows, width), device=device, dtype=dtype)
+    kwargs = {"ord": 2, "dim": -1, "keepdim": True, "dtype": torch.float32}
+    assert try_gpu("vector_norm", x, **kwargs) is not None
+    expected = torch.linalg.vector_norm(x.double(), ord=2, dim=-1, keepdim=True)
+    actual = linalg_dispatch("vector_norm", x, **kwargs)
+    torch.testing.assert_close(actual, expected.float(), rtol=1e-6, atol=1e-6)
+
+
+def test_blackwell_row_norm_edges_follow_the_measured_envelope(device):
     if torch.version.hip or torch.cuda.get_device_capability(device)[0] != 12:
         pytest.skip("requires an RTX 5090")
+    kwargs = {"ord": 2, "dim": -1, "dtype": torch.float32}
     for shape, dtype in (((1536, 6144), torch.float16), ((1536, 8192), torch.bfloat16)):
         x = torch.randn(shape, device=device, dtype=dtype)
-        kwargs = {"ord": 2, "dim": -1, "dtype": torch.float32}
+        assert try_gpu("vector_norm", x, **kwargs) is not None
+        expected = torch.linalg.vector_norm(x.double(), ord=2, dim=-1).float()
+        torch.testing.assert_close(linalg_dispatch("vector_norm", x, **kwargs), expected, rtol=1e-6, atol=1e-6)
+    for shape, dtype in (((4097, 8192), torch.bfloat16), ((3073, 16384), torch.float16)):
+        x = torch.randn(shape, device=device, dtype=dtype)
         assert try_gpu("vector_norm", x, **kwargs) is None
         torch.testing.assert_close(
             linalg_dispatch("vector_norm", x, **kwargs),
