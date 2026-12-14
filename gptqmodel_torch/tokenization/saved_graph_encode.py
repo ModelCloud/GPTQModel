@@ -43,6 +43,14 @@ class _State:
         self.provider_seconds = 0.0
 
 
+def _retire(state):
+    """Drop the snapshot and stop rebuilding this tokenizer's graph."""
+
+    state.graph = None
+    state.vocab_size = None
+    state.disabled = True
+
+
 def _saved_graph(serialized):
     try:
         from tokenicer.engines._saved_graph import SavedGraph
@@ -120,8 +128,7 @@ def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed):
         if state.graph is not None:
             if state.vocab_size != backend.get_vocab_size(with_added_tokens=True):
                 # The provider vocabulary changed after the snapshot was taken.
-                state.graph = None
-                state.disabled = True
+                _retire(state)
             return state.graph
         state.provider_seconds += elapsed
         if (
@@ -156,7 +163,7 @@ def calibration_encode_ids(tokenizer, text, add_special_tokens):
         if graph is not None and state.vocab_size != backend.get_vocab_size(
             with_added_tokens=True
         ):
-            state.disabled = True
+            _retire(state)
             return None
 
     if graph is not None:
@@ -166,7 +173,7 @@ def calibration_encode_ids(tokenizer, text, add_special_tokens):
                     graph.encode(text, add_special_tokens=add_special_tokens).ids
                 )
             except Exception:
-                state.disabled = True
+                _retire(state)
                 return None
 
     from time import perf_counter

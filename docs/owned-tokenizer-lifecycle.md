@@ -305,6 +305,40 @@ rows up to 2,048 IDs when the output fits its scratch buffer. The existing
 provider handles longer rows, unsupported IDs and any result containing
 U+FFFD so malformed byte-run replacement follows the saved graph.
 
+## Saved-graph calibration cache retirement
+
+The native calibration encoder introduced by #9474 retains one verified
+`SavedGraph` through a weak-key cache. A provider vocabulary change or a graph
+encode failure permanently disqualifies that snapshot: the state must stop
+using the graph and release it before falling back to provider encoding. The
+retirement lifecycle is introduced by #9505.
+
+```mermaid
+flowchart TD
+    A["tokenize_calibration_text"] --> B["calibration_encode_ids"]
+    B --> C{"state.disabled?"}
+    C -->|Yes| P["Provider encode"]
+    C -->|No| D{"state.graph available?"}
+    D -->|No| E{"Row reaches graph build budget?"}
+    E -->|No| P
+    E -->|Yes| F["Build and verify SavedGraph"]
+    F -->|Failure| R["_retire state"]
+    F -->|Success| G["SavedGraph.encode"]
+    D -->|Yes| H{"Provider vocabulary size matches?"}
+    H -->|No| R
+    H -->|Yes| G
+    G -->|Exception| R
+    G -->|Success| I["Return native IDs"]
+    R --> P
+    style R fill:#fdd,stroke:#c00
+```
+
+| Lifecycle state | Earlier behavior | Current behavior | Code evidence |
+| --- | --- | --- | --- |
+| Vocabulary growth after the direct graph lookup | Disabled dispatch but retained `state.graph` and `state.vocab_size` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:46-51`, `:163-167` |
+| Graph encode exception | Disabled dispatch but retained `state.graph` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:174-178` |
+| Vocabulary mismatch during graph construction | Cleared the graph but kept the obsolete vocabulary size | The same retirement path clears all retained snapshot state | `gptqmodel_torch/tokenization/saved_graph_encode.py:124-136` |
+
 ## XVERSE Metaspace and ByteFallback decode
 
 `load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned

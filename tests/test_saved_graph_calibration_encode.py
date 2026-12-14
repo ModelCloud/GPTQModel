@@ -120,10 +120,32 @@ def test_verification_failure_disables_the_native_path(build_immediately):
 def test_vocabulary_growth_retires_the_snapshot(build_immediately):
     provider = _Provider(_build_backend())
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is not None
+    state = saved_graph_encode._cache[provider]
+    assert state.graph is not None
 
     provider._tokenizer.add_tokens(["brand-new-token"])
 
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
+    assert state.disabled is True
+    assert state.graph is None
+    assert state.vocab_size is None
+
+
+def test_encode_failure_retires_the_snapshot(build_immediately):
+    provider = _Provider(_build_backend())
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is not None
+    state = saved_graph_encode._cache[provider]
+
+    class _FailingGraph:
+        def encode(self, *args, **kwargs):
+            raise RuntimeError("invalid graph state")
+
+    state.graph = _FailingGraph()
+
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
+    assert state.disabled is True
+    assert state.graph is None
+    assert state.vocab_size is None
 
 
 def test_short_rows_and_ineligible_state_use_the_provider(build_immediately):
