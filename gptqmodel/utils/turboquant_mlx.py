@@ -159,19 +159,21 @@ class TurboQuantMlxCache:
         self._mu_k = None
         self._center_applied = None
 
-    def _append(self, key_states, value_states):
+    def _stage_append(self, key_states, value_states):
         length = key_states.shape[-2]
         if length == 0:
-            return
-        if self._center_applied is None:
+            return None, self._mu_k, self._center_applied
+        mu_k = self._mu_k
+        center_applied = self._center_applied
+        if center_applied is None:
             if self.config.center_keys and length >= self.config.center_min_tokens:
-                self._mu_k = key_states.astype(mx.float32).mean(axis=-2)
-                self._center_applied = True
+                mu_k = key_states.astype(mx.float32).mean(axis=-2)
+                center_applied = True
             else:
-                self._center_applied = False
+                center_applied = False
         keys = key_states.astype(mx.float32)
-        if self._center_applied:
-            keys = keys - self._mu_k[:, :, None, :]
+        if center_applied:
+            keys = keys - mu_k[:, :, None, :]
         if self.config.use_qjl:
             key_indices, key_rms, residual_norm, qjl = _quantize_prod(
                 keys, self.key_centroids, self.key_bounds,
@@ -195,8 +197,7 @@ class TurboQuantMlxCache:
             v_indices=_pack_codes(value_indices, self.config.value_bits),
             v_rms=value_rms,
         )
-        self._chunks.append(chunk)
-        self.offset += length
+        return chunk, mu_k, center_applied
 
     def _empty(self):
         shape = (1, 1, 0, self.head_dim)
@@ -205,27 +206,27 @@ class TurboQuantMlxCache:
             mx.zeros(shape, dtype=self.dtype),
         )
 
-    def _materialize(self):
-        if not self._chunks:
+    def _materialize(self, chunks, mu_k):
+        if not chunks:
             return self._empty()
         key_indices = _unpack_codes(
-            mx.concatenate([chunk["k_indices"] for chunk in self._chunks], axis=-2),
+            mx.concatenate([chunk["k_indices"] for chunk in chunks], axis=-2),
             self.key_mse_bits,
             self.head_dim,
         )
-        key_rms = mx.concatenate([chunk["k_rms"] for chunk in self._chunks], axis=-1)
+        key_rms = mx.concatenate([chunk["k_rms"] for chunk in chunks], axis=-1)
         value_indices = _unpack_codes(
-            mx.concatenate([chunk["v_indices"] for chunk in self._chunks], axis=-2),
+            mx.concatenate([chunk["v_indices"] for chunk in chunks], axis=-2),
             self.config.value_bits,
             self.head_dim,
         )
-        value_rms = mx.concatenate([chunk["v_rms"] for chunk in self._chunks], axis=-1)
+        value_rms = mx.concatenate([chunk["v_rms"] for chunk in chunks], axis=-1)
         if self.config.use_qjl:
             residual_norm = mx.concatenate(
-                [chunk["k_residual_norm"] for chunk in self._chunks], axis=-1,
+                [chunk["k_residual_norm"] for chunk in chunks], axis=-1,
             ).astype(mx.float32)
             qjl = _unpack_codes(
-                mx.concatenate([chunk["k_qjl"] for chunk in self._chunks], axis=-2),
+                mx.concatenate([chunk["k_qjl"] for chunk in chunks], axis=-2),
                 1,
                 self.head_dim,
             )
@@ -240,8 +241,8 @@ class TurboQuantMlxCache:
         values = _dequantize_mse(
             value_indices, value_rms, self.value_centroids, self.mse_signs,
         )
-        if self._mu_k is not None:
-            keys = keys + self._mu_k[:, :, None, :]
+        if mu_k is not None:
+            keys = keys + mu_k[:, :, None, :]
         limit = mx.finfo(self.dtype).max
         return (
             mx.clip(keys, -limit, limit).astype(self.dtype),
@@ -250,13 +251,24 @@ class TurboQuantMlxCache:
 
     # -- mlx_lm KVCache API --------------------------------------------
     def update_and_fetch(self, keys, values):
-        self._append(keys, values)
-        return self._materialize()
+        chunk, mu_k, center_applied = self._stage_append(keys, values)
+        if chunk is None:
+            return self._materialize(self._chunks, self._mu_k)
+        chunks = [*self._chunks, chunk]
+        output = self._materialize(chunks, mu_k)
+        # MLX is lazy. Materialize before publishing the appended chunk so a
+        # compilation, allocation, or launch failure leaves the cache unchanged.
+        mx.eval(*output)
+        self._chunks = chunks
+        self.offset += keys.shape[-2]
+        self._mu_k = mu_k
+        self._center_applied = center_applied
+        return output
 
     def keys_and_values(self):
         if not self._chunks:
             return None, None
-        return self._materialize()
+        return self._materialize(self._chunks, self._mu_k)
 
     @property
     def state(self):

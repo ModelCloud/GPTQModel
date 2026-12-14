@@ -180,6 +180,69 @@ def test_mlx_turboquant_cache_short_first_chunk_disables_centering():
     )
 
 
+def test_mlx_turboquant_cache_does_not_commit_failed_evaluation(monkeypatch):
+    config = TurboQuantConfig(
+        key_bits=4, value_bits=4, use_qjl=True, center_keys=True,
+        center_min_tokens=4,
+    )
+    head_dim = 32
+    cache = TurboQuantMlxCache(config, head_dim, dtype=mx.float32)
+    key = torch.randn(1, 2, 8, head_dim)
+    value = torch.randn(1, 2, 8, head_dim)
+    mlx_key = mx.array(key.numpy())
+    mlx_value = mx.array(value.numpy())
+    original_eval = mq.mx.eval
+    evaluation_calls = []
+
+    def fail_evaluation(*arrays):
+        evaluation_calls.append(arrays)
+        raise RuntimeError("injected Metal evaluation failure")
+
+    monkeypatch.setattr(mq.mx, "eval", fail_evaluation)
+    with pytest.raises(RuntimeError, match="injected Metal evaluation failure"):
+        mq.mx.eval(cache.update_and_fetch(mlx_key, mlx_value))
+
+    assert evaluation_calls
+    assert cache._chunks == []
+    assert cache.offset == 0
+    assert cache._mu_k is None
+    assert cache._center_applied is None
+
+    monkeypatch.setattr(mq.mx, "eval", original_eval)
+    actual = cache.update_and_fetch(mlx_key, mlx_value)
+    mx.eval(*actual)
+    assert cache.size() == 8
+    assert len(cache._chunks) == 1
+    assert cache._mu_k is not None
+    assert cache._center_applied is True
+    assert not cache.empty()
+    assert actual[0].shape == key.shape
+    assert actual[1].shape == value.shape
+    assert np.isfinite(np.array(actual[0])).all()
+    assert np.isfinite(np.array(actual[1])).all()
+
+    chunks = tuple(cache._chunks)
+    offset = cache.offset
+    mu_k = cache._mu_k
+    center_applied = cache._center_applied
+    evaluation_calls.clear()
+    monkeypatch.setattr(mq.mx, "eval", fail_evaluation)
+    with pytest.raises(RuntimeError, match="injected Metal evaluation failure"):
+        mq.mx.eval(cache.update_and_fetch(mlx_key, mlx_value))
+
+    assert evaluation_calls
+    assert tuple(cache._chunks) == chunks
+    assert cache.offset == offset
+    assert cache._mu_k is mu_k
+    assert cache._center_applied is center_applied
+
+    monkeypatch.setattr(mq.mx, "eval", original_eval)
+    actual = cache.update_and_fetch(mlx_key, mlx_value)
+    mx.eval(*actual)
+    assert cache.size() == 16
+    assert len(cache._chunks) == 2
+
+
 class _Args:
     head_dim = 64
     hidden_size = 256

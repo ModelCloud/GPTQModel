@@ -530,6 +530,32 @@ codebooks, QJL on/off and key centering on/off.
 Measured at head width 128, 2 KV heads, 4-bit keys and values with QJL. See
 [MLX runtime](mlx-runtime.md#turboquant-cache-on-metal).
 
+### TurboQuant MLX update failure and retry
+
+`TurboQuantMlxCache.update_and_fetch` stages the new packed chunk and any
+first-chunk key-centering state, constructs the complete K/V readout, and calls
+`mx.eval` on that readout. The cache publishes the chunk, token offset, centering
+mean and centering flag only after evaluation succeeds. A compilation,
+allocation or Metal launch failure therefore leaves the previously committed
+cache available for an exact retry.
+
+| Evaluation boundary | Previous flow | Current flow |
+| --- | --- | --- |
+| First update fails | Empty cache already contains a chunk and reports its tokens | Cache remains empty with no centering state |
+| Later update fails | Prior chunks remain alongside an uncommitted chunk | Only prior committed chunks and offset remain |
+| Caller retries | Retry appends after a phantom token | Retry stages and commits the same token once |
+
+```mermaid
+flowchart TD
+    A[Committed cache state] --> B[Stage packed chunk and centering state]
+    B --> C[Build materialized K and V readout]
+    C --> D{Metal evaluation succeeds}
+    D -->|yes| E[Commit chunk, offset and centering state]
+    E --> F[Return K and V]
+    D -->|no| G[Discard staged references]
+    G --> A
+```
+
 ### SealKV CUDA residual scale range
 
 The CUDA codec computes the residual deviation in FP32 and passes it to
