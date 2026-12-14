@@ -287,12 +287,31 @@ class DreamBPETokenizer(PreTrainedTokenizer):
         """Converts an index (integer) in a token (str) using the vocab."""
         return self._decoder.get(index)
 
-    # Copied from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.convert_tokens_to_string
+    # Adapted from transformers.models.gpt2.tokenization_gpt2.GPT2Tokenizer.convert_tokens_to_string
     def convert_tokens_to_string(self, tokens):
-        """Converts a sequence of tokens (string) in a single string."""
-        text = "".join(tokens)
-        text = bytearray([self._byte_decoder[c] for c in text]).decode("utf-8", errors=self.errors)
-        return text
+        """Converts a sequence of tokens (string) in a single string.
+
+        Model tokens are ByteLevel pieces: they are reversed through the byte
+        alphabet as one stream so a multi-token UTF-8 sequence still decodes.
+        Runtime-added tokens are literal spellings, not byte pieces, and passing
+        them through the byte alphabet raises ``KeyError`` on spaces or
+        non-ByteLevel characters. Emit each literal verbatim in place, flushing
+        the pending byte stream first.
+        """
+        added = self.added_tokens_encoder
+        parts = []
+        pending = bytearray()
+        for token in tokens:
+            if token in added:
+                if pending:
+                    parts.append(pending.decode("utf-8", errors=self.errors))
+                    pending.clear()
+                parts.append(token)
+            else:
+                pending.extend(self._byte_decoder[char] for char in token)
+        if pending:
+            parts.append(pending.decode("utf-8", errors=self.errors))
+        return "".join(parts)
 
     def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
         native_bpe = self._native_bpe

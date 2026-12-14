@@ -159,6 +159,27 @@ def test_dream_native_bpe_keeps_framework_metadata_and_mutable_tables(tmp_path, 
     assert len(calls) == native_call_count
 
 
+def test_dream_added_literal_tokens_decode_without_the_byte_alphabet(tmp_path):
+    _write_dream_bpe_checkpoint(tmp_path)
+    tokenizer = DreamQModel.loader.load_tokenizer(tmp_path)
+    assert tokenizer("ab", add_special_tokens=False).input_ids == [4]
+
+    literals = ["new-é-token", "new-中-token", "plain-text"]
+    assert tokenizer.add_tokens(literals) == len(literals)
+    for text in literals:
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        assert tokenizer.convert_ids_to_tokens(ids) == [text]
+        assert tokenizer.decode(ids, skip_special_tokens=False) == text
+
+    # A whitespace literal cannot be encoded through the toy byte vocabulary,
+    # but decode must still emit the registered literal verbatim.
+    assert tokenizer.add_tokens(["a new token"]) == 1
+    # Model tokens stay one byte stream; literals are emitted verbatim in place.
+    assert tokenizer.convert_tokens_to_string(["a", "b"]) == "ab"
+    assert tokenizer.convert_tokens_to_string(["Ã", "©"]) == "é"
+    assert tokenizer.convert_tokens_to_string(["ab", "a new token", "c"]) == "aba new tokenc"
+
+
 def tiny_config(**kwargs):
     values = {"vocab_size": 31, "hidden_size": 32, "intermediate_size": 64,
               "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
