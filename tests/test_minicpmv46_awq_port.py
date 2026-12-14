@@ -556,3 +556,26 @@ def test_native_generation_projects_only_the_last_prefill_token():
         assert emitted == [ids.shape[1], 1]
     finally:
         hook.remove()
+
+
+def test_native_vision_embeddings_cast_float32_pixels_to_checkpoint_dtype():
+    """The processor may hand float32 pixels to a bf16 vision tower."""
+    from gptqmodel.models.ports.native.minicpmv4_6.configuration_minicpmv4_6 import (
+        MiniCPMV4_6VisionConfig as NativeVisionConfig,
+    )
+    from gptqmodel.models.ports.native.minicpmv4_6.modeling_minicpmv4_6 import (
+        MiniCPMV4_6VisionEmbeddings,
+    )
+
+    config = NativeVisionConfig(
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        image_size=8,
+        patch_size=2,
+    )
+    embeddings = MiniCPMV4_6VisionEmbeddings(config).to(torch.bfloat16).eval()
+    with torch.inference_mode():
+        output = embeddings(torch.randn(1, 3, 8, 8, dtype=torch.float32))
+    assert output.dtype == torch.bfloat16
