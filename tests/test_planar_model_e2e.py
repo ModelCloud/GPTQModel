@@ -173,3 +173,68 @@ def test_planar_model_quantize_save_reload_inference(bits: int, tmp_path: Path):
     assert torch.equal(reload_generate, repeat_generate), (
         f"bits={bits}: reloaded greedy generation is not deterministic"
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 7, 8])
+def test_planar_model_resave_preserves_qzeros_and_logits(bits: int, tmp_path: Path):
+    """A loaded gptq_p checkpoint must re-save its logical zero points unchanged.
+
+    The export shell is built with the checkpoint format. For planar widths the
+    shell must record the v2 (logical) qzero layout before the tensors land;
+    otherwise ``checkpoint_layout_qzeros`` applies the v1->v2 shift a second
+    time and every saved zero point moves by one (#9613).
+    """
+
+    from safetensors.torch import load_file
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    model_dir = tmp_path / "native"
+    model_dir.mkdir()
+    tokenizer = _build_tiny_llama_fixture(model_dir)
+    calibration = []
+    for text in _CALIBRATION_TEXTS:
+        encoded = tokenizer(text, return_tensors="pt")
+        calibration.append(
+            {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]}
+        )
+
+    quantize_config = QuantizeConfig(
+        bits=bits,
+        group_size=32,
+        desc_act=False,
+        format=FORMAT.GPTQ_P,
+        device="cpu",
+    )
+    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+
+    first = tmp_path / "first"
+    model.save(first)
+    loaded = GPTQModel.load(str(first), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+
+    encoded = tokenizer("tiny planar calibration sample", return_tensors="pt")
+    input_ids = encoded["input_ids"]
+    attention_mask = encoded["attention_mask"]
+    with torch.inference_mode():
+        expected = loaded.model(input_ids=input_ids, attention_mask=attention_mask).logits.float()
+
+    second = tmp_path / "second"
+    loaded.save(second)
+
+    first_tensors = load_file(str(first / "model.safetensors"))
+    second_tensors = load_file(str(second / "model.safetensors"))
+    qzero_keys = sorted(key for key in first_tensors if key.endswith(".qzeros"))
+    assert qzero_keys
+    for key in qzero_keys:
+        assert torch.equal(second_tensors[key], first_tensors[key]), (
+            f"{key}: re-save changed qzeros: "
+            f"first={first_tensors[key].flatten()[:8].tolist()} "
+            f"second={second_tensors[key].flatten()[:8].tolist()}"
+        )
+
+    reloaded = GPTQModel.load(str(second), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    with torch.inference_mode():
+        actual = reloaded.model(input_ids=input_ids, attention_mask=attention_mask).logits.float()
+    torch.testing.assert_close(actual, expected, atol=1e-2, rtol=0)

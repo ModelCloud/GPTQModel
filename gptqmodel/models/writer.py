@@ -31,7 +31,11 @@ from .._quant_methods import (
 )
 from ..adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora
 from ..adapter.peft import LoraConfig
-from ..nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear
+from ..nn_modules.qlinear import (
+    BaseQuantLinear,
+    GPTQQuantLinear,
+    checkpoint_qzeros_layout,
+)
 from ..nn_modules.qlinear._fused_train_state import QZEROS_FORMAT_BUFFER
 from ..quantization.config import (
     FORMAT,
@@ -3215,13 +3219,17 @@ def ModelWriter(cls):
         source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
         if source_format is None:
             source_format = resolve_quant_format(qcfg.format, qcfg.method)
-        if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
+        # Prime every GPTQ qzero checkpoint layout, not only the continuous
+        # gptq/gptq_v2 pair. Planar gptq_p (5/6/7-bit) also stores logical
+        # v2 words; leaving the shell's placeholder v1 label makes the save
+        # hook apply the v1->v2 shift a second time and changes every zero
+        # point (#9613).
+        qzeros_layout = checkpoint_qzeros_layout(source_format)
+        if qzeros_layout is not None:
             for module in model.modules():
                 if isinstance(module, GPTQQuantLinear):
                     module._checkpoint_format_on_disk = source_format
-                    module.qzero_format(
-                        format=1 if source_format == FORMAT.GPTQ else 2
-                    )
+                    module.qzero_format(format=qzeros_layout)
         if qcfg.activation_mode in {"w4afp8", "w4a_nvfp4"}:
             _load_native_w4a_for_save(model, self.checkpoint_file_name, activation_mode=qcfg.activation_mode)
             # Validate a requested layout change, but do not apply the v1/v2
