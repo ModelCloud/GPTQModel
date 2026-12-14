@@ -3920,10 +3920,15 @@ class AWQProcessor(LoopProcessor):
         elif not grid_mask and form is not None:
             # A captured planar [batch, seq] mask means the attention
             # implementation (for example FlashAttention) expects a keep mask
-            # of that rank. Keep that form; every packed row is a kept token,
-            # so cross-document separation is not expressible here and causal
-            # masking stays inside the implementation.
-            attention_mask = torch.ones((1, packed_count), dtype=torch.bool)
+            # of that rank. Every packed row is a kept token, so a planar mask
+            # cannot express per-document separation; FlashAttention then
+            # applies one causal span across all packed documents. A family
+            # whose attention accepts an explicit [1, 1, T, T] grid can keep
+            # the block-diagonal structure instead.
+            if getattr(self.gptq_model, "awq_replay_accepts_attention_grid", False):
+                attention_mask = allowed.unsqueeze(0).unsqueeze(0)
+            else:
+                attention_mask = torch.ones((1, packed_count), dtype=torch.bool)
         elif form == self._MASK_FORM_BOOL_MASKED:
             # Preserve the captured polarity: True marks a masked key.
             attention_mask = (~allowed).unsqueeze(0).unsqueeze(0)

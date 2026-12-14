@@ -1056,6 +1056,73 @@ def test_awq_token_rows_replay_keeps_a_2d_mask_two_dimensional():
     assert torch.equal(replay["position_ids"], torch.tensor([[0, 1, 2, 3, 4]]))
 
 
+def _planar_replay_for_two_documents(accepts_grid: bool):
+    """Replay two unpadded documents captured as planar ``[1, seq]`` masks."""
+
+    processor = _TestAWQProcessor(
+        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+    )
+    processor.gptq_model.awq_replay_accepts_attention_grid = accepts_grid
+    module_name = "self_attn"
+    state = _AWQLayerState(modules={module_name: object()})
+    processor.gptq_model.awq_input_feature_aggregation = lambda name: (
+        {"mode": "token_rows"} if name == module_name else None
+    )
+    processor.inputs_cache = types.SimpleNamespace(
+        attention_masks=[
+            torch.ones(1, 3, dtype=torch.long),
+            torch.ones(1, 2, dtype=torch.long),
+        ],
+        position_ids=[None, None],
+        layer_input_kwargs=[{}, {}],
+    )
+    processor.tasks[module_name] = {
+        "inputs": [torch.zeros(1, 3, 4), torch.zeros(1, 2, 4)],
+        "batch_indices": [0, 1],
+        "batch_row_counts": [3, 2],
+        "provenance": [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)],
+    }
+    processor._layer_input_features(state)
+    return processor._awq_feature_kwargs[module_name]
+
+
+def test_awq_planar_replay_keeps_packed_documents_apart_when_the_layer_accepts_a_grid():
+    """A planar mask family that accepts a grid must not merge its documents.
+
+    Qwen-1 hands every decoder layer a planar ``[batch, seq]`` padding mask and
+    builds causality inside the attention. The token-row replay therefore used
+    to emit an all-ones planar mask, so tokens from a later calibration
+    document attended every earlier document. ``QWenAttention`` accepts an
+    explicit ``[1, 1, T, T]`` keep grid, so the replay must keep the
+    block-diagonal structure instead.
+    """
+
+    replay = _planar_replay_for_two_documents(accepts_grid=True)
+    attention_mask = replay["attention_mask"]
+
+    assert attention_mask.shape == (1, 1, 5, 5)
+    assert attention_mask.dtype == torch.bool
+    expected = torch.zeros(5, 5, dtype=torch.bool)
+    expected[:3, :3] = torch.tril(torch.ones(3, 3, dtype=torch.bool))
+    expected[3:, 3:] = torch.tril(torch.ones(2, 2, dtype=torch.bool))
+    assert torch.equal(attention_mask[0, 0], expected)
+    # The bug this guards against: one causal span across both documents.
+    assert not torch.equal(attention_mask[0, 0], torch.tril(torch.ones(5, 5, dtype=torch.bool)))
+    assert torch.equal(replay["position_ids"], torch.tensor([[0, 1, 2, 0, 1]]))
+
+
+def test_awq_planar_replay_stays_two_dimensional_for_flash_attention():
+    """A family that consumes a planar keep mask must keep the planar form."""
+
+    replay = _planar_replay_for_two_documents(accepts_grid=False)
+    attention_mask = replay["attention_mask"]
+
+    assert attention_mask.shape == (1, 5)
+    assert attention_mask.dtype == torch.bool
+    assert bool(attention_mask.all())
+    assert torch.equal(replay["position_ids"], torch.tensor([[0, 1, 2, 0, 1]]))
+
+
 def test_awq_quant_log_nsamples_changes_only_for_token_row_aggregation():
     processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor._nsamples_total = 459

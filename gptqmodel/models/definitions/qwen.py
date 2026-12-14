@@ -13,6 +13,10 @@ from ..local import LocalModelLoader
 
 class QwenQModel(BaseQModel):
     awq_groups_from_tree_order = True
+    # QWenAttention accepts either a planar padding mask or an explicit
+    # [1, 1, T, T] causal keep grid, so the token-row replay can keep packed
+    # calibration documents from attending each other.
+    awq_replay_accepts_attention_grid = True
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:

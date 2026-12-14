@@ -1870,6 +1870,12 @@ class BaseQModel(nn.Module):
     # Preserve adapter-supplied position_embeddings during AWQ replay instead of rebuilding them from the root rotary.
     awq_preserve_explicit_position_embeddings = False
 
+    # True when the family's attention consumes an explicit [1, 1, T, T] keep
+    # grid. A captured planar [batch, seq] mask (Qwen-1) otherwise forces the
+    # AWQ token-row replay to drop its block-diagonal structure, letting later
+    # calibration documents attend earlier ones.
+    awq_replay_accepts_attention_grid = False
+
     # AWQ folds the role-derived default (`awq_folds.canonical_awq_folds`) cannot name, as layer-relative data:
     # a projection without a v/o/up/down role, or a norm the block walk does not reach. They are added to the
     # derived folds and merged by source (`awq_fold_declarations`).
