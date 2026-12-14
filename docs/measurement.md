@@ -268,6 +268,56 @@ A capture only holds the signals its metrics asked for: asking `measure_against`
 for KLD when the capture was built for PPL raises instead of comparing against
 an empty sample.
 
+## End-to-end quality gate across formats
+
+`scripts/benchmark_quantization_quality_gate.py` is the opt-in, network-backed
+counterpart to `model.measure()`. It downloads one small instruct model,
+quantizes it with every requested format on the same fixed WikiText-2 slices,
+saves and reloads each checkpoint, and reports PPL, KLD, top-k overlap, logit
+RMSE and greedy-generation divergence against the dense model. It is a
+measurement script, not a unit test: the quantization matrix takes minutes and
+needs the model and dataset caches.
+
+```console
+python scripts/benchmark_quantization_quality_gate.py \
+    --model Qwen/Qwen2.5-0.5B-Instruct --device cuda:0 \
+    --calibration-tokens 65536 --configs all \
+    --output artifacts/quantization_quality_gate.json
+```
+
+`--configs` accepts `gptq4`, `gptq4_desc_act`, `gptq3`, `awq4` (asymmetric,
+the AutoAWQ default), `awq4_sym`, `rtn4`, `nf12`, `nvfp4`, or `all`. A format
+that the host cannot run is recorded as an `error` entry instead of aborting
+the run. PPL uses `PPLConfig(window=512, stride=256)`; KLD, top-1/top-5 and RMSE
+use the same 64 sampled positions per window. Greedy generation is 32 tokens
+for three fixed prompts, and each run records the first divergent token index.
+
+Reference run on an RTX 4090 (`sm89`), fp16, 65,536 WikiText-2 calibration
+tokens, 4,096 evaluation tokens, 8 measurement batches (512 sampled positions):
+
+| config | PPL | ΔPPL | KLD | TOP-1 | RMSE | gen exact |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| dense | 15.7700 | - | 0 | 1.0000 | 0 | 3/3 |
+| GPTQ 4-bit g128 | 17.3424 | +9.97% | 0.2052 | 0.8262 | 0.8010 | 2/3 |
+| GPTQ 4-bit g128 desc_act | 17.2588 | +9.44% | 0.2071 | 0.8008 | 0.8547 | 2/3 |
+| GPTQ 3-bit g128 | 26.1349 | +65.73% | 0.7543 | 0.6191 | 1.6474 | 0/3 |
+| AWQ 4-bit g128 (asym) | 17.7790 | +12.74% | 0.1555 | 0.7988 | 0.8911 | 1/3 |
+| AWQ 4-bit g128 (sym) | 19.9917 | +26.77% | 0.2679 | 0.7168 | 1.0594 | 2/3 |
+| RTN 4-bit g128 | 20.6116 | +30.70% | 0.3971 | 0.7324 | 1.2462 | 1/3 |
+| NF12 | 15.7690 | -0.01% | 0.0000 | 1.0000 | 0.0070 | 3/3 |
+| NVFP4 | 16.5476 | +4.93% | 0.0495 | 0.8730 | 0.4433 | 2/3 |
+
+The dense reference is 15.7700 on this slice. The two published Qwen2.5-0.5B
+checkpoints measure 18.2779 (GPTQ-Int4) and 18.4185 (AWQ) on the same
+harness, so the local GPTQ and asymmetric-AWQ runs above are better than the
+published ones at the same nominal 4-bit g128 setting.
+
+**AWQ symmetry matters.** AutoAWQ and the published checkpoint use
+`zero_point=True` (asymmetric), which `AWQConfig` spells `sym=False`. The
+`AWQConfig` default is `sym=True`, so `AWQConfig(bits=4, group_size=128)` alone
+is the symmetric variant and costs about 2.2 PPL on this model. Pass
+`sym=False` when reproducing the reference AWQ pipeline.
+
 ## Not in this version
 
 - `quantize(measure=...)`. It is not implementable as designed: a model loaded for
