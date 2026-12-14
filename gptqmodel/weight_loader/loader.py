@@ -296,6 +296,17 @@ class WeightLoader:
             return stored
         if self.dtype is None:
             return current.dtype
+        if (
+            stored.is_floating_point
+            and stored.itemsize == 1
+            and current.is_floating_point()
+            and current.dtype.itemsize == 1
+        ):
+            # One-byte floating storage is a packed format (float8) whose
+            # scale metadata is loaded separately and decoded on the fly.
+            # Casting it to the model dtype doubles its footprint and throws
+            # away the packing the module was built to consume.
+            return stored
         if self.keep_in_fp32 and (not self.keep_in_fp32_only_for_fp16 or self.dtype == torch.float16):
             if _fp32_kept(name, self.keep_in_fp32):
                 return torch.float32
