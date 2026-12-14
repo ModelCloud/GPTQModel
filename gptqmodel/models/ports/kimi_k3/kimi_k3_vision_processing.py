@@ -7,8 +7,8 @@ import numpy as np
 import torch
 from PIL import Image
 from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
-from transformers.utils import TensorType
 
+from ..runtime import TensorType
 from .media_utils import (
     MediaInput,
     TransparentBgConfig,

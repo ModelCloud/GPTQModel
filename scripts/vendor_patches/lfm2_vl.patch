@@ -18,7 +18,7 @@
          Whether to use layernorm in the multimodal projector.
 --- a/lfm2_vl/image_processing_lfm2_vl.py
 +++ b/lfm2_vl/image_processing_lfm2_vl.py
-@@ -475,6 +475,16 @@
+@@ -472,6 +472,16 @@
          image_sizes = [[new_height, new_width]] * batch_size
          return images, num_rows, num_cols, image_sizes
  
@@ -35,7 +35,7 @@
      def _preprocess(
          self,
          images: list["torch.Tensor"],
-@@ -501,7 +511,7 @@
+@@ -498,7 +508,7 @@
          disable_grouping: bool | None,
          **kwargs,
      ) -> BatchFeature:
@@ -44,7 +44,7 @@
              min_tiles = 1
              max_tiles = 1
              logger.debug(
-@@ -527,8 +537,6 @@
+@@ -524,8 +534,6 @@
              num_cols = [1] * stacked_images.shape[0]
              height, width = stacked_images.shape[-2:]
              image_sizes = [[height, width]] * stacked_images.shape[0]
@@ -53,7 +53,7 @@
              if do_resize:
                  stacked_images, num_rows, num_cols, image_sizes = self.resize_and_split(
                      stacked_images,
-@@ -543,6 +551,10 @@
+@@ -540,6 +548,10 @@
                      max_pixels_tolerance=max_pixels_tolerance,
                      resample=resample,
                  )

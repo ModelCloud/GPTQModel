@@ -25,7 +25,8 @@ from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 # Adapted from gptqmodel.models.ports.native.hunyuan_vl.image_processing_hunyuan_vl.HunYuanVLImageProcessorKwargs

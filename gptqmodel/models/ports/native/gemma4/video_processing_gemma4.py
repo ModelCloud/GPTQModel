@@ -20,7 +20,6 @@ import torch
 from transformers.image_processing_utils import BatchFeature
 from transformers.processing_utils import Unpack, VideosKwargs
 from transformers.utils import (
-    TensorType,
     auto_docstring,
     is_torch_available,
     is_torchvision_available,
@@ -28,6 +27,7 @@ from transformers.utils import (
     is_vision_available,
     logging,
 )
+from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import VideoInput
 

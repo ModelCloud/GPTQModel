@@ -11,7 +11,7 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_compression_mask
-from transformers.utils.generic import is_flash_attention_requested
+from ...runtime import is_flash_attention_requested
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel_torch.activations import ACT2FN

@@ -9,9 +9,11 @@ from typing import Dict, List, Optional, Union
 import pcre
 from transformers import PreTrainedTokenizer
 from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
-from transformers.utils import PaddingStrategy, logging
+from transformers.utils import logging
 
 from gptqmodel_torch.tokenization import SentencePieceProcessor
+
+from ..runtime import PaddingStrategy
 
 
 logger = logging.get_logger(__name__)

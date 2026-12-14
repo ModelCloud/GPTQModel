@@ -23,7 +23,8 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import resize
 from transformers.image_utils import ImageInput
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring, is_vision_available, logging
+from transformers.utils import auto_docstring, is_vision_available, logging
+from ...runtime import TensorType
 
 
 if is_vision_available():

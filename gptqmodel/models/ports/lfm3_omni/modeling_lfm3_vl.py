@@ -21,7 +21,6 @@ from transformers.cache_utils import Cache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring
-from transformers.utils.generic import is_flash_attention_requested, maybe_autocast
 from transformers.vision_utils import get_max_seqlen, get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -38,6 +37,8 @@ from ..runtime import (
     OutputRecorder,
     TransformersKwargs,
     capture_outputs,
+    is_flash_attention_requested,
+    maybe_autocast,
     merge_with_config_defaults,
 )
 from .configuration_lfm3_vl import Lfm3VlVisionConfig

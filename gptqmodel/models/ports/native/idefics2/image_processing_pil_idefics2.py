@@ -31,7 +31,8 @@ from transformers.image_utils import (
     make_nested_list_of_images,
 )
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 if TYPE_CHECKING:

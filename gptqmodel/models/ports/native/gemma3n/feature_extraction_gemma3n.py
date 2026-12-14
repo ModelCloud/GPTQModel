@@ -21,7 +21,8 @@ import numpy as np
 
 from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.utils import PaddingStrategy, TensorType, logging
+from transformers.utils import logging
+from ...runtime import PaddingStrategy, TensorType
 
 
 logger = logging.get_logger(__name__)

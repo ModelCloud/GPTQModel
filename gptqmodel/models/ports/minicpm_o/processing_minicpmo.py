@@ -35,9 +35,10 @@ from transformers.image_utils import (
 )
 from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import TensorType, is_torch_device, is_torch_dtype, requires_backends
+from transformers.utils import is_torch_device, is_torch_dtype, requires_backends
 
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
+from ..runtime import TensorType
 
 
 def recursive_converter(converter, value):

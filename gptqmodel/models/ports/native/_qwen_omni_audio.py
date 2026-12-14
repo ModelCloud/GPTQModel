@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.utils.generic import is_flash_attention_requested
+from ..runtime import is_flash_attention_requested
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attention_lengths
