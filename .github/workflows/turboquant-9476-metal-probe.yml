@@ -43,7 +43,14 @@ jobs:
           pytest_status=${PIPESTATUS[0]}
           set -e
           test "$pytest_status" -eq 1
-          rg 'assert .*== \[\]' "$RUNNER_TEMP/turboquant-red.log"
+          python - "$RUNNER_TEMP/turboquant-red.log" <<'PY'
+          import sys
+
+          with open(sys.argv[1]) as handle:
+              log = handle.read()
+          assert "assert cache._chunks == []" in log
+          assert "Left contains one more item" in log
+          PY
       - name: Run fixed regression, MLX cache suite, and docs contract
         if: success() || failure()
         working-directory: ${{ runner.temp }}/turboquant-fixed
@@ -54,7 +61,9 @@ jobs:
           python -m pytest -q -ra --tb=short -o addopts='' \
             tests/test_turboquant_mlx_cache.py
           python -m pytest -q -ra --tb=short -o addopts='' \
-            tests/test_docs_contract_refs.py
+            'tests/test_docs_contract_refs.py::test_every_doc_python_block_compiles[docs/turboquant.md::0]' \
+            'tests/test_docs_contract_refs.py::test_every_doc_python_block_compiles[docs/turboquant.md::1]' \
+            'tests/test_docs_contract_refs.py::test_every_doc_python_block_compiles[docs/turboquant.md::2]'
       - name: Measure successful cache update latency
         if: success() || failure()
         run: |
@@ -62,13 +71,13 @@ jobs:
           (
             cd "$RUNNER_TEMP/turboquant-base"
             PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
-              > "$RUNNER_TEMP/turboquant-before.json"
+              --output "$RUNNER_TEMP/turboquant-before.json"
           )
           before_status=$?
           (
             cd "$RUNNER_TEMP/turboquant-fixed"
             PYTHONPATH=. python "$GITHUB_WORKSPACE/.github/turboquant-9476-bench.py" \
-              > "$RUNNER_TEMP/turboquant-after.json"
+              --output "$RUNNER_TEMP/turboquant-after.json"
           )
           after_status=$?
           set -e

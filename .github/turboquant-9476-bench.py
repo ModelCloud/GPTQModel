@@ -1,6 +1,8 @@
+import argparse
 import json
 import statistics
 import time
+from pathlib import Path
 
 import mlx.core as mx
 
@@ -23,6 +25,10 @@ def make_cache():
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+
     mx.set_default_device(mx.gpu)
     prefix = mx.random.normal((1, 2, 128, HEAD_DIM), dtype=mx.float16)
     prefill = mx.random.normal((1, 2, 400, HEAD_DIM), dtype=mx.float16)
@@ -49,12 +55,14 @@ def main():
             update(cache, token, token)
         decode_ms.append((time.perf_counter() - start) * 1000.0)
 
-    print(json.dumps({
+    result = {
         "prefill_400_median_ms": statistics.median(prefill_ms),
         "prefill_400_samples_ms": prefill_ms,
         "decode_128_median_ms": statistics.median(decode_ms),
         "decode_128_samples_ms": decode_ms,
-    }))
+    }
+    Path(args.output).write_text(json.dumps(result))
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
