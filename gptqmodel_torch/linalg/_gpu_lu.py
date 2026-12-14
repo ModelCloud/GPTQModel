@@ -129,7 +129,9 @@ def inv_ex_supported(matrix: torch.Tensor, *, check_errors: bool = False, out=No
     if matrix.dtype == torch.float64:
         target = _device_target(matrix.device)
         if target == "gfx1201":
-            return n <= 16 and 1 <= batch <= 128
+            # Orders through 32 stay ahead of Torch, but the widest winning
+            # batch shrinks with the order: 1024 through order 16, then 256.
+            return n <= 32 and 1 <= batch <= (1024 if n <= 16 else 256)
         if target == "sm_120":
             return n <= 16 and 1 <= batch <= 512
         return 1 <= batch <= 512 and (n <= 24 or (n <= 32 and batch >= 8))
