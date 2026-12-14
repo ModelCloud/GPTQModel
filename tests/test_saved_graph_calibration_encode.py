@@ -159,7 +159,10 @@ def test_encode_failure_retires_the_snapshot(build_immediately):
 def test_short_rows_and_ineligible_state_use_the_provider(build_immediately):
     provider = _Provider(_build_backend())
 
-    assert saved_graph_encode.calibration_encode_ids(provider, "short row", True) is None
+    assert saved_graph_encode.calibration_encode_ids(provider, "short row", True) == (
+        provider._tokenizer.encode("short row", add_special_tokens=True).ids
+    )
+    assert saved_graph_encode._cache[provider].graph is None
 
     provider._tokenizer.enable_padding(pad_id=0, pad_token="<pad>")
     assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is None
@@ -191,12 +194,57 @@ def test_short_rows_use_an_existing_verified_graph(build_immediately):
     assert calls == [short]
 
 
-def test_short_rows_do_not_build_a_graph(monkeypatch):
-    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+def test_a_single_short_row_does_not_build_a_graph():
+    provider = _Provider(_build_backend())
+    text = "Two cats drink café."
+
+    assert saved_graph_encode.calibration_encode_ids(provider, text, True) == (
+        provider._tokenizer.encode(text, add_special_tokens=True).ids
+    )
+    assert saved_graph_encode._cache[provider].graph is None
+
+
+def test_accumulated_short_rows_build_a_graph(monkeypatch):
+    # `_ROW` is below this floor, so it can only trigger the build through the
+    # accumulated provider budget.
+    monkeypatch.setattr(saved_graph_encode, "_MIN_ROW_CHARS", 4096)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.0)
     provider = _Provider(_build_backend())
 
-    assert saved_graph_encode.calibration_encode_ids(provider, "Two cats.", True) is None
-    assert saved_graph_encode._cache[provider].graph is None
+    ids = saved_graph_encode.calibration_encode_ids(provider, _ROW, True)
+
+    assert ids == provider._tokenizer.encode(_ROW, add_special_tokens=True).ids
+    assert saved_graph_encode._cache[provider].graph is not None
+
+
+def test_a_slower_graph_is_not_adopted(monkeypatch):
+    import time as _time
+
+    backend = _build_backend()
+    provider = _Provider(backend)
+    real = saved_graph_encode._saved_graph
+
+    class _SlowGraph:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def encode(self, *args, **kwargs):
+            _time.sleep(0.002)
+            return self.inner.encode(*args, **kwargs)
+
+    def slow(serialized):
+        graph = real(serialized)
+        return None if graph is None else _SlowGraph(graph)
+
+    monkeypatch.setattr(saved_graph_encode, "_saved_graph", slow)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) == (
+        provider._tokenizer.encode(_ROW, add_special_tokens=True).ids
+    )
+    state = saved_graph_encode._cache[provider]
+    assert state.disabled is True
+    assert state.graph is None
 
 
 def test_calibration_dispatch_matches_the_provider(build_immediately):
@@ -223,12 +271,26 @@ def test_plain_encode_builds_on_accumulated_cost_and_skips_the_encoding(monkeypa
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 1e-9)
     provider = _Provider(_build_backend())
 
-    first = saved_graph_encode.plain_encode_ids(provider, "plain row", True)
-    second = saved_graph_encode.plain_encode_ids(provider, "another row", True)
+    first = saved_graph_encode.plain_encode_ids(provider, _ROW, True)
+    second = saved_graph_encode.plain_encode_ids(provider, _ROW[:-1], True)
 
-    assert first == provider._tokenizer.encode("plain row", add_special_tokens=True).ids
-    assert second == provider._tokenizer.encode("another row", add_special_tokens=True).ids
+    assert first == provider._tokenizer.encode(_ROW, add_special_tokens=True).ids
+    assert second == provider._tokenizer.encode(_ROW[:-1], add_special_tokens=True).ids
     assert saved_graph_encode._cache[provider].graph is not None
+
+
+def test_plain_encode_keeps_the_provider_for_a_tiny_row(monkeypatch):
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 1e-9)
+    provider = _Provider(_build_backend())
+
+    # The graph is correct but slower on a nine-character row, so the speed
+    # check refuses it and the provider keeps the path.
+    assert saved_graph_encode.plain_encode_ids(provider, "plain row", True) == (
+        provider._tokenizer.encode("plain row", add_special_tokens=True).ids
+    )
+    state = saved_graph_encode._cache[provider]
+    assert state.disabled is True
+    assert state.graph is None
 
 
 def test_plain_encode_returns_the_single_provider_result_before_a_build(monkeypatch):

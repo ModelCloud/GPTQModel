@@ -200,6 +200,9 @@ def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, 
     monkeypatch.setattr(owned_byte_fallback, "_native_decoder_builders", lambda: None)
     monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: True)
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+    # The toy vocabulary is too small for a native graph to be faster, so keep
+    # the adoption decision out of this integration test.
+    monkeypatch.setattr(saved_graph_encode, "_is_faster", lambda *args: True)
 
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
@@ -207,6 +210,7 @@ def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, 
     assert tokenizer._owned_decode is None
     assert tokenizer.encode("ab") == reference.encode("ab")
     assert saved_graph_encode._cache[tokenizer].graph is not None
+    assert tokenizer.encode("ab" * 40) == reference.encode("ab" * 40)
     assert tokenizer.decode([1, 2]) == reference.decode([1, 2])
 
 

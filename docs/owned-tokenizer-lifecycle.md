@@ -410,6 +410,19 @@ Both columns call `tokenize_calibration_text` on a warm tokenizer, so the
 per-row wrapper (tensor construction and the long-sequence warning) is
 included. The graph was built by one longer row before the measurement.
 
+A dataset with no long row still earns a graph. Short rows add their measured
+provider time to the same 0.5 s budget, and the row that crosses it pays for
+the build. The build is kept only when it measures faster than the provider on
+that row, using a warmed sample of at least 2 ms per side, so a tokenizer whose
+native graph is slower keeps the provider permanently.
+
+| Calibration set | Provider only | Accumulated budget | Change |
+| --- | ---: | ---: | ---: |
+| Fuyu, 2,000 rows of 128 characters | 32.9 ms | 33.3 ms | unchanged, budget not reached |
+| Persimmon, 200 rows of 128 characters | 2,990 ms | 840 ms | 3.56× |
+
+The Persimmon total includes its 0.8–1.1 s graph build.
+
 ## XVERSE Metaspace and ByteFallback decode
 
 `load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned
