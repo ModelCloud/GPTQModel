@@ -484,6 +484,27 @@ stay an explicit list because its reductions lose to Torch near 512 and
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
 ```
 
+### Whole-tensor L2 norms
+
+CPTC scales a tensor by its RMS, which is a whole-tensor L2 norm. The
+dispatch previously accepted exactly 16 Mi FP32 elements or 32 Mi
+low-precision elements on NVIDIA, and three fixed counts on ROCm. It now
+accepts measured element-count ranges.
+
+| Device | FP32 | FP16 and BF16 | Minimum speedup |
+| --- | --- | --- | ---: |
+| RTX 4090 | 1–16 Mi | 1–64 Mi | 1.10× |
+| RTX 5090 | 1–16 Mi | 1–64 Mi | 1.15× |
+| Radeon AI PRO R9700 | 1–128 Mi | 1–2, 8–12, and 32–128 Mi | 1.14× |
+
+The R9700 low-precision ranges leave 3–7 Mi and 13–31 Mi on Torch: those
+sizes fell below parity in the sweep. NVIDIA caps at the point where the
+reduction stops fitting the cache and the gain drops below 1.10×.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
+```
+
 ## Feature-axis norms for FP16 and BF16 calibration
 
 GPTAQ and FOEM can reduce the feature axis of a `[features, tokens]`

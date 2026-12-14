@@ -10,7 +10,9 @@ import torch
 from gptqmodel_torch.linalg._gpu_bridge import _device_target, supported_device
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_vector_norm import (
+    _CUDA_GLOBAL_BANDS,
     _FEATURE_NORM_BANDS,
+    _HIP_GLOBAL_BANDS,
     range_safe_vector_norm_rows,
     vector_norm,
     vector_norm_supported,
@@ -106,6 +108,25 @@ def test_global_norm_interleaved_tiles(device, dtype):
     )
     reference = torch.linalg.vector_norm(x.to(device="cpu", dtype=torch.float64), keepdim=True)
     torch.testing.assert_close(actual.cpu(), reference.float(), rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_global_norm_bands_select_the_native_kernel(device, dtype):
+    bands = _HIP_GLOBAL_BANDS if torch.version.hip else _CUDA_GLOBAL_BANDS
+    for low, high in bands[dtype]:
+        for count in (low, high):
+            x = torch.ones(count, device=device, dtype=dtype)
+            assert vector_norm_supported(x, ord=2, dtype=torch.float32)
+            actual = linalg_dispatch("vector_norm", x, ord=2, dtype=torch.float32)
+            expected = torch.tensor(math.sqrt(count), device=device, dtype=torch.float32)
+            torch.testing.assert_close(actual, expected, rtol=1e-6, atol=0)
+            del x
+        for count in (low - 1, high + 1):
+            if count < 1 or any(start <= count <= end for start, end in bands[dtype]):
+                continue
+            x = torch.ones(count, device=device, dtype=dtype)
+            assert not vector_norm_supported(x, ord=2, dtype=torch.float32)
+            del x
 
 
 @pytest.mark.parametrize("ord", [2, math.inf])
