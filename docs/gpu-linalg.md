@@ -1245,6 +1245,28 @@ PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-compact --i
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-compact --iterations 2
 ```
 
+### FP64 inputs
+
+The Jacobi kernel is templated on the input and output scalar type while the
+rotations stay in FP64. FP64 matrices use the same measured shape envelope as
+FP32, and the pseudoinverse default cutoff follows the input dtype's epsilon
+instead of always using FP32 epsilon. A full envelope sweep measured every
+qualified shape:
+
+| GPU | Qualified shapes | Minimum vs Torch | Maximum reconstruction error | Maximum orthogonality error |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 387 | 4.16× | 8.1e-15 | 6.5e-13 |
+| RTX 5090 | 383 | 5.68× | 8.1e-15 | 6.5e-13 |
+| Radeon AI PRO R9700 | 438 | 1.36× | 8.1e-15 | 6.5e-13 |
+
+The FP64 pseudoinverse matched the Torch FP64 oracle to `7.5e-13` and was
+7–76× faster on the sampled full-rank shapes. Near the rank cutoff it keeps
+the Torch fallback.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --dtype float64 --sweep-compact --iterations 2
+```
+
 ## SVD and pseudoinverse with a long dimension up to 256
 
 The reduced FP32 SVD and pseudoinverse use FP64 Jacobi arithmetic for

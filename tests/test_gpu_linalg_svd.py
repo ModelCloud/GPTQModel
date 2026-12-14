@@ -19,16 +19,16 @@ def device():
     return current
 
 
-def _check_factors(matrix, result):
+def _check_factors(matrix, result, tolerance=1e-6):
     u, s, vh = (tensor.cpu().double() for tensor in result)
     matrix = matrix.cpu().double()
     _, expected_s, _ = torch.linalg.svd(matrix, full_matrices=False)
     eye = torch.eye(s.size(-1), dtype=torch.float64).expand_as(vh @ vh.mT)
-    torch.testing.assert_close(u.mT @ u, eye, atol=1e-6, rtol=1e-6)
-    torch.testing.assert_close(vh @ vh.mT, eye, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(u.mT @ u, eye, atol=tolerance, rtol=tolerance)
+    torch.testing.assert_close(vh @ vh.mT, eye, atol=tolerance, rtol=tolerance)
     denom = max(torch.linalg.vector_norm(matrix), torch.finfo(torch.float64).tiny)
-    assert torch.linalg.vector_norm((u * s.unsqueeze(-2)) @ vh - matrix) / denom <= 1e-6
-    assert torch.linalg.vector_norm(s - expected_s) / denom <= 1e-6
+    assert torch.linalg.vector_norm((u * s.unsqueeze(-2)) @ vh - matrix) / denom <= tolerance
+    assert torch.linalg.vector_norm(s - expected_s) / denom <= tolerance
     assert (s[..., 1:] <= s[..., :-1]).all()
     assert (s >= 0).all()
 
@@ -38,6 +38,28 @@ def test_svd_factors(device, shape):
     generator = torch.Generator().manual_seed(71)
     matrix = torch.randn(shape, generator=generator).to(device)
     _check_factors(matrix, _gpu_svd.svd(matrix, full_matrices=False))
+
+
+@pytest.mark.parametrize(
+    "shape", [(8, 8), (4, 64, 32), (12, 64, 64), (16, 96, 96), (8, 128, 64), (32, 64, 32)]
+)
+def test_svd_fp64_factors(device, shape):
+    generator = torch.Generator().manual_seed(193)
+    matrix = torch.randn(shape, generator=generator, dtype=torch.float64).to(device)
+    assert try_gpu("svd", matrix, full_matrices=False) is not None
+    result = _gpu_svd.svd(matrix, full_matrices=False)
+    assert result[0].dtype == torch.float64
+    _check_factors(matrix, result, tolerance=1e-10)
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (4, 64, 32), (16, 48, 48)])
+def test_pinv_fp64_factors(device, shape):
+    generator = torch.Generator().manual_seed(197)
+    matrix = torch.randn(shape, generator=generator, dtype=torch.float64).to(device)
+    assert try_gpu("pinv", matrix) is not None
+    result = _gpu_svd.pinv(matrix)
+    assert result.dtype == torch.float64
+    torch.testing.assert_close(result, torch.linalg.pinv(matrix), rtol=1e-10, atol=1e-10)
 
 
 def test_svd_nullspace_and_nondefault_stream(device):
@@ -73,7 +95,7 @@ def test_jacobi_status_checks_the_last_batch_entry(device, batch, op):
 def test_svd_rejects_unsupported_and_keeps_empty_batch_shape(device):
     for matrix in (
         torch.eye(4),
-        torch.eye(4, device=device, dtype=torch.float64),
+        torch.eye(4, device=device, dtype=torch.float16),
         torch.eye(4, device=device, requires_grad=True),
         torch.eye(4, device=device).mT,
         torch.empty((0, 8), device=device),

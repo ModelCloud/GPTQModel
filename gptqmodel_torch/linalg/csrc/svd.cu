@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <type_traits>
 #include <tuple>
 
 namespace {
@@ -37,9 +38,9 @@ __host__ __device__ int column_pitch(int length, int lanes) {
     return ((length + lanes - 1) / lanes) * lanes + (lanes / 2);
 }
 
-template <int Lanes, bool Inverse>
+template <typename scalar_t, int Lanes, bool Inverse>
 __global__ void jacobi_svd_kernel(
-    const float* input, float* u, float* singular, float* vh, int* info,
+    const scalar_t* input, scalar_t* u, scalar_t* singular, scalar_t* vh, int* info,
     double* global_work, bool shared_v, int rows, int cols, bool transposed, double atol, double rtol
 ) {
     // Each block stages B = A V and V in column-major order. FP64 preserves
@@ -62,14 +63,14 @@ __global__ void jacobi_svd_kernel(
     const int tid = threadIdx.x;
     const int system = blockIdx.x;
     const int left_size = rows * cols;
-    const float* matrix = input + static_cast<int64_t>(system) * left_size;
+    const scalar_t* matrix = input + static_cast<int64_t>(system) * left_size;
     bool nonfinite = false;
     for (int i = tid; i < left_size; i += blockDim.x) {
         const int col = i / rows;
         const int row = i % rows;
-        const float x = transposed ? matrix[i] : matrix[row * cols + col];
+        const scalar_t x = transposed ? matrix[i] : matrix[row * cols + col];
         nonfinite |= !isfinite(x);
-        work[col * work_pitch + row] = x;
+        work[col * work_pitch + row] = static_cast<double>(x);
     }
     for (int i = tid; i < cols * cols; i += blockDim.x) {
         const int col = i / cols;
@@ -111,7 +112,9 @@ __global__ void jacobi_svd_kernel(
                     alpha = sum_across_pair<Lanes>(alpha);
                     beta = sum_across_pair<Lanes>(beta);
                     gamma = sum_across_pair<Lanes>(gamma);
-                    if (gamma * gamma > (kCorrelationTolerance * kCorrelationTolerance) * alpha * beta) {
+                    constexpr double correlation =
+                        std::is_same_v<scalar_t, float> ? kCorrelationTolerance : 1e-14;
+                    if (gamma * gamma > (correlation * correlation) * alpha * beta) {
                         const double diff = 0.5 * (beta - alpha);
                         // Scale by an exact power of two before using the
                         // hardware FP32 reciprocal and square root. Retain
@@ -119,16 +122,29 @@ __global__ void jacobi_svd_kernel(
                         const double magnitude = fmax(fabs(diff), fabs(gamma));
                         const auto exponent = __double_as_longlong(magnitude) & 0x7ff0000000000000LL;
                         const double scale = __longlong_as_double(0x7fe0000000000000LL - exponent);
-                        const float delta = diff * scale;
-                        const float gram = gamma * scale;
-                        const float denominator = delta + copysignf(sqrtf(delta * delta + gram * gram), delta);
-                        const double t = (gamma * scale) * (1.0f / denominator);
-                        // Refine the cosine in FP64 so repeated rotations
-                        // preserve the norms of the accumulated vectors.
-                        const double normalizer = 1.0 + t * t;
-                        const double seed = rsqrtf(static_cast<float>(normalizer));
-                        const double cosine = seed * fma(-0.5 * normalizer, seed * seed, 1.5);
-                        const double sine = cosine * t;
+                        double cosine;
+                        double sine;
+                        if constexpr (std::is_same_v<scalar_t, float>) {
+                            const float delta = diff * scale;
+                            const float gram = gamma * scale;
+                            const float denominator = delta + copysignf(sqrtf(delta * delta + gram * gram), delta);
+                            const double t = (gamma * scale) * (1.0f / denominator);
+                            // Refine the cosine in FP64 so repeated rotations
+                            // preserve the norms of the accumulated vectors.
+                            const double normalizer = 1.0 + t * t;
+                            const double seed = rsqrtf(static_cast<float>(normalizer));
+                            cosine = seed * fma(-0.5 * normalizer, seed * seed, 1.5);
+                            sine = cosine * t;
+                        } else {
+                            const double delta = diff * scale;
+                            const double gram = gamma * scale;
+                            const double denominator = delta + copysign(sqrt(delta * delta + gram * gram), delta);
+                            const double t = (gamma * scale) / denominator;
+                            const double normalizer = 1.0 + t * t;
+                            const double seed = rsqrt(normalizer);
+                            cosine = seed * fma(-0.5 * normalizer, seed * seed, 1.5);
+                            sine = cosine * t;
+                        }
                         for (int row = lane; row < rows; row += Lanes) {
                             const double x = bp[row];
                             const double y = bq[row];
@@ -211,7 +227,7 @@ __global__ void jacobi_svd_kernel(
             }
         }
         __syncthreads();
-        float* inverse = u + static_cast<int64_t>(system) * left_size;
+        scalar_t* inverse = u + static_cast<int64_t>(system) * left_size;
         for (int i = tid; i < left_size; i += blockDim.x) {
             const int row = transposed ? i / cols : i % rows;
             const int col = transposed ? i % cols : i / rows;
@@ -219,7 +235,7 @@ __global__ void jacobi_svd_kernel(
             for (int j = 0; j < cols; ++j) {
                 value = fma(v[j * v_pitch + col], work[j * work_pitch + row], value);
             }
-            inverse[i] = static_cast<float>(value);
+            inverse[i] = static_cast<scalar_t>(value);
         }
         return;
     }
@@ -240,11 +256,11 @@ __global__ void jacobi_svd_kernel(
         }
     }
     __syncthreads();
-    float* s = singular + static_cast<int64_t>(system) * cols;
+    scalar_t* s = singular + static_cast<int64_t>(system) * cols;
     for (int col = pair; col < cols; col += blockDim.x / Lanes) {
         const int source = order[col];
         if (lane == 0) {
-            s[col] = static_cast<float>(norm[source]);
+            s[col] = static_cast<scalar_t>(norm[source]);
         }
         if (norm[source] > 0.0) {
             const double scale = 1.0 / norm[source];
@@ -327,12 +343,12 @@ __global__ void jacobi_svd_kernel(
     }
     __syncthreads();
 
-    float* left = u + static_cast<int64_t>(system) * (transposed ? cols * cols : left_size);
-    float* right = vh + static_cast<int64_t>(system) * (transposed ? left_size : cols * cols);
+    scalar_t* left = u + static_cast<int64_t>(system) * (transposed ? cols * cols : left_size);
+    scalar_t* right = vh + static_cast<int64_t>(system) * (transposed ? left_size : cols * cols);
     for (int i = tid; i < left_size; i += blockDim.x) {
         const int col = i % cols;
         const int row = i / cols;
-        const float value = static_cast<float>(work[order[col] * work_pitch + row]);
+        const scalar_t value = static_cast<scalar_t>(work[order[col] * work_pitch + row]);
         if (transposed) {
             right[col * rows + row] = value;
         } else {
@@ -342,7 +358,7 @@ __global__ void jacobi_svd_kernel(
     for (int i = tid; i < cols * cols; i += blockDim.x) {
         const int col = i % cols;
         const int row = i / cols;
-        const float value = static_cast<float>(v[order[col] * v_pitch + row]);
+        const scalar_t value = static_cast<scalar_t>(v[order[col] * v_pitch + row]);
         if (transposed) {
             left[i] = value;
         } else {
@@ -352,8 +368,10 @@ __global__ void jacobi_svd_kernel(
 }
 
 void check_matrix(const at::Tensor& matrix) {
-    TORCH_CHECK(matrix.is_cuda() && matrix.scalar_type() == at::kFloat &&
-                matrix.is_contiguous() && !matrix.is_neg() && matrix.dim() >= 2, "Expected contiguous CUDA/HIP FP32 matrices");
+    TORCH_CHECK(matrix.is_cuda() &&
+                    (matrix.scalar_type() == at::kFloat || matrix.scalar_type() == at::kDouble) &&
+                    matrix.is_contiguous() && !matrix.is_neg() && matrix.dim() >= 2,
+                "Expected contiguous CUDA/HIP FP32 or FP64 matrices");
     const int64_t m = matrix.size(-2);
     const int64_t n = matrix.size(-1);
     TORCH_CHECK(m > 0 && n > 0 && std::min(m, n) <= kMaxColumns && std::max(m, n) <= kMaxRows,
@@ -362,7 +380,7 @@ void check_matrix(const at::Tensor& matrix) {
                 "Too many matrices for the Jacobi SVD grid");
 }
 
-template <bool Inverse>
+template <typename scalar_t, bool Inverse>
 void run_jacobi(
     const at::Tensor& matrix, at::Tensor& out, const at::Tensor& s, const at::Tensor& vh, double atol, double rtol
 ) {
@@ -392,7 +410,7 @@ void run_jacobi(
     const size_t optin_bytes = properties->sharedMemPerBlockOptin - static_reserve;
     if (!use_shared && lanes == 16 && bytes <= optin_bytes) {
         C10_CUDA_CHECK(cudaFuncSetAttribute(
-            jacobi_svd_kernel<16, Inverse>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+            jacobi_svd_kernel<scalar_t, 16, Inverse>, cudaFuncAttributeMaxDynamicSharedMemorySize,
             optin_bytes));
         use_shared = true;
     }
@@ -409,17 +427,17 @@ void run_jacobi(
 
     auto info = at::empty({count}, matrix.options().dtype(at::kInt));
     const auto stream = at::cuda::getCurrentCUDAStream();
-    const auto* input = matrix.const_data_ptr<float>();
-    auto* u_data = out.data_ptr<float>();
-    auto* s_data = Inverse ? nullptr : s.data_ptr<float>();
-    auto* vh_data = Inverse ? nullptr : vh.data_ptr<float>();
+    const auto* input = matrix.const_data_ptr<scalar_t>();
+    auto* u_data = out.data_ptr<scalar_t>();
+    auto* s_data = Inverse ? nullptr : s.data_ptr<scalar_t>();
+    auto* vh_data = Inverse ? nullptr : vh.data_ptr<scalar_t>();
     auto* status = info.data_ptr<int>();
     if (lanes == 16) {
-        jacobi_svd_kernel<16, Inverse><<<count, threads, shared_bytes, stream>>>(
+        jacobi_svd_kernel<scalar_t, 16, Inverse><<<count, threads, shared_bytes, stream>>>(
             input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
         );
     } else {
-        jacobi_svd_kernel<8, Inverse><<<count, threads, shared_bytes, stream>>>(
+        jacobi_svd_kernel<scalar_t, 8, Inverse><<<count, threads, shared_bytes, stream>>>(
             input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
         );
     }
@@ -449,7 +467,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> svd(const at::Tensor& matrix) {
     auto u = at::empty(u_shape, matrix.options());
     auto s = at::empty(s_shape, matrix.options());
     auto vh = at::empty(vh_shape, matrix.options());
-    run_jacobi<false>(matrix, u, s, vh, 0.0f, 0.0f);
+    AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "jacobi_svd", [&] {
+        run_jacobi<scalar_t, false>(matrix, u, s, vh, 0.0, 0.0);
+    });
     return {u, s, vh};
 }
 
@@ -459,7 +479,9 @@ at::Tensor pinv(const at::Tensor& matrix, double atol, double rtol) {
     auto shape = matrix.sizes().vec();
     std::iter_swap(shape.end() - 2, shape.end() - 1);
     auto result = at::empty(shape, matrix.options());
-    run_jacobi<true>(matrix, result, {}, {}, atol, rtol);
+    AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "jacobi_pinv", [&] {
+        run_jacobi<scalar_t, true>(matrix, result, {}, {}, atol, rtol);
+    });
     return result;
 }
 

@@ -38,6 +38,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--op", default="svd", choices=("svd", "pinv"))
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--low-rank", action="store_true")
@@ -52,6 +53,7 @@ def main():
                        help="Sweep low-batch rectangles with a long dimension of 33 through 128")
     args = parser.parse_args()
     torch.manual_seed(17)
+    dtype = getattr(torch, args.dtype)
     if args.op == "svd":
         supported = partial(_gpu_svd.svd_supported, full_matrices=False)
         native_op = partial(linalg_dispatch, "svd", full_matrices=False)
@@ -61,7 +63,7 @@ def main():
         native_op = partial(linalg_dispatch, "pinv")
         baseline_op = torch.linalg.pinv
     with torch.cuda.device(args.device):
-        print(f"{torch.cuda.get_device_name()}  Torch {torch.__version__}")
+        print(f"{torch.cuda.get_device_name()}  Torch {torch.__version__}  {args.dtype}")
         print(f"{'batch':>5} {'m':>4} {'n':>4} {'event us':>10} {'torch us':>10} {'speedup':>8} "
               f"{'wall us':>10} {'torch us':>10} {'speedup':>8}")
         cases = (
@@ -106,10 +108,10 @@ def main():
         for batch, rows, cols in cases:
             unbatched = batch == 0 or (batch == 1 and not sweep_enabled)
             shape = (rows, cols) if unbatched else (batch, rows, cols)
-            matrix = torch.randn(shape, device=args.device)
+            matrix = torch.randn(shape, device=args.device, dtype=dtype)
             if args.low_rank:
                 rank = min(rows, cols) // 2
-                matrix = matrix[..., :rank] @ torch.randn((rank, cols), device=args.device)
+                matrix = matrix[..., :rank] @ torch.randn((rank, cols), device=args.device, dtype=dtype)
             if not supported(matrix):
                 continue
             native = partial(native_op, matrix)
