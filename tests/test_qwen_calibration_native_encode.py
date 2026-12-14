@@ -29,7 +29,10 @@ def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(
         compat = checkpoint / "tokenizer-compat"
         compat.mkdir()
         shutil.copyfile(checkpoint / "tokenizer.json", compat / "tokenizer.json")
-        (compat / "tokenizer_config.json").write_text('{"tokenizer_class": "TokenizersBackend"}', encoding="utf-8")
+        settings = (checkpoint / "tokenizer_config.json").read_text(encoding="utf-8")
+        (compat / "tokenizer_config.json").write_text(
+            settings.replace("Qwen4Tokenizer", "TokenizersBackend"), encoding="utf-8",
+        )
         monkeypatch.setattr(provider.TokenizersBackend, "_calibration_build_after_bytes", 2 * len(text))
     else:
         monkeypatch.setattr(qwen_calibration, "_BUILD_AFTER_BYTES", 2 * len(text))
