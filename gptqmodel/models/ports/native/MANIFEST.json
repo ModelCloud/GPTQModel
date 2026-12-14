@@ -304,7 +304,7 @@
   "status": "patched"
  },
  "ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py": {
-  "sha256": "5a1e16a6dcb7fee917470c770f6b22b6e082a84bfc4a4cb6bbd2da35a802f7ae",
+  "sha256": "1db50d97e914af7dbc320bee844be63834475ef06fb3d79f822806932b37baba",
   "status": "verbatim"
  },
  "exaone4/__init__.py": {

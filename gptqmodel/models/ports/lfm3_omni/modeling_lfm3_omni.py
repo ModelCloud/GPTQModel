@@ -40,7 +40,6 @@ from transformers.masking_utils import (
 )
 from transformers.processing_utils import Unpack
 from transformers.utils import ModelOutput, auto_docstring
-from transformers.utils.import_utils import is_tracing
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -54,6 +53,7 @@ from ..runtime import (
     TransformersKwargs,
     can_return_tuple,
     deprecate_kwarg,
+    is_tracing,
     torch_compilable_check,
 )
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
