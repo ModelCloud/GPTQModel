@@ -70,3 +70,30 @@ def test_cohere2_moe_consumes_defuser_for_fused_expert_conversion():
     assert hasattr(experts[0], "gate_proj")
     assert hasattr(experts[0], "up_proj")
     assert hasattr(experts[0], "down_proj")
+
+
+def test_cohere2_moe_folds_legacy_rope_scaling_at_parse_time():
+    """A released ``rope_scaling`` must become the canonical ``rope_parameters``."""
+
+    import torch
+
+    from gptqmodel.models.ports.native.cohere2_moe.configuration_cohere2_moe import Cohere2MoeConfig
+    from gptqmodel.models.ports.rotary import RotaryEmbedding
+
+    settings = {"head_dim": 8, "max_position_embeddings": 16}
+    rope = {
+        "rope_type": "yarn",
+        "rope_theta": 10000.0,
+        "factor": 2.0,
+        "original_max_position_embeddings": 8,
+        "attention_factor": 1.5,
+    }
+    legacy = Cohere2MoeConfig(rope_scaling=dict(rope), **settings)
+    canonical = Cohere2MoeConfig(rope_parameters=dict(rope), **settings)
+
+    assert legacy.rope_parameters == canonical.rope_parameters
+
+    legacy_rotary = RotaryEmbedding(legacy)
+    canonical_rotary = RotaryEmbedding(canonical)
+    torch.testing.assert_close(legacy_rotary.inv_freq, canonical_rotary.inv_freq)
+    assert legacy_rotary.attention_scaling == canonical_rotary.attention_scaling == 1.5

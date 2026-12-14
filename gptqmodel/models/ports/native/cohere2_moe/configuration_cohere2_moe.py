@@ -132,6 +132,12 @@ class Cohere2MoeConfig(ModelingConfig):
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 
+        # Released checkpoints may still spell RoPE as ``rope_scaling``. Fold it
+        # into the canonical ``rope_parameters`` once, at parse time; nothing
+        # downstream reads the legacy name.
+        if self.rope_scaling is not None:
+            self.rope_parameters = dict(self.rope_scaling)
+
         # Validate the correctness of rotary position embeddings parameters
         self.standardize_rope_params()
         self.validate_rope()

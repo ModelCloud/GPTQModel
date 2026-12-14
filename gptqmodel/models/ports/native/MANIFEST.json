@@ -116,7 +116,7 @@
   "status": "verbatim"
  },
  "cohere2_moe/configuration_cohere2_moe.py": {
-  "sha256": "28bab2afaf02f22bf4b6b73796ab819db1269340a192780a463846047d262572",
+  "sha256": "24eb7f4767150e0f8da1e7f020276e22823225ef354d827214e6b5ce79bb6497",
   "status": "patched"
  },
  "cohere_compass/__init__.py": {
