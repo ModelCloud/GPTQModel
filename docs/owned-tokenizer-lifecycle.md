@@ -376,11 +376,21 @@ flowchart TD
 | Pair, padding, truncation, tensor or offset options | Provider | Provider |
 | Tokenizer with padding, truncation, split specials or a changed vocabulary | Provider | Provider, with the graph retired |
 
+`enable_owned_serialized_decode` selects the same class for Persimmon when
+the saved graph is available, even on Python versions where the native decoder
+is not, so its over-limit literal `Split` leaves the Rust provider for the
+ID-only contract.
+
 On the released `adept/fuyu-8b` tokenizer with TokeNicer 0.1.7 on Apple
 arm64, the verified graph returned identical IDs for 4,012 comparison rows and
 measured 5.2, 23.1, 160.6 and 640.7 µs at 128, 1,024, 8,192 and 32,768
 characters against 16.5, 183.3, 1,478.8 and 6,113.5 µs for the provider
 (`3.2x` to `9.5x`). Building the graph took 210 ms, once per tokenizer.
+
+The released `adept/persimmon-8b-base` tokenizer measured 1.49 ms at 8,192
+characters through the loaded provider, against 779.6 ms for the Rust
+provider (`523x`). Its graph build took 1.09 s. Persimmon crosses the single-row
+build budget on its first qualifying row, so later rows take the native path.
 
 ## XVERSE Metaspace and ByteFallback decode
 

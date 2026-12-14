@@ -8,9 +8,15 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend as _Rus
 from .owned_byte_fallback import owned_byte_fallback_decode
 from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _is_bytelevel_decoder, _native_decoder_builder
 from .owned_delimiter_decode import owned_delimiter_decode
+from .saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
 
 
-class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
+# Providers whose serialized graph is worth rebuilding for ID-only encode even
+# when the native decoder is unavailable on this Python version.
+_SAVED_GRAPH_ENCODE_MODELS = frozenset({"persimmon"})
+
+
+class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokenizersBackend):
     # Keep the canonical class name in the tokenizer config written by Transformers.
     pass
 
@@ -37,6 +43,8 @@ def enable_owned_serialized_decode(tokenizer, provider, load_kwargs, *, model_ty
         return tokenizer
     builder = _native_decoder_builder()
     if builder is None:
+        if model_type in _SAVED_GRAPH_ENCODE_MODELS and saved_graph_supported():
+            object.__setattr__(tokenizer, "__class__", TokenizersBackend)
         return tokenizer
     if type(backend.model) is models.BPE and _is_bytelevel_decoder(backend.decoder):
         # Construction and checkpoint selection are complete. Install the

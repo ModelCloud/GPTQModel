@@ -12,7 +12,7 @@ from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
 from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
 from gptqmodel.models.ports.persimmon import PersimmonConfig
 from gptqmodel.utils.hf import load_hf_tokenizer
-from gptqmodel_torch.tokenization import owned_byte_fallback
+from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized, saved_graph_encode
 
 
 def _checkpoint(path, config_cls, *, duplicate_special=False, extra_pieces=0):
@@ -172,6 +172,8 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
     if config_cls is FuyuConfig:
         # Fuyu also owns a saved-graph encoder; disable both capabilities.
         monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: False)
+    if config_cls is PersimmonConfig:
+        monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
@@ -189,6 +191,22 @@ def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_pa
     assert type(tokenizer) is tokenization_fuyu.TokenizersBackend
     assert tokenizer._owned_decode is None
     assert tokenizer.encode("ab") == reference.encode("ab")
+    assert tokenizer.decode([1, 2]) == reference.decode([1, 2])
+
+
+def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, monkeypatch):
+    config = _checkpoint(tmp_path, PersimmonConfig)
+    reference = RustTokenizer.from_pretrained(tmp_path)
+    monkeypatch.setattr(owned_byte_fallback, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: True)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+
+    assert type(tokenizer) is owned_serialized.TokenizersBackend
+    assert tokenizer._owned_decode is None
+    assert tokenizer.encode("ab") == reference.encode("ab")
+    assert saved_graph_encode._cache[tokenizer].graph is not None
     assert tokenizer.decode([1, 2]) == reference.decode([1, 2])
 
 
