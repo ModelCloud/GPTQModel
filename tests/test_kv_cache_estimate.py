@@ -251,7 +251,7 @@ def test_compressed_attention_counts_sliding_branch_plus_pooled_entries():
     def hca(tokens):
         entries = (tokens + 128 - 1) // 128 if tokens else 0
         tail = 2 * 128 * 512 if tokens else 0
-        return 2 * 512 * min(tokens, 128) + 512 * entries + tail
+        return (2 * 512 * min(tokens, 127) + 512 * entries) * 2 + tail * 4
 
     # CSA keeps a compressor and a Lightning Indexer stream (head_dim and
     # index_head_dim), each with a fixed two-window tail of rate * pooled.
@@ -260,10 +260,10 @@ def test_compressed_attention_counts_sliding_branch_plus_pooled_entries():
     def csa(tokens):
         entries = (tokens + 4 - 1) // 4 if tokens else 0
         tail = 2 * 4 * pooled * 4 if tokens else 0
-        return 2 * 512 * min(tokens, 128) + pooled * entries + tail
+        return (2 * 512 * min(tokens, 127) + pooled * entries) * 2 + tail * 4
 
     def expected(tokens):
-        return (2 * hca(tokens) + 2 * csa(tokens)) * 2
+        return 2 * hca(tokens) + 2 * csa(tokens)
 
     assert estimate.kv_bytes_for(128) == expected(128)
     assert estimate.kv_bytes_for(8192) == expected(8192)
@@ -290,15 +290,12 @@ def test_csa_indexer_is_counted_at_its_own_head_dim():
     delta = 64 - 32
     # One extra pooled element per completed group, plus the indexer's own
     # two-window tail at its head_dim.
-    expected_delta = (
-        delta * ((64 + 4 - 1) // 4)
-        + 2 * 4 * delta * 4
-    ) * 2
+    expected_delta = delta * (64 // 4) * 2 + 2 * 4 * delta * 4 * 4
     assert large.kv_bytes_for(64) - small.kv_bytes_for(64) == expected_delta
 
 
 def _retained_cache_bytes(cache_layer):
-    """Bytes transformers actually retains in one cache layer, aliases once."""
+    """Logical tensor bytes retained by one cache layer, counting aliases once."""
 
     seen = set()
     total = 0
@@ -326,51 +323,33 @@ def _retained_cache_bytes(cache_layer):
     return total
 
 
-def test_deepseek_v4_csa_estimate_covers_the_native_cache():
-    """#5409: the native CSA cache also retains the indexer and overlap state.
+@pytest.mark.parametrize("attention", ["compressed_sparse_attention", "heavily_compressed_attention"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
+    from tests.test_deepseek_v4_local_port import native_model
 
-    Measured on a tiny native model, the estimator reported 192 bytes at eight
-    tokens and claimed exact while transformers retained 736: 96 for the
-    aliased sliding K/V, 64 for the compressor stream, 64 for the indexer
-    stream, and four 128-byte overlap tensors.
-    """
-
-    pytest.importorskip("transformers.models.deepseek_v4")
-    from transformers.models.deepseek_v4.configuration_deepseek_v4 import DeepseekV4Config
-    from transformers.models.deepseek_v4.modeling_deepseek_v4 import DeepseekV4ForCausalLM
-
-    config = DeepseekV4Config(
-        vocab_size=128, hidden_size=32, num_hidden_layers=1,
-        num_attention_heads=4, num_key_value_heads=1, head_dim=8,
-        q_lora_rank=16, n_routed_experts=4, num_experts_per_tok=2,
-        moe_intermediate_size=16, o_groups=1, o_lora_rank=8,
-        index_n_heads=2, index_head_dim=8, index_topk=4,
-        sliding_window=4,
-        compress_rates={"compressed_sparse_attention": 4, "heavily_compressed_attention": 128},
-        layer_types=["compressed_sparse_attention"],
-        mlp_layer_types=["moe"],
-        max_position_embeddings=1024,
+    model = native_model(
+        attention,
+        index_head_dim=4,
         num_nextn_predict_layers=0,
-        tie_word_embeddings=True,
-        attention_dropout=0.0,
-    )
-    estimate = estimate_kv_cache(config, dtype=torch.float32)
+        compress_rates={"compressed_sparse_attention": 4, "heavily_compressed_attention": 4},
+    ).to(dtype)
+    estimate = estimate_kv_cache(model.config, dtype=dtype)
     assert estimate is not None
-    assert estimate.is_exact is True
+    assert estimate.is_exact
+    assert estimate.compressed_streams == (2 if attention == "compressed_sparse_attention" else 1)
 
-    torch.manual_seed(0)
-    model = DeepseekV4ForCausalLM(config).eval().to(torch.float32)
-    for tokens in (1, 2, 3, 4, 5, 8, 16):
-        with torch.no_grad():
-            output = model(torch.randint(3, 128, (1, tokens)), use_cache=True)
-        measured = _retained_cache_bytes(output.past_key_values.layers[0])
-        estimated = estimate.kv_bytes_for(tokens)
-        assert estimated >= measured, (tokens, estimated, measured)
-        if tokens < 4:
-            # Before the first window closes the buffer is the only extra state,
-            # so the estimate is exact.
-            assert estimated == measured, (tokens, estimated, measured)
-    assert estimate.compressed_streams == 2
+    input_ids = torch.arange(3, 11).unsqueeze(0)
+    with torch.inference_mode():
+        for tokens in (1, 3, 4, 5, 8):
+            cache = model(input_ids[:, :tokens], use_cache=True).past_key_values
+            measured = _retained_cache_bytes(cache.layers[0])
+            assert estimate.kv_bytes_for(tokens) == measured, (tokens, measured)
+
+        cache = model(input_ids[:, :3], use_cache=True).past_key_values
+        cache = model(input_ids[:, 3:], cache=cache, use_cache=True).past_key_values
+        assert cache.get_seq_length() == 8
+        assert estimate.kv_bytes_for(8) == _retained_cache_bytes(cache.layers[0])
 
 
 def test_chunked_attention_is_capped_at_its_chunk_size():

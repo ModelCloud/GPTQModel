@@ -26,8 +26,8 @@ per layer:
                  nothing; they are reported but never counted.
 ``compressed``   DeepSeek V4 CSA/HCA: a bounded sliding branch plus pooled
                  entries every ``compress_rate`` source tokens. CSA keeps a
-                 compressor and a Lightning Indexer stream, a window buffer and
-                 the two-series overlap state; HCA keeps only the compressor.
+                 compressor and a Lightning Indexer stream. HCA keeps only the
+                 compressor. Each stream retains a fixed FP32 compression tail.
 
 Stacks that mix those (GLM5, DeepSeek V4.1 Flash, Gemma4 and similar) declare the
 mix either through ``layer_types`` or through a heterogeneous
@@ -128,8 +128,9 @@ class LayerCache:
     attention (DeepSeek V4 and friends) additionally emits pooled entries every
     ``compress_rate`` source tokens, which is the part that grows unbounded.
     ``compressed_dims`` counts every pooled stream (CSA keeps a compressor and a
-    Lightning Indexer), and ``tail_dims`` the fixed per-sequence tail buffer each
-    stream keeps across a forward boundary. An ``indexed`` layer additionally keeps
+    Lightning Indexer). ``tail_bytes`` sizes a fixed per-sequence tail, while
+    ``buffer_bytes_per_token`` sizes a buffer that grows up to one incomplete
+    group. An ``indexed`` layer additionally keeps
     ``indexer_dims`` per token; ``indexer_dtype`` is the dtype that stream was
     allocated with (``None`` means the estimate's cache dtype). ``state_bytes``
     is the fixed per-sequence state of a recurrent branch (Mamba conv/SSM,
@@ -145,7 +146,9 @@ class LayerCache:
     compressed_dims: int = 0        # elements per compressed entry, all streams
     compress_rate: int = 0          # source tokens per compressed entry
     compressed_streams: int = 1     # pooled streams folded into compressed_dims
-    tail_dims: int = 0              # fixed elements retained by the compression tail
+    stores_partial_group: bool = False  # compressed entries include the in-progress group
+    tail_bytes: int = 0             # fixed bytes retained by the compression tail
+    buffer_bytes_per_token: int = 0  # bytes per buffered token of an incomplete group
     indexer_dims: int = 0           # indexer elements cached per token
     indexer_dtype: Optional[torch.dtype] = None  # dtype of the indexer stream
     state_bytes: int = 0            # fixed bytes per sequence (recurrent state)
@@ -284,14 +287,13 @@ class KVCacheEstimate:
                 if layer.indexer_dims:
                     total += layer.indexer_dims * span * self._indexer_element_bytes(layer)
             if layer.compress_rate and layer.compressed_dims:
-                # The compressor writes the in-progress group as well, so the
-                # entry count rounds up rather than down.
-                entries = (context_tokens + layer.compress_rate - 1) // layer.compress_rate
+                rounding = layer.compress_rate - 1 if layer.stores_partial_group else 0
+                entries = (context_tokens + rounding) // layer.compress_rate
                 elements += layer.compressed_dims * entries
+                # Budget for the largest incomplete buffer this context can reach.
+                total += layer.buffer_bytes_per_token * min(context_tokens, layer.compress_rate - 1)
             if context_tokens:
-                # The compression tail is a fixed buffer per stream, allocated
-                # with the first token and reused across forwards.
-                elements += layer.tail_dims
+                total += layer.tail_bytes
             total += elements * self.kv_element_bytes
             if context_tokens > 0:
                 # Recurrent (Mamba/linear-attention) state is constant per
@@ -965,39 +967,32 @@ def _estimate_for_stack(
                 hybrid_state = sized
 
         if layer_type in _COMPRESSED_ATTENTION_TYPES:
-            # DeepSeek V4-style: a bounded sliding branch plus pooled entries
-            # every `compress_rate` source tokens. Shared-KV MQA stores one
-            # tensor for keys and values, so there is no factor of two.
             rates = _safe_get(source, "compress_rates") or {}
-            rate = rates.get(layer_type) if isinstance(rates, dict) else None
-            head_dim = _safe_get(layer_cfg, "head_dim", _safe_get(source, "head_dim"))
-            window = window or _safe_get(source, "sliding_window")
+            rate = _positive_int(rates.get(layer_type)) if isinstance(rates, dict) else None
+            head_dim = _positive_int(_safe_get(layer_cfg, "head_dim", _safe_get(source, "head_dim")))
+            window = window or global_window
             if rate and head_dim:
                 csa = layer_type == "compressed_sparse_attention"
-                # CSA runs a Lightning Indexer next to the compressor. The
-                # indexer compresses the same windows at `index_head_dim` and
-                # keeps its own entries, buffer and overlap state, so both
-                # streams are retained. HCA has only the compressor.
+                # CSA adds a Lightning Indexer at its own head width and
+                # doubles both the tail length and its projection width.
                 indexer_dims = 0
                 if csa:
                     indexer_dims = _positive_int(
                         _safe_get(layer_cfg, "index_head_dim",
-                                  _safe_get(source, "index_head_dim"))) or int(head_dim)
-                pooled = int(head_dim) + indexer_dims
-                # Each stream retains its sliding keys and values separately,
-                # then a tail of ``rate * (1 + overlap)`` projected source
-                # tokens (K and gate) that carries the unfinished window into
-                # the next forward. CSA keeps two streams (compressor and
-                # indexer), each with the same two-window tail.
-                overlap = 1 if csa else 0
+                                  _safe_get(source, "index_head_dim"))) or head_dim
+                pooled = head_dim + indexer_dims
+                tail_elements = 2 * rate * pooled * (4 if csa else 1)
+                # DynamicSlidingWindowLayer stores separate K/V tensors and
+                # retains at most window - 1 logical tokens between forwards.
                 resolved.append(LayerCache(
                     kind="compressed",
-                    dims=2 * int(head_dim),
-                    window=int(window) if window else None,
+                    dims=2 * head_dim,
+                    window=window - 1 if window else None,
                     compressed_dims=pooled,
-                    compress_rate=int(rate),
+                    compress_rate=rate,
                     compressed_streams=2 if csa else 1,
-                    tail_dims=2 * int(rate) * pooled * (1 + overlap) ** 2,
+                    stores_partial_group=True,
+                    tail_bytes=tail_elements * _DTYPE_ITEMSIZE[torch.float32],
                 ))
             else:
                 unclassified.append(layer_type)
@@ -1079,7 +1074,7 @@ def _estimate_deepseek_v41(source, layer_count, dtype):
             kind="compressed", dims=layers[index].dims, window=window - 1,
             compressed_dims=head_dim + index_dim, compress_rate=ratios[index], compressed_streams=2,
             # The incomplete pooling group's values and gates remain FP32.
-            buffer_dims=2 * head_dim * _DTYPE_ITEMSIZE[torch.float32] // _DTYPE_ITEMSIZE[dtype],
+            buffer_bytes_per_token=2 * head_dim * _DTYPE_ITEMSIZE[torch.float32],
         )
     return KVCacheEstimate(
         layers=tuple(layers), dtype=dtype, context_limit=_positive_int(_safe_get(source, "max_position_embeddings")),
