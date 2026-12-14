@@ -41,6 +41,8 @@ KNOWN_PROJECTION_PATTERNS = {
     # Transformers 5.0+ standard (Qwen3-MoE, etc.)
     # gate_up_proj is auto-split into gate + up during unfusing
     "gate_up_proj": {"is_input_proj": True, "output_multiplier": 2, "split_into": ["gate", "up"]},
+    # Canonical spelling of the same fused bank (MODELING_VOCABULARY.md).
+    "fused_gate_up": {"is_input_proj": True, "output_multiplier": 2, "split_into": ["gate", "up"]},
     "gate": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (gate)
     "up": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (up)
     "down": {"is_input_proj": False, "output_multiplier": 1},  # intermediate -> hidden
@@ -505,6 +507,7 @@ def _unfuse_experts_weights_inplace(
         if (
             _CANONICAL_EXPERT_PROJECTION.get(first_proj_name, first_proj_name) in {"up", "down"}
             and "gate_up_proj" not in detected_projections
+            and "fused_gate_up" not in detected_projections
             and "gate" not in detected_projections
         ):
             is_transposed = False
