@@ -39,7 +39,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.processing_utils import Unpack
-from transformers.utils import ModelOutput, TensorType, auto_docstring, torch_compilable_check
+from transformers.utils import ModelOutput, auto_docstring, torch_compilable_check
 from transformers.utils.import_utils import is_tracing
 
 from gptqmodel_torch.activations import ACT2FN
@@ -50,6 +50,7 @@ from ..native.lfm2.modeling_lfm2 import Lfm2Model
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    TensorType,
     TransformersKwargs,
     can_return_tuple,
     deprecate_kwarg,

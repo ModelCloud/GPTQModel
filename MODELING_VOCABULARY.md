@@ -141,7 +141,9 @@ Modeling code imports framework primitives from
 the forward decorators (`can_return_tuple`, `deprecate_kwarg`,
 `merge_with_config_defaults`), the deprecation helper (`deprecate_attr`), the
 output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs` and flash-attention kwargs, output
-dataclasses, and the generic task heads. It never imports
+dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
+`PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), and the
+generic task heads. It never imports
 `transformers.modeling_*` directly. `runtime/model_base.py` is
 the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
 that every port inherits. The framework loader and saver are confined to

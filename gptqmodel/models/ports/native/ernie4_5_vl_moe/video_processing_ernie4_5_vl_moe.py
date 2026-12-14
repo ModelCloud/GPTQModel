@@ -41,11 +41,11 @@ from transformers.utils import (
     IMAGE_PROCESSOR_NAME,
     PROCESSOR_NAME,
     VIDEO_PROCESSOR_NAME,
-    TensorType,
     auto_docstring,
     logging,
     safe_load_json_file,
 )
+from ...runtime import TensorType
 from transformers.utils.hub import cached_file, resolve_revision
 from transformers.utils.import_utils import is_torchvision_available, is_tracing
 from transformers.video_processing_utils import BaseVideoProcessor

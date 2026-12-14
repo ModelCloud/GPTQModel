@@ -23,7 +23,8 @@ from transformers import is_torch_available
 from transformers.audio_utils import mel_filter_bank, spectrogram, window_function
 from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.utils import TensorType, logging
+from transformers.utils import logging
+from ...runtime import TensorType
 
 
 if is_torch_available():

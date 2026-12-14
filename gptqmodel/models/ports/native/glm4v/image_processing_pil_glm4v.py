@@ -29,7 +29,8 @@ from transformers.image_utils import (
     SizeDict,
 )
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring, logging
+from transformers.utils import auto_docstring, logging
+from ...runtime import TensorType
 
 
 logger = logging.get_logger(__name__)

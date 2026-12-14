@@ -38,7 +38,8 @@ from transformers.image_utils import (
     SizeDict,
 )
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 class Qwen2VLImageProcessorKwargs(ImagesKwargs, total=False):

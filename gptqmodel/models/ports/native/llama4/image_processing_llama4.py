@@ -27,7 +27,8 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import group_images_by_shape, reorder_images, split_to_tiles
 from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 def get_factors(dividend: int) -> set[int]:

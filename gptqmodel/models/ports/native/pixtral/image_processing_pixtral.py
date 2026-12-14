@@ -25,7 +25,8 @@ from transformers.image_processing_utils import BatchFeature, get_size_dict
 from transformers.image_transforms import group_images_by_shape, reorder_images
 from transformers.image_utils import ChannelDimension, ImageInput, PILImageResampling, SizeDict, get_image_size
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import TensorType, auto_docstring
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 def _num_image_tokens(image_size: tuple[int, int], patch_size: tuple[int, int]) -> int:

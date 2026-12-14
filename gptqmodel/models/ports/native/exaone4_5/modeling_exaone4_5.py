@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import is_flash_attention_requested
+from ...runtime import is_flash_attention_requested
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration

@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.utils.generic import is_flash_attention_requested
+from ..runtime import is_flash_attention_requested
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids, get_vision_window_index
 
 from gptqmodel_torch.activations import ACT2FN

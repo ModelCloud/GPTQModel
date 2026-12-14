@@ -21,8 +21,8 @@ import pcre
 import torch
 from transformers.image_utils import ImageInput
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import TensorType
 
+from ..runtime import TensorType
 from .processing_minicpmo import MiniCPMOBatchFeature, MiniCPMOProcessor
 
 

@@ -31,10 +31,8 @@ from transformers.image_utils import (
     get_image_size,
 )
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import (
-    TensorType,
-    auto_docstring,
-)
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 # Adapted from gptqmodel.models.ports.native.gemma3.image_processing_gemma3.Gemma3ImageProcessorKwargs

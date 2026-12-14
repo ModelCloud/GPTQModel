@@ -20,7 +20,8 @@ from PIL import Image
 from transformers.image_processing_base import BatchFeature
 from transformers.image_processing_utils import BaseImageProcessor
 from transformers.image_utils import ImageInput, ImageType, get_image_type, make_list_of_images
-from transformers.utils import TensorType
+
+from ..runtime import TensorType
 
 
 class ZDTaichu5_0_ImageProcessor(BaseImageProcessor):

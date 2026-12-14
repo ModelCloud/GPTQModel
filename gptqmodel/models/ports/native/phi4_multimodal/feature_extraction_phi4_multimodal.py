@@ -23,7 +23,8 @@ import numpy as np
 from transformers.audio_utils import AudioInput, mel_filter_bank
 from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
 from transformers.image_processing_utils import BatchFeature
-from transformers.utils import TensorType, is_torch_available, logging
+from transformers.utils import is_torch_available, logging
+from ...runtime import TensorType
 
 
 if is_torch_available():

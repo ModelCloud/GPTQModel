@@ -32,10 +32,8 @@ from transformers.image_utils import (
     infer_channel_dimension_format,
 )
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import (
-    TensorType,
-    auto_docstring,
-)
+from transformers.utils import auto_docstring
+from ...runtime import TensorType
 
 
 # Adapted from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2.GotOcr2ImageProcessorKwargs

@@ -302,9 +302,26 @@ RUNTIME_MOVES = {
         },
         "runtime",
     ),
-    "transformers.utils": ({"TransformersKwargs", "can_return_tuple", "merge_with_config_defaults"}, "runtime"),
+    "transformers.utils": (
+        {
+            "PaddingStrategy",
+            "TensorType",
+            "TransformersKwargs",
+            "can_return_tuple",
+            "merge_with_config_defaults",
+        },
+        "runtime",
+    ),
     "transformers.utils.generic": (
-        {"TransformersKwargs", "can_return_tuple", "merge_with_config_defaults"},
+        {
+            "PaddingStrategy",
+            "TensorType",
+            "TransformersKwargs",
+            "can_return_tuple",
+            "is_flash_attention_requested",
+            "maybe_autocast",
+            "merge_with_config_defaults",
+        },
         "runtime",
     ),
     "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
