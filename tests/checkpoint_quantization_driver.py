@@ -254,7 +254,7 @@ def main():
             add_batch(task, inp, out, batch_index=batch_index)
             emit("batch", task, batch_index=batch_index, input_hash=digest(inp))
             name = task._named_module.full_name
-            late_target = name.endswith((".mlp.down_proj", ".mlp.experts.0.down_proj"))
+            late_target = name.endswith((".mlp.down", ".mlp.experts.0.down"))
             target = (
                 late_target if args.mode == "kill-hessian" else ".self_attn." in name
             )
