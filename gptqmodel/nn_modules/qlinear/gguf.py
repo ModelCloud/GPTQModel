@@ -4,19 +4,13 @@
 from __future__ import annotations
 
 import math
-import platform
-import sys
 from contextlib import nullcontext
-from functools import lru_cache
 from typing import Optional
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.nn.modules.conv import _ConvNd
-
-from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -36,6 +30,9 @@ from ...utils.cpu_features import cpu_bf16x3_matmul
 from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
+from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization_available
+from ...utils.tensor import _weight_to_matrix
+from ...utils.torch import _torch_left_shift, _torch_right_shift
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import linear_wide_bias, matmul_fp32_reduce
@@ -203,17 +200,6 @@ _GGUF_SIGN_ONLY_LUT = (
 )
 _GGUF_SIGN_ONLY_TORCH_LUT: dict[str, torch.Tensor] = {}
 _MLX_GGUF_MIN_ELEMENTS = 2 * 1024 * 1024
-
-
-@lru_cache(maxsize=1)
-def _mlx_quantization_available() -> bool:
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        return False
-    try:
-        import mlx.core  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def _gguf_quantize_weight_mlx_to_torch(weight: torch.Tensor, tensor_qtype: str) -> torch.Tensor:
@@ -658,29 +644,6 @@ def _unpack_q4_k_scale_min_torch(scales: torch.Tensor) -> tuple[torch.Tensor, to
     sc = torch.cat((d & 0x3F, (md & 0x0F) | (_torch_right_shift(d, 2) & 0x30)), dim=-1)
     mins = torch.cat((m & 0x3F, _torch_right_shift(md, 4) | (_torch_right_shift(m, 2) & 0x30)), dim=-1)
     return sc, mins
-
-
-def _torch_shift_factor(shifts: int | torch.Tensor, device: torch.device) -> int | torch.Tensor:
-    if torch.is_tensor(shifts):
-        shifts_i64 = shifts.to(device=device, dtype=torch.int64)
-        return torch.pow(torch.full_like(shifts_i64, 2), shifts_i64)
-    return 1 << int(shifts)
-
-
-def _torch_right_shift(values: torch.Tensor, shifts: int | torch.Tensor) -> torch.Tensor:
-    if values.device.type != "npu":
-        return torch.bitwise_right_shift(values, shifts)
-
-    shifted = torch.floor_divide(values.to(torch.int64), _torch_shift_factor(shifts, values.device))
-    return shifted.to(values.dtype)
-
-
-def _torch_left_shift(values: torch.Tensor, shifts: int | torch.Tensor) -> torch.Tensor:
-    if values.device.type != "npu":
-        return torch.bitwise_left_shift(values, shifts)
-
-    shifted = values.to(torch.int64) * _torch_shift_factor(shifts, values.device)
-    return shifted.to(values.dtype)
 
 
 def _stored_k_base(base: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -2065,12 +2028,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         )
 
     def _weight_to_matrix(self, linear: nn.Module) -> torch.Tensor:
-        weight = linear.weight.detach()
-        if isinstance(linear, _ConvNd):
-            weight = weight.flatten(1)
-        if is_transformers_conv1d(linear):
-            weight = weight.T
-        return weight
+        return _weight_to_matrix(linear)
 
     def _pack_weight_tensor(
         self,

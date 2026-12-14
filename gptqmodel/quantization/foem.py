@@ -21,6 +21,7 @@ from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
 from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
+from ..utils.mlx_runtime import to_mx as _to_mx
 from ..utils.p2p import safe_move_to
 from ..utils.torch import torch_sync
 from .gar import (
@@ -65,12 +66,6 @@ def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
     from gptqmodel_torch.linalg._bridge import array_to_torch
 
     return array_to_torch(value, device=device).contiguous()
-
-
-def _to_mx(tensor: torch.Tensor):
-    from gptqmodel_torch.linalg._bridge import to_mx as convert
-
-    return convert(tensor)
 
 
 def _quantize_foem_weight_mlx_to_torch(

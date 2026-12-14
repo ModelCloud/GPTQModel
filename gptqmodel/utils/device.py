@@ -42,6 +42,19 @@ def get_device(obj: torch.Tensor | nn.Module) -> torch.device:
         return buffer.device
     return CPU
 
+
+def resolve_module_exec_device(module: nn.Module) -> torch.device:
+    """Prefer a module's planned target device, then fall back to its current device."""
+
+    target_device = getattr(module, "target_device", None)
+    if target_device is not None:
+        try:
+            return torch.device(target_device)
+        except (TypeError, RuntimeError, ValueError):
+            pass
+    return get_device(module)
+
+
 def get_device_new(
     obj: torch.Tensor | nn.Module,
     recursive: bool = False,

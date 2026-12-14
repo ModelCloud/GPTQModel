@@ -33,6 +33,7 @@ from ..quantization.quantizer import (
 from ..utils import setup_logger
 from ..utils.device import get_device
 from ..utils.kernel import resolve_kernel_config
+from ..utils.mlx_runtime import to_mx as _to_mx
 from ..utils.p2p import safe_move_to
 from .conv_padding import conv_padding_pairs, pad_mode
 from .fallback_smooth import (
@@ -80,12 +81,6 @@ def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
     from gptqmodel_torch.linalg._bridge import array_to_torch
 
     return array_to_torch(value, device=device).contiguous()
-
-
-def _to_mx(tensor: torch.Tensor):
-    from gptqmodel_torch.linalg._bridge import to_mx as convert
-
-    return convert(tensor)
 
 
 def _qqq_quantize_weight_mlx_to_torch(

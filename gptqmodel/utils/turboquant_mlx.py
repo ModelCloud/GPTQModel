@@ -14,6 +14,7 @@ import math
 import mlx.core as mx
 
 from ..quantization.mlx_llvq import llvq_rotate_mlx
+from .mlx_runtime import model_dtype as _model_dtype
 from .turboquant import (
     _QJL_REPLAY,
     TurboQuantConfig,
@@ -310,20 +311,6 @@ class TurboQuantMlxCache:
 
     def to_quantized(self, group_size=64, bits=4):
         return self
-
-
-def _model_dtype(model):
-    from mlx.utils import tree_flatten
-
-    parameters = getattr(model, "parameters", None)
-    if not callable(parameters):
-        return mx.float16
-    for _, value in tree_flatten(parameters()):
-        if isinstance(value, mx.array) and value.dtype in (
-            mx.float16, mx.bfloat16, mx.float32,
-        ):
-            return value.dtype
-    return mx.float16
 
 
 def make_turboquant_mlx_cache(model, config: TurboQuantConfig, dtype=None):

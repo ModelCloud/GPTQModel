@@ -10,6 +10,7 @@ from typing import Any, Dict, Mapping, Optional
 
 import torch
 
+from .generation import normalize_eos_token_ids as _normalize_eos_token_ids
 from .security import require_remote_code_permission
 
 
@@ -69,18 +70,6 @@ def is_vllm_model(model: Any) -> bool:
 def _require_vllm() -> None:
     if not VLLM_AVAILABLE:
         raise ValueError(VLLM_INSTALL_HINT) from VLLM_IMPORT_ERROR
-
-
-def _normalize_eos_token_ids(value: Any) -> list[int]:
-    if torch.is_tensor(value):
-        value = value.detach().cpu().tolist()
-    if isinstance(value, int) and not isinstance(value, bool):
-        return [value]
-    if isinstance(value, (list, tuple)) and all(
-        isinstance(item, int) and not isinstance(item, bool) for item in value
-    ):
-        return list(value)
-    raise TypeError("`eos_token_id` must be an integer or a sequence of integers.")
 
 
 # Returns SamplingParams but we cannot use this type hint since vLLM is optional.

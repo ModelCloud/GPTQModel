@@ -100,6 +100,7 @@ from ..utils.attn_mask import (
 )
 from ..utils.ctx import ctx
 from ..utils.device import get_device
+from ..utils.device import resolve_module_exec_device as _resolve_module_exec_device
 from ..utils.fallback import normalize_fallback, resolve_fallback_strategy
 from ..utils.inspect import safe_kwargs_call
 from ..utils.logger import log_time_block, setup_logger
@@ -165,18 +166,6 @@ _AWQ_ROTARY_POSITION_IDS = "_awq_rotary_position_ids"
 # them (`hash_moe`: `tid2eid[input_ids]`) sees a different token count than the
 # hidden states and raises deep inside the block (#4880).
 _AWQ_TOKEN_ALIGNED_KWARGS = ("input_ids",)
-
-
-def _resolve_module_exec_device(module: nn.Module) -> torch.device:
-    """Prefer a module's planned target device, then fall back to its current device."""
-
-    target_device = getattr(module, "target_device", None)
-    if target_device is not None:
-        try:
-            return torch.device(target_device)
-        except (TypeError, RuntimeError, ValueError):
-            pass
-    return get_device(module)
 
 
 # q/k outputs feed the qk bmm, where a clipped bound changes the attention

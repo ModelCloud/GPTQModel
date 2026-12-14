@@ -7,8 +7,6 @@ from pathlib import Path
 
 import torch
 
-from ..models._const import DEVICE, normalize_device
-from .arch import cuda_capability, rocm_arch
 from .cpp import (
     TorchOpsJitExtension,
     default_jit_cuda_cflags,
@@ -17,10 +15,10 @@ from .cpp import (
 )
 from .cptc_cpu import cpu_ops
 from .logger import setup_logger
+from .native_support import host_supported, native_supported  # noqa: F401 - re-exported
 
 
 log = setup_logger()
-_RDNA4 = ("gfx1200", "gfx1201")
 
 
 def _sources():
@@ -45,22 +43,6 @@ _EXTENSION = TorchOpsJitExtension(
     requires_cuda=True,
     python_abi_dependent=False,
 )
-
-
-def native_supported(device: torch.device) -> bool:
-    if device.type != "cuda" or not torch.cuda.is_available():
-        return False
-    family = normalize_device(device)
-    if family == DEVICE.ROCM:
-        return rocm_arch(device) in _RDNA4
-    if family == DEVICE.CUDA:
-        capability = cuda_capability(device)
-        return capability is not None and capability >= (8, 0)
-    return False
-
-
-def host_supported() -> bool:
-    return any(native_supported(torch.device("cuda", index)) for index in range(torch.cuda.device_count()))
 
 
 def native_ops(device: torch.device):

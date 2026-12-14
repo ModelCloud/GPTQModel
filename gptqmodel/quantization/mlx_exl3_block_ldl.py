@@ -6,6 +6,8 @@
 
 from functools import lru_cache
 
+from ..utils.mlx_runtime import all_finite as _all_finite
+
 
 @lru_cache(maxsize=1)
 def _exl3_block_ldl_normalize_kernel():
@@ -51,12 +53,6 @@ def _exl3_block_ldl_normalize_kernel():
             normalized[index] = total;
         """,
     )
-
-
-def _all_finite(array, *, stream):
-    import mlx.core as mx
-
-    return bool(mx.all(mx.isfinite(array, stream=stream), stream=stream).item())
 
 
 def exl3_block_ldl_mlx(hessian, *, block_size: int = 16):

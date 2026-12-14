@@ -19,19 +19,13 @@ import triton
 import triton.language as tl
 
 from gptqmodel.utils.kernel import get_kernel_config
+from gptqmodel.utils.triton_device import get_same_device_cm
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from .scheduler import SUPPORTED_GROUP_SIZES, validate_fused_config
 
 
 AWQ_TRITON_SUPPORTED_GROUP_SIZES = [-1, *SUPPORTED_GROUP_SIZES]
-
-
-def get_same_device_cm(t):
-    if t.device.type == 'xpu':
-        return torch.xpu.device(t.device.index)
-    else:
-        return torch.cuda.device(t.device.index)
 
 
 @triton_jit

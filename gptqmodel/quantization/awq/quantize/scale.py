@@ -15,6 +15,7 @@ from gptqmodel.quantization.awq.modules.act import ScaledActivation
 from gptqmodel.quantization.awq.utils.module import get_op_by_name, set_op_by_name
 from gptqmodel.quantization.norm_tuning import resolve_gain_offset
 from gptqmodel.utils.device import get_device
+from gptqmodel.utils.device import resolve_module_exec_device as _resolve_module_exec_device
 from gptqmodel.utils.model import move_to
 from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
 
@@ -132,19 +133,6 @@ def _norm_gain_offset(ln: nn.Module) -> float:
             f"AWQ: could not resolve the gain parameterization of "
             f"{type(ln).__name__} ({id(ln)}): {exc}"
         ) from exc
-
-
-@torch.inference_mode()
-def _resolve_module_exec_device(module: nn.Module) -> torch.device:
-    """Prefer a module's planned target device, then fall back to its current device."""
-
-    target_device = getattr(module, "target_device", None)
-    if target_device is not None:
-        try:
-            return torch.device(target_device)
-        except (TypeError, RuntimeError, ValueError):
-            pass
-    return get_device(module)
 
 
 def _release_rocm_layer_cache(module: nn.Module) -> None:

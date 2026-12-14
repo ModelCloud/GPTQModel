@@ -11,6 +11,7 @@ import torch
 
 from ...utils.logger import setup_logger
 from ..config import METHOD
+from .common import extract_logits as _extract_logits
 from .state import build_ost_state, fuse_state
 from .train import _verification_batch, train_ost_transforms
 
@@ -56,15 +57,6 @@ def ostquant_ready(owner) -> None:
     _model_device(model)
     if getattr(config, "p2p", None) is not None:
         raise ValueError("OSTQuant does not support `p2p` multi-device placement.")
-
-
-def _extract_logits(outputs) -> torch.Tensor:
-    logits = getattr(outputs, "logits", None)
-    if logits is None and isinstance(outputs, (tuple, list)):
-        logits = outputs[0]
-    if not isinstance(logits, torch.Tensor):
-        raise TypeError("OSTQuant: the model forward did not return logits.")
-    return logits
 
 
 def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:

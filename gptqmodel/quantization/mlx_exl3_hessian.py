@@ -6,6 +6,7 @@
 
 from functools import lru_cache
 
+from ..utils.mlx_runtime import all_finite as _all_finite
 from .mlx_exl3_block_ldl import exl3_block_ldl_mlx
 
 
@@ -71,12 +72,6 @@ def _exl3_hessian_transform_kernel(axis: int):
             output[element] = value * (AXIS == 0 ? 0.0078125f : 1.0f);
         """,
     )
-
-
-def _all_finite(array, *, stream):
-    import mlx.core as mx
-
-    return bool(mx.all(mx.isfinite(array, stream=stream), stream=stream).item())
 
 
 def _validate_transform_size(columns):
