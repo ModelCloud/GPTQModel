@@ -17,12 +17,10 @@ import torch.nn.functional as F
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, HAS_CUDA, PLATFORM
 from ...nn_modules.qlinear import (
-    BaseQuantLinear,
     PackableQuantLinear,
     _device_family,
     empty_linear_output,
     require_no_forward,
-    resolve_dequantize_dtype,
 )
 from ...quantization import FORMAT, METHOD
 from ...utils.arch import cuda_arch as _arch_cuda_arch
@@ -46,6 +44,7 @@ from ._decode_dtype import (
     scale_magnitude_extremes,
     scales_fit_dtype,
 )
+from ._dequantize_model import dequantize_quantized_model
 from ._g_idx import validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
@@ -1664,50 +1663,16 @@ class TorchLinear(PackableQuantLinear):
         )
 
 def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
-    # Use the model's compute dtype, not the checkpoint storage dtype: GPTQ
-    # restores fp16 scales even for a bf16 model, so ``scales.dtype`` would
-    # turn a bf16 model into fp16 dense layers that fail in forward.
-    target_dtype = None
-    for name, module in model.named_modules():
-        if isinstance(module, BaseQuantLinear) and not isinstance(module, TorchLinear):
-            raise ValueError(
-                "Only models loaded using TorchLinear are supported for dequantization. "
-                "Please load model using backend=BACKEND.GPTQ_TORCH."
-            )
-
-        if isinstance(module, TorchLinear):
-            if target_dtype is None:
-                target_dtype = resolve_dequantize_dtype(model, module, dtype)
-            # Create a new Linear layer with dequantized weights
-            # Keep the quantized module's device: a dense layer built on CPU
-            # inside a CUDA model fails the next forward with a device
-            # mismatch. The shell is built on meta because both parameters
-            # are replaced below.
-            device = module.qweight.device
-            new_module = nn.Linear(
-                module.in_features, module.out_features,
-                bias=module.bias is not None,
-                device="meta",
-            )
-            new_module.weight = nn.Parameter(module.effective_weight().T.detach().to(device, target_dtype))
-            new_module.bias = (
-                nn.Parameter(module.bias.detach().to(device, target_dtype))
-                if module.bias is not None else None
-            )
-
-            # Replace the module in the model
-            parent = model
-            if '.' in name:
-                parent_name, module_name = name.rsplit('.', 1)
-                parent = dict(model.named_modules())[parent_name]
-            else:
-                module_name = name
-
-            setattr(parent, module_name, new_module)
-
-    if hasattr(getattr(model, "config", None), "quantization_config"):
-        del model.config.quantization_config
-    return model
+    return dequantize_quantized_model(
+        model,
+        dtype,
+        quantized_type=TorchLinear,
+        unsupported_backend_message=(
+            "Only models loaded using TorchLinear are supported for dequantization. "
+            "Please load model using backend=BACKEND.GPTQ_TORCH."
+        ),
+        decode_weight=lambda module: module.effective_weight(),
+    )
 
 
 class TorchQuantEmbeddings(TorchLinear):

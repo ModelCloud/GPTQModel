@@ -7,16 +7,13 @@
 from typing import Optional, Tuple
 
 import torch
-import torch.nn as nn
 from transformers import PreTrainedModel
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import (
-    BaseQuantLinear,
     PackableQuantLinear,
     detach_cpu_operand,
-    resolve_dequantize_dtype,
 )
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
@@ -24,6 +21,7 @@ from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
 from ._compile_support import COMPILE_LEVEL
 from ._cpu_int4pack_layout import int4pack_decode_dtype, runtime_int4pack_dense_weight
+from ._dequantize_model import dequantize_quantized_model
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
@@ -722,52 +720,16 @@ class TorchAtenLinear(PackableQuantLinear):
 
 
 def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None):
-    # Use the model's compute dtype, not the checkpoint storage dtype: GPTQ
-    # restores fp16 scales even for a bf16 model, so ``scales.dtype`` would
-    # turn a bf16 model into fp16 dense layers that fail in forward.
-    target_dtype = None
-    for name, module in model.named_modules():
-        if isinstance(module, BaseQuantLinear) and not isinstance(module, TorchAtenLinear):
-            raise ValueError(
-                "Only models loaded using TorchAtenLinear are supported for dequantization. "
-                "Please load model using backend=BACKEND.GPTQ_TORCH_ATEN"
-            )
-
-        if isinstance(module, TorchAtenLinear):
-            if target_dtype is None:
-                target_dtype = resolve_dequantize_dtype(model, module, dtype)
-            # Keep the quantized module's device; the shell is built on meta
-            # because both parameters are replaced below.
-            device = module.qweight.device
-            new_module = nn.Linear(
-                module.in_features,
-                module.out_features,
-                bias=module.bias is not None,
-                device="meta",
-            )
-            new_module.weight = nn.Parameter(
-                module.dequantize_weight().T.detach().to(device, target_dtype)
-            )
-            # ``nn.Parameter(None)`` is a shape-[0] tensor, not an absent
-            # bias. Every bias-less layer (all of Llama, for example) then
-            # failed in forward.
-            new_module.bias = (
-                nn.Parameter(module.bias.detach().to(device, target_dtype))
-                if module.bias is not None
-                else None
-            )
-
-            parent = model
-            if "." in name:
-                parent_name, module_name = name.rsplit(".", 1)
-                parent = dict(model.named_modules())[parent_name]
-            else:
-                module_name = name
-
-            setattr(parent, module_name, new_module)
-
-    del model.config.quantization_config
-    return model
+    return dequantize_quantized_model(
+        model,
+        dtype,
+        quantized_type=TorchAtenLinear,
+        unsupported_backend_message=(
+            "Only models loaded using TorchAtenLinear are supported for dequantization. "
+            "Please load model using backend=BACKEND.GPTQ_TORCH_ATEN"
+        ),
+        decode_weight=lambda module: module.dequantize_weight(),
+    )
 
 
 __all__ = ["TorchAtenLinear", "dequantize_model"]
