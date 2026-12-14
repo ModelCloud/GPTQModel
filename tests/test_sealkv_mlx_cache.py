@@ -13,7 +13,7 @@ from transformers import LlamaConfig
 
 mx = pytest.importorskip("mlx.core")
 
-from gptqmodel.utils.sealkv import SealKVConfig
+from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache, make_sealkv_mlx_cache
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
@@ -42,7 +42,7 @@ def _step(layer, cache, key, value):
 )
 def test_mlx_sealkv_cache_matches_torch(kb, vb, codebook):
     config = SealKVConfig(
-        key_bits=kb, value_bits=vb, seed=3, codebook=codebook,
+        bits=KVBitsConfig(kb, vb), seed=3, codebook=codebook,
     )
     head_dim = 64
     layer = _torch_layer(config, head_dim)
@@ -74,7 +74,7 @@ def test_mlx_sealkv_cache_matches_torch(kb, vb, codebook):
 
 
 def test_mlx_sealkv_cache_head_dim_width():
-    config = SealKVConfig(key_bits=4, value_bits=2, seed=1)
+    config = SealKVConfig(bits=KVBitsConfig(4, 2), seed=1)
     head_dim = 32
     layer = _torch_layer(config, head_dim)
     cache = SealKVMlxCache(config, head_dim, dtype=mx.float32)
@@ -98,7 +98,7 @@ def test_mlx_sealkv_fused_seal_preserves_packed_fields():
     from gptqmodel.utils.turboquant_mlx import _pack_codes
 
     mx.random.seed(313)
-    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.bfloat16)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"), 128, dtype=mx.bfloat16)
     shape = (2, 2, 8, 16, 128)
     block = {name: mx.random.normal(shape, dtype=mx.bfloat16) for name in ("k", "v")}
     actual = cache._seal(block)
@@ -128,7 +128,7 @@ def test_mlx_sealkv_fused_seal_preserves_packed_fields():
 @pytest.mark.parametrize("spans", [1, 2, 4, 9])
 def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
     mx.random.seed(193)
-    cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=mx.bfloat16)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(kb, 2), codebook=codebook), 128, dtype=mx.bfloat16)
     seq = 128 + (spans + 8) * 16 + 256
     key, value = (mx.random.normal((2, 2, seq, 128), dtype=mx.bfloat16) for _ in range(2))
     cache.update_and_fetch(key, value)
@@ -168,7 +168,7 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     from gptqmodel.utils.sealkv_mlx import replay
 
     mx.random.seed(305)
-    cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=dtype)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(kb, 2), codebook=codebook), 128, dtype=dtype)
     context = 32768 if group == 4 else 4096
     keys, values = (mx.random.normal((2, 2, context, 128), dtype=dtype) for _ in range(2))
     cache.update_and_fetch(keys, values)
@@ -328,7 +328,7 @@ def test_mlx_sealkv_cache_runs_through_llama_attention():
 
 
 @pytest.mark.parametrize("config,bits,book", [
-    (SealKVConfig(2, 2, codebook="cptc-rate2"), 2, "cptc-rate2"),
+    (SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2"), 2, "cptc-rate2"),
     (SealKVConfig.qk_balanced_rate2(), 2, "cptc-rate2"),
     (SealKVConfig.qk_balanced_rate3(), 3, "cptc-rate3"),
     (SealKVConfig.qk_balanced_rate4(), 4, "cptc"),
@@ -363,8 +363,8 @@ def test_mlx_qwen3_generate_sealkv(monkeypatch, config, bits, book):
         reference = [copy(cache) for cache in prompt_cache]
         token = mx.array([[4]])
         cache_config = prompt_cache[0].config
-        assert (cache_config.key_bits, cache_config.value_bits, cache_config.codebook) == (bits, bits, book)
-        if config.balance_first_layer:
+        assert (cache_config.bits.key, cache_config.bits.value, cache_config.codebook) == (bits, bits, book)
+        if config.balance:
             attention = model.layers[0].self_attn
             assert mx.any(attention.k_norm.weight != original_gain).item()
             dense = copy(original)
@@ -427,12 +427,15 @@ def test_value_contrast_hybrid_preserves_recurrent_caches():
         "linear_num_key_heads": 1, "linear_num_value_heads": 2, "linear_key_head_dim": 16,
         "linear_value_head_dim": 16,
     }))
-    caches = make_sealkv_mlx_cache(model, SealKVConfig.value_contrast_rate2(), mx.float32)
+    config = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", dynamic={
+        r"+:language_model\.model\.layers\.(3|7)\.self_attn$": {"two_direction_fit": True},
+    })
+    caches = make_sealkv_mlx_cache(model, config, mx.float32)
     assert len(caches) == 12
     for i, cache in enumerate(caches):
         if i % 4 == 3:
             assert isinstance(cache, SealKVMlxCache)
-            assert cache.config.fit_value_contrast == (i in (3, 7))
+            assert cache.config.two_direction_fit == (i in (3, 7))
         else:
             assert isinstance(cache, ArraysCache)
     tokens = mx.zeros((1, 400), dtype=mx.int32)
@@ -457,3 +460,22 @@ def test_value_contrast_metal_eigenvectors_span_leading_subspace():
                                reference @ reference.transpose(0, 2, 1), atol=3e-4)
     flat = np.array(top_two(mx.zeros((1, 16, 16))))[0]
     np.testing.assert_array_equal(flat @ flat.T, np.diag([0.] * 14 + [1., 1.]))
+
+def test_dynamic_balance_only_selected_qwen3_attention():
+    from mlx_lm.models.qwen3 import Model, ModelArgs
+
+    from gptqmodel.models.ports.qwen3.mlx_attention import with_sealkv_attention
+
+    model = Model(ModelArgs(
+        model_type="qwen3", hidden_size=128, intermediate_size=256,
+        num_hidden_layers=3, num_attention_heads=2, num_key_value_heads=1,
+        rms_norm_eps=1e-5, vocab_size=128, head_dim=128, rope_theta=1000000.0,
+        max_position_embeddings=8192, tie_word_embeddings=True,
+    ))
+    for layer in model.layers:
+        layer.self_attn.k_norm.weight = mx.linspace(0.5, 2, 128)
+    policy = SealKVConfig(dynamic={r"+:model\.layers\.1\.self_attn$": {"balance": True}})
+    view = with_sealkv_attention(model, policy)
+    for i, layer in enumerate(view.layers):
+        changed = mx.any(layer.self_attn.k_norm.weight != model.layers[i].self_attn.k_norm.weight).item()
+        assert changed == (i == 1)

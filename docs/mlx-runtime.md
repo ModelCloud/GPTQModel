@@ -580,8 +580,9 @@ Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-C
 | Qwen3-0.6B | QK-Balanced Rate-2, layer 0 | 32K / 64K / 128K | 85.8% / 81.0% / 88.4%. All eight KV heads improved at each length. |
 | Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
 | Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 6.3% at layer 3 and 3.0% at layer 7. At each layer, 7/12 document/head pairs improved. |
+| Qwen4-35B-A3B | Two-direction fit, layers 3 and 7 | 768 | 22.8% at layer 3 and 20.7% at layer 7. At each layer, 10/12 document/head pairs improved. |
 
-The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. Qwen4 two-direction fit quality and Qwen4 long-context gains remain unmeasured.
+The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. The Qwen4 two-direction fit used a directly constructed MLX cache on captured activations. Qwen4 long-context and generation quality remain unmeasured.
 
 [QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit quality data](../research/sealkv_value_contrast_metal_quality.csv) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
 

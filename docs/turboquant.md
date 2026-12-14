@@ -353,9 +353,9 @@ Select SealKV for native full-attention generation with the same runtime
 bits per coordinate. Existing checkpoints require no conversion.
 
 ```python
-from gptqmodel import GPTQModel, SealKVConfig
+from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
 
-model = GPTQModel.load(model_path, kv=SealKVConfig(key_bits=4, value_bits=2))
+model = GPTQModel.load(model_path, kv=SealKVConfig(bits=KVBitsConfig(4, 2)))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
@@ -363,8 +363,8 @@ To try the calibration-free shared CPTC tables, select a codebook when
 creating the cache.
 
 ```python
-k2v2 = SealKVConfig(key_bits=2, value_bits=2, codebook="cptc-rate2")
-k3v2 = SealKVConfig(key_bits=3, value_bits=2, codebook="cptc-rate3")
+k2v2 = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2")
+k3v2 = SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3")
 ```
 
 The preset supplies the same 1,024-entry lookup table to both key and value
