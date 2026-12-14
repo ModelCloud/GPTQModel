@@ -42,8 +42,9 @@ def enable_owned_serialized_decode(tokenizer, provider, load_kwargs, *, model_ty
         tokenizer._owned_decode = state
         return tokenizer
     builder = _native_decoder_builder()
+    saved_graph = model_type in _SAVED_GRAPH_ENCODE_MODELS and saved_graph_supported()
     if builder is None:
-        if model_type in _SAVED_GRAPH_ENCODE_MODELS and saved_graph_supported():
+        if saved_graph:
             object.__setattr__(tokenizer, "__class__", TokenizersBackend)
         return tokenizer
     if type(backend.model) is models.BPE and _is_bytelevel_decoder(backend.decoder):
@@ -51,4 +52,9 @@ def enable_owned_serialized_decode(tokenizer, provider, load_kwargs, *, model_ty
         # mixin on this private instance, preserving the initialized Rust graph.
         object.__setattr__(tokenizer, "__class__", TokenizersBackend)
         tokenizer._enable_owned_decode(builder)
+    elif saved_graph:
+        # The native decoder does not cover this graph (Persimmon's Unigram
+        # model), but the saved-graph encoder still removes the framework
+        # Encoding allocation from plain string encode calls.
+        object.__setattr__(tokenizer, "__class__", TokenizersBackend)
     return tokenizer
