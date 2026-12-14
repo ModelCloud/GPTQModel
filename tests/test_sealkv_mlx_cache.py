@@ -220,19 +220,27 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
 @pytest.mark.parametrize(
     "dtype,group,packed_tokens,key_bits,expected",
     [
-        (mx.bfloat16, 4, 32368, 3, (False, 48)),
-        (mx.bfloat16, 4, 32384, 3, (True, 96)),
-        (mx.bfloat16, 4, 65136, 3, (True, 96)),
-        (mx.bfloat16, 4, 65152, 3, (True, 96)),
-        (mx.bfloat16, 1, 32384, 3, (False, 48)),
-        (mx.bfloat16, 2, 32384, 3, (False, 48)),
-        (mx.float16, 4, 32384, 3, (False, 48)),
+        (mx.bfloat16, 4, 32368, 3, (False, 41)),
+        (mx.bfloat16, 4, 32384, 2, (True, 52)),
+        (mx.bfloat16, 4, 32384, 3, (True, 53)),
+        (mx.bfloat16, 4, 65136, 3, (True, 53)),
+        (mx.bfloat16, 4, 65152, 3, (True, 64)),
+        (mx.bfloat16, 1, 32384, 3, (False, 41)),
+        (mx.bfloat16, 2, 32384, 3, (False, 41)),
+        (mx.float16, 4, 32384, 3, (False, 41)),
     ],
 )
-def test_mlx_sealkv_packed_tile_dispatch_boundaries(dtype, group, packed_tokens, key_bits, expected):
-    from gptqmodel.utils.sealkv_mlx_attention import _packed_tile_mode
+def test_mlx_sealkv_packed_tile_dispatch_boundaries(
+    monkeypatch, dtype, group, packed_tokens, key_bits, expected,
+):
+    from gptqmodel.utils import sealkv_mlx_attention
 
-    assert _packed_tile_mode(dtype, group, packed_tokens, key_bits) == expected
+    monkeypatch.setattr(sealkv_mlx_attention, "_SCALAR_TILE", 41)
+    monkeypatch.setattr(sealkv_mlx_attention, "_MATRIX_TILE_K2_32K", 52)
+    monkeypatch.setattr(sealkv_mlx_attention, "_MATRIX_TILE_K3_32K", 53)
+    monkeypatch.setattr(sealkv_mlx_attention, "_MATRIX_TILE_LONG", 64)
+
+    assert sealkv_mlx_attention._packed_tile_mode(dtype, group, packed_tokens, key_bits) == expected
 
 
 @pytest.mark.parametrize("protected", ["sink", "tail"])
