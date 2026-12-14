@@ -46,7 +46,9 @@ class _State:
     __slots__ = (
         "lock",
         "graph",
+        "backend",
         "vocab_size",
+        "added_tokens",
         "disabled",
         "provider_seconds",
         "provider_rows",
@@ -59,7 +61,9 @@ class _State:
     def __init__(self):
         self.lock = Lock()
         self.graph = None
+        self.backend = None
         self.vocab_size = None
+        self.added_tokens = None
         self.disabled = False
         self.provider_seconds = 0.0
         self.provider_rows = 0
@@ -73,8 +77,49 @@ def _retire(state):
     """Drop the snapshot and stop rebuilding this tokenizer's graph."""
 
     state.graph = None
+    state.backend = None
     state.vocab_size = None
+    state.added_tokens = None
     state.disabled = True
+
+
+def _added_token_count(backend):
+    """Return the number of registered added tokens, or ``None`` if unavailable."""
+
+    try:
+        return len(backend.get_added_tokens_decoder())
+    except (AttributeError, TypeError):
+        return None
+
+
+def _snapshot_stale(state, backend, tokenizer):
+    """Whether a provider mutation made the retained graph unsafe to use."""
+
+    if state.backend is not backend:
+        return True
+    if state.vocab_size != backend.get_vocab_size(with_added_tokens=True):
+        return True
+    if isinstance(tokenizer, SavedGraphEncodeMixin):
+        # The mixin retires the snapshot from ``_add_tokens`` before a public
+        # vocabulary mutation. Avoid rebuilding the added-token table on every
+        # row for tokenizers that carry that hook.
+        return False
+    # A token that already exists in the model vocabulary can be registered as
+    # an added/special token without changing the vocabulary size. The added
+    # token table still gains (or changes) an entry, and the graph's matching
+    # rules no longer describe the provider.
+    return state.added_tokens != _added_token_count(backend)
+
+
+def _retire_tokenizer(tokenizer):
+    """Drop a built graph after the caller mutates the tokenizer vocabulary."""
+
+    state = _cache.get(tokenizer)
+    if state is None:
+        return
+    with state.lock:
+        if state.graph is not None:
+            _retire(state)
 
 
 def saved_graph_supported():
@@ -153,17 +198,19 @@ def _build(state, backend, text, text_ids, add_special_tokens):
         state.disabled = True
         return None
     state.graph = graph
+    state.backend = backend
     state.vocab_size = backend.get_vocab_size(with_added_tokens=True)
+    state.added_tokens = _added_token_count(backend)
     state.monitor_graph = True
     return graph
 
 
-def _graph_for(state, backend, text, text_ids, add_special_tokens, elapsed, short):
+def _graph_for(state, backend, tokenizer, text, text_ids, add_special_tokens, elapsed, short):
     with state.lock:
         if state.disabled:
             return None
         if state.graph is not None:
-            if state.vocab_size != backend.get_vocab_size(with_added_tokens=True):
+            if _snapshot_stale(state, backend, tokenizer):
                 # The provider vocabulary changed after the snapshot was taken.
                 _retire(state)
             return state.graph
@@ -197,9 +244,7 @@ def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
         if state.disabled:
             return None
         graph = state.graph
-        if graph is not None and state.vocab_size != backend.get_vocab_size(
-            with_added_tokens=True
-        ):
+        if graph is not None and _snapshot_stale(state, backend, tokenizer):
             _retire(state)
             graph = None
 
@@ -240,7 +285,9 @@ def _encode_ids(tokenizer, text, add_special_tokens, min_chars):
 
     # The provider result is already correct; return it even when no graph was
     # built, so the caller never repeats the same encode just to fall back.
-    _graph_for(state, backend, text, reference, add_special_tokens, elapsed, short)
+    _graph_for(
+        state, backend, tokenizer, text, reference, add_special_tokens, elapsed, short
+    )
     return reference
 
 
@@ -279,6 +326,13 @@ class SavedGraphEncodeMixin:
     padding, truncation, tensor output, extra encode options and any tokenizer
     state that alters the graph keep the provider's full path.
     """
+
+    def _add_tokens(self, new_tokens, special_tokens=False):
+        # Adding or re-flagging a token changes the serialized graph even when
+        # the vocabulary size stays the same (for example, marking an existing
+        # model token as special). Retire before the provider mutates.
+        _retire_tokenizer(self)
+        return super()._add_tokens(new_tokens, special_tokens=special_tokens)
 
     def encode(
         self,

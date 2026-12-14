@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors, trainers
+from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers, processors, trainers
 
 from gptqmodel.utils.calibration import tokenize_calibration_text
 from gptqmodel_torch.tokenization import saved_graph_encode
@@ -383,6 +383,10 @@ class _ProviderBase:
         self.provider = provider
         self.calls = []
 
+    def _add_tokens(self, new_tokens, special_tokens=False):
+        self.calls.append(("_add_tokens", new_tokens, special_tokens))
+        return len(new_tokens)
+
     def encode(self, text, **kwargs):
         self.calls.append((text, kwargs))
         return "provider"
@@ -423,3 +427,57 @@ def test_encode_mixin_serves_plain_strings_and_defers_every_other_request(build_
 
     assert len(tokenizer.calls) == 8
     assert {call[0] for call in tokenizer.calls} == {"plain row"}
+
+
+def test_special_registration_of_an_existing_token_retires_the_snapshot(build_immediately):
+    backend = Tokenizer(models.BPE({"<unk>": 0, "a": 1, "b": 2, "ab": 3}, [("a", "b")]))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    provider = _Provider(backend)
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is not None
+    state = saved_graph_encode._cache[provider]
+    assert state.graph is not None
+    before = list(state.graph.encode("ab", add_special_tokens=False).ids)
+
+    # "a" is a model token, so the vocabulary size does not change when it is
+    # also registered as an added special token. The provider starts matching
+    # it before the BPE merge, while the retained graph still merges "ab".
+    provider._tokenizer.add_tokens([AddedToken("a", special=True)])
+    expected = provider._tokenizer.encode("ab", add_special_tokens=False).ids
+    assert expected != before
+
+    assert saved_graph_encode.calibration_encode_ids(provider, "ab", True) == expected
+    assert state.disabled is True
+    assert state.graph is None
+
+
+def test_backend_replacement_retires_the_snapshot(build_immediately):
+    provider = _Provider(_build_backend())
+    assert saved_graph_encode.calibration_encode_ids(provider, _ROW, True) is not None
+    state = saved_graph_encode._cache[provider]
+    assert state.graph is not None
+
+    replacement = _build_backend()
+    provider._tokenizer = replacement
+
+    assert saved_graph_encode.calibration_encode_ids(provider, "ab a", True) == (
+        replacement.encode("ab a", add_special_tokens=True).ids
+    )
+    assert state.disabled is True
+    assert state.graph is None
+
+
+def test_mixin_token_registration_retires_the_snapshot(build_immediately):
+    backend = _build_backend()
+    provider = _Provider(backend)
+    tokenizer = _MixinTokenizer(backend, provider)
+    assert tokenizer.encode("ab a", add_special_tokens=False) == (
+        backend.encode("ab a", add_special_tokens=False).ids
+    )
+    state = saved_graph_encode._cache[tokenizer]
+    assert state.graph is not None
+
+    tokenizer._add_tokens(["a"], special_tokens=True)
+
+    assert state.disabled is True
+    assert state.graph is None
