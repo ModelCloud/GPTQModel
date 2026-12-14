@@ -9,6 +9,7 @@ import torch.nn as nn
 
 from gptqmodel.models.writer import ModelWriter
 from gptqmodel.quantization.config import FORMAT, METHOD
+from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.weight_loader import load_into_existing
 
 
@@ -168,6 +169,42 @@ def test_save_quantized_split_by_layer_writes_per_layer_dirs(tmp_path, monkeypat
     assert index["weight_map"]["model.embed_tokens.weight"] == "model.embed_tokens.safetensors"
     assert index["weight_map"]["model.norm.weight"] == "model.norm.safetensors"
     assert index["weight_map"]["lm_head.weight"] == "lm_head.safetensors"
+
+
+def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, monkeypatch):
+    import gptqmodel.models.writer as writer_module
+
+    writer = _build_writer(tmp_path)
+    _patch_writer_env(monkeypatch)
+    save_dir = tmp_path / "save"
+    writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+    previous = {
+        path.relative_to(save_dir): path.read_bytes()
+        for path in save_dir.rglob("*")
+        if path.is_file()
+    }
+
+    escaped_dir = tmp_path / "outside-layer.safetensors"
+    safe_name = "model.layers.0.weight"
+    unsafe_name = "../../outside-layer.safetensors.weight"
+    monkeypatch.setattr(
+        writer_module,
+        "get_state_dict_for_save",
+        lambda *_args, **_kwargs: {
+            safe_name: writer_module._tensor_source_from_tensor(safe_name, torch.ones(1)),
+            unsafe_name: writer_module._tensor_source_from_tensor(unsafe_name, torch.ones(1)),
+        },
+    )
+
+    with pytest.raises(CheckpointPathError, match="Unsafe split_by='layer' group"):
+        writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+
+    assert not escaped_dir.exists()
+    assert {
+        path.relative_to(save_dir): path.read_bytes()
+        for path in save_dir.rglob("*")
+        if path.is_file()
+    } == previous
 
 
 def test_save_quantized_split_by_layer_still_shards_large_layer(tmp_path, monkeypatch):

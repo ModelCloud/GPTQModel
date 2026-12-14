@@ -3,8 +3,8 @@
 Checkpoint indexes, safetensors headers, and model configuration files are
 untrusted input. Two kinds of values in them are used as filesystem paths:
 
-1. **Tensor names** drive the per-layer directory names that `reshard()`
-   creates.
+1. **Tensor names** drive the per-layer directory names that `reshard()` and
+   `save_quantized(split_by="layer")` create.
 2. **`weight_map` shard names** drive the files that a module-replacement
    `save()` reads and rewrites.
 
@@ -42,6 +42,31 @@ flowchart TD
     X --> Y["staging directory removed; no escaped file"]
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
     class X,Y failure;
+```
+
+## `save_quantized(split_by="layer")`: staged layer directories
+
+`_resolve_layer_split_group()` falls back to the tensor-name prefix when a
+name is outside the model definition's declared layer prefixes.
+`_stream_state_dict_to_layer_dirs()` validates every non-empty group before it
+constructs a directory or writes a shard. The staged directory is then
+resolved again under the export's private staging root. Validation therefore
+finishes before the first shard is written, and an invalid group cannot leave
+a partial publication or escape the staging tree.
+
+```mermaid
+flowchart TD
+    A["save_quantized(split_by='layer')"] --> B["_stream_state_dict_to_layer_dirs"]
+    B --> C["_resolve_layer_split_group(tensor name)"]
+    C --> D["validate_relative_checkpoint_path(group)"]
+    D -- invalid --> X["CheckpointPathError before first shard write"]
+    D -- valid --> E["resolve_checkpoint_path(stage, group)"]
+    E --> F["write safetensors shard under private stage"]
+    F --> G{"all groups complete?"}
+    G -- No --> X2["TemporaryDirectory cleanup; prior publication unchanged"]
+    G -- Yes --> H["_publish_staged_checkpoint"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X,X2 failure;
 ```
 
 ## Module replacement: `weight_map` shard names
@@ -115,6 +140,7 @@ Line numbers are from audit revision `93d3ae7a`.
 | Path | Before | After |
 | --- | --- | --- |
 | Reshard layer directory | `directory = os.path.join(staging_dir, group_name)` (`gptqmodel/reshard.py:882`) joined an unvalidated tensor-derived group | `_group_tensors` validates the group with `validate_relative_checkpoint_path` before `_write_group` |
+| Layer-split save | `_stream_state_dict_to_layer_dirs` joined a tensor-derived fallback group directly under the staging root | each group is validated before shard writes and its staged directory is resolved under the private stage |
 | Quantized checkpoint source | `_QuantizedCheckpointSource` only proved `safe_open` succeeded (`gptqmodel/models/base.py:304-312`) | every `weight_map` value is validated, then resolved lexically under `model_local_path` |
 | Checkpoint source weight map | `_load_weight_map` returned raw index values (`gptqmodel/utils/structure.py:1494-1499`) | values are validated before they enter `_weight_map` |
 | Writer shard target | `target_path = os.path.join(save_dir, shard_name)` (`gptqmodel/models/writer.py:506-524`) | `resolve_checkpoint_path` validates and realpath-checks both source and target |
@@ -127,12 +153,14 @@ Line numbers are from audit revision `93d3ae7a`.
 | --- | --- |
 | Tensor-derived group is `../../../victim/model.layers.0` | `ValueError`; staging directory is removed |
 | Tensor-derived group is `/tmp/x/a.layers.3` | `ValueError`; no absolute directory is created |
+| Layer-split tensor group escapes the private stage | `CheckpointPathError` before the first shard write; prior publication remains unchanged |
 | `weight_map` shard is `../outside.safetensors` or absolute | `CheckpointPathError` before the shard header is opened |
 | Shard is `model.layers.0/layer.safetensors` | accepted (nested relative path) |
 | Shard is a symlink into the HF blob store | accepted for reads |
 | Auxiliary symlink resolves outside the source tree and blob store | `CheckpointPathError`; nothing is copied |
 | Auxiliary symlink resolves into the HF blob store | copied as before |
 
-Regression coverage lives in `tests/test_reshard.py` and
+Regression coverage lives in `tests/test_reshard.py`,
+`tests/test_split_by_layer_save.py`, and
 `tests/test_checkpoint_path_security.py`. The fix for issue #3969 introduced
-this contract.
+the reshard and module-replacement portions of this contract.
