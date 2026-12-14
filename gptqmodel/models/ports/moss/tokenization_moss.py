@@ -8,10 +8,12 @@ Class selection is package-owned; Tokenicer owns corrective normalization.
 import pcre
 from tokenizers.processors import TemplateProcessing
 
+from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
+
 from ..native.gpt2.tokenization_gpt2 import GPT2Tokenizer
 
 
-class MossTokenizer(GPT2Tokenizer):
+class MossTokenizer(SavedGraphEncodeMixin, GPT2Tokenizer):
     def __init__(self, *args, add_bos_token=None, eos_token="<eom>", **kwargs):
         # A native tokenizer.json owns its post-processor. Do not overwrite a
         # serialized BOS template with the source default when reloading it.
