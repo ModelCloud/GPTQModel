@@ -71,7 +71,7 @@ CONTRACT_REFS = (
      "_build_layer_type_position_embeddings", SYMBOL_CITATION),
     ("docs/fp8-scale-semantics.md", "gptqmodel/models/base.py",
      "_decoder_fp8_scale_semantics", SYMBOL_CITATION),
-    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", 525),
+    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", SYMBOL_CITATION),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
      "_normalize_gguf_config", SYMBOL_CITATION),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
@@ -210,7 +210,7 @@ NOT_EXECUTED_BLOCKS = {
         "660d7872c809",
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
     ("docs/backend-selection.md", 0): (
-        "8ee58317f214", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
+        "dfb3dd1056f4", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
         "1da583cef122", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
@@ -218,11 +218,11 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/cptc.md", 1): (
         "03deebec97b0", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/fitq.md", 0): (
-        "6bdc43e3254f", "downloads a model and quantizes it; `calibration` comes from the prose"),
+        "eebbc92a98fe", "downloads a model and quantizes it; `calibration` comes from the prose"),
     ("docs/deepseek-v41-module-inventory.md", 0): (
          "863f3df49ef0", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 1): (
-        "59ada4cdb13d", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "2f3ab39ea089", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 2): (
         "039238412659", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/eora/README.md", 0): (
@@ -234,11 +234,13 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/fusion-planner.md", 4): (
          "16c7de48defa", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
     ("docs/g2ptq.md", 0): (
-         "2b63151011cd", "placeholder `model-path` and undefined `calibration`"),
+         "a0b6476b79a0", "placeholder `model-path` and undefined `calibration`"),
+    ("docs/gguf-cpp-activation-quantization.md", 0): (
+        "fd3b3c8f892d", "requires the optional llama-cpp-python package"),
     ("docs/gguf-package.md", 0): (
          "c0a3fecb007d", "requires an existing local package directory"),
     ("docs/gptq-w4a-gb10.md", 0): (
-         "8c7893b8fb13",
+         "05dd94d37f3a",
          "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 1): (
          "1f0f998865c6",
@@ -252,15 +254,17 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/jointq.md", 0): (
           "20f4ad95d23d", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/kernel-config.md", 0): (
-          "a0cd253828dc", "downloads placeholder Hub ids (`org/model`)"),
+          "caf636df23a5", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/kernel-config.md", 1): (
           "15c7fe2f9691", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/leapquant.md", 0): (
           "f9394a1e68c6", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 0): (
-          "0f69774dd1bf", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
+          "a6851edfae84", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 1): (
           "d027f10723e9", "continuation snippet: `model` is defined in the prose"),
+    ("docs/turboquant.md", 2): (
+        "3a54b0b980d0", "requires a supplied checkpoint path for SealKV generation"),
     ("docs/looper-checkpoint-redesign.md", 0): (
           "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
@@ -275,17 +279,17 @@ NOT_EXECUTED_BLOCKS = {
            "e564a2d98dc7",
            "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose"),
     ("docs/mlx-runtime.md", 0): (
-           "8199fd1e0562", "requires the optional `mlx` package; its inputs are defined in the prose"),
+           "136bf6ff6927", "requires the optional `mlx` package; its inputs are defined in the prose"),
     ("docs/moequant.md", 0): (
-           "26656bf210df", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
+           "76a453702f2c", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
     ("docs/multi_gpu_quantization.md", 0): (
-           "94043ba2522e", "placeholder model id and undefined `calibration_dataset`; CUDA"),
+           "cdb7caa54b7e", "placeholder model id and undefined `calibration_dataset`; CUDA"),
     ("docs/multi_gpu_quantization.md", 1): (
-           "2944882f0d76", "placeholder `/path/to/quantized` checkpoint"),
+           "a6b82367b73b", "placeholder `/path/to/quantized` checkpoint"),
     ("docs/nf12-tenstorrent.md", 0): (
            "ee6b147e6d6e", "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose"),
     ("docs/parallel-module-trees.md", 1): (
-           "e76e6d0ffdaf", "placeholder `path-or-repo` model id and CUDA"),
+           "534b5e0112c6", "placeholder `path-or-repo` model id and CUDA"),
     ("docs/prism-bonsai-gguf.md", 0): (
            "12218f85d0f4", "downloads `prism-ml/Bonsai-1.7B-gguf`"),
     ("docs/protocol-actions.md", 0): (
@@ -296,7 +300,7 @@ NOT_EXECUTED_BLOCKS = {
     # `quantization-guide.md` block 0 is the full end-to-end run; blocks 2 and
     # 5-13 are config-only recipes and do run.
     ("docs/quantization-guide.md", 0): (
-            "253413c2c8af", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
+            "3cd2587ff63b", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
     ("docs/quantization-guide.md", 1): (
             "b92befebeaed", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
     ("docs/quantization-grid-bounds.md", 0): (
@@ -309,14 +313,22 @@ NOT_EXECUTED_BLOCKS = {
             "77ac43b6fe65",
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
-            "6886c23788fe", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+            "54f51aaec05d", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+    ("docs/sealkv-k2v2-research.md", 1): (
+        "8cbc3776b9ed", "requires a supplied Hub model id and the MLX runtime"),
     ("docs/sinq.md", 0): (
             "95b0967ccdd1", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
     ("docs/sinq.md", 1): (
-            "819f6ca9e28e",
+            "44233128f240",
             "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
+    ("docs/supported-models.md", 0): (
+        "e369d6eb073e", "requires a local MusicGen decoder checkpoint and calibration_batches"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
+    ("docs/transformers5-model-ports.md", 0): (
+        "ba4c46076c6d", "downloads the WavTokenizer and PI0.5 checkpoints"),
+    ("docs/triangular-solve.md", 0): (
+        "49bcd99948fe", "requires caller-supplied system and rhs tensors"),
     ("docs/weight-loader.md", 0): (
         "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
     ("docs/weight-loader.md", 1): (

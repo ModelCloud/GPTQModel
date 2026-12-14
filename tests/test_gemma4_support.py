@@ -45,10 +45,10 @@ def test_gemma4_module_tree_keeps_optional_variant_paths_non_strict():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert Gemma4TextQModel.layer_modules_strict is False
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
     assert "per_layer_input_gate" in flat_modules
     assert "per_layer_projection" in flat_modules
 
@@ -223,21 +223,13 @@ def _text_model_def(model):
 
 def test_gemma4_without_kv_shared_tail_never_stores_full_length_kv():
     # Cached replay keeps one captured shared_kv_states dict per calibration
-    # batch; a stored full-length K/V there OOMed gemma-4-31B-it calibration.
-    # The flag is derived from `kv_sharing_modes`: Transformers 5.23 returns all
-    # None without a shared tail, while 5.22 still flags the last layer of each
-    # attention type. Assert the product behaviour for both shapes instead of
-    # pinning the installed Transformers version.
+    # batch. Without a shared tail, remove the producer flags before capture.
     model = _tiny_gemma4_causal_lm(num_kv_shared_layers=0)
     input_ids = torch.randint(0, model.config.vocab_size, (1, 6))
 
-    assert model.config.kv_sharing_modes == [None, None, None, None]
+    # The 5.26 port marks the last layer of each attention type as a producer.
+    assert model.config.kv_sharing_modes == [None, None, "store", "store"]
     assert not any(layer.self_attn.is_kv_shared_layer for layer in model.model.layers)
-
-    # Explicitly construct the Transformers 5.22 precondition: without a
-    # KV-shared tail it still stores on the last sliding and full layer.
-    model.model.layers[2].self_attn.store_full_length_kv = True
-    model.model.layers[3].self_attn.store_full_length_kv = True
     assert _store_flags(model) == [False, False, True, True]
 
     _text_model_def(model).pre_quantize_generate_hook_start()

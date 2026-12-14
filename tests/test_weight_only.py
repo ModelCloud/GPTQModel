@@ -492,7 +492,7 @@ def test_baseqmodel_quantize_allows_direct_gguf_export(
     device_type = device.type
     public_format = GGUFBits.from_string(bits).to_public_format()
 
-    native = _TinyModel().to(device=device, dtype=torch.float16).eval()
+    native = _TinyModel(hidden_size=256).to(device=device, dtype=torch.float16).eval()
     qcfg = GGUFConfig(
         bits=bit_width,
         format=public_format,
@@ -572,7 +572,9 @@ def test_baseqmodel_quantize_gguf_dynamic_qtype_falls_back_to_torch():
     # weight-only finalize path must retry the next AUTO candidate instead of
     # aborting on the first module.
     device = torch.device("cuda:0")
-    native = _TinyModel().to(device=device, dtype=torch.float16).eval()
+    # A 256-wide row keeps the K-quant block size intact, so this test only
+    # exercises the dynamic qtype fallback it is about.
+    native = _TinyModel(hidden_size=256).to(device=device, dtype=torch.float16).eval()
     qcfg = GGUFConfig(
         bits="q4_k_m",
         dynamic={"model.layers.0.mlp.up_proj": {"bits": 4, "format": "q_0"}},

@@ -168,7 +168,7 @@ def test_nvfp4_block_search_enters_the_tensor_device(monkeypatch):
     assert all(device == blocks.device for device in recorded)
 
 
-def test_no_unguarded_ldexp_outside_the_nvfp4_search():
+def test_only_device_guarded_paths_call_ldexp():
     """Only the device-guarded sites may call ``torch.ldexp`` (#5263)."""
     offenders = sorted(
         path.relative_to(REPO_ROOT).as_posix()

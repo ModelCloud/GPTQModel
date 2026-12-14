@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
 
+from ....quantization.dtype import decode_e8m0_scale
 from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedPreTrainedModel
 from ..native.gptj.modeling_gptj import rotate_every_two
@@ -130,9 +131,8 @@ class ErgoExperts(nn.Module):
         magnitudes = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], device=weight.device)
         values = magnitudes[(codes & 7).long()]
         values = torch.where(codes < 8, values, -values)
-        scales = getattr(self, name + "_scale")[expert].int()
-        restored = torch.ldexp(values, scales.unsqueeze(-1) - 127)
-        return restored.masked_fill(scales.unsqueeze(-1) == 255, float("nan")).flatten(1).T.to(dtype)
+        scales = decode_e8m0_scale(getattr(self, name + "_scale")[expert])
+        return (values * scales.unsqueeze(-1)).flatten(1).T.to(dtype)
 
     def forward(self, x, selected, weights):
         result = torch.zeros_like(x, dtype=torch.float32)

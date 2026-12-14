@@ -536,7 +536,9 @@ class G2PTQ(GPTQ):
             peak = hessians.abs().amax(dim=(-2, -1))
             _, exponent = torch.frexp(peak)
             exponent = torch.where(factor_groups, (exponent - 1) & ~1, 0)
-            factor_scale = torch.ldexp(torch.ones_like(peak), exponent)
+            # The scale is itself a power of two, so avoid the current-device
+            # launch in ldexp and keep the arithmetic in the Hessian dtype.
+            factor_scale = torch.pow(2.0, exponent.to(peak.dtype))
             hessians.div_(factor_scale.reshape(-1, 1, 1))
             inverse_scale = factor_scale.rsqrt()
 

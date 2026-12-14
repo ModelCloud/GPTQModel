@@ -1713,10 +1713,11 @@ def test_refresh_preserves_shared_weights_and_index_parameters(integer_parameter
     assert block.left.weight is block.right.weight and block.left.weight.is_inference()
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("device", ["cpu", "cuda:0", "cuda:1"])
 def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
-    if device == "cuda" and not torch.cuda.is_available():
-        pytest.skip("requires CUDA")
+    target = torch.device(device)
+    if target.type == "cuda" and torch.cuda.device_count() <= target.index:
+        pytest.skip(f"requires {device}")
     module = nn.Linear(4, 4, bias=False, device=device)
     module.weight.data.copy_(torch.tensor([
         [1.0, 0.14, -0.37, 0.62], [-0.22, 0.38, 0.13, 0.88],
@@ -1741,8 +1742,14 @@ def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
         solver.set_block_statistics(group_hessians=captured.unsqueeze(0), weight_gradient=torch.zeros_like(module.weight))
         return solver.quantize(blocksize=4)
 
-    reference = run(125)
-    actual = run(127)
+    if target.type == "cuda":
+        with torch.cuda.device(0):
+            reference = run(125)
+            actual = run(127)
+            assert torch.cuda.current_device() == 0
+    else:
+        reference = run(125)
+        actual = run(127)
     assert actual[6] == reference[6] == config.damp_percent
     for tensor, expected in zip(actual[:4], reference[:4]):
         torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
