@@ -26,7 +26,6 @@ from typing import Optional, Tuple, Union
 import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
-from transformers.processing_utils import Unpack
 from transformers.utils import logging
 
 from ..model_entry import TypedPreTrainedModel
@@ -47,6 +46,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MaskedLMOutput,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,

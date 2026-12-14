@@ -137,29 +137,26 @@ disabled value in a normalized config represents a valid feature state.
 ## Framework runtime imports
 
 Modeling code imports framework primitives from
-`gptqmodel/models/ports/runtime`: attention backends, gradient checkpointing,
-the forward decorators (`can_return_tuple`, `deprecate_kwarg`,
-`merge_with_config_defaults`), the deprecation helper (`deprecate_attr`), the
-output-capture hooks (`capture_outputs`, `OutputRecorder`), `TransformersKwargs` and flash-attention kwargs, output
-dataclasses, the generic enums and helpers (`ExplicitEnum`, `TensorType`,
-`PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`), the
-`torch.compile` helpers (`is_torchdynamo_compiling`, `is_tracing`, `torch_int`,
-`torch_compilable_check`), the multimodal kwargs decorator
-(`accepts_precomputed_kwargs`), the guarded initializers
-(`runtime.initialization`, imported as `init`), the vision precompute helpers
-(`runtime.vision`: packed attention bounds, rotary position ids, window indices,
-interpolation taps), the mask builders (`runtime.masking`:
-`create_causal_mask`, `create_sliding_window_causal_mask`,
-`create_bidirectional_mask`, `create_chunked_causal_mask`,
-`create_recurrent_attention_mask`, `create_compression_mask`,
-`create_masks_for_generate`), the MoE expert dispatch
-(`use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS`),
-and the generic task heads. It never imports
-`transformers.modeling_*` directly. `runtime/model_base.py` is
-the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
-that every port inherits. The framework loader and saver are confined to
-`runtime/_framework_io.py`, the single checkpoint-boundary bridge; it is the
-next migration target, so a new modeling file must not add a second one.
+`gptqmodel/models/ports/runtime`, never from `transformers.modeling_*`:
+
+| Module | Provides |
+| --- | --- |
+| `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, output dataclasses, the generic task heads |
+| `runtime.decorators` | `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr` |
+| `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
+| `runtime.generic` | `ExplicitEnum`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast` |
+| `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |
+| `runtime.kwargs` | `accepts_precomputed_kwargs` |
+| `runtime.initialization` | the guarded tensor initializers, imported as `init` |
+| `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |
+| `runtime.masking` | `create_causal_mask`, `create_sliding_window_causal_mask`, `create_bidirectional_mask`, `create_chunked_causal_mask`, `create_recurrent_attention_mask`, `create_compression_mask`, `create_masks_for_generate` |
+| `runtime.moe` | `use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS` |
+
+`runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
+`PreTrainedAudioTokenizerBase`) that every port inherits. The framework loader
+and saver are confined to `runtime/_framework_io.py`, the single
+checkpoint-boundary bridge; it is the next migration target, so a new modeling
+file must not add a second one.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the

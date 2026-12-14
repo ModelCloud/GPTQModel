@@ -29,7 +29,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicLayer
 from transformers.generation import GenerationMixin
-from transformers.processing_utils import Unpack
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
@@ -49,6 +48,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     FlashAttentionKwargs,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     deprecate_kwarg,
 )

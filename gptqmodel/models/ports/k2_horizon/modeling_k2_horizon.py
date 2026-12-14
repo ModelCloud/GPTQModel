@@ -21,7 +21,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.processing_utils import Unpack
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -43,6 +42,7 @@ from ..runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

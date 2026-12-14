@@ -29,7 +29,6 @@ from torch import nn
 from torch.nn import CrossEntropyLoss
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation.utils import GenerationMixin
-from transformers.processing_utils import Unpack
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -47,6 +46,7 @@ from ..runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     TransformersKwargs,
+    Unpack,
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,
