@@ -308,7 +308,7 @@ if TRITON_AVAILABLE:
         first = tl.load(matrix_ptr + base + offs_k * N, mask=mk, other=0.0)
         reference = tl.sqrt(tl.sum(first * first))
         for j in tl.static_range(N):
-            vector = tl.load(matrix_ptr + base + offs_k * N + j, mask=mk, other=1.0)
+            vector = tl.load(matrix_ptr + base + offs_k * N + j, mask=mk, other=0.0)
             for i in tl.static_range(j):
                 basis = tl.sum(tl.where(offs_n[None, :] == i, columns, 0.0), axis=1)
                 vector = vector - tl.sum(basis * vector) * basis
