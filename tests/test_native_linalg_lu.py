@@ -6,6 +6,7 @@ import torch
 
 from gptqmodel_torch.linalg import _gpu_lu as native
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 
 
 @pytest.fixture
@@ -13,8 +14,8 @@ def device():
     if not torch.cuda.is_available():
         pytest.skip("requires a CUDA or HIP GPU")
     device = torch.device("cuda", torch.cuda.current_device())
-    if not supported_device(torch.empty(0, device=device)):
-        pytest.skip("requires RTX 4090 or Radeon AI PRO R9700")
+    if not supported_device(torch.empty(0, device=device), kernel="lu"):
+        pytest.skip("requires RTX 4090, RTX 5090, or Radeon AI PRO R9700")
     return device
 
 
@@ -67,12 +68,13 @@ def test_solve_ex_rejects_unqualified_inputs(device):
     assert not native.solve_ex_supported(matrix.requires_grad_(), rhs)
 
 
-def test_solve_ex_current_stream_and_graph(device):
+@pytest.mark.parametrize("columns", [1, 40])
+def test_solve_ex_current_stream_and_graph(device, columns):
     # Warm the lazy compiler before capture, then ensure replay reads updated
     # operands from the capture stream and uses the stream for all launches.
-    n = 16
+    n = 8
     matrix = torch.eye(n, device=device).expand(8, -1, -1).clone()
-    rhs = torch.ones(8, n, 1, device=device)
+    rhs = torch.ones(8, n, columns, device=device)
     native.solve_ex(matrix, rhs)
     stream = torch.cuda.Stream(device=device)
     stream.wait_stream(torch.cuda.current_stream(device))
@@ -161,8 +163,6 @@ def test_large_jointq_solve_matches_oracle_and_reports_singular_rows(device, n, 
     (56, 320, torch.float32),
 ])
 def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
-    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
-
     gen = torch.Generator(device=device).manual_seed(221)
     x = torch.randn((batch, n, n), dtype=dtype, device=device, generator=gen) * .02
     x.diagonal(dim1=-2, dim2=-1).add_(2)
@@ -180,14 +180,12 @@ def test_sweep_single_rhs_strided_dispatch(device, n, batch, dtype):
 
 
 @pytest.mark.parametrize("n,batch,columns,dtype", [
-    (9, 5, 17, torch.float32),
+    (9, 9, 17, torch.float32),
     (16, 3, 16, torch.float64),
-    (23, 9, 48, torch.float32),
-    (32, 17, 64, torch.float32),
+    (15, 9, 48, torch.float32),
+    (32, 128, 64, torch.float32),
 ])
 def test_multi_rhs_dispatch_matches_pivoted_oracle(device, n, batch, columns, dtype):
-    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
-
     matrix = _system(batch, n, dtype, device)
     rhs = torch.randn(batch, n, columns, dtype=dtype, device=device)
     expected = torch.linalg.solve(matrix.double(), rhs.double())
@@ -208,8 +206,6 @@ def test_multi_rhs_dispatch_matches_pivoted_oracle(device, n, batch, columns, dt
 
 @pytest.mark.parametrize("n,dtype", [(8, torch.float64), (16, torch.float32), (28, torch.float32)])
 def test_inverse_dispatch_on_mixed_strided_blocks(device, n, dtype):
-    from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
-
     lower = torch.eye(n, dtype=dtype, device=device).expand(4, -1, -1).clone()
     lower[:, 1, 0] = 0.25
     lower[1, 1, 0] = 4  # Partial pivoting swaps rows.
@@ -235,3 +231,40 @@ def test_strided_inverse_with_tiny_pivots_matches_dense_path(device, dtype):
     actual = native.inv_ex(_exl3_diagonal_blocks(matrix))
     torch.testing.assert_close(actual.info, expected.info)
     torch.testing.assert_close(actual.inverse, expected.inverse, rtol=0, atol=0, equal_nan=True)
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_lu_strided_pivot_tie_and_rhs_thread_boundary(device, dtype):
+    matrix = _system(129, 8, dtype, device)
+    matrix[0].copy_(torch.eye(8, dtype=dtype, device=device))
+    matrix[0, :2, :2] = torch.tensor([[2, 1], [-2, 1]], dtype=dtype, device=device)
+    matrix = matrix.mT.contiguous().mT
+    rhs = torch.randn(129, 8, 33, dtype=dtype, device=device)
+    expected = torch.linalg.solve(matrix.cpu().double(), rhs.cpu().double()).to(device)
+    factors = try_gpu("solve_ex", matrix, rhs)
+    assert factors is not None and not factors.info.any()
+    _assert_relative(factors.result, expected)
+    matrix[-1].zero_()
+    actual = linalg_dispatch("solve_ex", matrix, rhs)
+    assert actual.info[-1].item() == 1
+    assert not actual.info[:-1].any()
+    _assert_relative(actual.result[:-1], expected[:-1])
+
+
+def test_lu_uses_input_device_in_mixed_cuda_process(device):
+    if torch.version.hip:
+        pytest.skip("requires both CUDA targets")
+    devices = {torch.cuda.get_device_capability(i): i for i in range(torch.cuda.device_count())}
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("requires an RTX 4090 and RTX 5090")
+    for target, current in [((12, 0), (8, 9)), ((8, 9), (12, 0))]:
+        operand_device = torch.device("cuda", devices[target])
+        matrix = torch.eye(8, dtype=torch.float64, device=operand_device) * 2
+        rhs = torch.ones((8, 40), dtype=matrix.dtype, device=operand_device)
+        with torch.cuda.device(devices[current]):
+            solved = try_gpu("solve_ex", matrix, rhs)
+            inverted = try_gpu("inv_ex", matrix)
+            assert solved is not None and inverted is not None
+            assert torch.cuda.current_device() == devices[current]
+        assert solved.result.device == inverted.inverse.device == operand_device
+        torch.testing.assert_close(solved.result, rhs / 2, rtol=0, atol=0)
+        torch.testing.assert_close(inverted.inverse, matrix / 4, rtol=0, atol=0)
