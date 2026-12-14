@@ -168,7 +168,7 @@ def test_nvfp4_block_search_enters_the_tensor_device(monkeypatch):
     assert all(device == blocks.device for device in recorded)
 
 
-def test_no_unguarded_ldexp_outside_the_nvfp4_search():
+def test_only_device_guarded_paths_call_ldexp():
     """Only the device-guarded sites may call ``torch.ldexp`` (#5263)."""
     offenders = sorted(
         path.relative_to(REPO_ROOT).as_posix()
@@ -182,10 +182,8 @@ def test_no_unguarded_ldexp_outside_the_nvfp4_search():
     # residual screen normalizes the residual to the block's own power of two.
     # All three must enter the tensors' device.
     assert offenders == [
-        "gptqmodel/models/ports/ergo/modeling_ergo.py",
         "gptqmodel/nn_modules/qlinear/bitsandbytes.py",
         "gptqmodel/quantization/activation_floatx.py",
-        "gptqmodel/quantization/g2ptq.py",
         "gptqmodel/quantization/macaq.py",
     ]
     nvfp4 = (REPO_ROOT / "gptqmodel/quantization/activation_floatx.py").read_text(

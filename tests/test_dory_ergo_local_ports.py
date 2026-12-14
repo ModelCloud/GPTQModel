@@ -137,18 +137,33 @@ def test_release_schema_and_two_roundtrips(tmp_path, family, definition):
         model.save_pretrained(folder)
 
 
-def test_mxfp4_experts_decode_signed_nibbles_and_scales():
+@pytest.mark.parametrize("device", ["cpu", "cuda:1"])
+def test_mxfp4_experts_decode_signed_nibbles_and_scales(device):
+    if device == "cuda:1" and torch.cuda.device_count() < 2:
+        pytest.skip("requires a non-current GPU")
     from gptqmodel.models.ports.ergo.modeling_ergo import ErgoExperts
 
     c = config("ergo", expert_format="mxfp4")
-    layer = ErgoExperts(c)
+    layer = ErgoExperts(c).to(device)
     layer.up.fill_(0xDC)
     layer.up_scale.fill_(128)
     layer.up[1, 0, 0] = 0x17
     layer.up_scale[1, 0, 0] = 126
-    w = layer._matrix("up", 1, torch.float32)
-    torch.testing.assert_close(w[:4, 0], torch.tensor([3., 0.25, -1., -1.5]))
-    torch.testing.assert_close(w[:4, 1], torch.tensor([-4., -6., -4., -6.]))
+    layer.up_scale[1, 2, 0] = 0
+    layer.up_scale[1, 3, 0] = 255
+    if device == "cuda:1":
+        with torch.cuda.device(0):
+            w = layer._matrix("up", 1, torch.float32)
+            assert torch.cuda.current_device() == 0
+    else:
+        w = layer._matrix("up", 1, torch.float32)
+    assert w.device == layer.up.device
+    torch.testing.assert_close(w[:4, 0].cpu(), torch.tensor([3., 0.25, -1., -1.5]))
+    torch.testing.assert_close(w[:4, 1].cpu(), torch.tensor([-4., -6., -4., -6.]))
+    torch.testing.assert_close(
+        w[:2, 2].cpu(), torch.tensor([-2.0, -3.0]) * 2.0**-127, rtol=0, atol=0,
+    )
+    assert torch.isnan(w[:, 3]).all()
 
 
 @pytest.mark.parametrize("offload", [False, True])

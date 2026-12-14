@@ -71,7 +71,7 @@ CONTRACT_REFS = (
      "_build_layer_type_position_embeddings", SYMBOL_CITATION),
     ("docs/fp8-scale-semantics.md", "gptqmodel/models/base.py",
      "_decoder_fp8_scale_semantics", SYMBOL_CITATION),
-    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", 570),
+    ("docs/fusion-planner.md", "gptqmodel/models/fusion.py", "_share_operands", SYMBOL_CITATION),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
      "_normalize_gguf_config", SYMBOL_CITATION),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
@@ -235,6 +235,8 @@ NOT_EXECUTED_BLOCKS = {
          "16c7de48defa", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
     ("docs/g2ptq.md", 0): (
          "a0b6476b79a0", "placeholder `model-path` and undefined `calibration`"),
+    ("docs/gguf-cpp-activation-quantization.md", 0): (
+        "fd3b3c8f892d", "requires the optional llama-cpp-python package"),
     ("docs/gguf-package.md", 0): (
          "c0a3fecb007d", "requires an existing local package directory"),
     ("docs/gptq-w4a-gb10.md", 0): (
@@ -261,6 +263,8 @@ NOT_EXECUTED_BLOCKS = {
           "a6851edfae84", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 1): (
           "d027f10723e9", "continuation snippet: `model` is defined in the prose"),
+    ("docs/turboquant.md", 2): (
+        "3a54b0b980d0", "requires a supplied checkpoint path for SealKV generation"),
     ("docs/looper-checkpoint-redesign.md", 0): (
           "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
@@ -310,13 +314,21 @@ NOT_EXECUTED_BLOCKS = {
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
             "54f51aaec05d", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+    ("docs/sealkv-k2v2-research.md", 1): (
+        "8cbc3776b9ed", "requires a supplied Hub model id and the MLX runtime"),
     ("docs/sinq.md", 0): (
             "95b0967ccdd1", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
     ("docs/sinq.md", 1): (
             "44233128f240",
             "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
+    ("docs/supported-models.md", 0): (
+        "e369d6eb073e", "requires a local MusicGen decoder checkpoint and calibration_batches"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
+    ("docs/transformers5-model-ports.md", 0): (
+        "ba4c46076c6d", "downloads the WavTokenizer and PI0.5 checkpoints"),
+    ("docs/triangular-solve.md", 0): (
+        "49bcd99948fe", "requires caller-supplied system and rhs tensors"),
     ("docs/weight-loader.md", 0): (
         "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
     ("docs/weight-loader.md", 1): (
