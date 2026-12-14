@@ -20,18 +20,14 @@ def gpu():
 
 
 def _shape_limit(dtype, batch=1):
-    if torch.version.hip:
-        if dtype == torch.float64:
-            return 48
-        if batch >= 16:
-            return 48
-        return 44 if batch >= 8 else 40
-    if torch.cuda.get_device_capability() == (12, 0):
-        if dtype == torch.float64:
-            return 22
-        return 6 if batch == 1 else 2
     if dtype == torch.float64:
-        return 24 if batch >= 32 else 22
+        if torch.version.hip:
+            return 48
+        return 38 if torch.cuda.get_device_capability() == (12, 0) else 36
+    if torch.version.hip:
+        return 48
+    if torch.cuda.get_device_capability() == (12, 0):
+        return 6 if batch == 1 else 2
     return 6
 
 
@@ -63,6 +59,29 @@ def test_eigh_envelope(gpu, dtype):
     assert not eigh_supported(matrix)
     with torch.no_grad():
         assert eigh_supported(matrix)
+
+
+def test_eigh_fp64_bands_skip_the_slow_template_orders(gpu):
+    if torch.version.hip:
+        return
+    blackwell = torch.cuda.get_device_capability() == (12, 0)
+    low = 30 if blackwell else 28
+    high = 38 if blackwell else 36
+    for rows in (1, low):
+        assert eigh_supported(torch.empty((rows, rows), dtype=torch.float64, device=gpu))
+    for rows in range(low + 1, 33):
+        assert not eigh_supported(torch.empty((rows, rows), dtype=torch.float64, device=gpu))
+    for rows in (33, high):
+        assert eigh_supported(torch.empty((rows, rows), dtype=torch.float64, device=gpu))
+    assert not eigh_supported(torch.empty((high + 1, high + 1), dtype=torch.float64, device=gpu))
+
+
+def test_radeon_fp32_uses_the_full_48_row_kernel(gpu):
+    if not torch.version.hip:
+        return
+    for rows in (40, 41, 44, 48):
+        for batch in (1, 2, 4):
+            assert eigh_supported(torch.empty((batch, rows, rows), dtype=torch.float32, device=gpu))
 
 
 def test_rank_four_eigh_envelope(gpu):
