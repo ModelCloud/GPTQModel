@@ -25,6 +25,13 @@ from .hadamard_utils import (
 
 log = setup_logger()
 
+# The model-wide rotation is fused into the saved weights, so it is part of the
+# checkpoint, not a transient augmentation. Draw it from a private generator
+# with a fixed default seed: the process-global RNG is shared with calibration
+# and every other consumer, which made two identical quantization runs write
+# different packed weights (#9689).
+ROTATION_SEED = 0
+
 
 def resolve_head_dim(config) -> typing.Optional[int]:
     """Return the attention head width, honoring an explicit ``config.head_dim``.
@@ -217,7 +224,21 @@ def fuse_layer_norms(model: PreTrainedModel, pre_lm_head_norm_module_name: str, 
     return model
 
 
-def random_orthogonal_matrix(size, device):
+def _rotation_device(device) -> torch.device:
+    """Normalize ``None`` (the config default) to the CPU."""
+
+    return torch.device("cpu") if device is None else torch.device(device)
+
+
+def _rotation_generator(device) -> torch.Generator:
+    """Return a deterministic generator for the model-wide rotation."""
+
+    generator = torch.Generator(device=_rotation_device(device))
+    generator.manual_seed(ROTATION_SEED)
+    return generator
+
+
+def random_orthogonal_matrix(size, device, *, generator=None):
     """
     Generate a random orthogonal matrix of the specified size.
     First, we generate a random matrix with entries from a standard distribution.
@@ -231,17 +252,31 @@ def random_orthogonal_matrix(size, device):
     torch.Tensor: An orthogonal matrix of the specified size.
     """
     torch.cuda.empty_cache()
-    random_matrix = torch.randn(size, size, dtype=torch.float64).to(device)
+    if generator is None:
+        generator = _rotation_generator(device)
+    random_matrix = torch.randn(
+        size, size, dtype=torch.float64, device=_rotation_device(device), generator=generator
+    )
     q, r = linalg_dispatch("qr", random_matrix)
     q *= torch.sign(torch.diag(r)).unsqueeze(0)
     return q
 
 
-def get_orthogonal_matrix(size, mode, device):
+def get_orthogonal_matrix(size, mode, device, *, seed: int = ROTATION_SEED):
+    """Return the model-wide rotation matrix for ``mode``.
+
+    ``seed`` only affects the random draw. ``hadamard`` keeps its fixed Walsh
+    basis but draws its sign vector from the same private generator so it is
+    reproducible too.
+    """
+
     if mode == "random":
-        return random_orthogonal_matrix(size, device)
+        generator = torch.Generator(device=_rotation_device(device))
+        generator.manual_seed(int(seed))
+        return random_orthogonal_matrix(size, device, generator=generator)
     elif mode == "hadamard":
-        return random_hadamard_matrix(size, device)
+        generator = torch.Generator().manual_seed(int(seed))
+        return random_hadamard_matrix(size, device, generator=generator)
     else:
         raise ValueError(f"Unknown mode {mode}")
 
@@ -341,10 +376,11 @@ def rotate_ov_proj(layer, head_num, head_dim, plan: ModulePlan = None, attn_pare
 
 @torch.inference_mode()
 def rotate_model(model: PreTrainedModel, rotate_mode: str, device: torch.device, lm_head_name: str,
-                 layers_node: str, Q=None, plan: ModulePlan = None, embedding_name: str = None):
+                 layers_node: str, Q=None, plan: ModulePlan = None, embedding_name: str = None,
+                 seed: int = ROTATION_SEED):
     Q = (
         get_orthogonal_matrix(
-            model.config.hidden_size, rotate_mode, device
+            model.config.hidden_size, rotate_mode, device, seed=seed
         )
         if Q is None
         else Q
