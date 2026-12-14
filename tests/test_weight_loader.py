@@ -1222,3 +1222,26 @@ def test_inplace_validation_errors_preserve_existing_tensors(tmp_path, invalid_s
         load_into_existing(model, checkpoint, strict=True)
     for name, tensor in model.state_dict().items():
         assert torch.equal(tensor, before[name]), name
+
+
+@pytest.mark.parametrize("in_place", [False, True], ids=["placement", "in-place"])
+def test_integral_dtype_mismatch_is_rejected(tmp_path, in_place):
+    """A packed integer tensor must not be silently stored under another dtype.
+
+    The slot declares int32; an int16 checkpoint tensor has no lossless cast
+    (the words are bit fields), so the load must fail instead of replacing the
+    buffer and decoding a different layout.
+    """
+
+    model = nn.Module()
+    model.register_buffer("qweight", torch.zeros(2, 2, dtype=torch.int32))
+    checkpoint = tmp_path / "model.safetensors"
+    save_file({"qweight": torch.zeros(2, 2, dtype=torch.int16)}, str(checkpoint))
+
+    with pytest.raises(ValueError, match=r"qweight.*torch\.int16.*torch\.int32"):
+        if in_place:
+            load_into_existing(model, str(checkpoint))
+        else:
+            WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
+
+    assert model.qweight.dtype is torch.int32

@@ -5702,7 +5702,7 @@ def _load_key_converted_safetensors(
     # This loader does not retie: `_tie_weights_after_checkpoint_load`
     # runs right after this call and ties with `missing_keys`, which keeps a
     # checkpoint that stores a deliberately distinct `lm_head` untied.
-    from ..weight_loader import set_module_tensor_to_device
+    from ..weight_loader import set_module_tensor_to_device, validate_checkpoint_dtype
 
     by_shard: Dict[str, List[Tuple[str, str, object]]] = {}
     for shard, source_name, runtime_name, param_device in placed:
@@ -5713,6 +5713,13 @@ def _load_key_converted_safetensors(
         with safe_open(shard, framework="pt", device="cpu") as handle:
             for source_name, runtime_name, param_device in entries:
                 value = handle.get_tensor(source_name)
+                validate_checkpoint_dtype(
+                    runtime_name,
+                    source_name,
+                    shard,
+                    value.dtype,
+                    model_state[runtime_name].dtype,
+                )
                 new_dtype = dtype
                 if dtype is not None and torch.is_floating_point(value):
                     if keep_in_fp32_modules is not None and dtype == torch.float16:
