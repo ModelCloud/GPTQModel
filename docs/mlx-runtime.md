@@ -669,6 +669,38 @@ and 31 alternating synchronized runs. BF16 changed only within run noise
 because both sides use the same BF16 dispatch. The native Metal validation
 records the FP16 penalty and final fixed-run timings in pull request #9365.
 
+### SealKV MLX update failure and retry
+
+`SealKVMlxCache.update_and_fetch()` stages the next sink, packed, tail or
+compacted chunk and constructs the complete K/V readout. Before issue #9495,
+the cache already published `_chunks` and advanced `offset` before caller-side
+`mx.eval` ran. A compilation, allocation or Metal launch failure could then
+leave the cache ahead of its valid state. The [current update
+implementation](../gptqmodel/utils/sealkv_mlx_cache.py) evaluates the complete
+readout first and publishes only after it succeeds, matching `attend_packed()`
+and `TurboQuantMlxCache.update_and_fetch()`.
+
+| Evaluation boundary | Previous flow | Current flow |
+| --- | --- | --- |
+| First update fails | Cache already contains the input K/V chunk and reports its tokens | Cache remains empty with offset zero |
+| Later update fails | Prior chunks remain beside an unpublished-looking staged chunk in the committed list | Only prior committed chunks and offset remain |
+| Caller retries | Retry appends after phantom tokens | Retry stages and commits the same tokens once |
+
+```mermaid
+flowchart TD
+    A[Committed cache state] --> B[Stage sink, packed, tail or compacted chunk]
+    B --> C[Build complete K and V readout]
+    C --> D{Metal evaluation succeeds}
+    D -->|yes| E[Commit chunks and offset]
+    E --> F[Return K and V]
+    D -->|no| G[Discard staged references]
+    G --> A
+```
+
+The regression injects evaluation failure on both the empty and warm cache,
+asserts that `_chunks` and `offset` do not move, and verifies that a valid retry
+commits the tokens once.
+
 The tested FP32 cache outputs match the Torch
 `SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
 codebooks. Sliding-window models are rejected because the SealKV window
