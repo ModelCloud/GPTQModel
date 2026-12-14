@@ -579,12 +579,12 @@ Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-C
 |---|---|---|---|
 | Qwen3-0.6B | QK-Balanced Rate-2, layer 0 | 32K / 64K / 128K | 85.8% / 81.0% / 88.4%. All eight KV heads improved at each length. |
 | Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
-| Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 6.3% at layer 3 and 3.0% at layer 7. At each layer, 7/12 document/head pairs improved. |
+| Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 8.9% at layer 3 and 6.4% at layer 7. At each layer, 7/12 document/head pairs improved. |
 | Qwen4-35B-A3B | Two-direction fit, layers 3 and 7 | 768 | 22.8% at layer 3 and 20.7% at layer 7. At each layer, 10/12 document/head pairs improved. |
 
-The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The Qwen4 probe used six documents and both KV heads. Its worst pair at layer 7 had 37.1% higher output error than stock. It tested checkpoint-derived balancing with a 256-wide head in a research harness. The shipped QK-balanced generation preset targets MLX Qwen3 with 128-wide heads. The Qwen4 two-direction fit used a directly constructed MLX cache on captured activations. Qwen4 long-context and generation quality remain unmeasured.
+The Qwen3 long contexts are nested prefixes of one stream per checkpoint. The Qwen4 rows use the same six documents and both KV heads. The worst layer-7 pair had 37.1% higher output error than stock with balancing and 22.7% higher error with the fit. Qwen4 balancing used a research transform for 256-wide heads. The fit used the MLX cache on captured activations. Qwen4 generation quality and long-context gains remain unmeasured.
 
-[QK balancing measurements](sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) · [Two-direction fit quality data](../research/sealkv_value_contrast_metal_quality.csv) · [Qwen4 paired results](../research/sealkv_qwen4_balancing.csv)
+Use `SealKVConfig.dynamic` to reproduce the Qwen3 layer selections. The named presets enable their feature across eligible modules. [Configuration and module patterns](sealkv-k2v2-research.md#shared-tables-in-the-runtime) · [Checkpoint validation](sealkv-k2v2-research.md#validating-module-selection-on-checkpoints) · [Paired Qwen4 results](../research/sealkv_policy_q4.csv)
 
 ### SealKV codec on Metal
 

@@ -370,7 +370,7 @@ k3v2 = SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3")
 The preset supplies the same 1,024-entry lookup table to both key and value
 encoding and decoding. The bit widths control the packed payload independently
 of the table. Stock `cptc` is the default. See the
-[SealKV experiments](sealkv-k2v2-research.md#shared-tables-in-the-runtime).
+[SealKV configuration reference](sealkv-k2v2-research.md#shared-tables-in-the-runtime) for the `balance`, `two_direction_fit`, and `dynamic` fields and the measured Qwen module-selection patterns.
 
 The cache protects the first 128 tokens and a recent window
 of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
