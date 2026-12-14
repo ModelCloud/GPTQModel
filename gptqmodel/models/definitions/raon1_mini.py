@@ -82,17 +82,59 @@ class Raon1MiniQModel(BaseQModel):
                 return x, {**module_kwargs, "cache": None, "layer_idx": index}
         return x, module_kwargs
 
-    def quantize(self, *args, **kwargs):
-        if self.model.config.raon_mxfp8_config:
-            raise NotImplementedError(
-                "Raon MXFP8 source re-quantization is not qualified; use a dense Raon checkpoint."
-            )
-        return super().quantize(*args, **kwargs)
-
     def pre_quantize(self, module, module_path: str | None = None):
+        # The released checkpoint stores routed experts as MXFP8 blocks. The
+        # looper quantizes one layer at a time, so expand only this layer's
+        # experts to dense weights before the normal W4 path sees them. The
+        # checkpoint remains the lazy source for every other layer.
+        module = super().pre_quantize(module, module_path=module_path)
         if self.model.config.raon_mxfp8_config:
-            raise NotImplementedError("Raon MXFP8 source re-quantization is not qualified.")
-        return super().pre_quantize(module, module_path=module_path)
+            self._materialize_mxfp8_experts(module)
+        return module
+
+    @staticmethod
+    def _materialize_mxfp8_experts(module) -> None:
+        import torch
+        from torch import nn
+
+        from ..ports.raon1_mini.modeling_raon1_mini import (
+            Raon1MiniRoutedLinear,
+            dequantize_mxfp8,
+        )
+
+        dense_dtype = next(
+            (
+                parameter.dtype
+                for parameter in module.parameters()
+                if parameter.is_floating_point() and parameter.dtype != torch.float8_e4m3fn
+            ),
+            torch.bfloat16,
+        )
+        for name, child in list(module.named_modules()):
+            if not isinstance(child, Raon1MiniRoutedLinear):
+                continue
+            if child.weight.dtype != torch.float8_e4m3fn:
+                continue
+            if child.weight.is_meta:
+                raise RuntimeError(
+                    f"Raon MXFP8 expert `{name}` was not materialized before quantization."
+                )
+            parent = module
+            parts = name.split(".")
+            for part in parts[:-1]:
+                parent = getattr(parent, part)
+            dense = nn.Linear(
+                child.in_features,
+                child.out_features,
+                bias=child.bias is not None,
+                device=child.weight.device,
+                dtype=dense_dtype,
+            )
+            with torch.no_grad():
+                dense.weight.copy_(dequantize_mxfp8(child.weight, child.weight_scale_inv, dense_dtype))
+                if child.bias is not None:
+                    dense.bias.copy_(child.bias.to(dense_dtype))
+            setattr(parent, parts[-1], dense)
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         # Let the base hook consume the captured per-layer-type mask/rotary state
