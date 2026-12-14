@@ -96,7 +96,7 @@ results below for that build.
 | `torch.cuda.get_device_capability` | SAFE (concurrent) | kernel dispatch | Pure metadata query. |
 | `torch.cuda.get_device_properties` | SAFE (concurrent) | VRAM planning | Pure metadata query. |
 | `torch.cuda.current_device` | SAFE (concurrent) | device bookkeeping | Thread-local, no lock contention. Never cache a capability or support result under an indexless `cuda` device; resolve the calling thread's ordinal first, or two threads on different GPUs share one entry (#9608). |
-| `torch.cuda.set_device` | SAFE (concurrent) | worker entry points | Thread-local. Set it explicitly in every worker; the probe asserts isolation. |
+| `torch.cuda.set_device` | SAFE (concurrent) | worker entry points, backend cache release | Thread-local. Set it explicitly in every worker; the probe asserts isolation. A helper that switches device for a side effect must restore the caller's device in a `finally`; `MemTracker`'s auto-GC used to leave the releasing thread pinned to the GC'd GPU (#9609). |
 | `torch.cuda.current_stream` | SAFE (concurrent), thread-local | copies, events | Returns the calling thread's stream. Never cache another thread's stream. |
 | `torch.cuda.Stream` | SAFE (concurrent), per-thread | forward workers | Create one stream per worker; do not share a stream across threads. |
 | `torch.cuda.stream` (context manager) | SAFE (concurrent), per-thread | scoped work | Only affects the calling thread. |
