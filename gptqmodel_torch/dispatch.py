@@ -513,6 +513,19 @@ class ContinuousDispatch:
         self._ids = set()
         self._lock = Lock()
 
+    @property
+    def conditional(self):
+        return self._conditional
+
+    @conditional.setter
+    def conditional(self, adapter):
+        # Capture the adapter's optional protocol once. Generation then calls
+        # the hooks directly instead of probing the adapter on every request.
+        self._conditional = adapter
+        self._valid_prompt_token = getattr(adapter, "valid_prompt_token", None)
+        self._prepare_prompt = getattr(adapter, "prepare_prompt", None)
+        self._requires_rotary_context = bool(getattr(adapter, "requires_rotary_context", False))
+
     def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None):
         if self.requires_source and processor_inputs is None:
             raise ValueError("Encoder-decoder generation requires source processor_inputs and decoder prompt IDs")
@@ -527,8 +540,8 @@ class ContinuousDispatch:
                 if (
                     processor_inputs is not None
                     and not self.requires_source
-                    and hasattr(self.conditional, "valid_prompt_token")
-                    and self.conditional.valid_prompt_token(token, self.vocab_size)
+                    and self._valid_prompt_token is not None
+                    and self._valid_prompt_token(token, self.vocab_size)
                 ):
                     continue
                 raise ValueError("prompt token ID outside model vocabulary")
@@ -540,9 +553,9 @@ class ContinuousDispatch:
                 if self.conditional is None:
                     raise ValueError("This dispatcher accepts token IDs only")
                 context = self.conditional.new_context(processor_inputs)
-                if hasattr(self.conditional, "prepare_prompt"):
-                    tokens = self.conditional.prepare_prompt(tokens, context)
-            elif not self.replay_prefix and getattr(self.conditional, "requires_rotary_context", False):
+                if self._prepare_prompt is not None:
+                    tokens = self._prepare_prompt(tokens, context)
+            elif not self.replay_prefix and self._requires_rotary_context:
                 context = self.conditional.new_context()
                 context.text_forward = self.forward
             req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens))
