@@ -101,6 +101,12 @@ and the role-only embedding kernel. Exercise HIP aliases, explicit ROCm,
 NVIDIA behavior, concrete ordinals, and architecture rejection where relevant.
 Mocks establish dispatch behavior; they do not establish kernel correctness.
 
+Validate an explicit placement against the instantiated model before reading a
+checkpoint. Every rule must name a module, parameter or buffer, and every tensor
+must resolve to exactly one target. An unmatched rule is a typo, not an implicit
+fallback to the root rule; `WeightLoader.load` must raise before it moves any
+weight.
+
 For newly enabled inference paths, follow
 `../gptqmodel-torch-oracle-numerics/SKILL.md`, run on actual target hardware,
 and report exact hardware/runtime and any remaining gaps. Preserve packed

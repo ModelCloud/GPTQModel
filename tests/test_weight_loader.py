@@ -125,6 +125,35 @@ def test_placement_is_explicit():
         Placement({"layers.[3:1]": "cpu"})
 
 
+def test_load_rejects_a_rule_that_matches_no_module(tmp_path):
+    """A typo in an explicit placement must fail before any payload is read."""
+
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+
+    with pytest.raises(PlacementError, match="matches no module"):
+        WeightLoader(Placement({"": "cpu", "layers.0.nope": "cuda:0"})).load(model, str(tmp_path))
+
+    # The rejection happens before the checkpoint is applied.
+    assert model.layers[0].proj.weight.device.type == "meta"
+
+
+def test_load_accepts_a_rule_that_names_a_tensor(tmp_path):
+    """Tensor paths are legal rules; only a rule matching nothing is a typo."""
+
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+
+    report = WeightLoader(
+        Placement({"": "cpu", "layers.0.proj.weight": "cpu"})
+    ).load(model, str(tmp_path))
+
+    assert not report.missing and not report.unexpected
+    assert model.layers[0].proj.weight.device.type == "cpu"
+
+
 def test_split_is_contiguous_and_even():
     placement = Placement.split("layers", 10, ["cuda:0", "cuda:1", "cuda:2"], overrides={"head": "cuda:2"})
     owners = [placement.resolve(f"layers.{i}.w").execution.index for i in range(10)]

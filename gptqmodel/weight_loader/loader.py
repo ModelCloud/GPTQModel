@@ -321,6 +321,10 @@ class WeightLoader:
 
         index = _selected_checkpoint_index(checkpoint)  # validate owners before touching the model
         placement = self._bind(model, dtype=self.dtype)
+        # A rule that names nothing is a typo, not an implicit fallback. Fail
+        # before reading any payload so the misplaced weights are never
+        # published. ``check_rules`` leaves partial ``modules=`` loads usable.
+        placement.check_rules(model)
         report = LoadReport()
         tied = find_tied_parameters(model)
         state = model.state_dict(keep_vars=True)
@@ -474,6 +478,7 @@ class WeightLoader:
         """
 
         placement = self._bind(model)
+        placement.check_rules(model)
         targets = _subtree_targets(model, placement)
         root = targets.get("")
         # transformers reads ``hf_device_map`` values as storage tiers
