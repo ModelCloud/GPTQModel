@@ -25,11 +25,21 @@ def make_model(**overrides):
     # Only inspect/import installed package files. Unique namespaces prevent a
     # deliberate legacy-method mutation from leaking into the next test.
     root = package_source_dir()
+    ports_root = root.parent
     name = f"ripple_audit_{next(COUNTER)}"
     package = types.ModuleType(name)
-    package.__path__ = [str(root)]
+    package.__path__ = [str(ports_root)]
     sys.modules[name] = package
-    spec = importlib.util.spec_from_file_location(name + ".modeling_ricursive", root / "modeling_ricursive.py")
+    # The modeling file is written as a member of the `ricursive` package and
+    # imports `..runtime`. Mirror that parent so the isolated copy resolves the
+    # same package-owned runtime module instead of importing beyond top level.
+    sys.modules[name + ".runtime"] = importlib.import_module("gptqmodel.models.ports.runtime")
+    subpackage = types.ModuleType(name + ".ricursive")
+    subpackage.__path__ = [str(root)]
+    sys.modules[name + ".ricursive"] = subpackage
+    spec = importlib.util.spec_from_file_location(
+        name + ".ricursive.modeling_ricursive", root / "modeling_ricursive.py"
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

@@ -15,7 +15,7 @@ def oracle(model, ids, shards=2, trace=None):
     positions = torch.arange(ids.shape[1], device=ids.device)
 
     def norm(x, layer):
-        return (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + layer.eps)).to(
+        return (x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + layer.variance_epsilon)).to(
             dtype
         ) * layer.weight
 
@@ -24,7 +24,7 @@ def oracle(model, ids, shards=2, trace=None):
         partials = [F.linear(a, b) for a, b in zip(x.chunk(shards, -1), weight.chunk(shards, -1))]
         return torch.stack(partials).sum(0, dtype=dtype)
 
-    x = F.embedding(ids, model.model.embed_tokens.weight)
+    x = F.embedding(ids, model.model.token_embedding.weight)
     if model.config.embed_scale is not None:
         x = x * model.config.embed_scale
     seed = x
@@ -33,17 +33,17 @@ def oracle(model, ids, shards=2, trace=None):
         att = layer.self_attn
         h = norm(x, layer.input_layernorm)
         q = norm(
-            F.linear(h, att.q_proj.weight).reshape(batch, length, att.num_heads, att.head_dim), att.q_norm
+            F.linear(h, att.q.weight).reshape(batch, length, att.num_heads, att.head_dim), att.q_norm
         ).transpose(1, 2)
         k = norm(
-            F.linear(h, att.k_proj.weight).reshape(batch, length, att.num_kv_heads, att.head_dim), att.k_norm
+            F.linear(h, att.k.weight).reshape(batch, length, att.num_kv_heads, att.head_dim), att.k_norm
         ).transpose(1, 2)
         value_input = h
         if model.config.use_valres:
             blend = att.value_res_lambda.float().sigmoid().to(dtype)
             value_input = (seed.float() + blend.float() * (h.float() - seed.float())).to(dtype)
         v = (
-            F.linear(value_input, att.v_proj.weight)
+            F.linear(value_input, att.v.weight)
             .reshape(batch, length, att.num_kv_heads, att.head_dim)
             .transpose(1, 2)
         )
@@ -70,17 +70,17 @@ def oracle(model, ids, shards=2, trace=None):
         values = (probability @ v.float()).to(dtype).transpose(1, 2).reshape(batch, length, -1)
         if model.config.use_gated_attention:
             values = values * F.linear(h, att.g_proj.weight).float().sigmoid().to(dtype)
-        projected = row_linear(values, att.o_proj.weight)
+        projected = row_linear(values, att.out.weight)
         if trace is not None:
-            trace[f"model.layers.{index}.self_attn.o_proj"] = projected
+            trace[f"model.layers.{index}.self_attn.out"] = projected
         x = x + norm(projected, layer.post_attention_layernorm)
         h = norm(x, layer.pre_feedforward_layernorm)
-        gate, up = F.linear(h, layer.mlp.gate_proj.weight), F.linear(h, layer.mlp.up_proj.weight)
+        gate, up = F.linear(h, layer.mlp.gate.weight), F.linear(h, layer.mlp.up.weight)
         if model.config.ffn_clamp_threshold:
             clamp = model.config.ffn_clamp_threshold
             gate, up = gate.clamp(max=clamp), up.clamp(min=-clamp, max=clamp)
-        projected = row_linear(F.silu(gate) * up, layer.mlp.down_proj.weight)
+        projected = row_linear(F.silu(gate) * up, layer.mlp.down.weight)
         if trace is not None:
-            trace[f"model.layers.{index}.mlp.down_proj"] = projected
+            trace[f"model.layers.{index}.mlp.down"] = projected
         x = x + norm(projected, layer.post_feedforward_layernorm)
     return F.linear(norm(x, model.model.norm), model.lm_head.weight)

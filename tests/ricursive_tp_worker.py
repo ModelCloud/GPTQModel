@@ -9,6 +9,20 @@ import shutil
 import sys
 import tempfile
 
+
+# torchrun puts this script's directory first on sys.path, where
+# `tests/kernels` shadows the installed `kernels` package imported by
+# transformers. Put the repository root first and keep the helper directory
+# available but behind site-packages so the worktree, not an installed copy,
+# supplies `gptqmodel` and `gptqmodel_torch`.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE in sys.path:
+    sys.path.remove(_HERE)
+    sys.path.append(_HERE)
+_ROOT = os.path.dirname(_HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 import torch
 import torch.distributed as dist
 from ricursive_test_utils import make_model

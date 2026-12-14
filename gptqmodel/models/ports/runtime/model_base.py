@@ -17,6 +17,7 @@ from itertools import cycle
 
 import torch
 from torch import nn
+from transformers.distributed.mixin import DistributedMixin
 from transformers.generation import GenerationConfig
 from transformers.loss.loss_utils import LOSS_MAPPING
 from transformers.utils.output_capturing import _CAN_RECORD_REGISTRY
@@ -32,7 +33,7 @@ def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:
         op(tensor, *args, **kwargs)
 
 
-class PreTrainedModel(nn.Module):
+class PreTrainedModel(nn.Module, DistributedMixin):
     """Minimal package-owned model base used by all ports."""
 
     config_class = None
@@ -208,6 +209,10 @@ class PreTrainedModel(nn.Module):
 
     def post_init(self) -> None:
         """Collect per-model load metadata, then initialize and tie weights."""
+        # Mirrors the framework base: publish each model's tensor/expert/FSDP
+        # plans onto the top-most model before checkpoint loading. Without this,
+        # `from_pretrained(tp_plan=...)` sees a `None` plan.
+        self.init_parallel_plans()
         self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(all_submodels=False)
         self._keep_in_fp32_modules = set(self._keep_in_fp32_modules or ())
         self._keep_in_fp32_modules_strict = set(self._keep_in_fp32_modules_strict or ())

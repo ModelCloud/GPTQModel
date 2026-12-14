@@ -187,14 +187,14 @@ def test_tied_embeddings_construct_resize_and_roundtrip(tmp_path, via_config):
         model = type(untied)(config).eval()
     else:
         model = make_model(tie_word_embeddings=True)
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     model.resize_token_embeddings(70)
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     ids = torch.tensor([[3, 65, 69]])
     expected = model(ids, use_cache=False).logits
     model.save_pretrained(tmp_path)
     restored = type(model).from_pretrained(tmp_path).eval()
-    assert restored.lm_head.weight is restored.model.embed_tokens.weight
+    assert restored.lm_head.weight is restored.model.token_embedding.weight
     torch.testing.assert_close(restored(ids, use_cache=False).logits, expected)
 
 
