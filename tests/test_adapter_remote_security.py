@@ -257,7 +257,7 @@ def test_remote_weight_digest_mismatch_fails_before_safetensors_load(
 
     monkeypatch.setattr(remote, "hf_hub_download", fake_hf_hub_download)
     monkeypatch.setattr(
-        "gptqmodel.adapter.adapter.safetensors.torch.load_file",
+        "gptqmodel.adapter.adapter.safetensors_load_file",
         lambda *_args, **_kwargs: pytest.fail("unverified adapter weights were loaded"),
     )
     adapter = Lora(rank=2, path="trusted/adapter")
