@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ModelDouble
 from torch import nn
 
 import gptqmodel.looper.weight_only_looper as weight_only_looper_module
@@ -138,10 +139,9 @@ class _TinyModel(nn.Module):
         self.lm_head = nn.Linear(4, 8, bias=False)
 
 
-class _FakeQModel:
+class _FakeQModel(ModelDouble):
     def __init__(self, qcfg):
-        self.model = _TinyModel()
-        self.quantize_config = qcfg
+        super().__init__(model=_TinyModel(), quantize_config=qcfg)
         self.layer_modules_strict = True
         self.lm_head = "lm_head"
         self.tokenizer = None
@@ -154,6 +154,9 @@ class _FakeQModel:
         return []
 
     def simple_layer_modules(self, **_kwargs):
+        return [["linear"]]
+
+    def full_layer_modules(self, **_kwargs):
         return [["linear"]]
 
     def pre_quantize(self, module, module_path=None):

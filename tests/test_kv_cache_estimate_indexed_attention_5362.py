@@ -64,9 +64,14 @@ def test_indexed_attention_estimate_matches_the_native_cache():
         with torch.no_grad():
             output = model(torch.randint(3, config.vocab_size, (1, tokens)), use_cache=True)
         layer = output.past_key_values.layers[0]
-        measured = sum(
-            tensor.nbytes for tensor in (layer.keys, layer.values, layer.indexer_keys)
-        )
+        # Transformers 5.26 keeps the sparse indexer keys in the compressed
+        # state stream (`compressed_states["indexer"]`); the older
+        # `indexer_keys` attribute no longer exists.
+        assert "indexer" in layer.compressed_states
+        retained = [layer.keys, layer.values]
+        retained.extend(layer.compressed_states.values())
+        retained.extend(layer.compression_tails.values())
+        measured = sum(tensor.nbytes for tensor in retained)
         estimated = estimate.kv_bytes_for(tokens)
         assert estimated == measured, (tokens, estimated, measured)
         assert estimate.kv_bytes_for(tokens, batch_size=2) == 2 * measured
