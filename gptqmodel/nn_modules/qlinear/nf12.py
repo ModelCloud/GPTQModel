@@ -37,8 +37,12 @@ from ...utils.torch import dynamo_is_compiling
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nf12_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, linear_fp32_reduce, recover_nonfinite_cpu_linear
-from ._runtime_cache import tensor_cache_key
+from ._numerics import (
+    autocast_active,
+    bias_narrows_losslessly,
+    linear_fp32_reduce,
+    recover_nonfinite_cpu_linear,
+)
 
 
 log = setup_logger()
@@ -212,7 +216,6 @@ class NF12Linear(WeightOnlyQuantLinear):
             **kwargs,
         )
         self._compiled_forward = None
-        self._native_exact_bias_key = None
         self.requested_exp_base = exp_base
         self._exp_base_value: int | None = None
         self._exp_base_tensor: torch.Tensor | None = None
@@ -313,7 +316,6 @@ class NF12Linear(WeightOnlyQuantLinear):
         self._exp_base_value = None
         self._exp_base_tensor = None
         self._exp_base_version = None
-        self._native_exact_bias_key = None
         self._invalidate_compiled()
 
     def _normalize_inference_buffers(self) -> None:
@@ -531,17 +533,21 @@ class NF12Linear(WeightOnlyQuantLinear):
         # kernel (#5305).
         if torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)):
             return None
-        # Keep the checkpoint tensor in FP32. A BF16-equivalent bias can
-        # supply the native kernel's operand while its verified value is live.
+        hip_path = _hip_path(x.device)
+        # Keep the checkpoint tensor in FP32. Recheck the live values each call
+        # because ``bias.data.fill_`` changes storage without advancing
+        # ``_version``; a cached verdict can therefore describe an older bias.
+        # Exact FP32-to-BF16 eligibility remains CUDA-only; HIP keeps its
+        # existing matching-dtype requirement.
         if bias is not None and bias.dtype != x.dtype:
-            if self._native_exact_bias_key is None or tensor_cache_key(bias) != self._native_exact_bias_key:
+            if hip_path or not bias_narrows_losslessly(bias, x.dtype):
                 return None
             bias = bias.to(x.dtype)
         if self.nf12_packed.device != x.device:
             return None
         # RDNA4 has no mma.sync/wgmma, so the HIP port decodes to exact BF16 and
         # uses rocBLAS (SPEC.md 6.5). CUDA hosts keep the fused MMA kernel.
-        if _hip_path(x.device):
+        if hip_path:
             if not nf12_hip_runtime.available(x.device):
                 return None
             try:
@@ -686,15 +692,6 @@ class NF12Linear(WeightOnlyQuantLinear):
             # Python int and `int(tensor.item())` cannot run inside a traced
             # graph.
             self._exp_base()
-
-        bias = self.bias
-        self._native_exact_bias_key = None
-        if (
-            bias is not None and bias.dtype == torch.float32 and bias.is_cuda
-            and not _hip_path(bias.device)
-            and torch.equal(bias, bias.to(torch.bfloat16).to(torch.float32))
-        ):
-            self._native_exact_bias_key = tensor_cache_key(bias)
 
     def extra_repr(self) -> str:
         exponent = getattr(self, "nf12_exp_base", None)
