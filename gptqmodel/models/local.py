@@ -33,12 +33,14 @@ def _local_class(path: str):
         raise ImportError(f"{name} requires {exc.name}. Install it with `pip install 'gptqmodel[{extra}]'`.") from exc
 
 
-def _checkpoint_keys(model_id_or_path) -> list[str]:
-    """Tensor keys of a local checkpoint directory, without reading weights."""
+def _checkpoint_keys(model_id_or_path, subfolder=None) -> list[str]:
+    """Tensor keys of the selected local checkpoint, without reading weights."""
 
     from pathlib import Path
 
-    path = Path(model_id_or_path)
+    from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
+
+    path = Path(resolve_checkpoint_subfolder(model_id_or_path, subfolder))
     if not path.is_dir():
         return []
     keys: list[str] = []
@@ -141,12 +143,16 @@ class LocalModelLoader:
         # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
         kwargs.setdefault("use_kernels", False)
         if kwargs.get("key_mapping") is None:
-            key_mapping = self._native_key_mapping(model_id_or_path, kwargs["config"])
+            key_mapping = self._native_key_mapping(
+                model_id_or_path,
+                kwargs["config"],
+                subfolder=kwargs.get("subfolder"),
+            )
             if key_mapping:
                 kwargs["key_mapping"] = key_mapping
         return _local_class(self.model_class).from_pretrained(model_id_or_path, **kwargs)
 
-    def _native_key_mapping(self, model_id_or_path, config):
+    def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
         """Exact legacy -> canonical renames for a direct Transformers load.
 
         The lazy loader validates each rename against the shell; the direct
@@ -158,7 +164,12 @@ class LocalModelLoader:
 
         from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
-        keys = _checkpoint_keys(model_id_or_path)
+        try:
+            keys = _checkpoint_keys(model_id_or_path, subfolder=subfolder)
+        except Exception:
+            # Mapping discovery is optional. The framework load below retains
+            # the canonical error and trust boundary for an unreadable shard.
+            return None
         if not keys:
             return None
         try:
