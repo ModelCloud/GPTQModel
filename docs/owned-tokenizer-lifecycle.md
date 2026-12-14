@@ -395,9 +395,12 @@ build budget on its first qualifying row, so later rows take the native path.
 ### Short calibration rows
 
 `calibration_encode_ids` uses the saved graph for every plain row once one is
-verified; the 256-character floor only decides whether a row may trigger the
-one-time build. Before that change, a dataset of short rows kept paying the
-provider even after a long row had built and verified the graph.
+verified. Short rows are timed too, so a calibration set made only of short
+rows can reach the accumulated build budget; a single short row never triggers
+a build. After the build, the first few graph rows are compared with the
+provider average and the graph is retired if it is not faster. Before this
+change, a dataset of short rows never triggered a build even when its provider
+cost far exceeded the budget.
 
 | Row length | Provider pipeline | Verified graph | Speedup |
 | ---: | ---: | ---: | ---: |
