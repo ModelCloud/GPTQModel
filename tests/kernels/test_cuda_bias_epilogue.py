@@ -9,7 +9,7 @@ import torch
 from test_torch_weight_storage import state_tensors
 
 from gptqmodel.nn_modules.qlinear._numerics import (
-    _can_fuse_hip_bias,
+    _can_fuse_cpu_hip_bias,
     linear_fp32_reduce,
     matmul_fp32_reduce,
 )
@@ -171,6 +171,66 @@ def test_matmul_fp32_reduce_matches_broadcast_bias_expression():
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("operation", ["matmul", "linear"])
+def test_cuda_wide_inference_preserves_broadcast_bias_shape(dtype, operation):
+    x = torch.ones((2, 3, 32), device="cuda", dtype=dtype)
+    weight = torch.ones((32, 48), device="cuda", dtype=dtype)
+    bias = torch.full((2, 1, 48), 1, device="cuda", dtype=dtype)
+    bias[1].fill_(-33)
+
+    with torch.inference_mode():
+        actual = (
+            matmul_fp32_reduce(x, weight, bias)
+            if operation == "matmul"
+            else linear_fp32_reduce(x, weight.t(), bias)
+        )
+
+    expected = (x.double() @ weight.double() + bias.double()).to(dtype)
+    assert actual.shape == (2, 3, 48)
+    assert actual.dtype == dtype
+    assert actual[0, 0, 0] == 33
+    assert actual[1, 0, 0] == -1
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("operation", ["matmul", "linear"])
+def test_cuda_wide_backward_matches_fp64_oracle_with_broadcast_bias(dtype, operation):
+    """A trainable bias broadcasts against the original output, not the flat product."""
+    x_values = torch.ones((2, 3, 32), device="cuda", dtype=dtype)
+    weight_values = torch.ones((32, 48), device="cuda", dtype=dtype)
+    bias_values = torch.full((2, 1, 48), 1, device="cuda", dtype=dtype)
+    bias_values[1].fill_(-33)
+
+    x = x_values.detach().requires_grad_()
+    weight = weight_values.detach().requires_grad_()
+    bias = bias_values.detach().requires_grad_()
+    actual = (
+        matmul_fp32_reduce(x, weight, bias)
+        if operation == "matmul"
+        else linear_fp32_reduce(x, weight.t(), bias)
+    )
+    actual.float().sum().backward()
+
+    ref_x = x_values.detach().requires_grad_()
+    ref_weight = weight_values.detach().requires_grad_()
+    ref_bias = bias_values.detach().requires_grad_()
+    expected = (
+        ref_x.double() @ ref_weight.double() + ref_bias.double()
+    ).to(dtype)
+    expected.float().sum().backward()
+
+    assert actual.shape == (2, 3, 48)
+    assert actual.dtype == dtype
+    assert actual[0, 0, 0] == 33
+    assert actual[1, 0, 0] == -1
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(x.grad, ref_x.grad, rtol=0, atol=0)
+    torch.testing.assert_close(weight.grad, ref_weight.grad, rtol=0, atol=0)
+    torch.testing.assert_close(bias.grad, ref_bias.grad, rtol=0, atol=0)
+
+
 def test_hip_bias_fusion_scope():
     """Only ROCm low-precision calls without autocast take the fused epilogue."""
     from gptqmodel.utils.rocm import IS_ROCM
@@ -180,18 +240,18 @@ def test_hip_bias_fusion_scope():
     bias16 = torch.zeros(48, device="cuda", dtype=torch.float16)
 
     # FP32 never rounds before the add, on any platform.
-    assert _can_fuse_hip_bias(x16.float(), weight16.float(), bias16.float()) is False
-    assert _can_fuse_hip_bias(x16, weight16, bias16) is IS_ROCM
-    assert _can_fuse_hip_bias(x16, weight16, None) is False
+    assert _can_fuse_cpu_hip_bias(x16.float(), weight16.float(), bias16.float()) is False
+    assert _can_fuse_cpu_hip_bias(x16, weight16, bias16) is IS_ROCM
+    assert _can_fuse_cpu_hip_bias(x16, weight16, None) is False
     with torch.autocast("cuda"):
-        assert _can_fuse_hip_bias(x16, weight16, bias16) is False
+        assert _can_fuse_cpu_hip_bias(x16, weight16, bias16) is False
 
     # Broadcasting that the flattened 2D `addmm` input cannot express.
     x3 = torch.zeros((2, 3, 32), device="cuda", dtype=torch.float16)
     bias3 = torch.zeros((2, 1, 48), device="cuda", dtype=torch.float16)
-    assert _can_fuse_hip_bias(x3, weight16, bias3) is False
+    assert _can_fuse_cpu_hip_bias(x3, weight16, bias3) is False
     # ... while a bias that already matches the output shape still fuses.
-    assert _can_fuse_hip_bias(x3, weight16, torch.zeros((2, 3, 48), device="cuda", dtype=torch.float16)) is IS_ROCM
+    assert _can_fuse_cpu_hip_bias(x3, weight16, torch.zeros((2, 3, 48), device="cuda", dtype=torch.float16)) is IS_ROCM
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])

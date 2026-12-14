@@ -178,6 +178,7 @@ class _CudaWideMatmul(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None):
         ctx.input_shape = x.shape
+        ctx.output_features = weight.shape[-1]
         ctx.x_dtype = x.dtype
         ctx.weight_dtype = weight.dtype
         ctx.bias_shape = None if bias is None else bias.shape
@@ -186,8 +187,18 @@ class _CudaWideMatmul(torch.autograd.Function):
         # a bias-only gradient must not hold a dequantized weight until backward.
         ctx.save_for_backward(x if weight.requires_grad else None, weight if x.requires_grad else None)
         flat_x = x.reshape(-1, x.shape[-1])
+        flat_shape = (flat_x.shape[0], ctx.output_features)
+        reshape_bias = (
+            bias is not None and bias.dim() != 1 and bias.shape != flat_shape
+        )
         if bias is None:
             output = torch.mm(flat_x, weight, out_dtype=torch.float32)
+        elif reshape_bias:
+            # The bias broadcasts against the original batched output. A
+            # flattened activation cannot express that layout in ``addmm``.
+            output = torch.mm(flat_x, weight, out_dtype=torch.float32)
+            output = output.reshape(ctx.input_shape[:-1] + (ctx.output_features,))
+            output = output + bias.float()
         elif dynamo_is_compiling():
             # Inductor cannot lower `addmm(..., out_dtype=...)` (torch 2.15
             # raises `tuned_addmm() takes 3 positional arguments but 4 were
@@ -205,7 +216,7 @@ class _CudaWideMatmul(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
         saved_x, saved_weight = ctx.saved_tensors
-        grad = grad_output.reshape(-1, grad_output.shape[-1])
+        grad = grad_output.reshape(-1, ctx.output_features)
         grad_x = grad_weight = grad_bias = None
         if ctx.needs_input_grad[0]:
             grad_x = torch.mm(grad, saved_weight.t(), out_dtype=torch.float32)
@@ -214,7 +225,13 @@ class _CudaWideMatmul(torch.autograd.Function):
             flat_x = saved_x.reshape(-1, saved_x.shape[-1])
             grad_weight = torch.mm(flat_x.t(), grad, out_dtype=torch.float32).to(ctx.weight_dtype)
         if ctx.needs_input_grad[2]:
-            grad_bias = grad.float().sum_to_size(ctx.bias_shape).to(ctx.bias_dtype)
+            output_shape = ctx.input_shape[:-1] + (ctx.output_features,)
+            grad_bias = (
+                grad_output.reshape(output_shape)
+                .float()
+                .sum_to_size(ctx.bias_shape)
+                .to(ctx.bias_dtype)
+            )
         return grad_x, grad_weight, grad_bias
 
 
@@ -537,7 +554,9 @@ def linear_fp32_reduce(x, weight, bias=None):
             return _reshape_reduced(_CudaWideMatmul.apply(x, weight.t(), bias), shape)
         output = torch.mm(x.reshape(-1, x.shape[-1]), weight.t(), out_dtype=torch.float32)
         if bias is not None:
-            output = output + bias.float()
+            # A bias with more than one dimension broadcasts against the
+            # original output shape, not the flattened 2-D product.
+            output = output.reshape(shape) + bias.float()
         return _reshape_reduced(output.to(x.dtype), shape)
     if _fuse_bias_epilogue(x, weight, bias):
         # CPU/HIP may round or overflow the product before a separate bias
