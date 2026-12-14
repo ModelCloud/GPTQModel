@@ -159,6 +159,7 @@ def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
     "kb,codebook,dtype,group",
     [
         (2, "cptc-rate2", mx.bfloat16, 4),
+        (3, "cptc-rate3", mx.bfloat16, 4),
         (3, "cptc-rate3", mx.float16, 4),
         (3, "cptc-rate3", mx.float16, 2),
         (3, "cptc-rate3", mx.bfloat16, 1),
@@ -172,7 +173,7 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     modes = []
 
     def record_mode(matrix, storage_tile):
-        modes.append(matrix)
+        modes.append((matrix, storage_tile))
         return tile_kernel(matrix, storage_tile)
 
     monkeypatch.setattr(sealkv_mlx_attention, "_packed_tile_kernel", record_mode)
@@ -187,7 +188,8 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     k, v = (mx.random.normal((2, 2, 1, 128), dtype=dtype) for _ in range(2))
     scale = 128**-0.5
     actual = cache.attend_packed(q, k, v, scale)
-    assert modes and any(modes) == (group == 4 and dtype == mx.bfloat16)
+    expected_matrix = group == 4 and dtype == mx.bfloat16
+    assert modes == [(expected_matrix, 96 if expected_matrix else 48)]
     dk, dv = reference.update_and_fetch(k, v)
     expected = mx.fast.scaled_dot_product_attention(q, dk, dv, scale=scale)
     assert cache.size() == reference.size() == context + 1
@@ -215,16 +217,37 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
         np.testing.assert_array_equal(np.array(observed.astype(mx.float32)), np.array(ref.astype(mx.float32)))
 
 
+@pytest.mark.parametrize(
+    "dtype,group,packed_tokens,key_bits,expected",
+    [
+        (mx.bfloat16, 4, 32368, 3, (False, 48)),
+        (mx.bfloat16, 4, 32384, 3, (True, 96)),
+        (mx.bfloat16, 4, 65136, 3, (True, 96)),
+        (mx.bfloat16, 4, 65152, 3, (True, 96)),
+        (mx.bfloat16, 1, 32384, 3, (False, 48)),
+        (mx.bfloat16, 2, 32384, 3, (False, 48)),
+        (mx.float16, 4, 32384, 3, (False, 48)),
+    ],
+)
+def test_mlx_sealkv_packed_tile_dispatch_boundaries(dtype, group, packed_tokens, key_bits, expected):
+    from gptqmodel.utils.sealkv_mlx_attention import _packed_tile_mode
+
+    assert _packed_tile_mode(dtype, group, packed_tokens, key_bits) == expected
+
+
 @pytest.mark.parametrize("protected", ["sink", "tail"])
 def test_mlx_sealkv_long_fp16_preserves_wide_protected_values(protected):
     if mx.default_device() != mx.gpu:
         pytest.skip("requires native Metal attention")
+
+    from gptqmodel.utils.sealkv_mlx import unrotate
 
     cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.float16)
     sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
     tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
     token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
     wide = mx.full(token.shape, 8192, dtype=mx.float16)
+    assert mx.max(mx.abs(unrotate(wide, cache.signs))).item() > 65504
     block = mx.zeros((1, 1, 1, cache.block_size, 128), dtype=mx.float16)
     packed_tokens = 32384
     packed = {
