@@ -1794,6 +1794,10 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 ("finalizer watcher threads", self.wait_dangling_threads)
             ),
             restore_deferred=self._finalize_deferred_runtime_weights,
+            # A layer callback that raises ``StopMainLoop`` requests a clean
+            # early stop: the loop drains and returns, and the remaining lazy
+            # shells must not be materialized as if the run had completed.
+            partial=lambda: self._loop_stop_event.is_set() and self._loop_stop_exc is None,
         )
 
     def loop(self, fallback=None, **kwargs):

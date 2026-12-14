@@ -52,6 +52,7 @@ class RunExitRecovery:
         materialize_success: _ExitStep = None,
         release_workspace: _ExitStep = None,
         release_processors_before_restore: bool = True,
+        partial: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._fence = fence
         self._release_processors = release_processors
@@ -66,6 +67,9 @@ class RunExitRecovery:
         self._restore_disk = restore_disk
         self._materialize_success = materialize_success
         self._release_workspace = release_workspace
+        #: Whether the body stopped before its last planned layer without an
+        #: error. Such a run leaves the unreached lazy shells on meta on purpose.
+        self._partial = partial
         # Both loopers release their Device-SMI handles after the fence, but
         # the weight-only contract restores its in-flight layer before that
         # release (tests/test_weight_only_failed_run_device_5011.py). The
@@ -120,6 +124,15 @@ class RunExitRecovery:
             lambda: self._restore_offloaded(strict=True),
         )
         self._required("restore disk-offloaded modules", self._restore_disk)
+        if self._partial is not None and self._partial():
+            # A layer callback can stop the loop without an error. The run
+            # deliberately leaves every unreached lazy shell on meta, so a
+            # strict full-model materialization would fail for packed sources
+            # (for example an NVFP4 checkpoint whose remaining layers were
+            # never decoded). The completed layers are already restored above.
+            self._required("repair tensor version counters", self._repair_counters)
+            self._completed = True
+            return
         self._required("materialize the completed model", self._materialize_success)
         self._required("repair tensor version counters", self._repair_counters)
         self._completed = True
