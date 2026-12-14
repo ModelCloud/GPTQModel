@@ -7,7 +7,7 @@ permuted and padded it in place, and ``forward`` narrowed it to the activation
 dtype. Both steps destroyed a finite checkpoint value the 16-bit dtype cannot
 hold (an FP32 ``-65536`` is ``-inf`` as FP16), even though the kernel adds the
 bias to its FP32 accumulator. The registered buffer is now checkpoint state;
-the padded, permuted FP32 operand is derived per launch.
+the kernel applies the padded tile permutation in its FP32 bias stage.
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.utils.marlin import (
     marlin_import_exception,
-    marlin_pad_dim,
-    marlin_permute_bias,
     marlin_runtime_available,
     marlin_runtime_error,
 )
@@ -190,8 +188,8 @@ def test_marlin_forward_cancels_wide_bias(cls, bias_dtype):
 @pytest.mark.cuda
 @pytest.mark.parametrize("cls", [MarlinLinear, AwqMarlinLinear], ids=["gptq", "awq"])
 @pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32])
-def test_marlin_bias_columns_follow_marlin_order(cls, bias_dtype):
-    """The derived launch operand must address the right output column."""
+def test_marlin_bias_operand_is_checkpoint_order(cls, bias_dtype):
+    """The launch operand stays in checkpoint order; the kernel permutes it."""
 
     _require_runtime(torch.float16)
     n = 64
@@ -206,7 +204,33 @@ def test_marlin_bias_columns_follow_marlin_order(cls, bias_dtype):
         torch.empty(1, 128, device=DEVICE, dtype=torch.float16)
     )
     assert kernel_bias.dtype is torch.float32
-    assert torch.equal(kernel_bias, marlin_permute_bias(marlin_pad_dim(bias, n, n)))
+    assert kernel_bias.shape == (n,)
+    assert torch.equal(kernel_bias, bias)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("cls", [MarlinLinear, AwqMarlinLinear], ids=["gptq", "awq"])
+@pytest.mark.parametrize(
+    ("k", "n", "group"),
+    [(128, 128, 128), (128, 104, 128), (256, 200, 32)],
+    ids=["aligned", "padded-n", "padded-k-n"],
+)
+def test_marlin_bias_columns_match_checkpoint_order(cls, k, n, group):
+    """Distinct per-column bias values must land on their own output column."""
+
+    _require_runtime(torch.float16)
+    layer = _layer(cls, k=k, n=n, group=group, dtype=torch.float16)
+    bias = torch.arange(n, device=DEVICE, dtype=torch.float32)
+    with torch.no_grad():
+        layer.register_buffer("bias", bias.clone())
+    _write_unit_weight(layer, k, n, group)
+    layer.post_init()
+
+    x = torch.ones(1, k, dtype=torch.float16, device=DEVICE)
+    with torch.inference_mode():
+        actual = layer(x)
+    expected = (float(k) + bias).to(torch.float16)
+    torch.testing.assert_close(actual[0], expected, rtol=0, atol=0)
 
 
 @pytest.mark.cuda
@@ -215,8 +239,8 @@ def test_marlin_bias_columns_follow_marlin_order(cls, bias_dtype):
     [(288, 200, 32), (256, 200, 32), (208, 256, -1)],
     ids=["both-tail", "n-tail", "k-tail-channelwise"],
 )
-def test_marlin_padded_bias_operand_is_the_tile_permutation(k, n, group):
-    """Tile padding must appear only in the launch operand, never in storage."""
+def test_marlin_padded_bias_operand_keeps_logical_width(k, n, group):
+    """The operand keeps the checkpoint width; padding is applied in-kernel."""
 
     _require_runtime(torch.float16)
     layer = _layer(AwqMarlinLinear, k=k, n=n, group=group, dtype=torch.float16)
@@ -232,8 +256,37 @@ def test_marlin_padded_bias_operand_is_the_tile_permutation(k, n, group):
     kernel_bias = layer._kernel_bias(
         torch.empty(1, k, device=DEVICE, dtype=torch.float16)
     )
-    assert kernel_bias.numel() == padded_n
-    assert torch.equal(kernel_bias, marlin_permute_bias(marlin_pad_dim(bias, n, padded_n)))
+    assert kernel_bias.numel() == n
+    assert torch.equal(kernel_bias, bias)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("cls", [MarlinLinear, AwqMarlinLinear], ids=["gptq", "awq"])
+@pytest.mark.parametrize(
+    ("k", "n", "group"),
+    [(128, 128, 128), (256, 200, 32), (128, 104, 128)],
+    ids=["aligned", "padded-n", "small-n"],
+)
+def test_marlin_bias_data_fill_is_observed(cls, k, n, group):
+    """A ``.data.fill_`` mutation must reach the next launch (no stale cache)."""
+
+    _require_runtime(torch.float16)
+    layer = _layer(cls, k=k, n=n, group=group, dtype=torch.float16)
+    with torch.no_grad():
+        layer.register_buffer(
+            "bias", torch.zeros(n, dtype=torch.float32, device=DEVICE)
+        )
+    _write_unit_weight(layer, k, n, group)
+    layer.post_init()
+
+    x = torch.full((1, k), 2.0, dtype=torch.float16, device=DEVICE)
+    with torch.inference_mode():
+        before = layer(x).clone()
+        layer.bias.data.fill_(7.0)
+        after = layer(x).clone()
+
+    assert torch.equal(before, torch.full_like(before, 2.0 * k))
+    assert torch.equal(after, torch.full_like(after, 2.0 * k + 7.0))
 
 
 @pytest.mark.cuda

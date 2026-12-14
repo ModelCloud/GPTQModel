@@ -265,7 +265,6 @@ def _stub_marlin_runtime(monkeypatch):
         ).contiguous(),
     )
     monkeypatch.setattr(marlin_module, "marlin_permute_scales", lambda scales, **kwargs: scales)
-    monkeypatch.setattr(marlin_module, "marlin_permute_bias", lambda bias: bias)
 
 
 def _marlin_layer_or_skip():

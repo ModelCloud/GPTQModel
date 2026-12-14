@@ -38,12 +38,10 @@ from ...utils.marlin import (
     marlin_is_tile_aligned,
     marlin_make_empty_g_idx,
     marlin_make_workspace_new,
-    marlin_pad_dim,
     marlin_pad_packed_qzeros,
     marlin_pad_qweight,
     marlin_pad_scales,
     marlin_padded_nk,
-    marlin_permute_bias,
     marlin_permute_scales,
     marlin_repeat_scales_on_all_ranks,
     marlin_runtime_available,
@@ -561,11 +559,10 @@ class MarlinLinear(GPTQQuantLinear):
         _transform_param(self, "scales", transform_w_s)
 
         if hasattr(self, "bias") and self.bias is not None:
-            # The kernel addresses the bias in its padded tile order, so the
-            # launch operand is derived per call (``_kernel_bias``) instead of
-            # replacing the registered buffer. ``self.bias`` therefore keeps
-            # the checkpoint width and order, and a value the activation dtype
-            # cannot hold is never narrowed here.
+            # The kernel applies the padded tile permutation to the
+            # checkpoint-order bias in its FP32 epilogue. ``self.bias``
+            # therefore keeps the checkpoint width and order, and a value the
+            # activation dtype cannot hold is never narrowed here.
             self._marlin_bias_padding = (self.out_features, padded_n)
 
         # The checkpoint's GPTQ words are now Marlin-tile-permuted and the
@@ -615,13 +612,13 @@ class MarlinLinear(GPTQQuantLinear):
         super()._save_to_state_dict(destination, prefix, keep_vars)
 
     def _kernel_bias(self, x: torch.Tensor) -> Optional[torch.Tensor]:
-        """Return the FP32, tile-ordered bias operand for this call.
+        """Return the checkpoint-order FP32 bias for this call.
 
-        ``self.bias`` keeps the checkpoint width and order. The kernel reads a
-        padded, Marlin-permuted operand and adds it in FP32, so a wide stored
-        value has to reach the launch without an intermediate 16-bit cast. The
-        derivation is a temporary operand: nothing is written back to the
-        registered buffer, and no state is retained across calls.
+        ``self.bias`` keeps the checkpoint width and order. The native bias
+        stage maps each padded Marlin tile column through the fixed 32-column
+        permutation and adds it in FP32, so no padded/permuted operand is
+        rebuilt on the Python path. A wide value the activation dtype cannot
+        hold still reaches the launch because this operand is FP32.
         """
 
         bias = self.bias
@@ -629,14 +626,9 @@ class MarlinLinear(GPTQQuantLinear):
             return None
         if bias.device != x.device:
             bias = bias.to(device=x.device)
-        source, padded = getattr(
-            self, "_marlin_bias_padding", (self.out_features, self.out_features)
-        )
         if bias.dtype != torch.float32:
             bias = bias.to(dtype=torch.float32)
-        if bias.shape != (source,):
-            bias = bias.reshape(-1)
-        return marlin_permute_bias(marlin_pad_dim(bias, source, padded))
+        return bias.reshape(-1)
 
     def _forward_checkpoint_scales(self, x: torch.Tensor) -> torch.Tensor:
         groups = self.g_idx

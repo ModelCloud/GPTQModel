@@ -27,10 +27,8 @@ from ...utils.marlin import (
     marlin_make_workspace_new,
     marlin_pad_awq_qweight,
     marlin_pad_awq_qzeros,
-    marlin_pad_dim,
     marlin_pad_scales,
     marlin_padded_nk,
-    marlin_permute_bias,
     marlin_permute_scales,
     marlin_runtime_available,
     marlin_runtime_error,
@@ -387,10 +385,9 @@ class AwqMarlinLinear(AWQuantLinear):
         self.g_idx_sort_indices = torch.empty(0, dtype=torch.int, device=device)
 
         if hasattr(self, "bias") and self.bias is not None:
-            # The kernel addresses the bias in its padded tile order, so the
-            # launch operand is derived per call (``_kernel_bias``) instead of
-            # replacing the registered buffer. ``self.bias`` therefore keeps
-            # the checkpoint width and order.
+            # The kernel applies the padded tile permutation to the
+            # checkpoint-order bias in its FP32 epilogue. ``self.bias``
+            # therefore keeps the checkpoint width and order.
             self._marlin_bias_padding = (self.out_features, padded_n)
 
         # AWQ words are now repacked and permuted into Marlin's runtime layout;
@@ -413,10 +410,11 @@ class AwqMarlinLinear(AWQuantLinear):
         super()._save_to_state_dict(destination, prefix, keep_vars)
 
     def _kernel_bias(self, x: torch.Tensor) -> Optional[torch.Tensor]:
-        """Return the FP32, tile-ordered bias operand for this call.
+        """Return the checkpoint-order FP32 bias for this call.
 
-        ``self.bias`` keeps the checkpoint width and order; the padded,
-        Marlin-permuted FP32 operand exists only for this launch.
+        ``self.bias`` keeps the checkpoint width and order. The native bias
+        stage applies the fixed Marlin tile permutation and supplies zero for
+        the padded tail, so no padded/permuted operand is rebuilt per call.
         """
 
         bias = self.bias
@@ -424,14 +422,9 @@ class AwqMarlinLinear(AWQuantLinear):
             return None
         if bias.device != x.device:
             bias = bias.to(device=x.device)
-        source, padded = getattr(
-            self, "_marlin_bias_padding", (self.out_features, self.out_features)
-        )
         if bias.dtype != torch.float32:
             bias = bias.to(dtype=torch.float32)
-        if bias.shape != (source,):
-            bias = bias.reshape(-1)
-        return marlin_permute_bias(marlin_pad_dim(bias, source, padded))
+        return bias.reshape(-1)
 
     def forward(self, x: torch.Tensor):
         if self.input_rows(x) == 0:
