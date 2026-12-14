@@ -32,6 +32,7 @@ from .gptq import (
     _device_reduction_key,
     _dynamic_group_processing_blocks,
     _move_static_groups,
+    _rank_one_outer,
     _static_group_of_column,
     accumulate_native_hessian_products,
     conv_patch_matrix,
@@ -681,10 +682,9 @@ class GPTAQ(GPTQ):
 
                 err1 = (w - q) / d
                 if P1 is None:
-                    W1[:, i:] -= err1.unsqueeze(1).matmul(Hinv1[i, i:].unsqueeze(0))
+                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:])
                 else:
-                    W1[:, i:] -= err1.unsqueeze(1).matmul(Hinv1[i, i:].unsqueeze(0)) - w.unsqueeze(1).matmul(
-                        P1[i, i:].unsqueeze(0))
+                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(w, P1[i, i:])
                 Err1[:, i] = err1
 
             Q[:, i1:i2] = Q1

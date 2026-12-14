@@ -680,6 +680,28 @@ def _propagate_block_error(
     )
 
 
+def _rank_one_outer(error: torch.Tensor, factor_row: torch.Tensor) -> torch.Tensor:
+    """Outer product of one column error and one inverse-factor row.
+
+    Every output element is one multiply of the same two operands, so this is
+    bit-identical to the K=1 ``matmul`` it replaces: the product of two
+    same-dtype operands rounds once either way. ``matmul`` dispatches a GEMM,
+    which is 1.4x-4.8x slower on CPU for the row widths and block widths the
+    quantization loop uses, and needs an extra launch on CUDA.
+
+    ``factor_row`` is normally a row of a transposed Cholesky factor, so its
+    elements are one parent-matrix row apart (stride ``N``, not 1). The
+    broadcast kernel cannot vectorize that layout; ``contiguous()`` copies at
+    most one block-width row and is a no-op when the row is already dense.
+    """
+
+    if error.dtype != factor_row.dtype:
+        # ``matmul`` refuses mixed operand dtypes. Keep that contract instead of
+        # silently promoting through the broadcast.
+        return error.unsqueeze(1).matmul(factor_row.unsqueeze(0))
+    return error.unsqueeze(1) * factor_row.contiguous()
+
+
 def accumulate_native_hessian_products(
     hessian: torch.Tensor,
     native_correction: Optional[torch.Tensor],
