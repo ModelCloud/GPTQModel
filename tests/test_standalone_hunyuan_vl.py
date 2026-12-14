@@ -171,3 +171,40 @@ def test_released_hunyuan_ocr_projection_inventory():
     assert (len(shapes), len(projections)) == (714, 168)
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "4b946dab7843593855847d33bbfdfe8f36022e5696a46b95ed8f96bb3c75468b"
+
+
+@pytest.mark.parametrize("hidden_act", ["gelu", "silu"])
+def test_vision_patch_merger_uses_configured_activation(hidden_act):
+    from transformers.models.hunyuan_vl.configuration_hunyuan_vl import HunYuanVLVisionConfig as RefConfig
+    from transformers.models.hunyuan_vl.modeling_hunyuan_vl import HunYuanVLVisionPatchMerger as RefMerger
+
+    from gptqmodel.models.ports.native.hunyuan_vl.configuration_hunyuan_vl import (
+        HunYuanVLVisionConfig,
+    )
+    from gptqmodel.models.ports.native.hunyuan_vl.modeling_hunyuan_vl import (
+        HunYuanVLVisionPatchMerger,
+    )
+
+    config = {
+        "hidden_size": 16,
+        "intermediate_size": 32,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "patch_size": 2,
+        "spatial_merge_size": 2,
+        "temporal_patch_size": 1,
+        "out_hidden_size": 32,
+        "text_hidden_size": 32,
+        "max_image_size": 16,
+        "hidden_act": hidden_act,
+    }
+    torch.manual_seed(0)
+    actual = HunYuanVLVisionPatchMerger(HunYuanVLVisionConfig(**config)).eval()
+    expected = RefMerger(RefConfig(**config)).eval()
+    expected.load_state_dict(actual.state_dict())
+
+    # Rectangular grid: the merger's convolution, activation and newline column must agree.
+    hidden_states = torch.randn(1, 4 * 6, 16)
+    with torch.inference_mode():
+        torch.testing.assert_close(actual(hidden_states, (4, 6)), expected(hidden_states, (4, 6)), rtol=0, atol=0)
