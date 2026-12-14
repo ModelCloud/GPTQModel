@@ -64,74 +64,73 @@ _RDNA4_LOW_PRECISION_WIDTHS = {
 }
 
 
+#: Measured feature-axis FP16/BF16 L2 bands, as inclusive row-count intervals
+#: per width. Each interval won on both dtypes when timed through the public
+#: dispatcher against Torch on that target; rows outside the intervals keep
+#: the Torch reduction. Wider matrices lose the native path quickly because
+#: the reduction becomes memory bound.
+_FEATURE_NORM_BANDS = {
+    "sm_89": {
+        256: ((8, 4096),),
+        384: ((8, 4096),),
+        512: ((8, 4096),),
+        640: ((8, 4096),),
+        768: ((8, 4096),),
+        1024: ((8, 2048),),
+        1536: ((8, 1536),),
+        2048: ((8, 1024),),
+        3072: ((8, 1024),),
+        4096: ((8, 768),),
+        5120: ((8, 16), (64, 768)),
+        6144: ((8, 16), (128, 512)),
+        8192: ((128, 512),),
+        11008: ((8, 512),),
+        12288: ((8, 512),),
+        14336: ((8, 512),),
+        16384: ((8, 512),),
+    },
+    "sm_120": {
+        256: ((8, 4096),),
+        384: ((8, 4096),),
+        512: ((8, 4096),),
+        640: ((8, 4096),),
+        768: ((8, 4096),),
+        1024: ((8, 4096),),
+        1536: ((8, 3072),),
+        2048: ((8, 2048),),
+        3072: ((16, 2048),),
+        4096: ((16, 1536),),
+        5120: ((128, 1024),),
+        6144: ((128, 1024),),
+        8192: ((128, 1024),),
+        11008: ((8, 768),),
+        12288: ((8, 768),),
+        14336: ((8, 768),),
+        16384: ((8, 768),),
+    },
+    "gfx1201": {
+        256: ((8, 1536),),
+        384: ((8, 1536),),
+        512: ((8, 1536),),
+        640: ((8, 1536),),
+        768: ((16, 1536),),
+        1024: ((16, 4096),),
+        1536: ((32, 4096),),
+        2048: ((32, 4096),),
+        3072: ((512, 1536), (3072, 4096)),
+        4096: ((768, 1536),),
+        5120: ((1024, 2048),),
+        11008: ((8, 128),),
+        12288: ((8, 128),),
+        14336: ((8, 128),),
+        16384: ((8, 32),),
+    },
+}
+
+
 def _feature_norm_rows_supported(rows: int, width: int, target: str) -> bool:
     """Return the measured feature-axis FP16/BF16 L2 envelope."""
-    if target == "sm_120":
-        if width == 512:
-            return 128 <= rows <= 4096
-        if width == 1024:
-            return 64 <= rows <= 4096
-        if width == 1536:
-            return 64 <= rows <= 2048
-        if width == 2048:
-            return 32 <= rows <= 2048
-        if width == 3072:
-            return 32 <= rows <= 2048
-        if width == 4096:
-            return 16 <= rows <= 1536
-        if width == 5120:
-            return 16 <= rows <= 1536
-        if width == 6144:
-            return 128 <= rows <= 1024
-        if width == 8192:
-            return 128 <= rows <= 1024
-        if width == 11008:
-            return 128 <= rows <= 1024
-        if width in (12288, 14336, 16384):
-            return 128 <= rows <= 512
-        return False
-    if target == "sm_89":
-        limits = {
-            5120: 512,
-            6144: 512,
-            8192: 512,
-            11008: 512,
-            12288: 512,
-            14336: 512,
-            16384: 512,
-        }
-        minimums = {
-            5120: 256,
-            6144: 128,
-            8192: 128,
-            11008: 256,
-            12288: 128,
-            14336: 128,
-            16384: 128,
-        }
-        return minimums.get(width, 0) <= rows <= limits.get(width, 0)
-    if target == "gfx1201":
-        if width == 512:
-            return 64 <= rows <= 1536
-        if width == 1024:
-            return 32 <= rows <= 4096
-        if width == 1536:
-            return 32 <= rows <= 4096
-        if width == 2048:
-            return 16 <= rows <= 4096
-        if width == 3072:
-            return 384 <= rows <= 1536
-        if width == 4096:
-            return 384 <= rows <= 2048
-        if width in (5120, 6144):
-            return 768 <= rows <= 2048
-        if width == 11008:
-            return 16 <= rows <= 384
-        if width in (12288, 14336):
-            return 16 <= rows and rows <= 192
-        if width == 16384:
-            return 16 <= rows and rows <= 32
-    return False
+    return any(low <= rows <= high for low, high in _FEATURE_NORM_BANDS.get(target, {}).get(width, ()))
 
 
 def _blackwell_rows_supported(rows: int, width: int, fp32: bool) -> bool:

@@ -7,9 +7,14 @@ import math
 import pytest
 import torch
 
-from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_bridge import _device_target, supported_device
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
-from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows, vector_norm, vector_norm_supported
+from gptqmodel_torch.linalg._gpu_vector_norm import (
+    _FEATURE_NORM_BANDS,
+    range_safe_vector_norm_rows,
+    vector_norm,
+    vector_norm_supported,
+)
 
 
 @pytest.fixture
@@ -366,3 +371,21 @@ def test_feature_axis_l2_rejects_unmeasured_rows(device):
     actual = linalg_dispatch("vector_norm", x, ord=2, dim=0, dtype=torch.float32)
     expected = torch.linalg.vector_norm(x, ord=2, dim=0, dtype=torch.float32)
     torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
+
+
+def test_feature_axis_bands_select_the_native_kernel_at_every_edge(device):
+    target = _device_target(device)
+    bands = _FEATURE_NORM_BANDS[target]
+    assert bands
+    for width, intervals in bands.items():
+        for low, high in intervals:
+            for rows in {low, high}:
+                x = torch.ones((width, rows), device=device, dtype=torch.float16)
+                assert vector_norm_supported(x, ord=2, dim=0, dtype=torch.float32)
+                actual = linalg_dispatch("vector_norm", x, ord=2, dim=0, dtype=torch.float32)
+                torch.testing.assert_close(
+                    actual, torch.full((rows,), math.sqrt(width), device=device), rtol=1e-6, atol=0
+                )
+            outside = torch.ones((width, high + 1), device=device, dtype=torch.float16)
+            if not any(low <= high + 1 <= end for low, end in intervals):
+                assert not vector_norm_supported(outside, ord=2, dim=0, dtype=torch.float32)
