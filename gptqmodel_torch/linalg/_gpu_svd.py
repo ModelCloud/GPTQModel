@@ -24,7 +24,7 @@ def svd_supported(
         driver is None
         and out is None
         and matrix.ndim >= 2
-        and matrix.dtype == torch.float32
+        and matrix.dtype in (torch.float32, torch.float64)
         and matrix.is_contiguous()
         and not matrix.is_neg()
         and not (torch.is_grad_enabled() and matrix.requires_grad)
@@ -116,7 +116,7 @@ def _unchecked_pinv(
 ) -> torch.Tensor:
     absolute = 0.0 if atol is None else float(atol)
     if rtol is None:
-        relative = 0.0 if absolute > 0 else max(matrix.shape[-2:]) * torch.finfo(torch.float32).eps
+        relative = 0.0 if absolute > 0 else max(matrix.shape[-2:]) * torch.finfo(matrix.dtype).eps
     else:
         relative = float(rtol)
     return load_kernel("svd", matrix.device).pinv(matrix, absolute, relative)
