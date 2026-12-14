@@ -7,8 +7,8 @@ from safetensors.torch import load_file
 from test_checkpoint_quantization import _tiny_native, assert_identical_tensors
 
 from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel.looper import stage_inputs_capture
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
-from gptqmodel.utils import looper_helpers
 
 
 def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeypatch):
@@ -17,7 +17,10 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
     checkpoint = CheckpointConfig(tmp_path / "resume")
     calibration = CalibrationConfig(dataset=rows, batch_size=2, min_length=1)
     reductions = []
-    original_normalize = looper_helpers.normalize_replay_keep_mask
+    # Patch the name the capture stage actually calls. ``stage_inputs_capture``
+    # binds the helper with ``from ... import``, so patching the defining module
+    # only works when this test happens to import it first (#8557 order bug).
+    original_normalize = stage_inputs_capture.normalize_replay_keep_mask
 
     def track(mask, layer_input):
         if torch.is_tensor(mask) and mask.ndim == 4:
@@ -43,7 +46,7 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
             extension.request_stop()
         return original_boundary(extension, boundary)
 
-    monkeypatch.setattr(looper_helpers, "normalize_replay_keep_mask", track)
+    monkeypatch.setattr(stage_inputs_capture, "normalize_replay_keep_mask", track)
     expected = run("uninterrupted", CheckpointConfig(tmp_path / "full"))
     expected_capture_reductions = reductions.copy()
     assert len(expected_capture_reductions) == 2

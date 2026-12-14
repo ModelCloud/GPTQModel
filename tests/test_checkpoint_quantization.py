@@ -475,7 +475,7 @@ def test_dynamic_quantized_tensors_equal_after_resume(tmp_path, monkeypatch):
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={
-                r"+:^model\.layers\.0\.self_attn\.q_proj$": {
+                r"+:^model\.layers\.0\.self_attn\.q$": {
                     "bits": 8,
                 },
                 r"-:^model\.layers\.1\.": {},
@@ -550,7 +550,7 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={
-                r"+:^model\.layers\.0\.self_attn\.q_proj$": {
+                r"+:^model\.layers\.0\.self_attn\.q$": {
                     "bits": 8,
                 },
             },
@@ -570,7 +570,7 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
         loaded = GPTQModel.load(
             str(tmp_path / output), device="cpu", backend=BACKEND.TORCH
         )
-        q_proj = loaded.model.model.layers[0].self_attn.q_proj
+        q_proj = loaded.model.model.layers[0].self_attn.q
         assert q_proj.bits == 8
         del loaded
         return load_file(tmp_path / output / "model.safetensors")
@@ -677,9 +677,9 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
 
 
 def test_checkpoint_identity_preserves_dynamic_rule_order():
-    specific = r"+:^model\.layers\.0\.self_attn\.q_proj$"
+    specific = r"+:^model\.layers\.0\.self_attn\.q$"
     broad = r"+:^model\.layers\.0\."
-    module_name = "model.layers.0.self_attn.q_proj"
+    module_name = "model.layers.0.self_attn.q"
 
     first = QuantizeConfig(
         bits=4,
@@ -1077,7 +1077,7 @@ def test_module_results_skip_solved_experts_after_kill(tmp_path):
     expert_gate_up = {
         name
         for name in processed(reference)
-        if ".layers.1.mlp.experts." in name and name.endswith(("gate_proj", "up_proj"))
+        if ".layers.1.mlp.experts." in name and name.endswith(("gate", "up"))
     }
     assert len(expert_gate_up) == 8 and set(saved) <= expert_gate_up
     resumed, resumed_path = run("run", 0)
@@ -1129,7 +1129,7 @@ def test_module_result_misses_when_hessian_changes(tmp_path, monkeypatch):
     process = GPTQProcessor.process
 
     def record(processor, module, *args, **kwargs):
-        if ".layers.1.mlp.experts." in module.full_name and module.name.endswith(("gate_proj", "up_proj")):
+        if ".layers.1.mlp.experts." in module.full_name and module.name.endswith(("gate", "up")):
             processed.append(module.full_name)
         return process(processor, module, *args, **kwargs)
 
