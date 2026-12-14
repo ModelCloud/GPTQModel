@@ -6412,8 +6412,28 @@ def _plan_shards(entries: List[TensorSource], max_shard_size: Optional[int]) -> 
     return shards
 
 
+def _path_is_within(path: str, root: str) -> bool:
+    """Whether ``path`` resolves to ``root`` or a descendant, symlinks included."""
+
+    roots = {os.path.abspath(root), os.path.realpath(root)}
+    candidates = {os.path.abspath(path), os.path.realpath(path)}
+    for root_path in roots:
+        for candidate in candidates:
+            try:
+                if os.path.commonpath((root_path, candidate)) == root_path:
+                    return True
+            except ValueError:
+                # Paths on different Windows drives cannot overlap.
+                continue
+    return False
+
+
 def _validate_offload_sources_outside_save_dir(
-    state_dict: Dict[str, TensorSource], save_dir: str
+    state_dict: Dict[str, TensorSource],
+    save_dir: str,
+    *,
+    models=(),
+    offload_root: Optional[str] = None,
 ) -> None:
     """Keep source artifacts out of the export directory we may rewrite or clean."""
     save_roots = (os.path.abspath(save_dir), os.path.realpath(save_dir))
@@ -6435,6 +6455,36 @@ def _validate_offload_sources_outside_save_dir(
             f"the export directory '{save_dir}'; choose a different save_dir "
             "so shard writes and cleanup cannot destroy the source."
         )
+
+    if offload_root is not None and _path_is_within(offload_root, save_dir):
+        raise ValueError(
+            f"Quantization offload root '{offload_root}' is inside the export "
+            f"directory '{save_dir}'; choose a save directory outside the "
+            "offload root so publishing the checkpoint cannot duplicate or "
+            "remove the live offload files."
+        )
+
+    # In-session file-backed modules map a run file rather than exposing an
+    # ``OffloadTensorRef`` in the state dict. Their backing files must also
+    # stay outside the directory the writer rewrites.
+    from ..weight_loader.filebacked import FILE_BACKED_ATTR
+
+    seen = set()
+    for model in models:
+        if model is None or id(model) in seen:
+            continue
+        seen.add(id(model))
+        for module_name, module in model.named_modules():
+            backed = getattr(module, FILE_BACKED_ATTR, None)
+            if not isinstance(backed, str) or backed == "source":
+                continue
+            if _path_is_within(backed, save_dir):
+                raise ValueError(
+                    f"Module '{module_name or '<root>'}' is file-backed by "
+                    f"'{backed}' inside the export directory '{save_dir}'; "
+                    "choose a save directory outside the live offload root so "
+                    "publishing the checkpoint cannot duplicate or remove it."
+                )
 
 
 def _physical_shard_identity(path: str) -> Optional[tuple[int, int, int, int]]:
