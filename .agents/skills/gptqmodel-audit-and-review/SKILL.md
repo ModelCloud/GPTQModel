@@ -93,6 +93,11 @@ and link any corresponding repository issues.
   can agree with a setter that created a stray module. Look for a
   [token-ID forward after replacement](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
 
+- For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
+  check which tokens reach the processor and which mask reaches the layer.
+- For [ByteLevel decode](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
+  check a literal whose characters all have byte mappings. A lookup-error
+  test alone misses silent corruption.
 - For measurement changes, check that padding reaches the scorer in a
   separate test from row trimming. For overlap workspace, inspect allocations
   at both top-1 and large k. See the [measurement fixtures](../gptqmodel-regression-test-design/SKILL.md#measurement-windows-batching-and-logit-capture).
@@ -135,6 +140,9 @@ and link any corresponding repository issues.
   dispatch predicate bounds the operand its kernel reads. Look for a
   [same-row batch comparison](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds)
   that distinguishes an unsafe narrow path from a valid fast path.
+- For [AWQ rounding](../gptqmodel-regression-test-design/SKILL.md#awq-affine-rounding),
+  check that the oracle widens before division and distinguishes a true
+  half-step from one created by FP32 division.
 - When a packer repairs an affine scale, compare the codes the fitter admits
   with those used to justify the repair. Check a [reachable and an excluded
   endpoint](../gptqmodel-regression-test-design/SKILL.md#asymmetric-gptq-scale-storage).

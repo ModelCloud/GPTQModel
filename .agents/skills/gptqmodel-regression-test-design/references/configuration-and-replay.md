@@ -131,11 +131,28 @@ Require each batch's native head input and one final-state entry per batch.
 Use both unequal lengths and equal-shaped distinct values. Verify a new run
 releases old state.
 
-When splitting a float mask into rows, put a `1.0` in one row and only zeros
-in another: the second row is padding in that 0/1 column. As a control, an
-entirely zero additive column keeps every token. Pass both fixtures through
-each affected container, including an actual HF Dataset, without converting
-it to a dict first. Assert hand-listed token IDs and masks after preparation.
+### Calibration mask meaning and shape
+
+Pass IDs `[[10, 11, 12], [20, 21, 22]]` with float masks
+`[[1.0, 0.5, 0.0], [0.0, 0.0, 0.0]]` through each affected container,
+including a Dataset object directly. Set `calibration_data_min_length=0`
+and `batch_size=1`. After edge trimming expect only `[10, 11]` with both
+tokens kept. Casting before testing positivity loses 11. Classifying each
+row alone can admit the entire second row. Compare with explicit integer
+masks `[[1, 1, 0], [0, 0, 0]]`. As an additive control, set every float
+entry in both rows to zero and expect all six tokens.
+For quantization changes, follow the [fractional mask fixture](../../../../tests/test_calibration_fractional_mask_9104.py)
+and compare packed tensors on a non-degenerate dataset.
+
+Reject a transposed `[3, 2]` mask for those `[2, 3]` IDs even though the
+element count matches. For one three-token row, pass integer counts
+`[[0, 1, 1, 2]]` to both boundaries. [Dataset preparation](../../../../tests/test_calibration_normalisation.py)
+must reject the extra column. [Compressed decoder replay](../../../../tests/test_attn_mask.py)
+must keep positions 0 and 2. Check the layer argument separately from the
+processor keep vector. With [batching disabled](../../../../tests/test_ernie_calibration_replay_8266.py),
+capture a nonempty causal mask and compare replay output to the native layer.
+
+### Packed rows and expert capture
 
 For packed token replay, make row **identity** observable, not just row count.
 For example, use a padded grid `[[11, 12, PAD], [21, 22, 23]]`: kept row 2
