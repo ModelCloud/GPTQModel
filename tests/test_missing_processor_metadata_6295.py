@@ -248,3 +248,18 @@ def test_checkpoint_with_broken_processor_files_still_fails(quantized_checkpoint
 
     with pytest.raises((OSError, ValueError)):
         GPTQModel.load(str(broken), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+
+
+
+def test_declared_processor_cannot_resolve_to_tokenizer(quantized_checkpoint, tmp_path, monkeypatch):
+    from gptqmodel.models import auto
+
+    broken = tmp_path / "tokenizer-fallback"
+    shutil.copytree(quantized_checkpoint, broken)
+    (broken / "processor_config.json").write_text("{}", encoding="utf-8")
+    definition = _processor_requiring_qwen2()
+    monkeypatch.setitem(auto.MODEL_MAP, "qwen2", definition)
+    monkeypatch.setitem(auto.MODEL_MAP_CASEFOLD, "qwen2", definition)
+
+    with pytest.raises(OSError, match="resolved to a tokenizer"):
+        GPTQModel.load(str(broken), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

@@ -6042,6 +6042,10 @@ class BaseQModel(nn.Module):
             return None
         try:
             processor = self._load_required_processor(model_local_path)
+            # The native loader can return a bare tokenizer for text-only
+            # checkpoints, even when a processor metadata file exists.
+            if isinstance(processor, PreTrainedTokenizerBase):
+                raise OSError(f"Required processor for `{model_local_path}` resolved to a tokenizer.")
         except UnsafeModelArtifactError:
             raise
         except (OSError, ValueError) as exc:
