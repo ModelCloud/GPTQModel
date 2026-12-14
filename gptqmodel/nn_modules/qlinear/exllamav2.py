@@ -429,7 +429,22 @@ class ExllamaV2Linear(GPTQQuantLinear):
                 exllamav2_free_q_matrix(handle)
 
         if self.bias is not None:
-            out = out + self.bias.to(device=out.device, dtype=torch.float32)
+            # Every biased launch above requests an FP32 ``out``, so
+            # ``out.float()`` is that tensor and the epilogue reduces in
+            # FP32. For an FP16/BF16/FP32 bias the elementwise kernel widens
+            # each element in-register, which is the same rounding as the
+            # previous ``bias.to(dtype=float32)`` copy but without allocating
+            # and copying a full-width bias on every forward. Any other
+            # stored bias dtype keeps the explicit FP32 cast so the
+            # arithmetic dtype is unchanged.
+            bias = self.bias
+            if bias.device != out.device or bias.dtype not in (
+                torch.float16,
+                torch.bfloat16,
+                torch.float32,
+            ):
+                bias = bias.to(device=out.device, dtype=torch.float32)
+            out = out.float() + bias
 
         if self.adapter:
             out = self.adapter.apply(x=x, out=out)

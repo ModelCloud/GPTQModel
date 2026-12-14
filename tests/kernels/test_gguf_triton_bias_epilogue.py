@@ -142,6 +142,53 @@ def test_grad_input_uses_the_differentiable_torch_path(monkeypatch):
 
 @requires_gpu
 @pytest.mark.cuda
+def test_bias_keeps_checkpoint_dtype_without_a_per_forward_fp32_copy():
+    """The epilogue widens the bias in-register; no FP32 bias copy is needed."""
+
+    _, module = _packed_pair("q4_k", 256)
+    # 16384 is exact in FP16, so the FP16 and FP32 operands are the same values.
+    fp16_bias = module.bias.detach().to(torch.float16)
+    module.bias.data = fp16_bias
+    x = torch.randn(3, 256, device="cuda", dtype=torch.float16)
+
+    with torch.inference_mode():
+        dot = module._forward_triton(x, output_dtype=torch.float32, wide_dot=False)
+        result_narrow = torch.empty_like(dot, dtype=torch.float16)
+        result_wide = torch.empty_like(dot, dtype=torch.float16)
+        kernel = gguf_triton_module._gguf_bias_cast_output_kernel
+        grid = (gguf_triton_module.triton.cdiv(dot.numel(), 256),)
+        with torch.cuda.device(x.device):
+            kernel[grid](
+                dot, fp16_bias, result_narrow, dot.shape[-1], dot.numel(), 256,
+            )
+            kernel[grid](
+                dot, fp16_bias.float(), result_wide, dot.shape[-1], dot.numel(), 256,
+            )
+        assert torch.equal(result_narrow, result_wide)
+
+        module(x)
+        torch.cuda.synchronize()
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU]
+        ) as profile:
+            actual = module(x)
+        copies = sum(
+            event.count
+            for event in profile.key_averages()
+            if event.key == "aten::_to_copy"
+        )
+        assert copies == 0, f"FP16 bias forward still converts a tensor {copies} times"
+
+        module.bias.data = fp16_bias.float()
+        widened = module(x)
+        module.bias.data = fp16_bias
+
+    assert actual.dtype == torch.float16
+    assert torch.equal(actual, widened)
+
+
+@requires_gpu
+@pytest.mark.cuda
 @pytest.mark.parametrize("shape", [(0, 256), (2, 0, 256)])
 def test_empty_input_does_not_launch_triton(shape):
     _, module = _packed_pair("q4_k", 256)
