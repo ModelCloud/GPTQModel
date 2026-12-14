@@ -8,21 +8,19 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from ...runtime import (
-    GenericForSequenceClassification,
-    can_return_tuple,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.hunyuan_layers import hunyuan_route
 
 from ...runtime import (
+    GenericForSequenceClassification,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    OutputRecorder,
+    can_return_tuple,
+    capture_outputs,
+    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativePreTrainedModel

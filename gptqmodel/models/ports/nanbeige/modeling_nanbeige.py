@@ -21,7 +21,6 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.utils import logging
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -36,7 +35,9 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

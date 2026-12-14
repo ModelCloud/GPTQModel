@@ -13,7 +13,6 @@ from transformers.masking_utils import (
     create_compression_mask,
     create_sliding_window_causal_mask,
 )
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -24,10 +23,12 @@ from ...runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
-    slice_logits_to_keep,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed

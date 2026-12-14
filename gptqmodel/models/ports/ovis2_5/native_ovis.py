@@ -6,7 +6,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
@@ -17,7 +16,9 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
 )
 from .configuration_ovis2_5 import Siglip2NavitConfig
 from .vision_ovis2_5 import (

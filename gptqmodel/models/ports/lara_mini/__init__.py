@@ -11,7 +11,6 @@ from transformers.masking_utils import (
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
 )
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
 
@@ -32,6 +31,8 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
+    OutputRecorder,
+    capture_outputs,
     merge_with_config_defaults,
 )
 

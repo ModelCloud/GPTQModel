@@ -9,7 +9,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask, create_sliding_window_causal_mask
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -19,6 +18,7 @@ from ...runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     can_return_tuple,
+    capture_outputs,
     merge_with_config_defaults,
 )
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward, rotate_half

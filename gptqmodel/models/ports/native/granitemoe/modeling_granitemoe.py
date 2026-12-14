@@ -7,11 +7,17 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.integrations.moe import use_experts_implementation
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import GradientCheckpointingLayer, MoeCausalLMOutputWithPast, MoeModelOutputWithPast, can_return_tuple, deprecate_kwarg
+from ...runtime import (
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    OutputRecorder,
+    can_return_tuple,
+    deprecate_kwarg,
+)
 from ..granite.modeling_granite import (
     GraniteAttention,
     GraniteForCausalLM,

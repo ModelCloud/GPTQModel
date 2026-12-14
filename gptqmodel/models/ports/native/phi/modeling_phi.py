@@ -7,13 +7,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from ...runtime import (
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
@@ -25,7 +18,11 @@ from ...rotary import RotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
     GradientCheckpointingLayer,
+    capture_outputs,
+    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativePreTrainedModel

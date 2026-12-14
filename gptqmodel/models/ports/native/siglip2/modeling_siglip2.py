@@ -4,11 +4,9 @@
 
 from dataclasses import dataclass
 
-from ...runtime import can_return_tuple
-from transformers.utils.output_capturing import capture_outputs
-
 from gptqmodel_torch.siglip2 import Siglip2VisionEmbeddings
 
+from ...runtime import can_return_tuple, capture_outputs
 from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
 from ..siglip.modeling_siglip import (
     SiglipAttention,

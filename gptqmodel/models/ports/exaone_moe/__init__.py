@@ -3,7 +3,6 @@
 """EXAONE's hybrid local-RoPE/global-NoPE decoder with shared experts."""
 
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
 from ..native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
@@ -15,7 +14,7 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
 from ..native.exaone4.configuration_exaone4 import Exaone4Config
 from ..native.exaone4.modeling_exaone4 import Exaone4Attention, Exaone4RMSNorm, Exaone4RotaryEmbedding
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM, Qwen3MoePreTrainedModel
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class ExaoneMoeConfig(Exaone4Config):

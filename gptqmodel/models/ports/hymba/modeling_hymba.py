@@ -17,7 +17,6 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
@@ -29,7 +28,9 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

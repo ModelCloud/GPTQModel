@@ -10,9 +10,14 @@ from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer, StaticCache, StaticSlidingWindowLayer
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.output_capturing import capture_outputs
 
-from ...runtime import BaseModelOutput, can_return_tuple, deprecate_kwarg, merge_with_config_defaults
+from ...runtime import (
+    BaseModelOutput,
+    can_return_tuple,
+    capture_outputs,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from ..auto import NativePreTrainedModel
 from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_ocr2.modeling_deepseek_ocr2 import (

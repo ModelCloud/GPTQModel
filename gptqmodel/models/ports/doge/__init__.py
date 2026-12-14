@@ -7,7 +7,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.attention import doge_attention_bias
 
@@ -21,7 +20,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     apply_rotary_pos_emb,
     eager_attention_forward,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class DogeConfig(LlamaConfig):

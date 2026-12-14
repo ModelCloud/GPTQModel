@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import OutputRecorder
 
+from ...runtime import OutputRecorder
 from .._qwen_delta import apply_mask_to_padding_states
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel

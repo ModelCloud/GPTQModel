@@ -9,7 +9,6 @@ import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.processing_utils import Unpack
-from transformers.utils.output_capturing import capture_outputs
 
 from ...dispatch import is_dispatch_cache
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
@@ -20,6 +19,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     TransformersKwargs,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

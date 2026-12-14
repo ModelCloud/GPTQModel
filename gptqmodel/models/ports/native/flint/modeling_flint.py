@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.attention import eager_gqa
 from gptqmodel_torch.mixtral import select_expert_scores
@@ -12,6 +11,7 @@ from gptqmodel_torch.mixtral import select_expert_scores
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     MoeCausalLMOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
     deprecate_kwarg,
     merge_with_config_defaults,

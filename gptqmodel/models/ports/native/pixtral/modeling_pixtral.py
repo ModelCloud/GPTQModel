@@ -4,7 +4,6 @@
 import torch
 from torch import nn
 from transformers.masking_utils import create_bidirectional_mask
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
 
@@ -12,6 +11,7 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
+    capture_outputs,
     merge_with_config_defaults,
 )
 from ..auto import NativePreTrainedModel

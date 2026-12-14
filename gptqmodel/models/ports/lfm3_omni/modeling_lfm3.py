@@ -30,7 +30,6 @@ from transformers.masking_utils import (
 from transformers.processing_utils import Unpack
 from transformers.utils import auto_docstring, torch_compilable_check
 from transformers.utils.import_utils import is_tracing
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -46,6 +45,7 @@ from ..runtime import (
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     TransformersKwargs,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

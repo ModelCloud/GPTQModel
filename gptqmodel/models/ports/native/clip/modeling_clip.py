@@ -11,12 +11,19 @@ from torch.nn.modules.utils import _pair
 from transformers import initialization as init
 from transformers.masking_utils import create_causal_mask
 from transformers.utils import ModelOutput
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attention as eager_attention_forward
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutput, BaseModelOutputWithPooling, GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutput,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    ImageClassifierOutput,
+    can_return_tuple,
+    capture_outputs,
+)
 from ..auto import NativePreTrainedModel
 from .configuration_clip import CLIPConfig, CLIPTextConfig, CLIPVisionConfig
 

@@ -9,7 +9,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.utils.output_capturing import capture_outputs
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -19,6 +18,7 @@ from ...runtime import (
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
+    capture_outputs,
     merge_with_config_defaults,
 )
 from ..auto import AutoModel

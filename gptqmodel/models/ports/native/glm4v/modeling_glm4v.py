@@ -7,10 +7,9 @@ import copy
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
-from ...runtime import BaseModelOutputWithPooling, merge_with_config_defaults
+from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
 from ..glm4.modeling_glm4 import Glm4Attention, Glm4DecoderLayer, Glm4MLP, Glm4PreTrainedModel, Glm4RMSNorm

@@ -7,14 +7,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    can_return_tuple,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -26,9 +18,14 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
     GradientCheckpointingLayer,
-    slice_logits_to_keep,
+    can_return_tuple,
+    capture_outputs,
+    deprecate_kwarg,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..auto import NativePreTrainedModel
 from .configuration_gptj import GPTJConfig

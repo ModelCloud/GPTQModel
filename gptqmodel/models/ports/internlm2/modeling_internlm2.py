@@ -29,7 +29,6 @@ from transformers.conversion_mapping import (
 )
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -46,6 +45,7 @@ from ..runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,

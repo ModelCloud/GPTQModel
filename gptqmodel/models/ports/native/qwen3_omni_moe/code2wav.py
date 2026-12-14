@@ -3,10 +3,11 @@
 """Causal neural waveform synthesis from Qwen3 Omni residual audio codes."""
 
 import math
+
 import torch
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
+from ...runtime import OutputRecorder
 from ..qwen2.modeling_qwen2 import Qwen2Model, Qwen2PreTrainedModel, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm
 from .base import Qwen3OmniMoePreTrainedModel

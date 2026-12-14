@@ -4,13 +4,12 @@
 
 import torch
 from torch import nn
-from ...runtime import deprecate_kwarg
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.phimoe_ops import longrope_tables, sparsemixer
 
 from ...rope_parameters import dynamic_rope_update
+from ...runtime import OutputRecorder, deprecate_kwarg
 from ..llama.modeling_llama import (
     LlamaAttention,
     LlamaRotaryEmbedding,

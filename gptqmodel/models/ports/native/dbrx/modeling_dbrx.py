@@ -8,7 +8,6 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import dbrx_topk
@@ -19,10 +18,12 @@ from ...runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    OutputRecorder,
     can_return_tuple,
+    capture_outputs,
     deprecate_kwarg,
-    slice_logits_to_keep,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..auto import NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRotaryEmbedding

@@ -4,11 +4,11 @@
 
 import torch
 from torch import nn
-from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.mla import deepseek_v2_topk, rotate_complex_pairs
 
 from ...rope_parameters import dynamic_rope_update
+from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from .configuration_deepseek_v2 import DeepseekV2Config
 

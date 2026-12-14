@@ -8,7 +8,6 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopKRouter
@@ -19,6 +18,8 @@ from ...rotary import RotaryEmbedding
 from ...runtime import (
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
+    OutputRecorder,
+    capture_outputs,
     deprecate_kwarg,
     merge_with_config_defaults,
 )

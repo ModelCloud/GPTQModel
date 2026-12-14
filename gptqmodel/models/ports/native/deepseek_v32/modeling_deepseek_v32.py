@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 from transformers.masking_utils import create_compression_mask
-from transformers.utils.output_capturing import OutputRecorder
 
+from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from .configuration_deepseek_v32 import DeepseekV32Config
 
