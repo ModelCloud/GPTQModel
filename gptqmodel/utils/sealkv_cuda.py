@@ -293,12 +293,20 @@ def center_encode(rotated, mean, bits, book):
     with torch.cuda.device(rotated.device):
         for start in range(0, len(flat), batch):
             count = min(batch, len(flat) - start)
-            first_head = start // tokens
+            if start == 0 and count == len(flat):
+                # A single-chunk seal owns the whole tensors; pass them
+                # directly instead of materializing six short slices.
+                _center_encode_block[(count,)](
+                    flat, flat_mean, normalized, packed_mean, step, scale,
+                    book, back, payload, width, tokens, bits,
+                    num_warps=warps, enable_fp_fusion=False,
+                )
+                continue
             last_head = (start + count) // tokens
             _center_encode_block[(count,)](
-                flat[start:], flat_mean[first_head:last_head], normalized,
-                packed_mean[first_head:last_head], step[first_head:last_head], scale[start:],
-                book, back, payload[start:], width, tokens, bits,
+                flat[start:], flat_mean[start // tokens:last_head], normalized,
+                packed_mean[start // tokens:last_head], step[start // tokens:last_head],
+                scale[start:], book, back, payload[start:], width, tokens, bits,
                 num_warps=warps, enable_fp_fusion=False,
             )
     return (
@@ -382,13 +390,23 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
     with torch.cuda.device(rotated_k.device):
         for start in range(0, len(flat_k), batch):
             count = min(batch, len(flat_k) - start)
-            first_head = start // tokens
+            if start == 0 and count == len(flat_k):
+                # The common single-chunk seal already holds whole tensors.
+                # Passing them directly skips a dozen two-microsecond slices.
+                _center_encode_pair_block[(count, 2)](
+                    flat_k, flat_v, flat_mean_k, flat_mean_v, normalized_k, normalized_v,
+                    packed_mean_k, packed_mean_v, step_k, step_v,
+                    scale_k, scale_v, book, back_k, back_v,
+                    payload_k, payload_v, width, tokens, key_bits, value_bits,
+                    num_warps=warps, enable_fp_fusion=False,
+                )
+                continue
             last_head = (start + count) // tokens
             _center_encode_pair_block[(count, 2)](
-                flat_k[start:], flat_v[start:], flat_mean_k[first_head:last_head],
-                flat_mean_v[first_head:last_head], normalized_k, normalized_v,
-                packed_mean_k[first_head:last_head], packed_mean_v[first_head:last_head],
-                step_k[first_head:last_head], step_v[first_head:last_head],
+                flat_k[start:], flat_v[start:], flat_mean_k[start // tokens:last_head],
+                flat_mean_v[start // tokens:last_head], normalized_k, normalized_v,
+                packed_mean_k[start // tokens:last_head], packed_mean_v[start // tokens:last_head],
+                step_k[start // tokens:last_head], step_v[start // tokens:last_head],
                 scale_k[start:], scale_v[start:], book, back_k, back_v,
                 payload_k[start:], payload_v[start:], width, tokens, key_bits, value_bits,
                 num_warps=warps, enable_fp_fusion=False,
