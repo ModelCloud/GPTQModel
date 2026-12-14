@@ -1256,7 +1256,7 @@
   "status": "verbatim"
  },
  "parakeet/generation_parakeet.py": {
-  "sha256": "d51d7bf71b81a286608e9996c7bd489cc642084e7dac3b64e54338d99b4cb1a1",
+  "sha256": "e7c960c30a9800308171e2edd5cdd63d0dca7f0badb35cfb20562c12f4a1e81b",
   "status": "patched"
  },
  "parakeet/processing_parakeet.py": {

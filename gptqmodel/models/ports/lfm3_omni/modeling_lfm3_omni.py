@@ -38,7 +38,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.processing_utils import Unpack
-from transformers.utils import ModelOutput, auto_docstring
+from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -48,6 +48,7 @@ from ..native.lfm2.modeling_lfm2 import Lfm2Model
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    ModelOutput,
     TensorType,
     TransformersKwargs,
     can_return_tuple,

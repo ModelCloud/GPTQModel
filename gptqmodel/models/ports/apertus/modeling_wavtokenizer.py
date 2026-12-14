@@ -17,11 +17,11 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-from transformers.utils import ModelOutput, auto_docstring
+from transformers.utils import auto_docstring
 
 from gptqmodel_torch.wav_tokenizer import wav_code_indices, wav_encoder_layers
 
-from ..runtime import PreTrainedAudioTokenizerBase, can_return_tuple
+from ..runtime import ModelOutput, PreTrainedAudioTokenizerBase, can_return_tuple
 from ..runtime import initialization as init
 from .configuration_wavtokenizer import WavTokenizerConfig, WavTokenizerEncoderConfig
 

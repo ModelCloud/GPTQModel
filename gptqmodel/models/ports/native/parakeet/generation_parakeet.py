@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import torch
 
 from transformers.generation import GenerationMixin, StoppingCriteria
-from transformers.utils import ModelOutput
+from ...runtime import ModelOutput
 from ...runtime import deprecate_kwarg
 
 

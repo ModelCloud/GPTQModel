@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.utils import ModelOutput
+from ...runtime import ModelOutput
 
 from ..auto import NativePreTrainedModel
 from ..gpt2.modeling_gpt2 import GPT2Model, GPT2PreTrainedModel

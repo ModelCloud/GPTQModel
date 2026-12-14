@@ -20,7 +20,7 @@ from torch import nn
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.processing_utils import Unpack
-from transformers.utils import ModelOutput, auto_docstring
+from transformers.utils import auto_docstring
 
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 
@@ -30,6 +30,7 @@ from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
+    ModelOutput,
     TransformersKwargs,
     can_return_tuple,
     deprecate_kwarg,

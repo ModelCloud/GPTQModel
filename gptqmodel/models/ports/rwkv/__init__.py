@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from transformers import GenerationMixin
-from transformers.utils import ModelOutput
 
 from gptqmodel_torch.rwkv_blocks import ChannelMix as ChannelMix
 from gptqmodel_torch.rwkv_blocks import RwkvBlock
@@ -16,6 +15,7 @@ from gptqmodel_torch.rwkv_blocks import shifted as shifted
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
+from ..runtime import ModelOutput
 
 
 class RwkvConfig(ModelingConfig):

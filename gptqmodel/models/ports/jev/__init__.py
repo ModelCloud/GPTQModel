@@ -9,11 +9,11 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedConfig
 from transformers.decision import DecisionConfig, DecisionMixin, Question
-from transformers.utils import ModelOutput, cached_file
+from transformers.utils import cached_file
 
 from ..configuration import ModelingConfig
 from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
-from ..runtime import can_return_tuple
+from ..runtime import ModelOutput, can_return_tuple
 from .templates import bare_template, readout_template
 
 
