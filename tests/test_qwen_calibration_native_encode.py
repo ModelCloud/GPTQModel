@@ -11,16 +11,17 @@ from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.models.ports.qwen4 import tokenization_qwen4
 from gptqmodel.utils.calibration import tokenize_calibration_text
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
-from gptqmodel_torch.tokenization import qwen_calibration
+from gptqmodel_torch.tokenization import owned_bytelevel, qwen_calibration
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 
 
-@pytest.mark.parametrize("model_type, tokenizer_class, provider", [
-    ("qwen2", "Qwen2Tokenizer", tokenization_qwen2),
-    ("qwen4_moe", "Qwen4Tokenizer", tokenization_qwen4),
+@pytest.mark.parametrize("model_type, tokenizer_class, provider, builder_module", [
+    ("qwen2", "Qwen2Tokenizer", tokenization_qwen2, tokenization_qwen2),
+    ("qwen3_5", "Qwen3_5Tokenizer", qwen_calibration, owned_bytelevel),
+    ("qwen4_moe", "Qwen4Tokenizer", tokenization_qwen4, tokenization_qwen4),
 ])
 def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(
-    tmp_path, monkeypatch, model_type, tokenizer_class, provider,
+    tmp_path, monkeypatch, model_type, tokenizer_class, provider, builder_module,
 ):
     path = _write_qwen_bpe(tmp_path / "checkpoint", model_type, tokenizer_class)
     text = "ab a" * 300
@@ -36,7 +37,7 @@ def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(
         monkeypatch.setattr(provider.TokenizersBackend, "_calibration_build_after_bytes", 2 * len(text))
     else:
         monkeypatch.setattr(qwen_calibration, "_BUILD_AFTER_BYTES", 2 * len(text))
-    monkeypatch.setattr(provider, "_native_decoder_builder", lambda: object())
+    monkeypatch.setattr(builder_module, "_native_decoder_builder", lambda: object())
     config = load_model_config(path)
     owner = load_hf_tokenizer(path, model_config=config, return_tokenicer=True)
     reference = load_hf_tokenizer(path, model_config=config, return_tokenicer=True)
