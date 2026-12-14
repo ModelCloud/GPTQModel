@@ -33,6 +33,7 @@ from .gar import (
 from .gptq import (
     GPTQ,
     _device_reduction_key,
+    _dynamic_group_processing_blocks,
     _move_static_groups,
     _static_group_of_column,
     accumulate_native_hessian_products,
@@ -690,8 +691,10 @@ class FOEM(GPTQ):
                 self.nsamples,
             )
 
-        for i1 in range(0, self.columns, blocksize):
-            i2 = min(i1 + blocksize, self.columns)
+        group_size = -1 if self.qcfg.static_groups else self.qcfg.group_size
+        for i1, i2 in _dynamic_group_processing_blocks(
+            self.columns, blocksize, group_size
+        ):
             count = i2 - i1
 
             W1 = W[:, i1:i2].clone()

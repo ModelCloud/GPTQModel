@@ -45,6 +45,7 @@ from .fallback_smooth import (
     symmetric_range_from_bounds,
 )
 from .gptq import (
+    _dynamic_group_processing_blocks,
     _fused_code_bounds,
     _is_memory_allocation_failure,
     _move_static_groups,
@@ -1288,8 +1289,10 @@ class QQQ:
                 if block_update_available():
                     fused_block_update = gptq_block_update
 
-            for i1 in range(0, self.columns, blocksize):
-                i2 = min(i1 + blocksize, self.columns)
+            processing_group_size = -1 if static_groups else groupsize
+            for i1, i2 in _dynamic_group_processing_blocks(
+                self.columns, blocksize, processing_group_size
+            ):
                 count = i2 - i1
 
                 W1 = W[:, i1:i2].clone()
@@ -1302,9 +1305,9 @@ class QQQ:
                 Hinv1 = Hinv[i1:i2, i1:i2]
 
                 if fused_block_update is not None and count == 128:
-                    # Group parameters depend on W, which the eager column loop
-                    # leaves untouched until the block finishes, so every group
-                    # boundary inside the block can be resolved before launch.
+                    # Dynamic processing blocks stop at group boundaries, so a
+                    # fused 128-column update contains one current working group.
+                    # Static groups have fixed parameters.
                     uniform_group = i1 // groupsize == (i2 - 1) // groupsize and (
                         not static_groups or not actorder
                     )

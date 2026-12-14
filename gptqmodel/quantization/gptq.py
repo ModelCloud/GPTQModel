@@ -715,6 +715,32 @@ def _static_group_of_column(static_group_perm, group_size: int):
     return [int(source_column) // group_size for source_column in static_group_perm.tolist()]
 
 
+def _dynamic_group_processing_blocks(
+    columns: int,
+    blocksize: int,
+    group_size: int,
+):
+    """Yield processing blocks that never cross a dynamic group boundary.
+
+    A grouped fit reads the whole group from the current working weight. Once
+    a processing block propagates an earlier group's error into ``W``, the
+    next group must fit from that updated weight. Keeping each block inside one
+    group makes the result independent of whether the requested block is wider
+    than the quantization group.
+    """
+
+    if blocksize <= 0:
+        raise ValueError("blocksize must be positive")
+
+    start = 0
+    while start < columns:
+        stop = min(start + blocksize, columns)
+        if group_size > 0:
+            stop = min(stop, ((start // group_size) + 1) * group_size)
+        yield start, stop
+        start = stop
+
+
 def _move_static_groups(groups, device: torch.device):
     """Move static-group quantizers to ``device`` and return their parameters.
 
@@ -3555,8 +3581,8 @@ class GPTQ:
         Only the plain per-channel affine weight fit qualifies: a grid that
         needs the MSE shrink or a static group's own quantizer still goes
         through ``find_params``. The segment must also be a whole group inside
-        one block, because the fit reads the *original* ``W`` for every column
-        of the group at once.
+        one processing block, because the fit reads that group's current
+        working weights for every column at once.
         """
 
         if self.qcfg.mock_quantization or self.qcfg.static_groups:
@@ -3608,12 +3634,13 @@ class GPTQ:
     def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None):
         """Run the GPTQ block pass with the row-parallel Metal kernel.
 
-        Mirrors the eager loop's ordering exactly: a group is fitted from ``W``
-        (which only the trailing propagation writes), the fitted grid is
-        appended at the same column, and the loss is reduced over the same
-        ``[rows, block]`` shape so ``avg_loss`` stays bit-identical. The kernel
-        fits that grid itself whenever ``_mlx_block_fit_spec`` allows it, which
-        removes the fit's dispatch and hand-off from the loop entirely.
+        Mirrors the eager loop's ordering exactly: processing blocks stop at
+        dynamic group boundaries, each group is fitted from the current ``W``,
+        the fitted grid is appended at the same column, and the loss is reduced
+        over the same ``[rows, block]`` shape so ``avg_loss`` stays
+        bit-identical. The kernel fits that grid itself whenever
+        ``_mlx_block_fit_spec`` allows it, which removes the fit's dispatch and
+        hand-off from the loop entirely.
 
         ``correction`` is GPTAQ's activation-correction matrix. Passing it runs
         the GPTAQ update (``delta * Hinv - value * correction``) and adds the
@@ -3632,12 +3659,13 @@ class GPTQ:
         # ``scales``/``zeros`` are unread once the kernel fits the grid itself.
         no_grid = W.new_zeros(W.shape[0]) if fit_spec is not None else None
 
-        for i1 in range(0, self.columns, blocksize):
-            i2 = min(i1 + blocksize, self.columns)
+        for i1, i2 in _dynamic_group_processing_blocks(
+            self.columns, blocksize, group_size
+        ):
             block = W[:, i1:i2].contiguous()
-            # The fit reads ``W``, which the block pass does not modify, so the
-            # kernel needs the block as it entered the loop even after the
-            # in-block updates have moved on.
+            # A dynamic processing block starts at its group boundary, so this
+            # is the current group's working weight. Retain that fit origin
+            # while the kernel applies in-block updates.
             origin = block
             factor = Hinv[i1:i2, i1:i2]
             correction_block = (
@@ -4156,8 +4184,12 @@ class GPTQ:
                         # redundant quantizer reconfiguration across partial groups.
                         effective_block = self.qcfg.group_size
 
-                    for i1 in range(0, self.columns, effective_block):
-                        i2 = min(i1 + effective_block, self.columns)
+                    block_group_size = (
+                        -1 if self.qcfg.static_groups else self.qcfg.group_size
+                    )
+                    for i1, i2 in _dynamic_group_processing_blocks(
+                        self.columns, effective_block, block_group_size
+                    ):
                         count = i2 - i1
 
                         W1 = W[:, i1:i2].clone()
@@ -4172,9 +4204,9 @@ class GPTQ:
                             Hinv1 = Hinv[i1:i2, i1:i2]
 
                         if fused_block_update is not None and count == 128:
-                            # Group parameters are based on W, which the eager column
-                            # loop does not modify until after the block. Thus every
-                            # boundary inside this block can be prepared before launch.
+                            # Dynamic processing blocks stop at group boundaries,
+                            # so a fused 128-column update contains one current
+                            # working group. Static groups have fixed parameters.
                             block_group_size = self.qcfg.group_size
                             # A permuted block can still resolve to one static
                             # group. Detect that from the host map so the fused

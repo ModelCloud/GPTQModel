@@ -29,7 +29,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
     SmoothRowCol,
 )
-from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.gptq import GPTQ, _dynamic_group_processing_blocks
 from gptqmodel.quantization.quantizer import (
     SCALE_STORAGE_FLOOR,
     FitLimits,
@@ -501,7 +501,7 @@ def test_cuda_fused_block_update_consumes_the_group_bounds(monkeypatch):
         layer = nn.Linear(width, width, bias=False, dtype=torch.float16, device=device)
         with torch.no_grad():
             layer.weight.copy_(weight)
-        task = GPTQ(layer, _gptq_config())
+        task = GPTQ(layer, _gptq_config(group_size=128))
         task.quantizer.configure(perchannel=True)
         task.add_batch(
             torch.eye(width, dtype=torch.float16, device=device).unsqueeze(0), None
@@ -518,15 +518,22 @@ def test_cuda_fused_block_update_consumes_the_group_bounds(monkeypatch):
         reset_kernel_config()
 
     # Two 128-column blocks must take the fused path; the eager run takes none.
+    expected_launches = sum(
+        stop - start == 128
+        for start, stop in _dynamic_group_processing_blocks(width, 128, 128)
+    )
+    assert expected_launches == 2
     assert len(launches) - launches_before_eager == 0
-    assert launches_before_eager == 2
+    assert launches_before_eager == expected_launches
 
-    # Block 0 spans four groups.  Only the first group contains the endpoint;
-    # its admissible range excludes code 0, and the fused kernel receives it.
+    # The first processing block contains the endpoint. Its admissible range
+    # excludes code 0, and the fused kernel receives that range.
     first_lo, first_hi = launches[0]
+    second_lo, second_hi = launches[1]
     assert first_lo is not None and first_hi is not None
+    assert second_lo is not None and second_hi is not None
     assert first_lo[0, 0].item() == 1
-    assert first_lo[1, 0].item() == 0
+    assert second_lo[0, 0].item() == 0
     assert first_hi[0, 0].item() == MAXQ
 
     assert fused.dtype == torch.float16
