@@ -11,9 +11,11 @@ from gptqmodel.models.auto import MODEL_MAP
 # Tower path and input key each removed move_input_capture_example override
 # read on origin/main 8d52eb918.
 EXPECTED = {
+    "aria": ("model.vision_tower", ("pixel_values",)),
     "deepseek_ocr2": ("model.vision_tower", ("pixel_values",)),
     "deepseek_vl": ("model.vision_model", ("pixel_values",)),
     "deepseek_vl_v2": ("vision", ("images",)),
+    "git": ("git.image_encoder", ("pixel_values",)),
     "llava": ("model.vision_tower", ("pixel_values",)),
     "locateanything": ("vision_model", ("pixel_values",)),
 }

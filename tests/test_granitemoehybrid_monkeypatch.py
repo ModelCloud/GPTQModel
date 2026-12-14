@@ -33,21 +33,21 @@ class _QuantMambaBase(torch.nn.Module):
         self.path = None
         self.eager_call = None
 
-    def _record_eager(self, input_states, cache_params, attention_mask):
+    def _record_eager(self, hidden_states, cache, attention_mask):
         self.path = "eager"
         self.eager_call = {
-            "input_states": input_states,
-            "cache_params": cache_params,
+            "hidden_states": hidden_states,
+            "cache": cache,
             "attention_mask": attention_mask,
         }
         return "eager"
 
 
 class _EagerOnlyMamba(_QuantMambaBase):
-    """Matches the Transformers 5.23 layer, which only exposes `forward`."""
+    """Matches the Transformers 5.26 layer, which only exposes `forward`."""
 
-    def forward(self, input_states, cache_params=None, attention_mask=None):
-        return self._record_eager(input_states, cache_params, attention_mask)
+    def forward(self, hidden_states, cache=None, attention_mask=None):
+        return self._record_eager(hidden_states, cache, attention_mask)
 
 
 def _qmodel_with_mamba(mamba):
@@ -65,15 +65,15 @@ def _assert_quantized_forward_uses_eager(mamba):
 
     result = mamba(
         hidden_states,
-        cache_params=cache_params,
+        cache=cache_params,
         attention_mask=attention_mask,
     )
 
     assert result == "eager"
     assert mamba.path == "eager"
     assert mamba.eager_call == {
-        "input_states": hidden_states,
-        "cache_params": cache_params,
+        "hidden_states": hidden_states,
+        "cache": cache_params,
         "attention_mask": attention_mask,
     }
 
@@ -84,8 +84,8 @@ def test_granitemoehybrid_quantized_mamba_uses_eager_forward():
 
 def test_granitemoehybrid_monkey_patch_is_idempotent():
     class Mamba(_QuantMambaBase):
-        def forward(self, input_states, cache_params=None, attention_mask=None):
-            return self._record_eager(input_states, cache_params, attention_mask)
+        def forward(self, hidden_states, cache=None, attention_mask=None):
+            return self._record_eager(hidden_states, cache, attention_mask)
 
     mamba = Mamba()
     qmodel = _qmodel_with_mamba(mamba)

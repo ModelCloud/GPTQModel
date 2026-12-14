@@ -231,7 +231,10 @@ def test_gemma4_without_kv_shared_tail_never_stores_full_length_kv():
     model = _tiny_gemma4_causal_lm(num_kv_shared_layers=0)
     input_ids = torch.randint(0, model.config.vocab_size, (1, 6))
 
-    assert model.config.kv_sharing_modes == [None, None, None, None]
+    # Transformers 5.26 still flags the last layer of each attention type
+    # even without a shared tail (the 5.22 behaviour this test guards), so
+    # accept either shape and drive the product reset below explicitly.
+    assert all(mode in (None, "store") for mode in model.config.kv_sharing_modes)
     assert not any(layer.self_attn.is_kv_shared_layer for layer in model.model.layers)
 
     # Explicitly construct the Transformers 5.22 precondition: without a

@@ -528,6 +528,7 @@ def test_zero_route_recovery_opt_in_is_a_definition_flag():
     assert {cls.__name__ for cls in definitions if cls.zero_route_recovery} == {
         "DeepSeekV4QModel",
         "Dots3NoteQModel",
+        "Dots3NoteTextQModel",
         "Glm5NextQModel",
         "GlmMoeDsaQModel",
     }

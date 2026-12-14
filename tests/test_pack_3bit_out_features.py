@@ -56,7 +56,7 @@ def _fixture(device="cpu"):
     linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False).to(device)
     groups = IN_FEATURES // GROUP_SIZE
     scales = torch.full((OUT_FEATURES, groups), 0.02, device=device)
-    zeros = torch.full((OUT_FEATURES, groups), 8, dtype=torch.int32, device=device)
+    zeros = torch.full((OUT_FEATURES, groups), 4, dtype=torch.int32, device=device)
     g_idx = torch.arange(IN_FEATURES, dtype=torch.int32, device=device) // GROUP_SIZE
     return linear, scales, zeros, g_idx
 
