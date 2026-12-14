@@ -60,6 +60,26 @@ def _wide_solve_supported(target: str | None, dtype: torch.dtype, n: int, batch:
     )
 
 
+def _multi_rhs_supported(target: str | None, dtype: torch.dtype, n: int, batch: int) -> bool:
+    """Return whether the dense-RHS envelope covers this order, width and batch.
+
+    The TWLA Cayley transform supplies a square right-hand side, so the width
+    tracks the order. Every tier below was timed at widths 8, 16, 32 and 64
+    through the public dispatcher.
+    """
+
+    if dtype == torch.float64:
+        if target == "gfx1201":
+            # Orders 17-20 only win with a wide RHS; the narrow widths lose.
+            return n <= 16
+        return n <= 20 or (n <= 24 and batch >= 2)
+    if target == "gfx1201":
+        return n <= 16 or batch <= 256
+    if target == "sm_120":
+        return n <= 24 or (n <= 32 and batch >= 128)
+    return True
+
+
 def _matrix_supported(matrix: torch.Tensor) -> bool:
     return (
         supported_device(matrix, kernel="lu")
@@ -115,13 +135,7 @@ def solve_ex_supported(
         return True
     if not 2 <= rhs.shape[-1] <= 64:
         return False
-    if target == "sm_120":
-        if matrix.dtype == torch.float64:
-            return n <= 16
-        return n <= 8 or (n <= 16 and batch >= 8) or (n <= 32 and batch >= 128)
-    if matrix.dtype == torch.float32:
-        return target != "gfx1201" or n <= 16 or batch <= 128
-    return n <= 16
+    return _multi_rhs_supported(target, matrix.dtype, n, batch)
 
 
 def _unchecked_solve_ex(matrix, rhs, *, left=True, check_errors=False, out=None):
