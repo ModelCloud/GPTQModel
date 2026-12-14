@@ -12,6 +12,54 @@ import torch
 from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
+#: Orders covered by the wide single-RHS LU path. Each was timed through the
+#: public dispatcher; the batch caps below are where it stops beating Torch.
+_WIDE_SOLVE_ORDERS = (33, 36, 40, 44, 48, 52, 56, 60, 64)
+
+#: ``(orders, low_batch, high_batch)`` tiers per target and dtype. The R9700
+#: loses its wide-order lead once the batch passes 224, except for orders
+#: 48-64, which keep winning out to 448 or 512. Order 64 also dips back to
+#: parity around batch 200, so its winning range resumes at 256.
+_WIDE_SOLVE_TIERS = {
+    ("sm_89", torch.float32): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 512),),
+    ("sm_89", torch.float64): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 256),),
+    ("sm_120", torch.float32): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 512),),
+    ("sm_120", torch.float64): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 256),),
+    ("gfx1201", torch.float32): (
+        ((48, 64), 1, 512),
+        ((56, 60), 1, 448),
+        ((33, 36, 40, 44, 52), 1, 224),
+    ),
+    ("gfx1201", torch.float64): (
+        ((48, 56, 60), 1, 512),
+        ((64,), 1, 192),
+        ((64,), 256, 512),
+        ((33, 36, 40, 44, 52), 1, 96),
+    ),
+}
+
+#: Largest wide order that still wins with a batch of one.
+_WIDE_SOLVE_UNBATCHED = {
+    ("sm_89", torch.float32): 56,
+    ("sm_89", torch.float64): 36,
+    ("sm_120", torch.float32): 64,
+    ("sm_120", torch.float64): 44,
+    ("gfx1201", torch.float32): 64,
+    ("gfx1201", torch.float64): 64,
+}
+
+
+def _wide_solve_supported(target: str | None, dtype: torch.dtype, n: int, batch: int) -> bool:
+    if n not in _WIDE_SOLVE_ORDERS:
+        return False
+    if batch == 1:
+        return n <= _WIDE_SOLVE_UNBATCHED.get((target, dtype), 0)
+    return any(
+        n in orders and low <= batch <= high
+        for orders, low, high in _WIDE_SOLVE_TIERS.get((target, dtype), ())
+    )
+
+
 def _matrix_supported(matrix: torch.Tensor) -> bool:
     return (
         supported_device(matrix, kernel="lu")
@@ -57,15 +105,7 @@ def solve_ex_supported(
         return False
     target = _device_target(matrix.device)
     if n > 32:
-        if rhs.shape[-1] != 1 or n not in (33, 36, 40, 44, 48, 52, 56, 60, 64) or batch % 64:
-            return False
-        if target != "gfx1201":
-            return matrix.dtype == torch.float32 or batch <= 256
-        if n in (48, 64) and batch in (256, 512):
-            return True
-        if matrix.dtype == torch.float32:
-            return batch <= 192 or (n in (48, 56, 60, 64) and batch <= 448)
-        return batch == 64 or (n in (56, 60, 64) and 192 <= batch <= 448)
+        return rhs.shape[-1] == 1 and _wide_solve_supported(target, matrix.dtype, n, batch)
     if rhs.shape[-1] == 1:
         if matrix.dtype == torch.float64 and n > 16:
             if target == "gfx1201":
