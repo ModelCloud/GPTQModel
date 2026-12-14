@@ -71,13 +71,24 @@ def assert_tensor_close(actual, expected, *, message: str = "") -> None:
         assert torch.equal(actual, expected), message
 
 
-def align_state(source, target):
+def _apply_aliases(name, aliases):
+    if not aliases:
+        return name
+    return ".".join(aliases.get(part, part) for part in name.split("."))
+
+
+def align_state(source, target, *, aliases=None):
     """Pair a released-vocabulary state dict with a canonical one, by role.
 
     Exact names win first. The remaining entries are paired through
     :func:`canonical_name`, but only when that role is unambiguous on both
     sides: a container can own both a feed-forward ``gate`` and a router
     ``gate``, and collapsing those would hide a real difference.
+
+    ``aliases`` renames path components before the role lookup for the few
+    released spellings whose role depends on the surrounding module (GPT-2's
+    root-level ``c_attn``/``c_proj`` are a fused QKV and an output projection,
+    while an MLP ``c_proj`` is the down projection).
     """
     source, target = dict(source), dict(target)
     pairs = {key: key for key in source if key in target}
@@ -85,7 +96,7 @@ def align_state(source, target):
     unmatched_target = {key for key in target if key not in pairs}
     source_groups, target_groups = {}, {}
     for key in unmatched_source:
-        source_groups.setdefault(canonical_name(key), []).append(key)
+        source_groups.setdefault(canonical_name(_apply_aliases(key, aliases)), []).append(key)
     for key in unmatched_target:
         target_groups.setdefault(canonical_name(key), []).append(key)
     for role, keys in source_groups.items():
@@ -97,7 +108,7 @@ def align_state(source, target):
     return pairs, missing, unexpected
 
 
-def load_oracle_state(model, state):
+def load_oracle_state(model, state, *, aliases=None):
     """Load a released-vocabulary state dict into a canonical-vocabulary model.
 
     ``state`` may come from an independently constructed Transformers model or
@@ -105,7 +116,7 @@ def load_oracle_state(model, state):
     ``mlp.gate_proj`` fills the port's ``mlp.gate`` without renaming either tree.
     """
     target = model.state_dict()
-    pairs, missing, unexpected = align_state(state, target)
+    pairs, missing, unexpected = align_state(state, target, aliases=aliases)
     assert not missing and not unexpected, (
         f"{type(model).__name__}: state dict inventory differs; "
         f"missing={missing[:8]} unexpected={unexpected[:8]}"
