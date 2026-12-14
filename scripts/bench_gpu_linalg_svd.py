@@ -46,6 +46,8 @@ def main():
                        help="Sweep rectangular inputs in both orientations at batches 1 through 7")
     sweep.add_argument("--sweep-long-rectangular", action="store_true",
                        help="Sweep long dimensions 129 through 256 in both orientations")
+    sweep.add_argument("--sweep-compact", action="store_true",
+                       help="Sweep small orders and square or near-square head batches")
     args = parser.parse_args()
     torch.manual_seed(17)
     if args.op == "svd":
@@ -80,8 +82,17 @@ def main():
                 for rows, cols in ((long, short), (short, long))
                 for batch in (0, 1, 2, 3, 4, 7, 16, 32)
             )
+        elif args.sweep_compact:
+            cases = (
+                (batch, short, order) if transposed else (batch, order, short)
+                for order in (1, 2, 4, 7, 8, 9, 12, 16, 17, 24, 31, 32, 33, 48, 49, 56, 63, 64, 72, 80, 96, 112, 128)
+                for short in sorted({order, max(1, order - 3), min(8, order)})
+                for transposed in ((False,) if order == short else (False, True))
+                for batch in ((0, 1, 2, 4, 8, 16, 32, 64, 128) if order <= 32 else (4, 7, 8, 12, 16, 24, 32))
+            )
+        sweep_enabled = args.sweep_small_batches or args.sweep_long_rectangular or args.sweep_compact
         for batch, rows, cols in cases:
-            unbatched = batch == 0 or (batch == 1 and not (args.sweep_small_batches or args.sweep_long_rectangular))
+            unbatched = batch == 0 or (batch == 1 and not sweep_enabled)
             shape = (rows, cols) if unbatched else (batch, rows, cols)
             matrix = torch.randn(shape, device=args.device)
             if args.low_rank:
