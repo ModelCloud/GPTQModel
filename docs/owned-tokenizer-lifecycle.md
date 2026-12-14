@@ -339,6 +339,49 @@ flowchart TD
 | Graph encode exception | Disabled dispatch but retained `state.graph` | `_retire` clears the graph and metadata before provider fallback | `gptqmodel_torch/tokenization/saved_graph_encode.py:174-178` |
 | Vocabulary mismatch during graph construction | Cleared the graph but kept the obsolete vocabulary size | The same retirement path clears all retained snapshot state | `gptqmodel_torch/tokenization/saved_graph_encode.py:124-136` |
 
+## Saved-graph plain ID encoding
+
+`SavedGraphEncodeMixin.encode` serves the ID-only `encode()` contract from the
+same verified saved graph. The provider's `encode()` builds a framework
+`Encoding` through `encode_plus`; the native graph returns the ID list
+directly. Only a plain single string with no pairing, padding, truncation,
+tensor output or extra encode options takes the native path. Every other
+request, and every tokenizer whose graph is not qualified, keeps the
+provider's full path. Fuyu selects the owned tokenizer class when either the
+native decoder or the saved-graph encoder is available, so the ID-only path
+also exists on Python versions that cannot use the native decoder.
+
+```mermaid
+flowchart TD
+    A["tokenizer.encode(text)"] --> B{"plain string and ID-only options?"}
+    B -->|No| P["Provider encode_plus"]
+    B -->|Yes| C{"saved graph verified and live?"}
+    C -->|No| D{"build budget reached?"}
+    D -->|No| E["Provider encode once"]
+    D -->|Yes| F["Build and verify SavedGraph"]
+    F -->|Failure| R["_retire state"]
+    F -->|Success| G["SavedGraph.encode ids"]
+    C -->|Yes| G
+    G -->|Exception| R
+    G -->|Success| I["Return ids"]
+    E --> I
+    R --> P
+    style R fill:#fdd,stroke:#c00
+```
+
+| Request | Before | After |
+| --- | --- | --- |
+| Plain `encode()` after the verified graph exists | Rust `encode_plus` and a discarded `Encoding` | Native saved-graph ID list |
+| Plain `encode()` before the build budget | Rust `encode_plus` | The same provider result, returned once instead of being recomputed on fallback |
+| Pair, padding, truncation, tensor or offset options | Provider | Provider |
+| Tokenizer with padding, truncation, split specials or a changed vocabulary | Provider | Provider, with the graph retired |
+
+On the released `adept/fuyu-8b` tokenizer with TokeNicer 0.1.7 on Apple
+arm64, the verified graph returned identical IDs for 4,012 comparison rows and
+measured 5.2, 23.1, 160.6 and 640.7 µs at 128, 1,024, 8,192 and 32,768
+characters against 16.5, 183.3, 1,478.8 and 6,113.5 µs for the provider
+(`3.2x` to `9.5x`). Building the graph took 210 ms, once per tokenizer.
+
 ## XVERSE Metaspace and ByteFallback decode
 
 `load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned

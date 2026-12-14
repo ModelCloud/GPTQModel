@@ -169,10 +169,27 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
     assert type(slow) is RustTokenizer
     assert slow.decode(ids) == baseline.decode(ids)
     monkeypatch.setattr(owner, "_native_decoder_builders", lambda: None)
+    if config_cls is FuyuConfig:
+        # Fuyu also owns a saved-graph encoder; disable both capabilities.
+        monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
     assert calls == []
+
+
+def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_path, monkeypatch):
+    config = _checkpoint(tmp_path, FuyuConfig)
+    reference = RustTokenizer.from_pretrained(tmp_path)
+    monkeypatch.setattr(tokenization_fuyu, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: True)
+
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+
+    assert type(tokenizer) is tokenization_fuyu.TokenizersBackend
+    assert tokenizer._owned_decode is None
+    assert tokenizer.encode("ab") == reference.encode("ab")
+    assert tokenizer.decode([1, 2]) == reference.decode([1, 2])
 
 
 def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypatch):
