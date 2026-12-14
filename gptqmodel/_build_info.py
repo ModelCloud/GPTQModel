@@ -22,9 +22,12 @@ except ImportError:  # pragma: no cover - the normal source-checkout path
     _STAMPED_COMMIT = None
 
 
-def _git_commit() -> str | None:
-    """Read ``HEAD`` from the enclosing checkout, or None outside one."""
-    repo_root = Path(__file__).resolve().parent.parent
+_PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+def _git_commit(package_dir: Path) -> str | None:
+    """Read ``HEAD`` from the checkout enclosing ``package_dir``, or None."""
+    repo_root = package_dir.parent
     if not (repo_root / ".git").exists():
         return None
     try:
@@ -38,22 +41,33 @@ def _git_commit() -> str | None:
     return commit or None
 
 
-@lru_cache(maxsize=1)
-def resolve_commit() -> str | None:
-    """Return the short commit that produced this install, or None.
-
-    A git checkout reports its live HEAD. ``setup.py`` also writes the stamp
-    into a checkout (any build or ``pip install -e .``), and that stamp goes
-    stale on the next commit, so it is only trusted where no ``.git`` exists:
-    an installed wheel or an unpacked sdist. Cached so the startup banner and
-    the GGUF packager share one ``git`` call per process.
-    """
-    commit = _git_commit()
+@lru_cache(maxsize=None)
+def _resolve_commit(package_dir: Path) -> str | None:
+    commit = _git_commit(package_dir)
     if commit:
         return commit
+    if package_dir != _PACKAGE_DIR:
+        # The generated stamp belongs to this module's own build; it says
+        # nothing about an arbitrary directory passed by a caller.
+        return None
     stamped = _STAMPED_COMMIT
     if isinstance(stamped, str):
         stamped = stamped.strip()
         if stamped:
             return stamped
     return None
+
+
+def resolve_commit(package_dir: Path | str | None = None) -> str | None:
+    """Return the short commit that produced this install, or None.
+
+    A git checkout reports its live HEAD. ``setup.py`` also writes the stamp
+    into a checkout (any build or ``pip install -e .``), and that stamp goes
+    stale on the next commit, so it is only trusted where no ``.git`` exists:
+    an installed wheel or an unpacked sdist. ``package_dir`` selects the
+    package checkout to inspect and defaults to this module's directory.
+    Cached per directory so the startup banner and the GGUF packager share
+    one ``git`` call per process.
+    """
+    directory = _PACKAGE_DIR if package_dir is None else Path(package_dir).resolve()
+    return _resolve_commit(directory)
