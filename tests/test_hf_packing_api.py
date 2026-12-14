@@ -148,6 +148,29 @@ def test_feasibility_rejects_cuda_only_kernel_on_cpu():
     )
 
 
+def test_hf_apis_accept_the_same_legacy_aliases_as_quantize_config():
+    """The stable probes must not reject aliases ``QuantizeConfig`` accepts (#9594)."""
+    from gptqmodel.utils.importer import hf_select_quant_linear_v2
+
+    # ``paroquant`` is the pre-#4733 spelling that ``QuantizeConfig`` still
+    # normalizes for old checkpoints.
+    assert QuantizeConfig(bits=4, group_size=128, format="paroquant").format is FORMAT.PARO
+    assert hf_check_packing_feasibility(
+        4, 128, False, True, format="paroquant", quant_method="paro", device=DEVICE.CPU
+    )
+    selected = hf_select_quant_linear_v2(
+        4, 128, False, True, format="paroquant", quant_method="paroquant", device_map="cpu"
+    )
+    assert FORMAT.PARO in selected.SUPPORTS_FORMATS
+
+    # ``marlin``/``bitblas`` name a GPTQ storage layout, not a quant method.
+    assert hf_check_packing_feasibility(
+        4, 32, False, True, format="gptq", quant_method="marlin", device=DEVICE.CPU
+    ) == hf_check_packing_feasibility(
+        4, 32, False, True, format="gptq", quant_method="gptq", device=DEVICE.CPU
+    )
+
+
 def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypatch):
     """The stable ``hf_`` APIs keep accepting the pre-refactor kernel names."""
     from gptqmodel.nn_modules.qlinear.machete import MacheteLinear
@@ -258,7 +281,7 @@ def test_hf_bridges_forward_one_select_contract(monkeypatch):
     assert (calls[2]["pack_dtype"], calls[2]["dtype"]) == (torch.int16, torch.float16)
     with pytest.raises(ValueError, match="'bogus' is not a valid FORMAT"):
         importer.hf_select_quant_linear(checkpoint_format="bogus", **common)
-    with pytest.raises(ValueError, match="Unsupported format: `bogus`"):
+    with pytest.raises(ValueError, match="Unknown quantization format: `bogus`"):
         importer.hf_select_quant_linear_v2(format="bogus", quant_method="gptq", **common)
 
 
