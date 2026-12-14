@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -43,7 +44,13 @@ _ROTATION_AUTOTUNE_DTYPE_BY_NAME = {str(dtype): dtype for dtype in _SUPPORTED_RO
 # Process-local cache for resolved fused launch configs. The steady-state
 # rotation path uses this to avoid sending autotune sentinels back into the
 # native op on every invocation once a shape has already been measured.
-_ROTATION_LAUNCH_CONFIG_CACHE: dict[tuple[object, ...], tuple[int, int]] = {}
+#
+# The key contains ``batch_rows`` (prefill tokens x batch), so a server that
+# serves variable-length prompts produces a new key per distinct token count.
+# Keep the map an LRU: an evicted shape simply autotunes again, while an
+# unbounded map would retain every prompt length for the life of the process.
+_ROTATION_LAUNCH_CONFIG_CACHE_MAX = 256
+_ROTATION_LAUNCH_CONFIG_CACHE: "OrderedDict[tuple[object, ...], tuple[int, int]]" = OrderedDict()
 # The cache lock protects the Python-side resolved launch map for free-threaded
 # runtimes, while the serialize lock prevents duplicate native autotune passes
 # from multiple threads racing the same cold shape.
@@ -68,7 +75,43 @@ _ROTATION_AUTOTUNE_DISK_LOCK = threading.Lock()
 _ROTATION_AUTOTUNE_DISK_LOADED: set[int] = set()
 # Mirrors what the current process has written so the file can be rewritten
 # wholesale without re-reading it.
-_ROTATION_AUTOTUNE_DISK_ENTRIES: dict[tuple[object, ...], tuple[int, int]] = {}
+_ROTATION_AUTOTUNE_DISK_ENTRIES: "OrderedDict[tuple[object, ...], tuple[int, int]]" = OrderedDict()
+
+
+def _rotation_cache_lookup(cache_key: tuple[object, ...]) -> Optional[tuple[int, int]]:
+    """Return a cached launch config and mark it most recently used.
+
+    The caller holds ``_ROTATION_LAUNCH_CONFIG_CACHE_LOCK``.
+    """
+
+    cached = _ROTATION_LAUNCH_CONFIG_CACHE.get(cache_key)
+    if cached is not None:
+        _ROTATION_LAUNCH_CONFIG_CACHE.move_to_end(cache_key)
+    return cached
+
+
+def _rotation_cache_store(cache_key: tuple[object, ...], resolved: tuple[int, int]) -> None:
+    """Insert one launch config and evict the least recently used entry.
+
+    The caller holds ``_ROTATION_LAUNCH_CONFIG_CACHE_LOCK``.
+    """
+
+    _ROTATION_LAUNCH_CONFIG_CACHE[cache_key] = resolved
+    _ROTATION_LAUNCH_CONFIG_CACHE.move_to_end(cache_key)
+    while len(_ROTATION_LAUNCH_CONFIG_CACHE) > _ROTATION_LAUNCH_CONFIG_CACHE_MAX:
+        _ROTATION_LAUNCH_CONFIG_CACHE.popitem(last=False)
+
+
+def _rotation_disk_store(cache_key: tuple[object, ...], resolved: tuple[int, int]) -> None:
+    """Record one persisted launch config under the same LRU bound.
+
+    The caller holds ``_ROTATION_AUTOTUNE_DISK_LOCK``.
+    """
+
+    _ROTATION_AUTOTUNE_DISK_ENTRIES[cache_key] = resolved
+    _ROTATION_AUTOTUNE_DISK_ENTRIES.move_to_end(cache_key)
+    while len(_ROTATION_AUTOTUNE_DISK_ENTRIES) > _ROTATION_LAUNCH_CONFIG_CACHE_MAX:
+        _ROTATION_AUTOTUNE_DISK_ENTRIES.popitem(last=False)
 
 
 def _normalize_group_size(group_size: int, in_features: int) -> int:
@@ -755,8 +798,9 @@ def _ensure_rotation_autotune_cache_loaded(device_index: int) -> None:
                 if parsed is None:
                     continue
                 cache_key, resolved = parsed
-                _ROTATION_LAUNCH_CONFIG_CACHE.setdefault(cache_key, resolved)
-                _ROTATION_AUTOTUNE_DISK_ENTRIES[cache_key] = resolved
+                if cache_key not in _ROTATION_LAUNCH_CONFIG_CACHE:
+                    _rotation_cache_store(cache_key, resolved)
+                _rotation_disk_store(cache_key, resolved)
 
 
 def _rotation_autotune_entry_to_cache(
@@ -790,7 +834,7 @@ def _persist_rotation_autotune_entry(
     if not _rotation_autotune_cache_enabled():
         return
     with _ROTATION_AUTOTUNE_DISK_LOCK:
-        _ROTATION_AUTOTUNE_DISK_ENTRIES[cache_key] = resolved
+        _rotation_disk_store(cache_key, resolved)
         path = _rotation_autotune_cache_path(device_index)
         payload = {
             "format": _ROTATION_AUTOTUNE_CACHE_FORMAT,
@@ -890,13 +934,13 @@ def _resolve_rotation_launch(
     # lifecycle autotunes ~18 shapes at ~130ms each.
     _ensure_rotation_autotune_cache_loaded(device_index)
     with _ROTATION_LAUNCH_CONFIG_CACHE_LOCK:
-        cached = _ROTATION_LAUNCH_CONFIG_CACHE.get(cache_key)
+        cached = _rotation_cache_lookup(cache_key)
     if cached is not None:
         return cached
 
     with _ROTATION_AUTOTUNE_SERIALIZE_LOCK:
         with _ROTATION_LAUNCH_CONFIG_CACHE_LOCK:
-            cached = _ROTATION_LAUNCH_CONFIG_CACHE.get(cache_key)
+            cached = _rotation_cache_lookup(cache_key)
         if cached is not None:
             return cached
 
@@ -910,7 +954,10 @@ def _resolve_rotation_launch(
         )
         resolved = (int(cta_m), int(row_pad))
         with _ROTATION_LAUNCH_CONFIG_CACHE_LOCK:
-            cached = _ROTATION_LAUNCH_CONFIG_CACHE.setdefault(cache_key, resolved)
+            cached = _ROTATION_LAUNCH_CONFIG_CACHE.get(cache_key)
+            if cached is None:
+                _rotation_cache_store(cache_key, resolved)
+                cached = resolved
         _persist_rotation_autotune_entry(cache_key, cached, device_index)
         return cached
 

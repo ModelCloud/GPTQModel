@@ -709,6 +709,10 @@ struct AutotuneKeyHash {
 
 // Process-local cache for the winning launch plan per runtime shape. This is
 // intentionally native so the steady-state fused path stays inside one op call.
+// The key contains the token-row count, so variable-length prompts would add one
+// entry per distinct length for the life of the process. Keep the map bounded;
+// evicted shapes fall back to a fresh measurement.
+constexpr size_t kMaxAutotuneCacheEntries = 256;
 std::unordered_map<AutotuneKey, LaunchConfig, AutotuneKeyHash> &autotune_cache() {
   static std::unordered_map<AutotuneKey, LaunchConfig, AutotuneKeyHash> cache;
   return cache;
@@ -755,6 +759,9 @@ std::optional<LaunchConfig> lookup_autotune_cache(const AutotuneKey &key) {
 LaunchConfig store_autotune_cache(const AutotuneKey &key, LaunchConfig config) {
   std::lock_guard<std::mutex> guard(autotune_cache_mutex());
   auto &cache = autotune_cache();
+  if (cache.find(key) == cache.end() && cache.size() >= kMaxAutotuneCacheEntries) {
+    cache.clear();
+  }
   auto [it, inserted] = cache.emplace(key, config);
   if (!inserted) {
     return it->second;
