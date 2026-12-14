@@ -10,11 +10,18 @@ from gptqmodel.utils import nf12 as nf12_runtime
 
 @pytest.mark.cuda
 @pytest.mark.parametrize(
-    ("value", "updated", "use_native"),
-    [(-2048, None, True), (-2047, None, False), (-2048, -2047, False)],
-    ids=["exact", "inexact", "changed-before-forward"],
+    ("value", "updated", "update_via_data", "use_native"),
+    [
+        (-2048, None, False, True),
+        (-2047, None, False, False),
+        (-2048, -2047, False, False),
+        (-2048, -2047, True, False),
+    ],
+    ids=["exact", "inexact", "changed-before-forward", "changed-through-data"],
 )
-def test_nf12_fp32_bias_uses_native_only_when_the_conversion_is_exact(value, updated, use_native):
+def test_nf12_fp32_bias_uses_native_only_when_the_conversion_is_exact(
+    value, updated, update_via_data, use_native
+):
     if not torch.cuda.is_available() or torch.version.hip is not None:
         pytest.skip("requires NVIDIA CUDA")
     if not nf12_runtime.available():
@@ -29,7 +36,16 @@ def test_nf12_fp32_bias_uses_native_only_when_the_conversion_is_exact(value, upd
     layer = layer.cuda().eval()
     layer.post_init()
     if updated is not None:
-        layer.bias.fill_(updated)
+        version = layer.bias._version
+        if update_via_data:
+            layer.bias.data.fill_(updated)
+            assert layer.bias._version == version
+            assert not torch.equal(
+                layer.bias, layer.bias.to(torch.bfloat16).to(torch.float32)
+            )
+        else:
+            layer.bias.fill_(updated)
+            assert layer.bias._version != version
     assert layer.bias.dtype == torch.float32
     packed_weight = layer.dequantize_weight(dtype=torch.float32)
     assert packed_weight.eq(1).all()

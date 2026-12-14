@@ -5,10 +5,11 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 `NF12Linear.forward` keeps the stored bias dtype and the full BF16 weight
 range until after the temporary decoded weight and activation have been
-multiplied. Native BF16 CUDA can use a BF16-equivalent FP32 bias. At load
-time it verifies a lossless conversion and records the checkpoint tensor’s
-identity and version. Each native launch converts only the call’s bias operand.
-A version change or an inexact conversion calls the wide fallback. Introduced in PR #3730,
+multiplied. Native BF16 CUDA can use a BF16-equivalent FP32 bias. Before each
+native launch it reads the live bias values and verifies a lossless conversion,
+including writes made through `.data` that do not advance the tensor version.
+Each native launch converts only the call’s local bias operand. A changed or
+inexact conversion calls the wide fallback. Introduced in PR #3730,
 corrected for mixed-dtype bias in PR #3735, and corrected for FP16 activation
 range loss in the follow-up that added `test_linear_fallback_preserves_bf16_weight_range`.
 
@@ -49,7 +50,7 @@ already applies the adapter exactly once.
 | Mechanism | Before | After |
 | --- | --- | --- |
 | Bias cast | `gptqmodel/nn_modules/qlinear/nf12.py:377-378` (pre-#3735) converted bias to input dtype before dispatch | The stored bias retains its dtype through the fallback epilogue |
-| Native eligibility | `_native_forward` received the narrowed bias | Verified exact CUDA bias operands use native BF16. Inexact or changed operands use the wide fallback |
+| Native eligibility | `_native_forward` received the narrowed bias | The current exact CUDA bias values use native BF16. Inexact values, including `.data` rewrites, use the wide fallback |
 | Fallback operands | The wide branch cast `x` with `.float()`, so a float64 activation re-entered the GEMM as float32 | The wide product multiplies `x` in the scratch dtype and adds the bias in that same dtype before one output rounding |
 | Decoded weight dtype | `nf12.py:392` decoded to `x.dtype` on any non-CPU device, so FP16 activation narrowed BF16 weights to `inf` or zero | `_weight_dtype_is_lossless()` sends FP16 activations to the wide decode and product |
 | Wide scratch dtype | FP32 only | Follows the activation: `float64` keeps a float64 decode and GEMM on an accelerator, every other wide case uses FP32, and CPU stays FP32 by design |
