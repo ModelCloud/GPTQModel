@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear import torch as torch_linear_mod
-from gptqmodel.nn_modules.qlinear._numerics import _can_fuse_hip_bias
+from gptqmodel.nn_modules.qlinear._numerics import _can_fuse_cpu_hip_bias
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear, _rocm_arch_name
 from gptqmodel.utils import arch
 from gptqmodel.utils.arch import gemm_fused_dtypes
@@ -397,7 +397,7 @@ def _assert_gemm_case(dtype, shape, group_size, desc_act, bias, bits, m):
         split_matmul = torch.matmul(x, split_weight)
         if bias is None:
             expected_visible = split_matmul
-        elif _can_fuse_hip_bias(x, split_weight, bias):
+        elif _can_fuse_cpu_hip_bias(x, split_weight, bias):
             expected_visible = torch.addmm(
                 bias, x.reshape(-1, x.shape[-1]), split_weight
             ).reshape(split_matmul.shape)
