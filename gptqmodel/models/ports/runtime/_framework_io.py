@@ -11,8 +11,10 @@ modeling forward path touches this module.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import replace
 
+import pcre
 import torch
 from transformers.core_model_loading import (
     Concatenate,
@@ -20,10 +22,13 @@ from transformers.core_model_loading import (
     MergeModulelist,
     Transpose,
     WeightConverter,
+    WeightRenaming,
+    apply_renamings,
 )
 from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
 
-from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
+from gptqmodel.weight_loader import safe_open
+from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates, native_checkpoint_key_mapping
 
 
 _GATED_BANKS = ("gate_up_proj", "fused_gate_up")
@@ -36,22 +41,41 @@ _SINGLE_BANKS = (
 _GATED_SPLIT_PAIRS = (("gate", "up"), ("gate_proj", "up_proj"), ("w1", "w3"))
 
 
-def _collect_checkpoint_keys(state_dict, checkpoint_files) -> set[str]:
+def _checkpoint_keys(state_dict, checkpoint_files, *, read_legacy=False):
     if state_dict is not None:
-        return set(state_dict.keys())
-    keys: set[str] = set()
+        yield from state_dict
+        return
     for file in checkpoint_files or ():
         path = str(file)
         if path.endswith(".safetensors"):
-            from gptqmodel.weight_loader import safe_open
-
             with safe_open(path, framework="pt") as handle:
-                keys.update(handle.keys())
-        elif path.endswith((".bin", ".pt", ".pth")):
+                yield from handle.keys()
+        elif read_legacy and path.endswith((".bin", ".pt", ".pth")):
             loaded = torch.load(path, map_location="meta", weights_only=True)
             if isinstance(loaded, dict):
-                keys.update(loaded.keys())
-    return keys
+                yield from loaded
+
+
+class _CheckpointAlias(WeightRenaming):
+    """An exact key alias that reverses to a literal checkpoint name."""
+
+    def __init__(self, source, target):
+        self.source = source
+        super().__init__(f"^{pcre.escape(source)}$", target)
+
+    def reverse_transform(self):
+        return _CheckpointAlias(self.target_patterns[0], self.source)
+
+
+def canonical_checkpoint_renamings(runtime, state_dict, checkpoint_files, conversions):
+    """Resolve aliases against their runtime owners after structural key renames."""
+    renamings = [copy(conversion) for conversion in conversions if isinstance(conversion, WeightRenaming)]
+    structural_keys = {
+        apply_renamings(key, renamings)
+        for key in _checkpoint_keys(state_dict, checkpoint_files)
+    }
+    names = native_checkpoint_key_mapping(runtime, structural_keys - runtime)
+    return [_CheckpointAlias(source, target) for source, target in sorted(names.items())]
 
 
 def _existing_converter_matches(existing, target_key: str, source_suffixes: tuple[str, ...]) -> bool:
@@ -94,7 +118,7 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
     if not fused_modules:
         return []
 
-    checkpoint_keys = _collect_checkpoint_keys(state_dict, checkpoint_files)
+    checkpoint_keys = set(_checkpoint_keys(state_dict, checkpoint_files, read_legacy=True))
     if not checkpoint_keys:
         return []
 

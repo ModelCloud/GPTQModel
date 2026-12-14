@@ -6,39 +6,24 @@ from collections import defaultdict
 from copy import copy
 from dataclasses import replace
 
-import pcre
 from transformers.conversion_mapping import get_checkpoint_conversion_mapping
-from transformers.core_model_loading import WeightConverter, WeightRenaming, apply_renamings
+from transformers.core_model_loading import PermuteForRope, WeightConverter
 
-from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, native_checkpoint_key_mapping
 
+from ...runtime._framework_io import canonical_checkpoint_renamings
 from ...runtime.model_base import PreTrainedModel as _PortModel
 
 
-def _checkpoint_keys(state_dict, checkpoint_files):
-    if state_dict is not None:
-        yield from state_dict
-        return
-    for path in checkpoint_files or ():
-        if str(path).endswith(".safetensors"):
-            with safe_open(path, framework="pt") as checkpoint:
-                yield from checkpoint.keys()
-
-
-def _scoped_attention_target(suffix, scope, runtime):
-    # A scoped QKV split may specify only q_proj.weight. Recover the missing
-    # attention container from the receiver before canonicalizing that suffix.
+def _scoped_attention_target(suffix, runtime):
+    # A QKV split may name only the projection and parameter. Check whether
+    # the receiving scope owns the corresponding canonical attention leaf.
     projection, _, parameter = suffix.partition(".")
-    if not scope or projection not in ATTENTION_PROJECTION_ALIASES or parameter not in {"weight", "bias"}:
+    if projection not in ATTENTION_PROJECTION_ALIASES or parameter not in {"weight", "bias"}:
         return None
-    source = f".{suffix}"
     canonical = f"{ATTENTION_PROJECTION_ALIASES[projection]}.{parameter}"
-    scoped = [name for name in runtime if f".{scope}." in f".{name}"]
-    if any(name.endswith(source) for name in scoped):
-        return None
-    if any(name.endswith(f".self_attn.{canonical}") or name.endswith(f".cross_attn.{canonical}") for name in scoped):
+    if any(name.endswith(f".self_attn.{canonical}") or name.endswith(f".cross_attn.{canonical}") for name in runtime):
         return canonical
     return None
 
@@ -64,7 +49,7 @@ def _literal_canonical_target(suffix, runtime, modules):
         if candidate == suffix:
             continue
         if has_context:
-            if any(path.endswith(f".{candidate}") for path in runtime):
+            if any(path == candidate or path.endswith(f".{candidate}") for path in runtime):
                 return candidate
             continue
         prefix = f"{container}."
@@ -77,40 +62,68 @@ def _literal_canonical_target(suffix, runtime, modules):
 
 
 def _canonical_converter_targets(conversions, runtime):
-    # Framework converter destinations are literal suffixes of the receiving
-    # parameter paths. Use the same vocabulary as source-key normalization.
-    modules = {".".join(name.split(".")[:-1]) for name in runtime}
-    target_groups = {}
-    for conversion in conversions:
-        if isinstance(conversion, WeightConverter):
-            for pattern in conversion.target_patterns:
-                suffix = pattern.lstrip(".")
-                if all(part.isidentifier() for part in suffix.split(".")):
-                    target_groups.setdefault(suffix.count(".") + 1, set()).add(suffix)
-
-    mapping = {}
-    for width, targets in target_groups.items():
-        suffixes = {".".join(path.split(".")[-width:]) for path in runtime}
-        mapping.update(native_checkpoint_key_mapping(suffixes, targets - suffixes))
-
+    # A sibling can use the same released destination for a different role.
+    # Resolve each suffix against the converter's own receiving subtree.
+    scopes = {}
+    suffixes_by_scope = {}
     for conversion in conversions:
         if not isinstance(conversion, WeightConverter):
             yield conversion
             continue
+
+        scope = (conversion.base_model_prefix, conversion.scope_prefix)
+        if scope not in scopes:
+            base, prefix = scope
+            if prefix is None:
+                scoped = runtime
+            else:
+                owners = [".".join(part for part in scope if part)]
+                if prefix and prefix != owners[0]:
+                    owners.append(prefix)
+                scoped = {name for name in runtime if any(name.startswith(f"{owner}.") for owner in owners)}
+                if prefix == "" and not base:
+                    scoped = runtime
+            scopes[scope] = scoped, {name.rpartition(".")[0] for name in scoped}
+        scoped, modules = scopes[scope]
+
         targets = []
         for pattern in conversion.target_patterns:
             suffix = pattern.lstrip(".")
+            if not all(part.isidentifier() or part.isdecimal() for part in suffix.split(".")):
+                targets.append(pattern)
+                continue
+            width = suffix.count(".") + 1
+            if (scope, width) not in suffixes_by_scope:
+                suffixes_by_scope[scope, width] = {
+                    ".".join(path.split(".")[-width:]) for path in scoped | modules
+                }
+            suffixes = suffixes_by_scope[scope, width]
+            if suffix in suffixes:
+                targets.append(pattern)
+                continue
+            target = _literal_canonical_target(suffix, scoped, modules)
+            if target is None:
+                target = native_checkpoint_key_mapping(suffixes, (suffix,)).get(suffix)
+            if target is None and conversion.scope_prefix is not None:
+                target = _scoped_attention_target(suffix, scoped)
             separator = pattern[:len(pattern) - len(suffix)]
-            target = _literal_canonical_target(suffix, runtime, modules)
-            if target is None:
-                target = mapping.get(suffix)
-            if target is None:
-                target = _scoped_attention_target(suffix, conversion.scope_prefix, runtime)
             targets.append(separator + (target or suffix))
+
         if targets == conversion.target_patterns:
             yield conversion
         else:
-            yield conversion.copy(conversion.source_patterns, targets, operations=conversion.operations)
+            operations = []
+            for operation in conversion.operations:
+                if isinstance(operation, PermuteForRope) and operation.permute_layer_names is not None:
+                    operation = copy(operation)
+                    names = operation.permute_layer_names
+                    operation.permute_layer_names = [
+                        *names,
+                        *(target for released, target in zip(conversion.target_patterns, targets)
+                          if released != target and any(name in released for name in names)),
+                    ]
+                operations.append(operation)
+            yield conversion.copy(conversion.source_patterns.copy(), targets, operations=operations)
 
 
 def _scoped_submodule_conversions(model):
@@ -161,8 +174,10 @@ def _scoped_submodule_conversions(model):
                 conversions = get_checkpoint_conversion_mapping(model_type)
         if conversions is None:
             continue
-        scope_prefix = module_name.removeprefix(base_model_prefix) if base_model_prefix else module_name
-        scope_prefix = scope_prefix.removeprefix(".")
+        if module_name == base_model_prefix:
+            scope_prefix = ""
+        else:
+            scope_prefix = module_name.removeprefix(f"{base_model_prefix}.")
         for transform in conversions:
             transform.scope_prefix = scope_prefix
             transform.base_model_prefix = base_model_prefix
@@ -179,12 +194,5 @@ def canonical_checkpoint_load_config(model, state_dict, checkpoint_files, load_c
         return load_config
     runtime = set(model.state_dict())
     conversions = list(_canonical_converter_targets([*(load_config.weight_mapping or ()), *scoped], runtime))
-    renamings = [copy(conversion) for conversion in conversions if isinstance(conversion, WeightRenaming)]
-    structural_keys = {
-        apply_renamings(key, renamings)
-        for key in _checkpoint_keys(state_dict, checkpoint_files)
-    }
-    names = native_checkpoint_key_mapping(runtime, structural_keys - runtime)
-    conversions.extend(WeightRenaming(f"^{pcre.escape(source)}$", target)
-                       for source, target in sorted(names.items()))
+    conversions.extend(canonical_checkpoint_renamings(runtime, state_dict, checkpoint_files, conversions))
     return replace(load_config, weight_mapping=conversions)

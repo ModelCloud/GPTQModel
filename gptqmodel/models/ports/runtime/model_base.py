@@ -13,6 +13,7 @@ place the framework model loader is referenced.
 from __future__ import annotations
 
 import re
+from collections import deque
 from itertools import cycle
 
 import torch
@@ -21,6 +22,7 @@ from transformers.distributed.mixin import DistributedMixin
 from transformers.loss.loss_utils import LOSS_MAPPING
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
+from .attention import ALL_ATTENTION_FUNCTIONS
 from .generation import GenerationConfig
 from .output_capturing import _CAN_RECORD_REGISTRY
 
@@ -120,52 +122,69 @@ class PreTrainedModel(nn.Module, DistributedMixin):
     def set_experts_implementation(self, experts_implementation: str | dict) -> None:
         self.config._experts_implementation = experts_implementation
 
-    def get_attn_implementation(self) -> dict[str, str | None]:
-        implementations = {"": self.config._attn_implementation}
-        for key in self.config.sub_configs:
-            subconfig = getattr(self.config, key, None)
-            if subconfig is not None:
-                implementations[key] = subconfig._attn_implementation
-        return implementations
+    def get_attn_implementation(self) -> dict:
+        """Return the current backend selection in a form the setter accepts."""
+
+        def snapshot(config):
+            if not config.sub_configs:
+                return config._attn_implementation
+            result = {"": config._attn_implementation}
+            for key in config.sub_configs:
+                subconfig = getattr(config, key, None)
+                if subconfig is not None:
+                    result[key] = snapshot(subconfig)
+            return result
+
+        result = snapshot(self.config)
+        return result if isinstance(result, dict) else {"": result}
 
     def set_attn_implementation(self, attn_implementation: str | dict, allow_all_kernels: bool = False) -> None:
-        """Switch the attention backend on this model and its nested submodels.
+        """Switch attention backends by config, including nested sub-configs."""
+        requests = {}
+        pending = deque([(self.config, attn_implementation)])
+        while pending:
+            config, selection = pending.popleft()
+            own = selection.get("", config._attn_implementation) if isinstance(selection, dict) else selection
+            requests[id(config)] = (config, own)
+            for key in config.sub_configs:
+                subconfig = getattr(config, key, None)
+                if subconfig is not None:
+                    child = selection.get(key, {}) if isinstance(selection, dict) else selection
+                    pending.append((subconfig, child))
 
-        Mirrors the framework contract: a string applies to every submodel, a
-        dict may target the top level with ``""`` and registered sub-configs by
-        name. The backend is read from each config on every forward, so updating
-        the configs is enough for the vendored layers to pick it up.
-        """
-        requested = (
-            attn_implementation.get("", self.config._attn_implementation)
-            if isinstance(attn_implementation, dict)
-            else attn_implementation
-        )
-        requested = self._check_and_adjust_attn_implementation(
-            requested, is_init_check=False, allow_all_kernels=allow_all_kernels
-        )
-        self.config._attn_implementation = requested
-
-        handled = {id(self.config)}
+        validated = {}
         for module in self.modules():
-            if module is self or not isinstance(module, PreTrainedModel):
+            if not isinstance(module, PreTrainedModel):
                 continue
             config = module.config
-            if id(config) in handled:
+            if id(config) in validated:
                 continue
-            config._attn_implementation = requested
-            handled.add(id(config))
+            entry = requests.pop(id(config), None)
+            if entry is not None:
+                _, requested = entry
+            elif isinstance(attn_implementation, dict):
+                requested = config._attn_implementation
+            else:
+                requested = attn_implementation
+            if requested == config._attn_implementation or not module._can_set_attn_implementation():
+                requested = config._attn_implementation
+            else:
+                requested = module._check_and_adjust_attn_implementation(
+                    requested, is_init_check=False, allow_all_kernels=allow_all_kernels
+                )
+            validated[id(config)] = (config, requested)
 
-        for key in self.config.sub_configs:
-            subconfig = getattr(self.config, key, None)
-            if subconfig is None or id(subconfig) in handled:
+        updates = (*validated.values(), *requests.values())
+        for config, requested in updates:
+            if requested is None or requested == config._attn_implementation:
                 continue
-            sub_requested = requested
-            if isinstance(attn_implementation, dict) and key in attn_implementation:
-                value = attn_implementation[key]
-                sub_requested = value.get("", subconfig._attn_implementation) if isinstance(value, dict) else value
-            subconfig._attn_implementation = sub_requested
-            handled.add(id(subconfig))
+            if isinstance(requested, str):
+                backend = requested if requested == "paged|eager" else requested.removeprefix("paged|")
+                if backend == "eager" or backend in ALL_ATTENTION_FUNCTIONS:
+                    continue
+            raise ValueError(f"Unknown attention implementation {requested!r}")
+        for config, requested in updates:
+            config._attn_implementation_internal = requested
 
     def get_encoder(self, modality: str | None = None):
         names = {

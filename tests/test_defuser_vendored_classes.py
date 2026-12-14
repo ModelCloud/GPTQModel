@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
-from native_parity_naming import canonical_name, load_oracle_state
+from native_parity_naming import align_state, canonical_name, canonical_state_dict, load_oracle_state
 
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel_torch import defusing as defuser
@@ -117,10 +117,6 @@ def _canonical_modules(model):
     return {canonical_name(name): module for name, module in model.named_modules()}
 
 
-def _canonical_state(model):
-    return {canonical_name(name): tensor for name, tensor in model.state_dict().items()}
-
-
 def _assert_defused_layout(native, vendored, family):
     # The Transformers oracle keeps the released spellings; the port uses the
     # canonical vocabulary. Compare both trees by role, not by spelling.
@@ -128,7 +124,7 @@ def _assert_defused_layout(native, vendored, family):
     vendored_modules = _canonical_modules(vendored)
     native_only, vendored_only, native_only_forwards = set(), set(), set()
     if family == "glm_ocr":
-        state = _canonical_state(native)
+        state = canonical_state_dict(native)
         for index in range(len(native.model.language_model.layers)):
             name = canonical_name(f"model.language_model.layers.{index}.mlp")
             gate, up, fused = (f"{name}.{projection}" for projection in ("gate", "up", "fused_gate_up"))
@@ -139,7 +135,7 @@ def _assert_defused_layout(native, vendored, family):
                 native_modules[gate], native_modules[up], vendored_modules[fused],
             ))
             state[f"{fused}.weight"] = torch.cat((state.pop(f"{gate}.weight"), state.pop(f"{up}.weight")), dim=0)
-        torch.testing.assert_close(_canonical_state(vendored), state, rtol=0, atol=0)
+        torch.testing.assert_close(canonical_state_dict(vendored), state, rtol=0, atol=0)
     elif family == "glm5_next":
         native_only = {
             f"model.language_model.layers.{index}.{connection}.input_norm"
@@ -153,7 +149,7 @@ def _assert_defused_layout(native, vendored, family):
             norm = native_modules[name]
             assert type(norm).__name__ == "Glm5NextTextUnweightedRMSNorm"
             assert not norm.state_dict()
-        torch.testing.assert_close(_canonical_state(vendored), _canonical_state(native), rtol=0, atol=0)
+        torch.testing.assert_close(canonical_state_dict(vendored), canonical_state_dict(native), rtol=0, atol=0)
 
     assert native_modules.keys() - vendored_modules.keys() == native_only
     assert vendored_modules.keys() - native_modules.keys() == vendored_only
@@ -268,7 +264,7 @@ def test_glm4v_construction_time_replacement_matches_defuser_block():
     hidden = torch.randn(2, 3, vendored.config.text_config.hidden_size)
     replacement = LinearGlm4vTextMLP(vendored.config.text_config).eval()
     gate, up = mlp.gate_up_proj.weight.detach().chunk(2, dim=0)
-    replacement.load_state_dict({"gate_proj.weight": gate, "up_proj.weight": up, "down_proj.weight": mlp.down_proj.weight})
+    replacement.load_state_dict({"gate.weight": gate, "up.weight": up, "down.weight": mlp.down.weight})
 
     _convert_model_with_defuser(_Definition, vendored, cleanup_original=True)
 
@@ -298,26 +294,29 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
     )
     model = loaded.model.eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.")
-    names = [name for name, _ in model.named_parameters()]
-    assert any(".experts.0.gate_proj.weight" in name for name in names)
-    assert not any(name.endswith(("experts.gate_up_proj", "experts.down_proj")) for name in names)
+    state = model.state_dict()
+    assert any(".experts.0.gate.weight" in name for name in state)
 
     # Every native (fused) expert tensor equals the per-expert split.
-    native_state = reloaded_native.state_dict()
-    state = model.state_dict()
-    for key, tensor in native_state.items():
+    expected = {}
+    for key, tensor in reloaded_native.state_dict().items():
         if key.endswith("experts.gate_up_proj"):
             prefix = key[: -len("gate_up_proj")]
             for expert, fused in enumerate(tensor):
                 gate, up = fused.chunk(2, dim=0)
-                assert torch.equal(state[f"{prefix}{expert}.gate_proj.weight"], gate), key
-                assert torch.equal(state[f"{prefix}{expert}.up_proj.weight"], up), key
+                expected[f"{prefix}{expert}.gate.weight"] = gate
+                expected[f"{prefix}{expert}.up.weight"] = up
         elif key.endswith("experts.down_proj"):
             prefix = key[: -len("down_proj")]
             for expert, weight in enumerate(tensor):
-                assert torch.equal(state[f"{prefix}{expert}.down_proj.weight"], weight), key
+                expected[f"{prefix}{expert}.down.weight"] = weight
         else:
-            assert torch.equal(state[key], tensor), key
+            expected[key] = tensor
+
+    pairs, missing, unexpected = align_state(expected, state)
+    assert not missing and not unexpected, (missing, unexpected)
+    for source, target in pairs.items():
+        torch.testing.assert_close(state[target], expected[source], rtol=0, atol=0, msg=f"{source} -> {target}")
 
     # Oracle: the native class given Defuser's own treatment, on the same attention backend.
     defuser.convert_model(reloaded_native, cleanup_original=True)

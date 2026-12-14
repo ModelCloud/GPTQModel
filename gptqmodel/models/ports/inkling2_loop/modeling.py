@@ -151,16 +151,16 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
 
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
-        # Transformers 5.23 exposes object-based conversion rules through the
-        # load config. The released checkpoint needs indexed renames that the
-        # string-only key_mapping argument cannot express.
+        from ..runtime._framework_io import canonical_checkpoint_renamings
+
+        # Indexed release keys need structural renames before projection aliases
+        # can resolve against the receiving model.
         mapping = build_checkpoint_mapping()
         text_config = model.config.get_text_config()
         mapping.extend(dense_expert_conversions(text_config))
-        load_config = replace(
-            load_config,
-            weight_mapping=[*mapping, *(load_config.weight_mapping or ())],
-        )
+        mapping.extend(load_config.weight_mapping or ())
+        mapping.extend(canonical_checkpoint_renamings(set(model.state_dict()), state_dict, checkpoint_files, mapping))
+        load_config = replace(load_config, weight_mapping=mapping)
         return PreTrainedModel._load_pretrained_model(
             model, state_dict, checkpoint_files, load_config, expected_keys,
         )

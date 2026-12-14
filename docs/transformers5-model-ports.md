@@ -77,6 +77,31 @@ flowchart TD
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
 
+### Checkpoint conversion and attention backend scope
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Resolve a converter destination | The converter looked for a canonical suffix across the model. | `_canonical_converter_targets` checks the receiving subtree and keeps a destination that already exists there. |
+| Resolve projection aliases after a structural rename | Direct Inkling2 Loop loads could leave released vision and router tensors unmatched after renaming the backbone. | `canonical_checkpoint_renamings` resolves the remaining aliases against the assembled model before it loads weights. |
+| Switch attention backends | Setting the root config recursively applied its backend before processing child overrides. | `set_attn_implementation` resolves nested selections first, then validates and applies the backend for each config. Omitted entries keep their current backend. |
+
+```mermaid
+flowchart TD
+    A["canonical_checkpoint_load_config"] --> B["Find the converter's receiving subtree"]
+    B --> C{"Does the destination exist there?"}
+    C -- yes --> D["Keep the destination"]
+    C -- no --> E["Look up the canonical suffix in that subtree"]
+    D --> K["canonical_checkpoint_renamings checks renamed checkpoint keys"]
+    E --> K
+    L["Inkling2 Loop structural renames"] --> K
+    F["set_attn_implementation"] --> G["Resolve each config's requested backend"]
+    G --> H{"Are the requested backends valid?"}
+    H -- yes --> I["Apply the backend to each config"]
+    H -- no --> J["Raise before changing any config"]
+    classDef failure fill:#ffe3db,stroke:#a23e24,color:#241913
+    class J failure
+```
+
 ### Inherited image-generation constructors
 
 Image-token generation used to receive a framework config before the shared
