@@ -309,12 +309,13 @@ class SealKVLayer(TurboQuantLayer):
         means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
         encoded = None
         if (
-            paired is not None and key_bits == value_bits
+            paired is not None
             and rotated["k"].shape[-2] == self.block_size
             and rotated["k"].numel() // self.head_dim <= 512
         ):
             encoded = self.cuda_backend.center_encode_pair(
-                rotated["k"], rotated["v"], means["k"], means["v"], key_bits, self.book,
+                rotated["k"], rotated["v"], means["k"], means["v"],
+                key_bits, value_bits, self.book,
             )
         for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
             rows, mean = block[name], means[name]
