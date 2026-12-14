@@ -37,7 +37,8 @@ jobs:
         working-directory: ${{ runner.temp }}/turboquant-base
         run: |
           set +e
-          python -m pytest -q -ra --tb=short -o addopts='' \
+          PYTHONPATH="$GITHUB_WORKSPACE/.github:$PYTHONPATH" \
+            python -m pytest -q -ra --tb=short -o addopts='' -p mlx_gpu_plugin \
             tests/test_turboquant_mlx_cache.py \
             -k does_not_commit_failed_evaluation | tee "$RUNNER_TEMP/turboquant-red.log"
           pytest_status=${PIPESTATUS[0]}
@@ -55,12 +56,15 @@ jobs:
         if: success() || failure()
         working-directory: ${{ runner.temp }}/turboquant-fixed
         run: |
-          python -m pytest -q -ra --tb=short -o addopts='' \
+          PYTHONPATH="$GITHUB_WORKSPACE/.github:$PYTHONPATH" \
+            python -m pytest -q -ra --tb=short -o addopts='' -p mlx_gpu_plugin \
             tests/test_turboquant_mlx_cache.py \
             -k does_not_commit_failed_evaluation
-          python -m pytest -q -ra --tb=short -o addopts='' \
+          PYTHONPATH="$GITHUB_WORKSPACE/.github:$PYTHONPATH" \
+            python -m pytest -q -ra --tb=short -o addopts='' -p mlx_gpu_plugin \
             tests/test_turboquant_mlx_cache.py
-          python -m pytest -q -ra --tb=short -o addopts='' \
+          PYTHONPATH="$GITHUB_WORKSPACE/.github:$PYTHONPATH" \
+            python -m pytest -q -ra --tb=short -o addopts='' -p mlx_gpu_plugin \
             'tests/test_docs_contract_refs.py::test_every_doc_python_block_compiles[docs/turboquant.md::0]' \
             'tests/test_docs_contract_refs.py::test_every_doc_python_block_compiles[docs/turboquant.md::1]' \
             'tests/test_docs_contract_refs.py::test_every_doc_python_block_compiles[docs/turboquant.md::2]'
