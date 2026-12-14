@@ -89,7 +89,12 @@ def _qwen3_omni_case():
     thinker = dict(spec["config"])
     # The tester dump records ``head_dim: None``; leave the derived value to the
     # config so the oracle can build the attention scaling.
-    thinker["text_config"] = {k: v for k, v in thinker["text_config"].items() if v is not None or k != "head_dim"}
+    text = thinker["text_config"]
+    text.pop("head_dim", None)
+    # The stock config defaults ``head_dim`` instead of deriving it from the
+    # hidden width, so pin the value the vendored config derives.
+    text["head_dim"] = text["hidden_size"] // text["num_attention_heads"]
+    thinker["text_config"] = text
     config = config_class(thinker_config=thinker, enable_audio_output=False)
     # Text tokens only (ids 0..8 are audio/vision specials); tower parity is in test_native_port_parity.
     input_ids = torch.randint(9, config.thinker_config.text_config.vocab_size, inputs["input_ids"].shape,

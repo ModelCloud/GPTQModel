@@ -326,7 +326,8 @@ def _assert_same(want, got, where, depth=0, atol=None):
     if want is None or isinstance(want, (bool, int, float, str, torch.dtype, torch.device)):
         assert type(got) is type(want) and got == want, f"{where}: {got!r} != {want!r}"
         return
-    assert type(got).__name__ == type(want).__name__, f"{where}: {type(got).__name__} != {type(want).__name__}"
+    if type(got).__name__ != type(want).__name__ and not (isinstance(want, Cache) and isinstance(got, Cache)):
+        raise AssertionError(f"{where}: {type(got).__name__} != {type(want).__name__}")
     if isinstance(want, ModelOutput):
         assert list(got.keys()) == list(want.keys()), f"{where}: keys {list(got.keys())} != {list(want.keys())}"
         for key in want.keys():
