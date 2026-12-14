@@ -413,7 +413,18 @@ cost far exceeded the budget.
 | Fuyu, 2,000 rows of 128 characters | 32.9 ms | 33.3 ms | unchanged, budget not reached |
 | Persimmon, 200 rows of 128 characters | 2,990 ms | 840 ms | 3.56× |
 
-The Persimmon total includes its 0.8–1.1 s graph build.
+The Persimmon total includes its 0.8–1.1 s graph build, so a set shorter than
+the build cost loses that difference once. Measured on the same machine:
+
+| Persimmon rows at 128 characters | Provider only | With the graph | Change |
+| ---: | ---: | ---: | ---: |
+| 50 | 749 ms | 874 ms | 0.86× |
+| 200 | 2,992 ms | 823 ms | 3.64× |
+| 500 | 7,479 ms | 832 ms | 8.99× |
+
+The loss is bounded by one build and reverses after about sixty rows. A
+calibration set that short is not representative; the default calibration sets
+are far above the crossover, so the budget does not need to model build cost.
 
 | Row length | Provider pipeline | Verified graph | Speedup |
 | ---: | ---: | ---: | ---: |
