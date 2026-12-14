@@ -2335,8 +2335,13 @@ def _auto_select_priority(cls: Type[BaseQuantLinear], fmt: FORMAT, dtype) -> int
     return formats.get(fmt, 0)
 
 
-def _portable_fallback(quant_method: METHOD, fmt: FORMAT, families):
-    """Return the declared explicit-only reader for one layout and target, if any.
+def _portable_fallback_candidates(
+    quant_method: METHOD,
+    fmt: FORMAT,
+    families,
+    dtype: Optional[torch.dtype] = None,
+) -> List[Type[BaseQuantLinear]]:
+    """Return declared explicit-only readers for one layout and target.
 
     Some checkpoint layouts have no AUTO-eligible kernel for a device family:
     the native kernel is CUDA-only and the portable reader is priority 0 so it
@@ -2348,8 +2353,12 @@ def _portable_fallback(quant_method: METHOD, fmt: FORMAT, families):
     ``families`` is the set of device families the target resolves to; a
     reader is eligible only when it declares every one of them, so a CPU-only
     reader never serves a ROCm placement.
+
+    Candidates are sorted by their effective AUTO rank with a stable sort, so
+    equal-ranked readers retain deterministic registry order.
     """
 
+    candidates = []
     for cls in _registry_kernel_classes():
         # ``PORTABLE_CPU_FALLBACK`` is the pre-#5109 spelling, kept because the
         # GEMV reader still only serves CPU targets.
@@ -2363,8 +2372,23 @@ def _portable_fallback(quant_method: METHOD, fmt: FORMAT, families):
         devices = set(cls.SUPPORTS_DEVICES or ())
         if DEVICE.ALL not in devices and not families.issubset(devices):
             continue
-        return cls
-    return None
+        candidates.append(cls)
+    candidates.sort(
+        key=lambda cls: _auto_select_priority(cls, fmt, dtype),
+        reverse=True,
+    )
+    return candidates
+
+
+def _portable_fallback(
+    quant_method: METHOD,
+    fmt: FORMAT,
+    families,
+) -> Optional[Type[BaseQuantLinear]]:
+    """Return the highest-priority declared fallback reader, if any."""
+
+    candidates = _portable_fallback_candidates(quant_method, fmt, families)
+    return candidates[0] if candidates else None
 
 
 def _dynamic_bits_supported(kernel: Type[BaseQuantLinear], bits: int, dynamic) -> bool:
@@ -2648,12 +2672,18 @@ def select_quant_linear(
                     "Reload with a trainable backend before fine-tuning."
                 )
                 return auto_inference_only_fallback
-            portable = (
-                _portable_fallback(quant_method, format, selector_families)
+            portable_candidates = (
+                _portable_fallback_candidates(
+                    quant_method,
+                    format,
+                    selector_families,
+                    dtype=dtype,
+                )
                 if selector_families
-                else None
+                else []
             )
-            if portable is not None:
+            portable_failures = []
+            for portable in portable_candidates:
                 portable_ok, portable_err = validate_candidate(portable, **contract)
                 if portable_ok:
                     log.info(
@@ -2661,7 +2691,25 @@ def select_quant_linear(
                         f"selected portable fallback `{portable.__name__}`."
                     )
                     return [portable] if multi_select else portable
-                last_err = portable_err or last_err
+                portable_failures.append((portable, portable_err))
+            if portable_failures:
+                details = []
+                for portable, portable_err in portable_failures:
+                    if portable_err is None:
+                        details.append(f"{portable.__name__} rejected validation")
+                    else:
+                        details.append(
+                            f"{portable.__name__} raised {type(portable_err).__name__}: {portable_err}"
+                        )
+                families = ", ".join(sorted(family.value for family in selector_families))
+                portable_error = ValueError(
+                    f"No portable fallback passed validation for `{format}` on `[{families}]`. "
+                    f"Checked: {'; '.join(details)}."
+                )
+                last_portable_err = portable_failures[-1][1]
+                if last_portable_err is None:
+                    raise portable_error
+                raise portable_error from last_portable_err
             if last_err:
                 raise last_err
             raise ValueError("No valid quant linear")
