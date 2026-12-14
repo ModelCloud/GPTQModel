@@ -238,7 +238,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                     if getattr(experts, part, None) is None:
                         raise RuntimeError(f"Packed Inkling2Loop experts lost `{part}` during conversion.")
                 continue
-            if getattr(experts, "gate_up_proj", None) is not None or getattr(experts, "down", None) is not None:
+            if getattr(experts, "fused_gate_up", None) is not None or getattr(experts, "down", None) is not None:
                 raise RuntimeError(
                     "Inkling2Loop dense routed experts were not defused into per-expert Linear modules. "
                     "Upgrade Defuser before quantizing."

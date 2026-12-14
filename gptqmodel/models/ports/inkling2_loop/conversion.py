@@ -199,7 +199,7 @@ def dense_expert_conversions(text_config):
         prefix = f"layers.{index}.mlp.experts."
         mapping.append(WeightConverter(
             source_patterns=prefix + "gate_up_weight",
-            target_patterns=prefix + "gate_up_proj",
+            target_patterns=prefix + "fused_gate_up",
             operations=[_ExpertRowOrder()],
         ))
         mapping.append(CheckpointRename(
