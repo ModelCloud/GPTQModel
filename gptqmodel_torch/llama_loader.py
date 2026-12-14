@@ -81,8 +81,8 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     if auxiliary:
         index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if k not in auxiliary})
     if dtype is None:
-        embedding = getattr(model, "tied_embedding_key", "model.token_embedding.weight")
-        activation_weight = getattr(model, "activation_dtype_key", embedding)
+        embedding = getattr(model, "tied_embedding_key", None) or "model.token_embedding.weight"
+        activation_weight = getattr(model, "activation_dtype_key", None) or embedding
         for key in tied or (activation_weight,):
             if key in index.refs:
                 dtype = index.refs[key].dtype

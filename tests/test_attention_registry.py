@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""The attention registry is package-owned; it never resolves through Transformers."""
+
+import pytest
+
+from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS
+from gptqmodel.models.ports.runtime import attention as runtime_attention
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["flash_attention_4", "flash_attention_3", "flash_attention_2", "flex_attention", "sdpa", "paged|eager"],
+)
+def test_registered_backends_are_package_functions(name):
+    sentinel = object()
+    resolved = ALL_ATTENTION_FUNCTIONS.get_interface(name, sentinel)
+    assert resolved is not sentinel
+    assert resolved.__module__ == runtime_attention.__name__
+
+
+def test_unknown_backend_falls_back_to_the_caller_default():
+    sentinel = object()
+    assert ALL_ATTENTION_FUNCTIONS.get_interface("not_a_backend", sentinel) is sentinel
+    assert ALL_ATTENTION_FUNCTIONS.get_interface("eager", sentinel) is sentinel
+    assert ALL_ATTENTION_FUNCTIONS.get_interface(None, sentinel) is sentinel
+
+
+def test_paged_prefix_resolves_to_the_unprefixed_backend():
+    sentinel = object()
+    assert ALL_ATTENTION_FUNCTIONS.get_interface("paged|sdpa", sentinel) is ALL_ATTENTION_FUNCTIONS["sdpa"]
+
+
+def test_runtime_bridge_has_no_attention_resolver():
+    from gptqmodel.models.ports.runtime import _framework_io
+
+    assert not hasattr(_framework_io, "get_framework_attention_interface")

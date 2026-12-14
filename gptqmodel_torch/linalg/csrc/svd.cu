@@ -4,6 +4,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/ops/_linalg_check_errors.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAFunctions.h>
 #include <torch/extension.h>
 
 #include <algorithm>
@@ -16,7 +17,7 @@ constexpr int kMaxColumns = 128;
 constexpr int kMaxRows = 256;
 constexpr int kMaxSweeps = 30;
 constexpr double kCorrelationTolerance = 1e-13;
-constexpr int kSharedLimit = 48 * 1024;
+constexpr int kHostStatusCapacity = 128;
 
 template <int Lanes>
 __device__ double sum_across_pair(double value) {
@@ -39,7 +40,7 @@ __host__ __device__ int column_pitch(int length, int lanes) {
 template <int Lanes, bool Inverse>
 __global__ void jacobi_svd_kernel(
     const float* input, float* u, float* singular, float* vh, int* info,
-    double* global_work, int rows, int cols, bool transposed, double atol, double rtol
+    double* global_work, bool shared_v, int rows, int cols, bool transposed, double atol, double rtol
 ) {
     // Each block stages B = A V and V in column-major order. FP64 preserves
     // small singular values without forming A^T A. Each round rotates disjoint
@@ -47,9 +48,10 @@ __global__ void jacobi_svd_kernel(
     extern __shared__ double shared[];
     const int work_pitch = column_pitch(rows, Lanes);
     const int v_pitch = column_pitch(cols, Lanes);
-    const int work_stride = cols * (work_pitch + v_pitch) + rows;
+    const int work_size = cols * work_pitch;
+    const int work_stride = shared_v ? work_size : work_size + cols * v_pitch + rows;
     double* work = global_work ? global_work + static_cast<int64_t>(blockIdx.x) * work_stride : shared;
-    double* v = work + cols * work_pitch;
+    double* v = shared_v ? shared : work + work_size;
     double* leverage = v + cols * v_pitch;
     __shared__ double norm[kMaxColumns];
     __shared__ int order[kMaxColumns];
@@ -89,10 +91,10 @@ __global__ void jacobi_svd_kernel(
     bool converged = false;
     for (int sweep = 0; sweep < kMaxSweeps; ++sweep) {
         bool changed = false;
+        int p = pair;
+        int q = rounds - pair;
         for (int round = 0; round < rounds; ++round) {
             if (active) {
-                const int p = (round + pair) % rounds;
-                const int q = pair == 0 ? rounds : (round + rounds - pair) % rounds;
                 if (q < cols) {
                     double* bp = work + p * work_pitch;
                     double* bq = work + q * work_pitch;
@@ -143,6 +145,10 @@ __global__ void jacobi_svd_kernel(
                         }
                         changed = true;
                     }
+                }
+                p = p + 1 == rounds ? 0 : p + 1;
+                if (pair != 0) {
+                    q = q + 1 == rounds ? 0 : q + 1;
                 }
             }
             __syncthreads();
@@ -371,14 +377,33 @@ void run_jacobi(
 
     const int lanes = rows > 48 && cols <= 64 ? 16 : 8;
     const int threads = ((lanes * ((cols + 1) / 2) + 63) / 64) * 64;
-    const int workspace = cols * (column_pitch(rows, lanes) + column_pitch(cols, lanes)) + rows;
+    const int work_size = cols * column_pitch(rows, lanes);
+    const int v_size = cols * column_pitch(cols, lanes) + rows;
+    const int workspace = work_size + v_size;
     const size_t bytes = sizeof(double) * workspace;
     const size_t static_bytes = sizeof(double) * (2 * kMaxColumns)
         + sizeof(int) * (kMaxColumns + 2);
-    const bool use_shared = bytes + static_bytes <= kSharedLimit;
+    // Allow for alignment of the statically allocated shared arrays.
+    const size_t static_reserve = (static_bytes + 255) / 256 * 256;
+    const auto* properties = at::cuda::getCurrentDeviceProperties();
+    const size_t shared_limit = properties->sharedMemPerBlock;
+    bool use_shared = bytes + static_reserve <= shared_limit;
+#if !defined(__HIP_PLATFORM_AMD__)
+    const size_t optin_bytes = properties->sharedMemPerBlockOptin - static_reserve;
+    if (!use_shared && lanes == 16 && bytes <= optin_bytes) {
+        C10_CUDA_CHECK(cudaFuncSetAttribute(
+            jacobi_svd_kernel<16, Inverse>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+            optin_bytes));
+        use_shared = true;
+    }
+#endif
+    const size_t v_bytes = sizeof(double) * v_size;
+    // Keep the right vectors close to the rotations when only V fits.
+    const bool shared_v = !use_shared && v_bytes + static_reserve <= shared_limit;
+    const size_t shared_bytes = use_shared ? bytes : shared_v ? v_bytes : 0;
     at::Tensor global_work;
     if (!use_shared) {
-        global_work = at::empty({count, workspace}, matrix.options().dtype(at::kDouble));
+        global_work = at::empty({count, shared_v ? work_size : workspace}, matrix.options().dtype(at::kDouble));
     }
     auto* workspace_data = use_shared ? nullptr : global_work.data_ptr<double>();
 
@@ -390,15 +415,24 @@ void run_jacobi(
     auto* vh_data = Inverse ? nullptr : vh.data_ptr<float>();
     auto* status = info.data_ptr<int>();
     if (lanes == 16) {
-        jacobi_svd_kernel<16, Inverse><<<count, threads, use_shared ? bytes : 0, stream>>>(
-            input, u_data, s_data, vh_data, status, workspace_data, rows, cols, m < n, atol, rtol
+        jacobi_svd_kernel<16, Inverse><<<count, threads, shared_bytes, stream>>>(
+            input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
         );
     } else {
-        jacobi_svd_kernel<8, Inverse><<<count, threads, use_shared ? bytes : 0, stream>>>(
-            input, u_data, s_data, vh_data, status, workspace_data, rows, cols, m < n, atol, rtol
+        jacobi_svd_kernel<8, Inverse><<<count, threads, shared_bytes, stream>>>(
+            input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
         );
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (count <= kHostStatusCapacity) {
+        // The checked API already waits for convergence status. Copy the
+        // bounded flags directly to avoid a separate device reduction.
+        int host_status[kHostStatusCapacity];
+        c10::cuda::memcpy_and_sync(host_status, status, count * sizeof(int), cudaMemcpyDeviceToHost, stream);
+        if (std::none_of(host_status, host_status + count, [](int value) { return value != 0; })) {
+            return;
+        }
+    }
     at::_linalg_check_errors(info, "linalg.svd", matrix.dim() == 2);
 }
 
@@ -432,6 +466,6 @@ at::Tensor pinv(const at::Tensor& matrix, double atol, double rtol) {
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m, pybind11::mod_gil_not_used()) {
-    m.def("svd", &svd);
-    m.def("pinv", &pinv);
+    m.def("svd", &svd, pybind11::call_guard<pybind11::gil_scoped_release>());
+    m.def("pinv", &pinv, pybind11::call_guard<pybind11::gil_scoped_release>());
 }

@@ -53,11 +53,12 @@ def _build_calibration_encoder(snapshot):
 
 
 class OwnedQwenDecode(_OwnedDecode):
-    def __init__(self, backend, build_decoder):
+    def __init__(self, backend, build_decoder, build_after_bytes):
         super().__init__(backend, build_decoder)
         self._calibration_lock = Lock()
         self._calibration_encoder = _UNSET
         self._calibration_bytes = 0
+        self._build_after_bytes = build_after_bytes
 
     def _calibration_snapshot(self, owner):
         with self.publish_lock:
@@ -77,7 +78,7 @@ class OwnedQwenDecode(_OwnedDecode):
                 prepared = self._calibration_encoder
                 if prepared is _UNSET:
                     self._calibration_bytes += len(text)
-                    if self._calibration_bytes < _BUILD_AFTER_BYTES:
+                    if self._calibration_bytes < self._build_after_bytes:
                         return None
                     prepared = _build_calibration_encoder(lambda: self._calibration_snapshot(owner))
                     with self.publish_lock:
@@ -93,8 +94,11 @@ class OwnedQwenDecode(_OwnedDecode):
 
 
 class OwnedQwenTokenizer(OwnedByteLevelDecode):
+    _calibration_build_after_bytes = None
+
     def _enable_owned_decode(self, builder):
-        self._owned_decode = OwnedQwenDecode(self._tokenizer, builder)
+        build_after_bytes = self._calibration_build_after_bytes or _BUILD_AFTER_BYTES
+        self._owned_decode = OwnedQwenDecode(self._tokenizer, builder, build_after_bytes)
 
     def _encode_calibration_ids(self, text, add_special_tokens):
         state = self._owned_decode

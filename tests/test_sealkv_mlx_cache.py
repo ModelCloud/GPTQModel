@@ -159,13 +159,24 @@ def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
     "kb,codebook,dtype,group",
     [
         (2, "cptc-rate2", mx.bfloat16, 4),
+        (3, "cptc-rate3", mx.bfloat16, 4),
         (3, "cptc-rate3", mx.float16, 4),
         (3, "cptc-rate3", mx.float16, 2),
         (3, "cptc-rate3", mx.bfloat16, 1),
     ],
 )
-def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group):
+def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group, monkeypatch):
+    from gptqmodel.utils import sealkv_mlx_attention
     from gptqmodel.utils.sealkv_mlx import replay
+
+    tile_kernel = sealkv_mlx_attention._packed_tile_kernel
+    modes = []
+
+    def record_mode(matrix, storage_tile):
+        modes.append((matrix, storage_tile))
+        return tile_kernel(matrix, storage_tile)
+
+    monkeypatch.setattr(sealkv_mlx_attention, "_packed_tile_kernel", record_mode)
 
     mx.random.seed(305)
     cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(kb, 2), codebook=codebook), 128, dtype=dtype)
@@ -177,6 +188,8 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     k, v = (mx.random.normal((2, 2, 1, 128), dtype=dtype) for _ in range(2))
     scale = 128**-0.5
     actual = cache.attend_packed(q, k, v, scale)
+    expected_matrix = group == 4 and dtype == mx.bfloat16
+    assert modes == [(expected_matrix, 96 if expected_matrix else 48), (False, 48)]
     dk, dv = reference.update_and_fetch(k, v)
     expected = mx.fast.scaled_dot_product_attention(q, dk, dv, scale=scale)
     assert cache.size() == reference.size() == context + 1
@@ -202,6 +215,148 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     np.testing.assert_allclose(np.array(actual.astype(mx.float32)), np.array(oracle), rtol=0.002, atol=0.002)
     for observed, ref in zip(cache.keys_and_values(), (dk, dv)):
         np.testing.assert_array_equal(np.array(observed.astype(mx.float32)), np.array(ref.astype(mx.float32)))
+
+
+def test_mlx_sealkv_packed_attention_does_not_commit_failed_evaluation(monkeypatch):
+    from gptqmodel.utils import sealkv_mlx_cache
+
+    cache = SealKVMlxCache(
+        SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"),
+        128,
+        dtype=mx.bfloat16,
+    )
+    keys, values = (
+        mx.random.normal((1, 1, 4096, 128), dtype=mx.bfloat16)
+        for _ in range(2)
+    )
+    cache.update_and_fetch(keys, values)
+    mx.eval(*cache.state)
+    chunks = cache._chunks
+    offset = cache.offset
+    query = mx.zeros((1, 4, 1, 128), dtype=mx.bfloat16)
+    key, value = (
+        mx.zeros((1, 1, 1, 128), dtype=mx.bfloat16)
+        for _ in range(2)
+    )
+
+    def fail_evaluation(*arrays):
+        raise RuntimeError("injected Metal evaluation failure")
+
+    monkeypatch.setattr(sealkv_mlx_cache.mx, "eval", fail_evaluation)
+    with pytest.raises(RuntimeError, match="injected Metal evaluation failure"):
+        cache.attend_packed(query, key, value, 128**-0.5)
+
+    assert cache._chunks is chunks
+    assert cache.offset == offset
+
+
+@pytest.mark.parametrize(
+    "dtype,group,packed_tokens,key_bits,expected",
+    [
+        (mx.bfloat16, 4, 32368, 3, (False, 41)),
+        (mx.bfloat16, 4, 32384, 2, (True, 52)),
+        (mx.bfloat16, 4, 32384, 3, (True, 53)),
+        (mx.bfloat16, 4, 65136, 3, (True, 53)),
+        (mx.bfloat16, 4, 65152, 3, (True, 64)),
+        (mx.bfloat16, 1, 32384, 3, (False, 41)),
+        (mx.bfloat16, 2, 32384, 3, (False, 41)),
+        (mx.float16, 4, 32384, 3, (False, 41)),
+    ],
+)
+def test_mlx_sealkv_packed_tile_dispatch_boundaries(
+    monkeypatch, dtype, group, packed_tokens, key_bits, expected,
+):
+    from gptqmodel.utils import sealkv_mlx_attention
+
+    monkeypatch.setattr(sealkv_mlx_attention, "_SCALAR_TILE", 41)
+    monkeypatch.setattr(sealkv_mlx_attention, "_MATRIX_TILE_K2_32K", 52)
+    monkeypatch.setattr(sealkv_mlx_attention, "_MATRIX_TILE_K3_32K", 53)
+    monkeypatch.setattr(sealkv_mlx_attention, "_MATRIX_TILE_LONG", 64)
+
+    assert sealkv_mlx_attention._packed_tile_mode(dtype, group, packed_tokens, key_bits) == expected
+
+
+@pytest.mark.parametrize("protected", ["sink", "tail"])
+def test_mlx_sealkv_long_fp16_preserves_wide_protected_values(protected):
+    if mx.default_device() != mx.gpu:
+        pytest.skip("requires native Metal attention")
+
+    from gptqmodel.utils.sealkv_mlx import unrotate
+
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"), 128, dtype=mx.float16)
+    sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
+    tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
+    token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
+    wide = mx.full(token.shape, 8192, dtype=mx.float16)
+    assert mx.max(mx.abs(unrotate(wide, cache.signs))).item() > 65504
+    block = mx.zeros((1, 1, 1, cache.block_size, 128), dtype=mx.float16)
+    packed_tokens = 32384
+    packed = {
+        name: mx.repeat(value, packed_tokens // cache.block_size, axis=-3)
+        for name, value in cache._seal({"k": block, "v": block}).items()
+    }
+    cache._chunks = [
+        {"k": sink, "v": mx.concatenate((wide, sink[..., 1:, :]), axis=-2) if protected == "sink" else sink},
+        packed,
+        {"k": tail, "v": tail},
+    ]
+    cache.offset = cache.sink_size + packed_tokens + cache.window - 1
+
+    query = mx.zeros((1, 4, 1, 128), dtype=mx.float16)
+    actual = cache.attend_packed(query, token, wide if protected == "tail" else token, 128**-0.5)
+
+    # Zero queries give uniform attention. One protected row contributes
+    # 8192 / 32768 per channel, although its rotated DC term exceeds FP16.
+    assert cache.offset == 32768
+    assert actual.dtype == mx.float16
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)), np.full(query.shape, 0.25, dtype=np.float32),
+        rtol=0, atol=2**-11,
+    )
+
+
+def test_mlx_sealkv_long_fp16_preserves_wide_packed_values():
+    if mx.default_device() != mx.gpu:
+        pytest.skip("requires native Metal attention")
+
+    from gptqmodel.utils.sealkv_mlx import replay, unrotate
+
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(3, 2), codebook="cptc-rate3"), 128, dtype=mx.float16)
+    sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
+    tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
+    token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
+    zero_block = mx.zeros((1, 1, 1, cache.block_size, 128), dtype=mx.float16)
+    wide_block = mx.full(zero_block.shape, 8192, dtype=mx.float16)
+    zero = cache._seal({"k": zero_block, "v": zero_block})
+    wide = cache._seal({"k": zero_block, "v": wide_block})
+    packed_tokens = 32384
+    zero_blocks = packed_tokens // cache.block_size - 1
+    packed = {
+        name: mx.concatenate((value, mx.repeat(zero[name], zero_blocks, axis=-3)), axis=-3)
+        for name, value in wide.items()
+    }
+    cache._chunks = [{"k": sink, "v": sink}, packed, {"k": tail, "v": tail}]
+    context = cache.sink_size + packed_tokens + cache.window
+    cache.offset = context - 1
+
+    def replay_values(block):
+        fields = [block[f"v_{field}"] for field in ("codes", "mean", "scale", "step")]
+        return replay(*fields, cache.book, cache.signs, bits=2, dtype=mx.float32)
+
+    # Standalone FP32 replay uses a separate kernel from packed attention.
+    wide_values = replay_values(wide)
+    assert mx.max(mx.abs(unrotate(wide_values, cache.signs))).item() > 65504
+    value_sum = wide_values.reshape(-1, 128).sum(axis=0)
+    value_sum = value_sum + zero_blocks * replay_values(zero).reshape(-1, 128).sum(axis=0)
+    expected = (value_sum / context).astype(mx.float16)
+
+    query = mx.zeros((1, 4, 1, 128), dtype=mx.float16)
+    actual = cache.attend_packed(query, token, token, 128**-0.5)
+    assert cache.offset == context
+    assert actual.dtype == mx.float16
+    oracle = np.broadcast_to(np.array(expected.astype(mx.float32)), query.shape)
+    assert np.isfinite(oracle).all()
+    np.testing.assert_allclose(np.array(actual.astype(mx.float32)), oracle, rtol=2e-3, atol=2e-3)
 
 
 class _Args:

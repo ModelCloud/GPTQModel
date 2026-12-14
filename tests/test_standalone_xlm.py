@@ -172,3 +172,24 @@ def test_xlm_release_geometry(vocab, digest):
     assert hashlib.sha256(raw).hexdigest() == digest
     with pytest.raises(ValueError, match="causal=true"):
         StandaloneXlm(dict(config, causal=False))
+
+
+@pytest.mark.parametrize(
+    "use_lang_emb,n_langs,registers",
+    [(False, 2, False), (True, 2, True), (True, 1, False)],
+    ids=["disabled", "enabled", "single-language"],
+)
+def test_xlm_language_embeddings_flag_matches_registration(use_lang_emb, n_langs, registers):
+    from gptqmodel_torch.xlm import StandaloneXlm
+
+    config = {
+        "model_type": "xlm", "architectures": ["XLMWithLMHeadModel"], "causal": True,
+        "vocab_size": 64, "emb_dim": 32, "n_layers": 2, "n_heads": 4, "n_langs": n_langs,
+        "use_lang_emb": use_lang_emb,
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 32},
+    }
+    model = StandaloneXlm(config)
+    # The forward path keys the language-embedding add off this flag, so it must
+    # match the registered module exactly.
+    assert model.use_lang_emb is registers
+    assert hasattr(model.transformer, "lang_embeddings") is registers

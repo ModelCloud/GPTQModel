@@ -1,24 +1,83 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import shutil
+from pathlib import Path
+
+import pytest
 import torch
+from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
+from transformers.convert_slow_tokenizer import bytes_to_unicode
 
 from gptqmodel.models.ports.qwen import tokenization_qwen2
+from gptqmodel.models.ports.qwen4 import tokenization_qwen4
 from gptqmodel.utils.calibration import tokenize_calibration_text
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
-from gptqmodel_torch.tokenization import qwen_calibration
+from gptqmodel_torch.tokenization import owned_bytelevel, qwen_calibration
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 
 
-def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(tmp_path, monkeypatch):
-    path = _write_qwen_bpe(tmp_path / "checkpoint", "qwen2", "Qwen2Tokenizer")
-    monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: object())
+def test_saved_qwen_graph_uses_the_native_c_bpe(tmp_path):
+    vocab = {"<|endoftext|>": 0}
+    vocab.update({piece: token_id for token_id, piece in enumerate(bytes_to_unicode().values(), 1)})
+    vocab.update({"ab": len(vocab), "Ġa": len(vocab) + 1})
+    reference = Tokenizer(models.BPE(vocab, [("a", "b"), ("Ġ", "a")]))
+    reference.normalizer = normalizers.NFC()
+    reference.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(
+            Regex(
+                r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|"
+                r"[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|"
+                r"\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|"
+                r"\s*[\r\n]+|\s+(?!\S)|\s+"
+            ),
+            behavior="isolated",
+            invert=False,
+        ),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+    ])
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    snapshot = (tmp_path / "tokenizer.json").read_text(encoding="utf-8")
+    prepared = qwen_calibration._build_calibration_encoder(lambda: snapshot)
+    if prepared is None:
+        pytest.skip("TokeNicer's native C BPE engine is unavailable")
+
+    encode, markers = prepared
+    text = "ab a" * 300
+    assert encode(text) == reference.encode(text, add_special_tokens=False).ids
+    assert markers == ()
+
+
+@pytest.mark.parametrize("model_type, tokenizer_class, provider, builder_module", [
+    ("qwen2", "Qwen2Tokenizer", tokenization_qwen2, tokenization_qwen2),
+    ("qwen3_5", "Qwen3_5Tokenizer", qwen_calibration, owned_bytelevel),
+    ("qwen4_moe", "Qwen4Tokenizer", tokenization_qwen4, tokenization_qwen4),
+])
+def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(
+    tmp_path, monkeypatch, model_type, tokenizer_class, provider, builder_module,
+):
+    path = _write_qwen_bpe(tmp_path / "checkpoint", model_type, tokenizer_class)
+    text = "ab a" * 300
+    if provider is tokenization_qwen4:
+        checkpoint = Path(path)
+        compat = checkpoint / "tokenizer-compat"
+        compat.mkdir()
+        shutil.copyfile(checkpoint / "tokenizer.json", compat / "tokenizer.json")
+        settings = (checkpoint / "tokenizer_config.json").read_text(encoding="utf-8")
+        (compat / "tokenizer_config.json").write_text(
+            settings.replace("Qwen4Tokenizer", "TokenizersBackend"), encoding="utf-8",
+        )
+        monkeypatch.setattr(provider.TokenizersBackend, "_calibration_build_after_bytes", 2 * len(text))
+    else:
+        monkeypatch.setattr(qwen_calibration, "_BUILD_AFTER_BYTES", 2 * len(text))
+    monkeypatch.setattr(builder_module, "_native_decoder_builder", lambda: object())
     config = load_model_config(path)
     owner = load_hf_tokenizer(path, model_config=config, return_tokenicer=True)
     reference = load_hf_tokenizer(path, model_config=config, return_tokenicer=True)
     _ = reference.backend_tokenizer
     calls = []
-    text = "ab a" * 300
 
     def build(snapshot):
         assert snapshot()
@@ -30,7 +89,6 @@ def test_qwen_calibration_uses_owned_encoder_and_observes_mutation(tmp_path, mon
 
         return encode, ("<|endoftext|>",)
 
-    monkeypatch.setattr(qwen_calibration, "_BUILD_AFTER_BYTES", 2 * len(text))
     monkeypatch.setattr(qwen_calibration, "_build_calibration_encoder", build)
 
     def compare(value, add_special_tokens=True):

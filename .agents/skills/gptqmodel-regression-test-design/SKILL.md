@@ -248,6 +248,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   effects and follow resolution into dispatch. For calibration replay, preserve
   the original rows, mask, routing and RNG state in an independent control.
   [Configuration, placement and replay](references/configuration-and-replay.md)
+- For [calibration masks](references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
+  test the same values at dataset ingestion and decoder replay.
+- For [ByteLevel tokenizers](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
+  decode before and after extending the vocabulary on the same instance.
 
 ### Measurement windows, batching and logit capture
 
@@ -367,6 +371,28 @@ calibration objectives and candidate ranking, use the
   actual dispatch, retained storage, output shape and dtype. For folding or
   fusion, compare with the unfused reference before and after storage rounding
   and verify rollback on rejection.
+
+#### AWQ affine rounding
+
+Use two INT4 groups to separate rounding order from quotient precision.
+Pad with zeros to a supported group size. Derive the scale from the extrema
+in wide arithmetic, round it to storage, then divide by that stored value.
+
+- **True ties.** With extrema `[-7, 8]`, scale 1 and zero point 7, both
+  `-0.5` and `0.5` encode as 7. Rounding after adding the odd zero point
+  gives 6 and 8. Include the next representable input outward on each side.
+- **False tie.** With FP32 extrema `[0, 17.934118270874023]`, the stored
+  scale is `1.1956079006195068`. For `5.38023567199707`, assert that FP32
+  division gives 4.5 while widening both operands first gives a value above
+  4.5. Expect code 5. Mirror the sign and include both adjacent FP32 inputs.
+
+Compare exact scales, packed zeros and weight words with an independent
+oracle for each affected standalone and module packer. Agreement between
+two paths sharing a rounding helper can hide the same error. For range
+repair, check the endpoint after decode in the storage dtype. A wide product
+just above the dtype maximum can still round to a finite endpoint.
+See the [affine grid](../../../tests/test_awq_affine_range.py) and
+[endpoint](../../../tests/test_standalone_awq_codec.py) fixtures.
 
 #### Asymmetric GPTQ scale storage
 

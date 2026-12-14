@@ -125,20 +125,20 @@ class StandaloneGemma4(StandaloneGemma4Unified):
         return {"per_layer_inputs": self._lookup_tokens(ids)} if self._lookup_tokens is not None else {}
 
     def initialize_runtime_buffers(self, device):
-        if hasattr(self.model, "vision_tower"):
+        if self.model.vision_tower is not None:
             self.model.vision_tower.initialize_runtime_buffers(device)
-        if hasattr(self.model, "audio_tower"):
+        if self.model.audio_tower is not None:
             pos = self.model.audio_tower.rel_pos_enc
             pos.inv_timescales = pos.timescales(device)
 
     def get_image_features(self, pixel_values, image_position_ids):
-        tower = getattr(self.model, "vision_tower", None)
+        tower = self.model.vision_tower
         if tower is None:
             raise ValueError("Image and video require a configured Gemma 4 vision tower")
         return self.model.embed_vision(tower.features(pixel_values, image_position_ids))
 
     def get_audio_features(self, input_features, input_features_mask=None):
-        tower = getattr(self.model, "audio_tower", None)
+        tower = self.model.audio_tower
         if (
             tower is None
             or input_features.ndim != 3

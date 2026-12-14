@@ -1021,10 +1021,14 @@ def calibrated_decoder_tensors(
 ):
     """Yield packed decoder weights after sequential GPTQ calibration on unpadded rows."""
     decoder = getattr(model, "calibration_decoder", model)
-    embedding_key = getattr(model, "calibration_embedding_key", None) or getattr(
-        model, "tied_embedding_key", "model.token_embedding.weight",
+    embedding_key = (
+        getattr(model, "calibration_embedding_key", None)
+        or getattr(model, "tied_embedding_key", None)
+        or "model.token_embedding.weight"
     )
-    embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
+    embed = index.refs.get(embedding_key) or index.refs[
+        getattr(model, "tied_head_key", None) or "lm_head.weight"
+    ]
     embedding = embed.load()
     replay_dtype = embedding.dtype
     keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))

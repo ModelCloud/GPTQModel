@@ -581,10 +581,12 @@ Qubitium contributed **QK-Balanced Rate** and the **two-direction fit** (Value-C
 | Qwen3.6-35B-A3B | Two-direction fit, layers 3 and 7 | 768 / 32K / 64K / 128K | 13.1% / 14.3% / 18.1% / 14.3%. Output error fell in 31/40 short and 12/12 long comparisons. |
 | Qwen4-35B-A3B | QK-Balanced Rate-2 probe, layers 3 and 7 | 768 | 8.9% at layer 3 and 6.4% at layer 7. At each layer, 7/12 document/head pairs improved. |
 | Qwen4-35B-A3B | Two-direction fit, layers 3 and 7 | 768 | 22.8% at layer 3 and 20.7% at layer 7. At each layer, 10/12 document/head pairs improved. |
+| Qwen4-35B-A3B | Two-direction fit, layers 3 and 7, documentation stream | 32K / 64K / 128K | Layer 3 improved 20.0% / 10.7% / 13.7%. Layer 7 improved 18.7% / 15.7% / 8.6%. |
+| Qwen4-35B-A3B | Two-direction fit, layers 3 and 7, source-code stream | 32K | 18.5% at layer 3 and 9.7% at layer 7. |
 
-The Qwen3 long contexts are nested prefixes of one stream per checkpoint. The Qwen4 rows use the same six documents and both KV heads. The worst layer-7 pair had 37.1% higher output error than stock with balancing and 22.7% higher error with the fit. Qwen4 balancing used a research transform for 256-wide heads. The fit used the MLX cache on captured activations. Qwen4 generation quality and long-context gains remain unmeasured.
+The Qwen3 long-context results use nested prefixes of one stream per checkpoint. The two 768-token Qwen4 comparisons use the same six documents. Qwen4 balancing used a research transform for 256-wide heads. The longer Qwen4 sweeps use the MLX cache on captured activations from two continuous streams. All 36 head/layer/context comparisons improved with the fit.
 
-Use `SealKVConfig.dynamic` to reproduce the Qwen3 layer selections. The named presets enable their feature across eligible modules. [Configuration and module patterns](sealkv-k2v2-research.md#shared-tables-in-the-runtime) · [Checkpoint validation](sealkv-k2v2-research.md#validating-module-selection-on-checkpoints) · [Paired Qwen4 results](../research/sealkv_policy_q4.csv)
+Use `SealKVConfig.dynamic` to reproduce the Qwen3 layer selections. The named presets enable their feature across eligible modules. [Configuration and module patterns](sealkv-k2v2-research.md#shared-tables-in-the-runtime) · [Checkpoint validation](sealkv-k2v2-research.md#validating-module-selection-on-checkpoints) · [Qwen4 long-context sweep](sealkv-k2v2-research.md#qwen4-two-direction-fit-at-long-context)
 
 ### SealKV codec on Metal
 
@@ -619,6 +621,54 @@ widths 32, 64, 128 and 256, the Metal cache replay writes the protected and
 packed spans directly into the attention tensors. Each SIMD group reconstructs
 one row, including the full Hadamard transform. See the
 [direct replay implementation](../gptqmodel/utils/sealkv_mlx_cache.py).
+Single-token attention can instead read the packed cache directly. The matrix
+tile stages reconstructed values in BF16 before its FP32 accumulation. FP16
+cache values can rotate beyond the FP16 range even when the final attention
+result fits, so FP16 uses the 48-token scalar tile with FP32 value scratch.
+
+The pre-fix predicate at
+[`gptqmodel/utils/sealkv_mlx_attention.py:282`](https://github.com/ModelCloud/GPTQModel/blob/921a2853b89ab611c99c1a20ac041f202e246b9f/gptqmodel/utils/sealkv_mlx_attention.py#L282)
+was `matrix = group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS`. It admitted
+FP16 caches to a kernel whose `values_half` staging is typed as the activation
+dtype. The regression's finite rotated value of 92,681.9 then became `inf`.
+The current
+`_packed_tile_mode` predicate adds the activation-dtype requirement before
+choosing a tile.
+
+| Packed-attention condition | Before | After |
+| --- | --- | --- |
+| BF16, group 4, at least 32,384 packed tokens | matrix tile, BF16 staging | matrix tile, BF16 staging |
+| FP16, group 4, at least 32,384 packed tokens | matrix tile, FP16 staging, possible `inf` | scalar tile, FP32 staging |
+| Any dtype, group 1 or 2 | scalar tile, FP32 staging | scalar tile, FP32 staging |
+
+The scalar kernel writes FP32 partial outputs and normalizers. The merge and
+inverse rotation remain FP32 and round once to `query.dtype`. This keeps the
+overflow out of the transient value staging while preserving the visible FP16
+output contract.
+
+```mermaid
+flowchart TD
+    A["packed_attention"] --> B{"BF16, four query heads per KV head, and at least 32,384 packed tokens?"}
+    B -->|Yes| C["96-token matrix tile"]
+    B -->|No| D["48-token scalar tile with FP32 value scratch"]
+    C --> E["FP32 merge of tile outputs and normalizers"]
+    D --> E
+```
+
+The native paired timing probe is reproducible with:
+
+```sh
+BASE_CHECKOUT=/tmp/gptqmodel-sealkv-prefix-f5ef10bc
+git worktree add --detach "$BASE_CHECKOUT" f5ef10bc23aff79d448aefd96cc9d016390588fb
+PYTHONPATH=. python scripts/benchmark_sealkv_mlx_attention.py \
+  "$BASE_CHECKOUT/gptqmodel/utils/sealkv_mlx_attention.py"
+```
+
+The probe compares 32K and 64K contexts with resident operands, five warmups,
+and 31 alternating synchronized runs. BF16 changed only within run noise
+because both sides use the same BF16 dispatch. The native Metal validation
+records the FP16 penalty and final fixed-run timings in pull request #9365.
+
 The tested FP32 cache outputs match the Torch
 `SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
 codebooks. Sliding-window models are rejected because the SealKV window
@@ -660,7 +710,7 @@ Warm per-layer medians on an Apple M5 Ultra, batch size 1. Cache build measures 
 | 64K | 31.31 → 34.66 | 72.68 → 73.53 |
 | 128K | 62.57 → 69.31 | 119.40 → 121.36 |
 
-The fit added about 10–11% to cache construction. Decode totals ranged from roughly even to 1.6% higher. These timings apply to the two-direction fit on one layer. [Benchmark setup and results](https://github.com/ModelCloud/GPTQModel/pull/9416)
+The fit added about 10–11% to cache construction. Decode totals ranged from roughly even to 1.6% higher in this single-layer benchmark. Run-to-run variation can be hard to distinguish from a difference that small. Longer continuations spread the one-time prompt encoding cost over more tokens. Further kernel fusion could reduce the work for prompt encoding and incremental seals. [Benchmark setup and results](https://github.com/ModelCloud/GPTQModel/pull/9416)
 
 ### TurboQuant cache on Metal
 

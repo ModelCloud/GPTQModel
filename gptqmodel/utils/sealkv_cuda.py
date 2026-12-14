@@ -884,9 +884,12 @@ if tl is not None:
             valid = t < blocks * 16
             record = (t // 16).to(tl.int64) * BH + kvrow
             # K2V2 and K3V2 benefit from gathering the 2-bit words.
-            direct_words: tl.constexpr = KB == 4 or VB != 2
-            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, direct_words)
-            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, direct_words)
+            # Gather the 2-bit words for a 4/2 value tile; the mixed tile pays
+            # for fewer aligned word transactions than direct loads. K keeps
+            # its existing schedule because 2-bit keys prefer direct loads
+            # when the value trellis is wider than two bits.
+            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, KB == 4 or VB != 2)
+            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4)
         if WIDE_DOT:
             score = tl.dot(q, tl.trans(_round_tf32(k)), input_precision="tf32") * SCALE
         elif G > 1:
@@ -1164,21 +1167,26 @@ def rotate_for_sealing(rows, signs):
 
 def rotate_pair_for_sealing(rows_k, rows_v, signs):
     """Rotate equal-shaped key and value rows in one paired launch."""
+    out = rotate_pair_for_sealing_stacked(rows_k, rows_v, signs)
+    return out[0], out[1]
+
+
+def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs):
+    """Rotate keys and values into one buffer so a single mean covers both."""
     if rows_v.shape != rows_k.shape or rows_v.dtype != rows_k.dtype or rows_v.device != rows_k.device:
         raise ValueError("SealKV CUDA paired rotation requires matching key and value rows")
     width = rows_k.shape[-1]
-    out_k = rows_k.new_empty(rows_k.shape, dtype=torch.float32)
-    out_v = rows_v.new_empty(rows_v.shape, dtype=torch.float32)
+    out = rows_k.new_empty((2, *rows_k.shape), dtype=torch.float32)
     rows_k, layout_k = _rotation_input(rows_k)
     rows_v, layout_v = _rotation_input(rows_v)
     if layout_k != layout_v:
         raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
     with torch.cuda.device(rows_k.device):
         _rotate_pair_rows[(rows_k.numel() // width, 2)](
-            rows_k, rows_v, signs, out_k, out_v, width, width.bit_length() - 1,
+            rows_k, rows_v, signs, out[0], out[1], width, width.bit_length() - 1,
             *layout_k,
         )
-    return out_k, out_v
+    return out
 
 
 def uses_grouped_tiles(query, heads):

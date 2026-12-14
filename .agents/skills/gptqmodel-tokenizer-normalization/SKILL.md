@@ -30,3 +30,25 @@ correction.
 1. Route standalone checkpoint assets through `gptqmodel_torch.load_tokenizer` and integrated tokenizers through `load_hf_tokenizer`.
 2. Exercise the corrected default, an explicit caller override and the fallback path. Verify the public load result against an independent oracle. Use SentencePiece and tiktoken packages only for test comparisons.
 3. Re-run the dense baseline, then quantized save/reload/inference and the affected evaluation tasks. Compare exact rendered prompts and input IDs before comparing scores and record the tested revisions.
+
+## Added literals and byte runs
+
+Warm the ByteLevel decoder on model IDs. On that same tokenizer, add
+`new-é-token` and `new-中-token` in separate calls, then add the first again.
+Check distinct stable IDs, two new vocabulary entries and zero growth on
+the duplicate. The first spelling fits the byte alphabet but decoding it
+as bytes corrupts the text. The second exposes invalid byte lookups.
+
+Surround each literal with model pieces `["Ã", "©"]` on both sides.
+Assert the exact string, for example `énew-é-tokené`. This catches both
+decoding each piece separately and losing pending bytes at a literal.
+Include a literal with a space. Check direct conversion and, where the
+fixture has IDs for the pieces, public decode.
+
+For each [Kimi port](../../../tests/test_kimi_native_decode.py), check
+`decode(ids)` and `decode(ids, skip_special_tokens=False)` against the
+literal expectation for both the added ID alone and the mixed sequence.
+Passing an explicit default can route around a native decoder that raises
+`KeyError` on runtime additions. Verify plain model IDs still take the
+eligible native path. For [Dream](../../../tests/test_dream_local_port.py),
+check the added ID through public decode even with a tiny model vocabulary.

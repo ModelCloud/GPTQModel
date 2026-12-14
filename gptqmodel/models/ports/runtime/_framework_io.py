@@ -20,7 +20,6 @@ from transformers.core_model_loading import (
     Transpose,
     WeightConverter,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as _framework_attention
 from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
 
 
@@ -223,11 +222,6 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
                     break
 
     return converters
-
-
-def get_framework_attention_interface(name, default):
-    """Resolve a backend registered or validated by the framework model base."""
-    return _framework_attention.get_interface(name, default)
 
 
 def _bridge(cls: type) -> type:

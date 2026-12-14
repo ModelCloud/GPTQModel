@@ -162,6 +162,10 @@ signed zero when its packed bits matter), and scale or zero-point selection ties
 when the format has them. Exercise casts used by supported input dtypes. Random
 inputs are supplemental; they cannot replace boundary cases.
 
+For AWQ, pair an odd zero point with an exact half-step and a separate
+[FP32 false tie](../gptqmodel-regression-test-design/SKILL.md#awq-affine-rounding).
+Check the centered quotient before adding the zero point.
+
 For asymmetric GPTQ packing, check code recovery against the supplied grid
 and decoded values against the stored scale. Use the [paired FP16 scale
 fixtures](../gptqmodel-regression-test-design/SKILL.md#asymmetric-gptq-scale-storage)

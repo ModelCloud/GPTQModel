@@ -186,3 +186,57 @@ def test_qr_uses_input_device_in_mixed_cuda_process(gpu_device):
                 assert result is not None
                 assert torch.cuda.current_device() == devices[current]
             _check_factors(matrix, *result, 1e-13)
+
+
+def _check_normalized_factors(matrix, q, r, tolerance):
+    assert q.device == r.device == matrix.device
+    assert q.dtype == r.dtype == matrix.dtype
+    assert torch.isfinite(q).all() and torch.isfinite(r).all()
+    assert torch.count_nonzero(torch.tril(r, diagonal=-1)) == 0
+
+    q_wide, r_wide, original = (value.double().cpu() for value in (q, r, matrix))
+    col_scales = original.abs().amax(dim=-2, keepdim=True).clamp_min(1.0)
+    identity = torch.eye(matrix.shape[-1], dtype=torch.float64).expand_as(r_wide)
+    assert _relative_error(q_wide @ (r_wide / col_scales), original / col_scales) < tolerance
+    assert _relative_error(q_wide.mT @ q_wide, identity) < tolerance
+
+
+@pytest.mark.parametrize("dtype,exponent,tolerance", [
+    (torch.float32, 127, 1e-6),
+    (torch.float64, 1023, 1e-13),
+])
+def test_qr_extreme_householder_update(gpu_device, dtype, exponent, tolerance):
+    large = 2.0 ** exponent
+    matrix = torch.tensor([[0.0, large], [1.0, large]], dtype=dtype, device=gpu_device)
+    assert qr_supported(matrix)
+    q, r = qr(matrix)
+    _check_normalized_factors(matrix, q, r, tolerance)
+
+    ref_q, ref_r = torch.linalg.qr(torch.tensor([[0.0, 1.0], [1.0, 1.0]], dtype=torch.float64))
+    q_canon, r_canon = _canonicalize(q.double().cpu(), r.double().cpu())
+    ref_q, ref_r = _canonicalize(ref_q, ref_r)
+    col_scales = torch.tensor([[1.0, large]], dtype=torch.float64)
+    assert _relative_error(q_canon, ref_q) < tolerance * 10
+    assert _relative_error(r_canon / col_scales, ref_r) < tolerance * 10
+
+    # Also verify a 3x3 case where dot is finite but tau * dot overflows.
+    triple = torch.tensor([
+        [0.0, large, large],
+        [1.0, large, 0.0],
+        [0.0, large, large],
+    ], dtype=dtype, device=gpu_device)
+    assert qr_supported(triple)
+    _check_normalized_factors(triple, *qr(triple), tolerance)
+
+
+def test_blocked_qr_extreme_householder_update(gpu_device):
+    large = 2.0 ** 1023
+    matrix = torch.eye(224, dtype=torch.float64, device=gpu_device)
+    matrix[0, 0], matrix[1, 0] = 0.0, 1.0
+    matrix[0, 1], matrix[1, 1] = large, large
+    matrix[0, 16], matrix[1, 16] = large, large
+    matrix[16, 16], matrix[17, 16] = 0.0, 1.0
+    matrix[16, 17], matrix[17, 17] = large, large
+    matrix[16, 40], matrix[17, 40] = large, large
+    assert qr_supported(matrix)
+    _check_normalized_factors(matrix, *qr(matrix), 1e-13)

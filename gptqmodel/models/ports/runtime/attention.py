@@ -17,8 +17,6 @@ from transformers.utils.import_utils import is_torch_greater_or_equal, is_torchd
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
-from .base import get_framework_attention_interface
-
 
 logger = logging.get_logger(__name__)
 
@@ -194,14 +192,11 @@ class AttentionInterface(dict):
         super().__init__(self._global_mapping)
 
     def get_interface(self, attn_implementation: str | None, default):
-        """Resolve built-in and framework-registered attention backends."""
-        if attn_implementation is None or attn_implementation == "eager":
-            return self.get(attn_implementation, default)
-        if attn_implementation.startswith("paged|") and attn_implementation != "paged|eager":
-            attn_implementation = attn_implementation.removeprefix("paged|")
-        if attn_implementation in self:
-            return self[attn_implementation]
-        return get_framework_attention_interface(attn_implementation, default)
+        """Resolve a backend from the package-owned attention registry."""
+        if attn_implementation is not None and attn_implementation.startswith("paged|"):
+            if attn_implementation != "paged|eager":
+                attn_implementation = attn_implementation.removeprefix("paged|")
+        return self.get(attn_implementation, default)
 
 
 ALL_ATTENTION_FUNCTIONS = AttentionInterface()

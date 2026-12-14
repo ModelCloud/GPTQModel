@@ -264,6 +264,9 @@ class SealKVMlxCache:
             raise ValueError("Unsupported geometry or cache state for packed Metal attention")
         chunks = self._stage_update(key, value)
         output = packed_attention(query, chunks, self.book, self.signs, self.config.bits.key, scale)
+        # MLX is lazy. Materialize before publishing the appended token so a
+        # compilation, allocation, or launch failure leaves the cache unchanged.
+        mx.eval(output)
         self._chunks = chunks
         self.offset += 1
         return output
