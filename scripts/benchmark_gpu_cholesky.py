@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--upper", action="store_true", help="Read the upper triangle")
     parser.add_argument("--column-major", action="store_true", help="Use a column-major unbatched matrix")
     parser.add_argument("--dispatch", action="store_true", help="Measure only shapes selected by the dispatcher")
+    parser.add_argument("--sweep", action="store_true", help="Walk every measured band edge for this GPU")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         parser.error("this benchmark requires CUDA or ROCm")
@@ -66,26 +67,40 @@ def main():
     torch.manual_seed(8742)
     print(f"{torch.cuda.get_device_name()}  Torch {torch.__version__}", flush=True)
     print("dtype n batch op torch_gpu_us kernel_gpu_us gpu_speedup wall_speedup factor_error", flush=True)
-    for dtype in (torch.float32, torch.float64):
-        for n in args.sizes:
+    if args.sweep:
+        from gptqmodel_torch.linalg import _gpu_cholesky as gpu
+
+        target = gpu._device_target(device)
+        cases = []
+        for dtype in (torch.float32, torch.float64):
+            for upper in (False, True):
+                bands = gpu._bands_for(target, dtype, upper)
+                if bands:
+                    sizes = sorted({n for low, high in bands for n in (low, (low + high) // 2, high)})
+                    cases.append((dtype, upper, sizes))
+    else:
+        cases = [(dtype, args.upper, args.sizes) for dtype in (torch.float32, torch.float64)]
+    for dtype, upper, sizes in cases:
+        print(f"-- {dtype} upper={upper}", flush=True)
+        for n in sizes:
             shape = (n, n) if args.batch == 1 else (args.batch, n, n)
             inputs = torch.randn(shape, dtype=torch.float64, device=device)
             matrix = (inputs @ inputs.mT + torch.eye(n, dtype=torch.float64, device=device) * (n * 0.01)).to(dtype)
             if args.column_major:
                 matrix = matrix.mT.contiguous().mT
-            output, info = kernel.factor(matrix, args.upper)
+            output, info = kernel.factor(matrix, upper)
             torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
-            oracle = torch.linalg.cholesky(matrix.double(), upper=args.upper)
+            oracle = torch.linalg.cholesky(matrix.double(), upper=upper)
             factor_error = ((output.double() - oracle).norm() / oracle.norm()).item()
             for check in (False, True):
                 name = "cholesky" if check else "cholesky_ex"
-                if args.dispatch and try_gpu(name, matrix, upper=args.upper) is None:
+                if (args.dispatch or args.sweep) and try_gpu(name, matrix, upper=upper) is None:
                     continue
 
                 def custom():
-                    if args.dispatch:
-                        return linalg_dispatch(name, matrix, upper=args.upper)
-                    factor, status = kernel.factor(matrix, args.upper)
+                    if args.dispatch or args.sweep:
+                        return linalg_dispatch(name, matrix, upper=upper)
+                    factor, status = kernel.factor(matrix, upper)
                     if check:
                         torch._linalg_check_errors(status, "linalg.cholesky", is_matrix=matrix.ndim == 2)
                         return factor
@@ -93,8 +108,8 @@ def main():
 
                 def native():
                     if check:
-                        return torch.linalg.cholesky(matrix, upper=args.upper)
-                    return torch.linalg.cholesky_ex(matrix, upper=args.upper)
+                        return torch.linalg.cholesky(matrix, upper=upper)
+                    return torch.linalg.cholesky_ex(matrix, upper=upper)
 
                 (torch_gpu, torch_wall), (kernel_gpu, kernel_wall) = compare(native, custom, 20 if n < 512 else 10)
                 print(
