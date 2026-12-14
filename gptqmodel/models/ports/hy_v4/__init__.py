@@ -2,7 +2,6 @@
 from dataclasses import replace
 
 from torch import nn
-from transformers.utils import can_return_tuple
 
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
 from ..hy_v4_vl.configuration import HYV4VLTextConfig
@@ -12,6 +11,7 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32PreTrainedModel,
     DeepseekV32RotaryEmbedding,
 )
+from ..runtime import can_return_tuple
 from ..runtime._framework_io import load_pretrained_model
 
 

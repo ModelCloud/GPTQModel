@@ -16,3 +16,69 @@
      r"""
      projector_use_layernorm (`bool`, *optional*, defaults to `True`):
          Whether to use layernorm in the multimodal projector.
+--- a/lfm2_vl/image_processing_lfm2_vl.py
++++ b/lfm2_vl/image_processing_lfm2_vl.py
+@@ -475,6 +475,16 @@
+         image_sizes = [[new_height, new_width]] * batch_size
+         return images, num_rows, num_cols, image_sizes
+ 
++    @staticmethod
++    def validate_unresized_size(height, width, encoder_patch_size, downsample_factor):
++        multiple = encoder_patch_size * downsample_factor
++        if height <= 0 or width <= 0 or height % multiple or width % multiple:
++            raise ValueError(
++                f"Unresized LFM2-VL image dimensions must be positive multiples of {multiple}; "
++                f"got {height}x{width}."
++            )
++
++
+     def _preprocess(
+         self,
+         images: list["torch.Tensor"],
+@@ -501,7 +511,7 @@
+         disable_grouping: bool | None,
+         **kwargs,
+     ) -> BatchFeature:
+-        if not do_image_splitting:
++        if not do_image_splitting or not do_resize:
+             min_tiles = 1
+             max_tiles = 1
+             logger.debug(
+@@ -527,8 +537,6 @@
+             num_cols = [1] * stacked_images.shape[0]
+             height, width = stacked_images.shape[-2:]
+             image_sizes = [[height, width]] * stacked_images.shape[0]
+-            do_resize = True
+-
+             if do_resize:
+                 stacked_images, num_rows, num_cols, image_sizes = self.resize_and_split(
+                     stacked_images,
+@@ -543,6 +551,10 @@
+                     max_pixels_tolerance=max_pixels_tolerance,
+                     resample=resample,
+                 )
++            else:
++                self.validate_unresized_size(height, width, encoder_patch_size, downsample_factor)
++                stacked_images = [[image] for image in stacked_images]
++                max_num_patches = max(max_num_patches, (height // encoder_patch_size) * (width // encoder_patch_size))
+ 
+             rows_grouped[shape] = num_rows
+             cols_grouped[shape] = num_cols
+--- a/lfm2_vl/processing_lfm2_vl.py
++++ b/lfm2_vl/processing_lfm2_vl.py
+@@ -311,7 +311,14 @@
+ 
+             num_image_tokens, num_image_patches = [], []
+             for image_size in image_sizes:
+-                _, rows, cols, *resized_size = image_processor._get_split_layout(*image_size, **layout_kwargs)
++                if images_kwargs["do_resize"]:
++                    _, rows, cols, *resized_size = image_processor._get_split_layout(*image_size, **layout_kwargs)
++                else:
++                    image_processor.validate_unresized_size(
++                        *image_size, images_kwargs["encoder_patch_size"], images_kwargs["downsample_factor"],
++                    )
++                    rows = cols = 1
++                    resized_size = image_size
+                 tokens_per_tile, tokens_for_image = self._get_image_num_tokens(resized_size, **images_kwargs)
+                 if rows > 1 or cols > 1:
+                     num_image_tokens.append(rows * cols * tokens_per_tile + (tokens_for_image if use_thumbnail else 0))

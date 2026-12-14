@@ -6,14 +6,13 @@ import torch
 from torch import nn
 from transformers import initialization as init
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel.utils.leapquant import make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.nn import apply_rotary_prefix
 
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GradientCheckpointingLayer, deprecate_kwarg
 from ._qwen_delta import GatedDeltaNet, OffsetRMSNorm
 from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP

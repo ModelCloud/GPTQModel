@@ -7,12 +7,11 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
-from ...runtime import CausalLMOutputWithPast, MoeCausalLMOutputWithPast
+from ...runtime import CausalLMOutputWithPast, MoeCausalLMOutputWithPast, can_return_tuple
 from .._qwen_hybrid import HybridMoE
 from ..qwen3.modeling_qwen3 import Qwen3Model
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextDecoderLayer

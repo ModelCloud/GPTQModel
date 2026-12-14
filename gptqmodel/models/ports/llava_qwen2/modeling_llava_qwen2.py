@@ -5,11 +5,11 @@
 import torch
 from torch import nn
 from transformers import initialization as init
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.fastvlm.vision import build_vision_projector
 
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model
+from ..runtime import deprecate_kwarg
 from .configuration_llava_qwen2 import LlavaConfig
 from .multimodal import LlavaMultimodalMixin
 from .vision import build_vision_tower

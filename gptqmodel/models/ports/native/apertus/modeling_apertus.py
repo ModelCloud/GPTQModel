@@ -4,8 +4,7 @@
 
 from torch import nn
 from transformers.generation import GenerationMixin
-from ...runtime import GenericForTokenClassification
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.apertus_layers import ApertusMLP
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward

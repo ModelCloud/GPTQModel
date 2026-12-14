@@ -10,19 +10,11 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
-    BaseModelOutputWithPooling,
-    GradientCheckpointingLayer,
-    MultimodalMoeBaseModelOutputWithPast,
-    MultimodalMoeCausalLMOutputWithPast,
-    slice_logits_to_keep,
-)
+from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast, can_return_tuple, slice_logits_to_keep
 from ..auto import AutoModel, NativePreTrainedModel
 from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration_kimi_k25 import Kimi_K25Config, Kimi_K25VisionConfig

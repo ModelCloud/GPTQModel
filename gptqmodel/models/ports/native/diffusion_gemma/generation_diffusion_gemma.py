@@ -47,9 +47,8 @@ from transformers.generation.configuration_utils import (
 )
 from transformers.generation.streamers import BaseStreamer
 from transformers.utils import logging
-from transformers.utils.deprecation import deprecate_kwarg
 
-from ...runtime import ModelOutput
+from ...runtime import ModelOutput, deprecate_kwarg
 
 
 logger = logging.get_logger(__name__)

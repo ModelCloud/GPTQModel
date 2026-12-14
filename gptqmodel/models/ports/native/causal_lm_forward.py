@@ -1,17 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
-from ..runtime import (
-    CausalLMOutputWithCrossAttentions,
-    CausalLMOutputWithPast,
-    MoeCausalLMOutputWithPast,
-    slice_logits_to_keep,
-)
+from ..runtime import CausalLMOutputWithCrossAttentions, CausalLMOutputWithPast, MoeCausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
 
 
 class IndexedCausalLMForward:

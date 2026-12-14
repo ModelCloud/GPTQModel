@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
-from transformers.utils.generic import can_return_tuple
 
 from ..native.auto import AutoModel
 from ..native.kimi_k25.configuration_kimi_k25 import Kimi_K25Config
@@ -20,6 +19,7 @@ from ..native.kimi_k25.modeling_kimi_k25 import (
     Kimi_K25PreTrainedModel,
     Kimi_K25VisionModel,
 )
+from ..runtime import can_return_tuple
 
 
 if TYPE_CHECKING:

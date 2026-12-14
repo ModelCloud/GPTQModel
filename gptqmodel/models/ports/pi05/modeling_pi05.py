@@ -5,12 +5,11 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils import can_return_tuple
 
 from ..native.auto import NativePreTrainedModel
 from ..native.gemma.modeling_gemma import GemmaAttention, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipVisionModel
-from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer, can_return_tuple
 from .configuration_pi05 import PI05Config
 
 

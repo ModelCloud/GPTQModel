@@ -12,13 +12,12 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import DynamicCache
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import capture_outputs
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.ministral3.modeling_ministral3 import Ministral3MLP, Ministral3RMSNorm
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
+from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer, deprecate_kwarg
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 
 

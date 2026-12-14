@@ -8,8 +8,7 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 

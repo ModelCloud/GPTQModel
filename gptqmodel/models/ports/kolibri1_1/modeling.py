@@ -5,7 +5,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -22,6 +21,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
+    can_return_tuple,
 )
 from .configuration import Kolibri1_1Config
 

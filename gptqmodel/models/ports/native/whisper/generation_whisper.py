@@ -33,9 +33,8 @@ from transformers.generation.logits_process import (
 )
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.utils import logging
-from transformers.utils.deprecation import deprecate_kwarg
 
-from ...runtime import BaseModelOutput
+from ...runtime import BaseModelOutput, deprecate_kwarg
 from .tokenization_whisper import TASK_IDS, TO_LANGUAGE_CODE
 
 

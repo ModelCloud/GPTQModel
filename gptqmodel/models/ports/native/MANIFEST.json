@@ -240,7 +240,7 @@
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
-  "sha256": "9dc6f191ccab3237e6761e68a17d4212e64edf0740e11e835cc2eb6804b12919",
+  "sha256": "dee1e5835c3e9f7c1a42882c63d8693be99251ea35669bd74b4f8ff390e3e582",
   "status": "patched"
  },
  "dots1/__init__.py": {
@@ -348,7 +348,7 @@
   "status": "verbatim"
  },
  "falcon_mamba/configuration_falcon_mamba.py": {
-  "sha256": "3b49c6a213cd94f4bac7a02c7d7a2251e3167b5848871d1877918b259b238e42",
+  "sha256": "bf85644b116530c4e9dc1bb962abe1860de175862af21f432371ea1d63981f4b",
   "status": "patched"
  },
  "flint/__init__.py": {
@@ -844,7 +844,7 @@
   "status": "verbatim"
  },
  "jamba/configuration_jamba.py": {
-  "sha256": "2e910a41a6032e03b573d2a8f8f75a4ef2817edfecb8f1e96d771e19245326de",
+  "sha256": "d4b68eba1e8359813daeb16cdcbc3d6294407702d7884837853faca7814eeb39",
   "status": "patched"
  },
  "kimi_k25/__init__.py": {
@@ -908,12 +908,12 @@
   "status": "patched"
  },
  "lfm2_vl/image_processing_lfm2_vl.py": {
-  "sha256": "2208333cb88df209e3b5d6ba524d6fea710eab16f34e57e80c3bd73eb53991c4",
-  "status": "verbatim"
+  "sha256": "cb4edeb596b28465f5ac5002b8d317676f2ce3ac87c7aff9be55bc5bb7bd9e87",
+  "status": "patched"
  },
  "lfm2_vl/processing_lfm2_vl.py": {
-  "sha256": "12d730798b741f8186d148755e607e54aac728acd78769a744eb06f968e6ad73",
-  "status": "verbatim"
+  "sha256": "6178561baae34fe66720565b3f0752f769e0cabafd56baffbb38a0daa67cef95",
+  "status": "patched"
  },
  "lfm3/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1124,7 +1124,7 @@
   "status": "verbatim"
  },
  "mpt/configuration_mpt.py": {
-  "sha256": "1a8909f4c6259b342efa2d2343698f1f4cb39aa13b0c3013d40d08de981b19cf",
+  "sha256": "d9fb2c52bca9b0473ce6bedbec0462089aba20193765fbe1de1f81fc540c81cf",
   "status": "patched"
  },
  "muse_glimmer/__init__.py": {
@@ -1256,7 +1256,7 @@
   "status": "verbatim"
  },
  "parakeet/generation_parakeet.py": {
-  "sha256": "3425c0723e5be5b53896ee73791907616014162b274c3eb95f55d30b6cbaa610",
+  "sha256": "d51d7bf71b81a286608e9996c7bd489cc642084e7dac3b64e54338d99b4cb1a1",
   "status": "patched"
  },
  "parakeet/processing_parakeet.py": {
@@ -1372,7 +1372,7 @@
   "status": "verbatim"
  },
  "qwen2_audio/configuration_qwen2_audio.py": {
-  "sha256": "9284151997d2a30b4c8691cb32da4d3156e2321c68a563ef7e3ca771e609959b",
+  "sha256": "e5a63252d3f8e6fc542d74b6678245dde66f054c770a705be9bd2d4255397e63",
   "status": "patched"
  },
  "qwen2_audio/processing_qwen2_audio.py": {
@@ -1692,7 +1692,7 @@
   "status": "patched"
  },
  "whisper/generation_whisper.py": {
-  "sha256": "399598e6a3ee8ab7a63aaa977ee5439063929120049ec67c9ecb21af9f6502d5",
+  "sha256": "ab301df2512b2fe8f39830913b95855547a87f4f766b28a9ee3461214c899569",
   "status": "patched"
  },
  "whisper/processing_whisper.py": {
@@ -1708,7 +1708,7 @@
   "status": "verbatim"
  },
  "zamba/configuration_zamba.py": {
-  "sha256": "0112bc669d6f2b763b0ea936b4f960a88f8e6138e280960e7f01e2702575d902",
+  "sha256": "93e81eed467453ef15ef33c7fd2322a2de7508bca12feba81ba7a4b83b322b81",
   "status": "patched"
  },
  "zamba2/__init__.py": {

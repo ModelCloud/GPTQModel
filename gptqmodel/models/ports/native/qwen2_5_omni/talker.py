@@ -7,9 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.utils.generic import can_return_tuple
 
-from ...runtime import CausalLMOutputWithPast
+from ...runtime import CausalLMOutputWithPast, can_return_tuple
 from .._qwen2_multimodal import MultimodalTextModel
 from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
 from .configuration_qwen2_5_omni import Qwen2_5OmniTalkerConfig

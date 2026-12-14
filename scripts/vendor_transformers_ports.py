@@ -195,6 +195,7 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "_qwen_omni_thinker.py",
     "auto/__init__.py",
     "auto/_local_registry.py",
+    "auto/checkpoint.py",
     "causal_lm_forward.py",
     "classification_config.py",
     "configuration_omni_geometry.py",
@@ -204,8 +205,10 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "decoder_rotary.py",
     "dense_attention.py",
     "dense_mlp.py",
+    "ernie4_5_vl_moe/checkpoint.py",
     "expert_forward.py",
     "liquid_config.py",
+    "mamba_scan.py",
     "mlp_schedule.py",
     "phi4_multimodal/audio_encoder.py",
     "qwen2_5_omni/base.py",
@@ -299,10 +302,14 @@ RUNTIME_MOVES = {
         },
         "runtime",
     ),
+    "transformers.utils": ({"TransformersKwargs", "can_return_tuple"}, "runtime"),
+    "transformers.utils.generic": ({"TransformersKwargs", "can_return_tuple"}, "runtime"),
+    "transformers.utils.deprecation": ({"deprecate_kwarg"}, "runtime"),
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.modeling_[a-z_]+) import (\([^)]*\)|[^\n]+)\n",
+    r"^([ \t]*)from (transformers\.(?:modeling_[a-z_]+|utils(?:\.(?:generic|deprecation))?)) import "
+    r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )
 

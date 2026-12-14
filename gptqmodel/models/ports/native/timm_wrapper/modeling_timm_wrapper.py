@@ -6,9 +6,8 @@ from dataclasses import dataclass
 
 import torch
 from transformers.utils import ModelOutput, requires_backends
-from transformers.utils.generic import can_return_tuple
 
-from ...runtime import ImageClassifierOutput
+from ...runtime import ImageClassifierOutput, can_return_tuple
 from ..auto import NativePreTrainedModel
 from .configuration_timm_wrapper import TimmWrapperConfig
 

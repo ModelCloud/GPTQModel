@@ -20,8 +20,7 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.utils import can_return_tuple, logging
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import logging
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -38,6 +37,8 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
+    can_return_tuple,
+    deprecate_kwarg,
 )
 from .configuration_nanbeige import NanbeigeConfig
 

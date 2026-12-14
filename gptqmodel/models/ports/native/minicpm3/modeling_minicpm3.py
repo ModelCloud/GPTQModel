@@ -6,10 +6,8 @@ from math import sqrt
 
 import torch
 from torch import nn
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import can_return_tuple
 
-from ...runtime import CausalLMOutputWithPast, slice_logits_to_keep
+from ...runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg, slice_logits_to_keep
 from ..deepseek_v3 import modeling_deepseek_v3 as latent
 from ..granite import modeling_granite as granite
 from ..llama.modeling_llama import (

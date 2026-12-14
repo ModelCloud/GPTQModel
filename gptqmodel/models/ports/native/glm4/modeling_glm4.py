@@ -4,8 +4,7 @@
 
 from torch import nn
 from transformers.generation import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 

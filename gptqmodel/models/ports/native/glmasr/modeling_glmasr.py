@@ -6,17 +6,11 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
-    BaseModelOutputWithPooling,
-    CausalLMOutputWithPast,
-    GradientCheckpointingLayer,
-)
+from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, CausalLMOutputWithPast, GradientCheckpointingLayer, can_return_tuple
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
 from ..voxtral.modeling_voxtral import VoxtralForConditionalGeneration, VoxtralModel, VoxtralModelOutputWithPast

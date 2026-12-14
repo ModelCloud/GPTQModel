@@ -20,10 +20,7 @@ from torch import nn
 from transformers.cache_utils import Cache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.processing_utils import Unpack
-from transformers.utils import (
-    TransformersKwargs,
-    auto_docstring,
-)
+from transformers.utils import auto_docstring
 from transformers.utils.generic import (
     is_flash_attention_requested,
     maybe_autocast,
@@ -39,7 +36,12 @@ from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, GradientCheckpointingLayer
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    TransformersKwargs,
+)
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 from .modeling_lfm3 import Lfm3MLP, create_masks_by_layer_type
 

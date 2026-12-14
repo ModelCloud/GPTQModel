@@ -9,12 +9,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
-from transformers.utils import ModelOutput, can_return_tuple
+from transformers.utils import ModelOutput
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, CausalLMOutput, GradientCheckpointingLayer
+from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, CausalLMOutput, GradientCheckpointingLayer, can_return_tuple
 from ..auto import NativePreTrainedModel
 from .configuration_parakeet import ParakeetCTCConfig, ParakeetEncoderConfig, ParakeetRNNTConfig, ParakeetTDTConfig
 from .generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerationMixin, ParakeetTDTGenerationMixin

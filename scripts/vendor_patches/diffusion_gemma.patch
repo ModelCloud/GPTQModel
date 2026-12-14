@@ -148,19 +148,19 @@
  from transformers.cache_utils import (
      Cache,
      DynamicCache,
-@@ -46,9 +46,10 @@
+@@ -46,9 +46,9 @@
      STATIC_CACHE_IMPLEMENTATIONS,
  )
  from transformers.generation.streamers import BaseStreamer
 -from ...runtime import ModelOutput
  from transformers.utils import logging
- from transformers.utils.deprecation import deprecate_kwarg
+-from ...runtime import deprecate_kwarg
 +
-+from ...runtime import ModelOutput
++from ...runtime import ModelOutput, deprecate_kwarg
  
  
  logger = logging.get_logger(__name__)
-@@ -825,13 +826,14 @@
+@@ -825,13 +825,14 @@
          # 2. Finalize and return
          if streamer is not None:
              streamer.end()
@@ -182,7 +182,7 @@
  
      @staticmethod
      def _compute_tokens_per_forward(
-@@ -1040,7 +1042,7 @@
+@@ -1040,7 +1041,7 @@
          processed_logits = logits_processor(input_ids, raw_logits, cur_step=cur_step)
          probs = torch.softmax(processed_logits, dim=-1, dtype=torch.float32)
          # `torch.multinomial` only works on 2D tensors, so we flatten/unflatten
@@ -191,7 +191,7 @@
          batch_size, canvas_length = current_canvas.shape
          denoiser_canvas = torch.multinomial(probs.view(-1, vocab_size), num_samples=1)
          denoiser_canvas = denoiser_canvas.squeeze(-1).view(batch_size, canvas_length)
-@@ -1065,7 +1067,7 @@
+@@ -1065,7 +1066,7 @@
              finished_denoising |= diffusion_stopping_criteria(new_argmax_canvas, processed_logits)
  
          # 1.c.v Use the output logits as self-conditioning logits for the next step.
@@ -200,7 +200,7 @@
          self_conditioning_logits = processed_logits.to(embeddings_dtype)
  
          return (
-@@ -1228,7 +1230,7 @@
+@@ -1228,7 +1229,7 @@
          return EntropyBoundSampler(
              config=generation_config.sampler_config,
              canvas_length=self.config.canvas_length,

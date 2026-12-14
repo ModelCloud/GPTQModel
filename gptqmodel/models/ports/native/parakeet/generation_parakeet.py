@@ -20,7 +20,7 @@ import torch
 
 from transformers.generation import GenerationMixin, StoppingCriteria
 from transformers.utils import ModelOutput
-from transformers.utils.deprecation import deprecate_kwarg
+from ...runtime import deprecate_kwarg
 
 
 class ParakeetRNNTDecoderCache:

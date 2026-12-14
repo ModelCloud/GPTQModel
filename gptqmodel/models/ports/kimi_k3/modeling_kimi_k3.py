@@ -33,14 +33,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedPreTrainedModel
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
+from ..runtime import can_return_tuple, deprecate_kwarg
 from .checkpoint import KimiCheckpointMixin
 from .configuration_kimi_k3 import KimiK3Config
 from .modeling_kimi_linear import KimiDynamicCache, KimiLinearForCausalLM

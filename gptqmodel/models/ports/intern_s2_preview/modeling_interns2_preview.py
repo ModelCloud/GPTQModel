@@ -26,8 +26,7 @@ from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
-from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging, torch_compilable_check
-from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils import auto_docstring, logging, torch_compilable_check
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -49,6 +48,9 @@ from ..runtime import (
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     ModelOutput,
+    TransformersKwargs,
+    can_return_tuple,
+    deprecate_kwarg,
 )
 from .configuration_interns2_preview import (
     InternS2PreviewConfig,

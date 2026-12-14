@@ -12,9 +12,9 @@ from typing import Unpack
 
 import torch
 from torch import nn
-from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import TransformersKwargs, can_return_tuple
 
+from .decorators import can_return_tuple, deprecate_kwarg
+from .kwargs import TransformersKwargs
 from .outputs import QuestionAnsweringModelOutput, SequenceClassifierOutputWithPast, TokenClassifierOutput
 
 

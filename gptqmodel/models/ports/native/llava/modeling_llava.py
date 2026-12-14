@@ -4,11 +4,10 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
+from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, can_return_tuple
 from ..auto import AutoModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from .configuration_llava import LlavaConfig

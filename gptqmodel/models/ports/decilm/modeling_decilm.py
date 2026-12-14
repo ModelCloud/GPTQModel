@@ -20,8 +20,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
 from transformers.cache_utils import Cache, CacheLayerMixin, DummyLayer, DynamicLayer
-from transformers.utils import can_return_tuple
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -39,6 +37,8 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
+    can_return_tuple,
+    deprecate_kwarg,
     slice_logits_to_keep,
 )
 from .configuration_decilm import DeciLMConfig
