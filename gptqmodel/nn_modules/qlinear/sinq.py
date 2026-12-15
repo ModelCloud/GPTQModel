@@ -672,6 +672,14 @@ class SinqLinear(TorchLinear):
         """
 
         scale = self.sinq_scale.to(device=weight.device, dtype=weight.dtype)
+        if torch.is_grad_enabled() and (weight.requires_grad or scale.requires_grad):
+            # The in-place slice writes below invalidate views saved for the
+            # scale gradient, so use an out-of-place multiply when autograd
+            # tracks either operand.
+            if scale.ndim == 1:
+                return weight * scale.unsqueeze(-1)
+            block_ids = torch.arange(start, stop, device=weight.device) // self.sinq_tile_rows
+            return weight * scale[block_ids].T
         if scale.ndim == 1:
             weight *= scale.unsqueeze(-1)
             return weight
