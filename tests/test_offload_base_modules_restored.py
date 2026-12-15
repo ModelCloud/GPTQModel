@@ -85,12 +85,16 @@ def _bare_looper(model, entries):
 
     ``loop()`` reads ``_inflight_layer`` on the failure path (#4546) and drains
     ``_dangling_threads`` before restoring anything (#4595); a double without
-    them raises ``AttributeError`` while handling the injected failure.
+    them raises ``AttributeError`` while handling the injected failure. The
+    success path also reads the clean-stop event (#9513), which ``__init__``
+    installs but ``object.__new__`` does not.
     """
     looper = object.__new__(ModuleLooper)
     looper.gptq_model = SimpleNamespace(model=model)
     looper._offloaded_base_modules = entries
     looper._inflight_layer = None
+    looper._loop_stop_event = threading.Event()
+    looper._loop_stop_exc = None
     looper._dangling_threads_lock = threading.Lock()
     looper._dangling_threads = []
     return looper
