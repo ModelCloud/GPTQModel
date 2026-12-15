@@ -285,6 +285,7 @@ def _make_layer() -> GGUFCudaKernel:
     object.__setattr__(layer, "qweight", torch.arange(16, dtype=torch.uint8))
     object.__setattr__(layer, "padded_in_features", 8)
     object.__setattr__(layer, "out_features", 4)
+    object.__setattr__(layer, "bias", None)
     object.__setattr__(layer, "adapter", None)
     object.__setattr__(layer, "gguf_tensor_qtype", "Q4_K")
     object.__setattr__(layer, "_ggml_cuda_plans", OrderedDict())
