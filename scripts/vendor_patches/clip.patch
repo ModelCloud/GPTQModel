@@ -41,7 +41,7 @@
          Dictionary of configuration options used to initialize [`CLIPTextConfig`].
 --- a/clip/image_processing_clip.py
 +++ b/clip/image_processing_clip.py
-@@ -20,6 +20,8 @@
+@@ -21,6 +21,8 @@
  from transformers.processing_utils import ImagesKwargs, Unpack
  from ...runtime import auto_docstring
  
@@ -50,7 +50,7 @@
  
  @auto_docstring
  class CLIPImageProcessor(TorchvisionBackend):
-@@ -35,6 +37,9 @@
+@@ -36,6 +38,9 @@
      do_normalize = True
      do_convert_rgb = True
  

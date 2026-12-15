@@ -21,7 +21,7 @@ import torch
 from ...runtime import GenerationConfig
 from ...runtime import LOGITS_PROCESSOR_INPUTS_DOCSTRING, LogitsProcessorList, NoRepeatNGramLogitsProcessor
 from ...runtime import GenerationMixin
-from transformers.utils import add_start_docstrings
+from ...runtime import add_start_docstrings
 
 
 class UnlimitedOcrSlidingWindowNoRepeatNgramLogitsProcessor(NoRepeatNGramLogitsProcessor):

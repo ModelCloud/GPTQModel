@@ -95,9 +95,9 @@
          The image token index to encode the image prompt.
 --- a/glm5_next/image_processing_glm5_next.py
 +++ b/glm5_next/image_processing_glm5_next.py
-@@ -24,7 +24,8 @@
- from transformers.image_transforms import group_images_by_shape, reorder_images
- from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
@@ -107,9 +107,9 @@
  class Glm5NextImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/glm5_next/image_processing_pil_glm5_next.py
 +++ b/glm5_next/image_processing_pil_glm5_next.py
-@@ -22,7 +22,8 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+@@ -23,7 +23,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
@@ -131,9 +131,9 @@
  
 --- a/glm5_next/video_processing_glm5_next.py
 +++ b/glm5_next/video_processing_glm5_next.py
-@@ -31,7 +31,8 @@
-     get_image_size,
- )
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ChannelDimension, PILImageResampling, SizeDict, get_image_size
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

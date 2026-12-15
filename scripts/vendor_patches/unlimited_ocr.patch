@@ -110,9 +110,9 @@
          Configuration for the vision encoders. Defaults to `UnlimitedOcrVisionConfig()`.
 --- a/unlimited_ocr/image_processing_unlimited_ocr.py
 +++ b/unlimited_ocr/image_processing_unlimited_ocr.py
-@@ -24,7 +24,8 @@
- from transformers.image_transforms import group_images_by_shape, reorder_images
- from transformers.image_utils import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

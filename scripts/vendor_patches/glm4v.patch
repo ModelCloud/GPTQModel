@@ -69,9 +69,9 @@
          The image start token index to encode the start of image.
 --- a/glm4v/image_processing_glm4v.py
 +++ b/glm4v/image_processing_glm4v.py
-@@ -31,7 +31,9 @@
-     SizeDict,
- )
+@@ -26,7 +26,9 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -82,9 +82,9 @@
  logger = logging.get_logger(__name__)
 --- a/glm4v/image_processing_pil_glm4v.py
 +++ b/glm4v/image_processing_pil_glm4v.py
-@@ -29,7 +29,9 @@
-     SizeDict,
- )
+@@ -24,7 +24,9 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -107,9 +107,9 @@
  
 --- a/glm4v/video_processing_glm4v.py
 +++ b/glm4v/video_processing_glm4v.py
-@@ -28,7 +28,9 @@
-     SizeDict,
- )
+@@ -24,7 +24,9 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring, is_torchvision_available
 +from ...runtime import is_torchvision_available

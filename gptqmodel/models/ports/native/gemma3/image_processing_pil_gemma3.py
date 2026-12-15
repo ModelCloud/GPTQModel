@@ -22,14 +22,8 @@ import numpy as np
 
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import (
-    IMAGENET_STANDARD_MEAN,
-    IMAGENET_STANDARD_STD,
-    ImageInput,
-    PILImageResampling,
-    SizeDict,
-    get_image_size,
-)
+from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, get_image_size
+from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import ImagesKwargs, Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType

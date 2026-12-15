@@ -25,14 +25,13 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import PaddingMode, get_image_size
 from transformers.image_transforms import pad as np_pad
 from transformers.image_utils import (
-    IMAGENET_STANDARD_MEAN,
-    IMAGENET_STANDARD_STD,
     ChannelDimension,
     ImageInput,
     PILImageResampling,
     SizeDict,
     make_nested_list_of_images,
 )
+from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import ImagesKwargs, Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType

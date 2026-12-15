@@ -98,9 +98,9 @@
          The image token index to encode the start of image.
 --- a/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
-@@ -24,7 +24,9 @@
- from transformers.image_transforms import group_images_by_shape, reorder_images
- from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+@@ -25,7 +25,9 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -111,9 +111,9 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
-@@ -21,7 +21,9 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+@@ -22,7 +22,9 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -144,11 +144,20 @@
          processor_dict, kwargs = cls._resolve_subprocessors(
 --- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
-@@ -38,9 +38,12 @@
+@@ -36,17 +36,13 @@
  )
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import Unpack, VideosKwargs
- from transformers.utils import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
--from ...runtime import TensorType, auto_docstring, logging
+-from ...runtime import (
+-    IMAGE_PROCESSOR_NAME,
+-    PROCESSOR_NAME,
+-    VIDEO_PROCESSOR_NAME,
+-    TensorType,
+-    auto_docstring,
+-    logging,
+-    safe_load_json_file,
+-)
++from ...runtime import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType

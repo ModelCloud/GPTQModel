@@ -54,9 +54,9 @@
          The number of tokens per image embedding.
 --- a/gemma3/image_processing_gemma3.py
 +++ b/gemma3/image_processing_gemma3.py
-@@ -32,7 +32,8 @@
-     SizeDict,
- )
+@@ -27,7 +27,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
@@ -66,9 +66,9 @@
  class Gemma3ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma3/image_processing_pil_gemma3.py
 +++ b/gemma3/image_processing_pil_gemma3.py
-@@ -31,7 +31,8 @@
-     get_image_size,
- )
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, get_image_size
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from gptqmodel.models.ports.runtime import (
+    add_start_docstrings,
     auto_docstring,
     can_return_tuple,
     deprecate_attr,
@@ -252,6 +253,20 @@ def test_auto_docstring_keeps_the_object_and_its_docstring():
     assert auto_docstring(documented_function) is documented_function
     assert auto_docstring(custom_args="x")(documented_function) is documented_function
     assert documented_function.__doc__ == "Function docstring."
+
+
+def test_add_start_docstrings_prepends_to_the_docstring():
+    @add_start_docstrings("Header.\n", "Second line.\n")
+    def documented():
+        """Body."""
+
+    assert documented.__doc__ == "Header.\nSecond line.\nBody."
+
+    @add_start_docstrings("Header only.\n")
+    def without_docstring():
+        pass
+
+    assert without_docstring.__doc__ == "Header only.\n"
 
 
 def test_modeling_code_does_not_import_auto_docstring_from_transformers():

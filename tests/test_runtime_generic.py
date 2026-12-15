@@ -16,6 +16,7 @@ from gptqmodel.models.ports.runtime import (
     TensorType,
     is_flash_attention_requested,
     maybe_autocast,
+    to_py_obj,
 )
 
 
@@ -79,3 +80,12 @@ def test_maybe_autocast_enters_autocast_when_enabled():
 def test_maybe_autocast_skips_meta_tensors():
     # ``meta`` is not a valid autocast device, so the helper must return a no-op context.
     assert isinstance(maybe_autocast("meta", enabled=True), nullcontext)
+
+
+def test_to_py_obj_converts_containers_and_tensors():
+    assert to_py_obj(3) == 3
+    assert to_py_obj(3.5) == 3.5
+    assert to_py_obj((1, 2)) == [1, 2]
+    assert to_py_obj({"a": torch.tensor([1, 2])}) == {"a": [1, 2]}
+    assert to_py_obj(torch.tensor([[1, 2], [3, 4]])) == [[1, 2], [3, 4]]
+    assert to_py_obj("text") == "text"
