@@ -59,7 +59,6 @@ except ImportError:  # pragma: no cover - huggingface_hub < 2 has no such check
         """Placeholder for a Hub version that never raises this error."""
 
 from packaging.version import InvalidVersion, Version
-from transformers import PretrainedConfig
 from transformers.utils import is_flash_attn_2_available
 
 from gptqmodel_torch import defusing as defuser
@@ -154,6 +153,7 @@ from ..utils.model import (
 )
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
+from .ports.runtime import PretrainedConfig
 
 
 if TYPE_CHECKING:
@@ -2395,7 +2395,7 @@ def _set_paged_attention_safe_cuda_graphs(model) -> None:
         return
 
     try:
-        from transformers import ContinuousBatchingConfig, GenerationConfig
+        from .ports.runtime import ContinuousBatchingConfig, GenerationConfig
     except Exception:
         return
 

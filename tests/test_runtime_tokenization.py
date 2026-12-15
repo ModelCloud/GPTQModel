@@ -33,6 +33,7 @@ def test_tokenization_seams_preserve_framework_identity():
     assert runtime.PreTrainedTokenizerBase is tokenization_utils_base.PreTrainedTokenizerBase
     assert runtime._get_prepend_scheme is tokenization_utils_base._get_prepend_scheme
     assert runtime.TokenizersBackend is tokenization_utils_tokenizers.TokenizersBackend
+    assert runtime.PreTrainedTokenizerFast is tokenization_utils_tokenizers.PreTrainedTokenizerFast
     assert runtime.PythonBackend is tokenization_python.PythonBackend
     assert runtime.PreTrainedTokenizer is tokenization_utils.PreTrainedTokenizer
 
@@ -59,6 +60,7 @@ def test_ports_do_not_import_tokenization_classes_from_transformers():
                         "BatchEncoding",
                         "PreTrainedTokenizer",
                         "PreTrainedTokenizerBase",
+                        "PreTrainedTokenizerFast",
                         "TokenizersBackend",
                     }:
                         offenders.append(f"{path}:{node.lineno}:{alias.name}")

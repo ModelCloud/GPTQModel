@@ -36,6 +36,7 @@ from transformers.generation.configuration_utils import (
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
     DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
     STATIC_CACHE_IMPLEMENTATIONS,
+    ContinuousBatchingConfig,
 )
 from transformers.generation.continuous_batching.cache import PagedAttentionCache
 from transformers.generation.logits_process import LOGITS_PROCESSOR_INPUTS_DOCSTRING, WhisperNoSpeechDetection
@@ -47,6 +48,7 @@ __all__ = [
     "ALL_STATIC_CACHE_IMPLEMENTATIONS",
     "BaseStreamer",
     "ClassifierFreeGuidanceLogitsProcessor",
+    "ContinuousBatchingConfig",
     "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
     "EosTokenCriteria",
     "GenerateOutput",
