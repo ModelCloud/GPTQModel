@@ -28,9 +28,64 @@ _FP64_UNBATCHED_BANDS = {
     "gfx1201": ((1, 48),),
 }
 
-#: Largest order admitted for rank-four FP32 batches on each measured target.
-#: Blackwell only clears the dispatch overhead at order 2.
-_RANK_FOUR_ROWS = {"sm_89": 6, "sm_120": 2, "gfx1201": 32}
+#: Measured rank-four ``(order_low, order_high, batch_low, batch_high)`` bands.
+#: Every band was qualified through public dispatch against Torch and an FP64
+#: reconstruction oracle; batch sizes where Torch's batched solver overtakes
+#: the native kernel stay on Torch. Only FP32 is eligible; Blackwell clears
+#: the dispatch overhead only at order 2.
+_RANK_FOUR_BANDS = {
+    "sm_89": (
+        (2, 2, 1, 32768),
+        (3, 3, 1, 1024),
+        (4, 4, 1, 1280),
+        (5, 6, 1, 512),
+    ),
+    "sm_120": (
+        (2, 2, 1, 896),
+        (2, 2, 1408, 32768),
+    ),
+    "gfx1201": (
+        (2, 2, 1, 32768),
+        (3, 3, 1, 3072),
+        (4, 4, 1, 16384),
+        (5, 5, 1, 2048),
+        (6, 6, 1, 4096),
+        (7, 7, 1, 2048),
+        (8, 8, 1, 32768),
+        (9, 12, 1, 512),
+        (13, 13, 1, 128),
+        (14, 14, 1, 256),
+        (15, 15, 1, 128),
+        (16, 16, 1, 256),
+        (17, 17, 1, 2048),
+        (17, 17, 16384, 32768),
+        (18, 18, 1, 32768),
+        (19, 19, 1, 2048),
+        (19, 19, 16384, 32768),
+        (20, 20, 1, 32768),
+        (21, 21, 1, 2048),
+        (21, 21, 16384, 32768),
+        (22, 22, 1, 32768),
+        (23, 23, 1, 2048),
+        (23, 23, 24576, 32768),
+        (24, 24, 1, 32768),
+        (25, 25, 1, 2048),
+        (25, 25, 24576, 32768),
+        (26, 26, 1, 2048),
+        (26, 26, 8192, 32768),
+        (27, 27, 1, 2048),
+        (27, 27, 16384, 32768),
+        (28, 28, 1, 2048),
+        (28, 28, 16384, 32768),
+        (29, 29, 1, 512),
+        (29, 29, 24576, 32768),
+        (30, 30, 1, 2048),
+        (30, 30, 16384, 32768),
+        (31, 31, 1, 512),
+        (31, 31, 16384, 32768),
+        (32, 32, 1, 32768),
+    ),
+}
 
 #: Measured wide-batch ``(order_low, order_high, batch_low, batch_high)``
 #: bands for batches above 64. Every band was qualified through public
@@ -103,6 +158,13 @@ def _wide_batch_supported(target: str | None, dtype: torch.dtype, rows: int, bat
     )
 
 
+def _rank_four_supported(target: str | None, rows: int, batch: int) -> bool:
+    return any(
+        low <= rows <= high and batch_low <= batch <= batch_high
+        for low, high, batch_low, batch_high in _RANK_FOUR_BANDS.get(target, ())
+    )
+
+
 def eigh_supported(
     matrix: torch.Tensor,
     *,
@@ -127,13 +189,8 @@ def eigh_supported(
         return False
     target = _device_target(matrix.device)
     if matrix.ndim == 4:
-        limit = _RANK_FOUR_ROWS.get(target)
-        max_batch = 256 if rows <= 12 else 64
-        return (
-            limit is not None
-            and matrix.dtype == torch.float32
-            and 2 <= rows <= limit
-            and 1 <= matrix.size(0) * matrix.size(1) <= max_batch
+        return matrix.dtype == torch.float32 and _rank_four_supported(
+            target, rows, matrix.size(0) * matrix.size(1)
         )
 
     batch = matrix.size(0) if matrix.ndim == 3 else 1

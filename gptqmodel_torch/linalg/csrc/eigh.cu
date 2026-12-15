@@ -13,8 +13,6 @@ namespace {
 
 constexpr int kMaxRows = 48;
 constexpr int kMaxBatch = 32768;
-constexpr int kMaxRankFourBatch = 256;
-constexpr int kMaxRankFourOrderedBatch = 64;
 constexpr int kMaxSweeps = 24;
 constexpr double kPivotEpsilon = 0x1p-53;
 
@@ -336,10 +334,7 @@ std::tuple<at::Tensor, at::Tensor, bool> eigh(const at::Tensor& matrix, bool low
   TORCH_CHECK(matrix.size(-2) == rows && rows >= 1 && rows <= kMaxRows,
               "unsupported native eigh dimensions");
   const int64_t batch = matrix.numel() / (rows * rows);
-  const int max_batch = rank_four
-      ? (rows <= 12 ? kMaxRankFourBatch : kMaxRankFourOrderedBatch)
-      : kMaxBatch;
-  TORCH_CHECK(batch >= 1 && batch <= max_batch, "unsupported native eigh batch size");
+  TORCH_CHECK(batch >= 1 && batch <= kMaxBatch, "unsupported native eigh batch size");
   TORCH_CHECK(!rank_four || (matrix.scalar_type() == at::kFloat && rows >= 2 && rows <= 32),
               "native rank-four eigh requires float32 matrices with order 2 through 32");
 

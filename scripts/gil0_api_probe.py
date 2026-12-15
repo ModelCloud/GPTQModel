@@ -1651,6 +1651,48 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError("native rank-four eigh changed matrix reconstruction")
             if ((values - expected).norm(dim=-1) > 1e-7 * scale).any():
                 raise AssertionError("native rank-four eigh changed eigenvalues")
+
+        wide_rows, wide_batch = 2, 2048
+        samples = torch.randn((1, wide_batch, wide_rows, wide_rows), generator=generator)
+        matrix = samples @ samples.mT
+        expected = torch.linalg.eigvalsh(matrix.double())
+        with torch.cuda.stream(gpu_eigh_thread.stream):
+            operand = torch.empty((2, wide_batch * 2, wide_rows, wide_rows * 2), device=device)[
+                ::2, ::2, :, ::2
+            ]
+            operand.copy_(matrix)
+            if not eigh_supported(operand):
+                raise AssertionError("wide rank-four batch left the native envelope")
+            other = 1 - device
+            with torch.cuda.device(other):
+                values, vectors = eigh(operand)
+                if torch.cuda.current_device() != other:
+                    raise AssertionError("native eigh changed the worker's current device")
+            values, vectors = values.cpu().double(), vectors.cpu().double()
+        reconstruction = (vectors * values.unsqueeze(-2)) @ vectors.mT
+        scale = matrix.norm(dim=(-1, -2))
+        if ((reconstruction - matrix).norm(dim=(-1, -2)) > 2e-7 * scale).any():
+            raise AssertionError("native rank-four wide eigh changed matrix reconstruction")
+        if ((values - expected).norm(dim=-1) > 1e-7 * scale).any():
+            raise AssertionError("native rank-four wide eigh changed eigenvalues")
+
+        if torch.version.hip:
+            wide_rows, wide_batch = 17, 2048
+            samples = torch.randn((1, wide_batch, wide_rows, wide_rows), generator=generator)
+            matrix = samples @ samples.mT
+            expected = torch.linalg.eigvalsh(matrix.double())
+            with torch.cuda.stream(gpu_eigh_thread.stream):
+                operand = matrix.to(device)
+                if not eigh_supported(operand):
+                    raise AssertionError("wide order-17 rank-four batch left the native envelope")
+                values, vectors = eigh(operand)
+                values, vectors = values.cpu().double(), vectors.cpu().double()
+            reconstruction = (vectors * values.unsqueeze(-2)) @ vectors.mT
+            scale = matrix.norm(dim=(-1, -2))
+            if ((reconstruction - matrix).norm(dim=(-1, -2)) > 2e-6 * scale).any():
+                raise AssertionError("native rank-four wide eigh changed matrix reconstruction")
+            if ((values - expected).norm(dim=-1) > 1e-5 * scale).any():
+                raise AssertionError("native rank-four wide eigh changed eigenvalues")
         if sys._is_gil_enabled():
             raise AssertionError("native eigh reenabled the GIL")
         return True
