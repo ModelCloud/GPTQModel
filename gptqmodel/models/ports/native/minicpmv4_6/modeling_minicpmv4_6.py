@@ -34,7 +34,10 @@ class MiniCPMV4_6VisionEmbeddings(nn.Module):
         self.position_embedding = nn.Embedding(prod(self.grid), c.hidden_size)
 
     def forward(self, pixel_values, target_sizes=None, **kwargs):
-        patches = self.patch_embedding(pixel_values)
+        # Quantized checkpoints keep the vision tower in the checkpoint dtype while
+        # the processor may hand over float32 pixels; cast before the conv so the
+        # CUDA kernel sees matching input and weight dtypes.
+        patches = self.patch_embedding(pixel_values.to(self.patch_embedding.weight.dtype))
         if target_sizes is None:
             target_sizes = torch.tensor([patches.shape[-2:]], device=patches.device)
         indices = []
