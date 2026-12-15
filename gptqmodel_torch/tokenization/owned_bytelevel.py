@@ -172,7 +172,7 @@ class OwnedByteLevelDecode:
         return state
 
     def _warn_bpe_cleanup(self):
-        from transformers.tokenization_utils_tokenizers import logger
+        from ._framework import tokenizers_logger as logger
 
         logger.warning_once(
             "Ignoring clean_up_tokenization_spaces=True for BPE tokenizer"

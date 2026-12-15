@@ -15,8 +15,8 @@ from tokenizers import (
     pre_tokenizers,
     processors,
 )
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+from ._framework import TokenizersBackend
 from .engines.sentencepiece import ModelProto, SentencePieceProcessor, _literal_decode_model
 from .engines.sentencepiece_backend import SentencePieceBackend
 from .engines.sentencepiece_model_pb2 import NORMAL

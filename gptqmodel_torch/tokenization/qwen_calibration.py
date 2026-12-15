@@ -8,8 +8,8 @@ from tokenicer.runtime import (
     OwnedQwenDecode,
     _build_calibration_encoder,
 )
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+from ._framework import TokenizersBackend
 from .owned_bytelevel import OwnedByteLevelDecode
 from .saved_graph_encode import SavedGraphEncodeMixin
 

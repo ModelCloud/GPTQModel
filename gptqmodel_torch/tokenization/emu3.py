@@ -9,7 +9,7 @@ import base64
 import unicodedata
 from pathlib import Path
 
-from transformers.tokenization_python import PythonBackend
+from ._framework import PythonBackend
 
 
 _TEXT_PATTERN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"

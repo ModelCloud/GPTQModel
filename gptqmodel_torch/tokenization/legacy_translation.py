@@ -7,8 +7,8 @@ from contextvars import ContextVar
 from pathlib import Path
 
 import pcre
-from transformers.tokenization_python import PythonBackend
 
+from ._framework import PythonBackend
 from .engines import SentencePieceProcessor
 from .engines.sentencepiece import _literal_decode_model
 from .engines.sentencepiece_model_pb2 import NORMAL

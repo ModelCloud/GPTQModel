@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pcre
 from tokenicer.legacy_bpe import native_bpe_decoder
-from transformers.tokenization_python import PythonBackend
 
+from ._framework import PythonBackend
 from .legacy_bpe import copy_assets
 
 

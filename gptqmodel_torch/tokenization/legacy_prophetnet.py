@@ -6,8 +6,8 @@ import unicodedata
 from pathlib import Path
 
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
-from transformers.tokenization_python import PythonBackend
 
+from ._framework import PythonBackend
 from .legacy_bpe import copy_assets
 
 

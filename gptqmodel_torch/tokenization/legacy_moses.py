@@ -9,8 +9,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from tokenicer.legacy_bpe import NativeWordBPE, native_bpe_decoder
-from transformers.tokenization_python import PythonBackend
 
+from ._framework import PythonBackend
 from .legacy_bpe import copy_assets
 
 

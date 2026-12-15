@@ -50,8 +50,7 @@ _UNREAD = object()
 
 
 def load_ernie_vl(path, *, declared_class=_UNREAD, **kwargs):
-    from transformers import PreTrainedTokenizerFast
-
+    from ._framework import PreTrainedTokenizerFast
     from ._hf_assets import load_provider
 
     config = kwargs.get("config")
