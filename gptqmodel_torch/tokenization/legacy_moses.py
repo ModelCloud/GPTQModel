@@ -3,16 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Moses word tokenization and end-of-word BPE for the released XLM and BioGPT assets."""
 
-import unicodedata
-from pathlib import Path
-
 from tokenicer.legacy_bpe import native_bpe_decoder
 from tokenicer.legacy_moses import (
-    ROMANIAN_TRANSLATION,
     MosesBPE,
+    biogpt_words,
     moses_detokenize,
-    moses_tokenize,
-    moses_tools,
+    xlm_japanese_tokenizer,
+    xlm_words,
 )
 from tokenicer.local_asset import copy_assets
 
@@ -144,8 +141,7 @@ class BioGptTokenizer(_MosesBPE):
         )
 
     def _tokenize(self, text, bypass_tokenizer=False, **kwargs):
-        words = text.split() if bypass_tokenizer else moses_tokenize(text, "en", aggressive_dash_splits=True)
-        return self._pieces(words)
+        return self._pieces(biogpt_words(text, bypass_tokenizer=bypass_tokenizer))
 
     def convert_tokens_to_string(self, tokens):
         words = super().convert_tokens_to_string(tokens).split()
@@ -200,33 +196,17 @@ class XLMTokenizer(_MosesBPE):
         )
 
     def _tokenize(self, text, lang="en", bypass_tokenizer=False, **kwargs):
-        if bypass_tokenizer:
-            return self._pieces(text.split())
-        normalizer, tokenizer, _ = moses_tools(lang)
-        if lang == "zh":
-            import rjieba
-
-            words = normalizer.normalize(" ".join(rjieba.cut(text))).split()
-        else:
-            text = normalizer.normalize(text)
-            if lang == "th":
-                from pythainlp.tokenize import word_tokenize
-
-                words = word_tokenize(text)
-            elif lang == "ja":
-                if self.ja_word_tokenizer is None:
-                    import Mykytea
-
-                    self.ja_word_tokenizer = Mykytea.Mykytea(f"-model {Path.home()}/local/share/kytea/model.bin")
-                words = self.ja_word_tokenizer.getWS(text)
-            else:
-                if lang == "ro":
-                    text = text.translate(ROMANIAN_TRANSLATION)
-                words = tokenizer.tokenize(text, escape=False)
-        if self.do_lowercase_and_remove_accent:
-            normalized = unicodedata.normalize("NFD", " ".join(words).lower())
-            words = "".join(char for char in normalized if unicodedata.category(char) != "Mn").split()
-        return self._pieces(words)
+        if not bypass_tokenizer and lang == "ja" and self.ja_word_tokenizer is None:
+            self.ja_word_tokenizer = xlm_japanese_tokenizer()
+        return self._pieces(
+            xlm_words(
+                text,
+                lang,
+                bypass_tokenizer=bypass_tokenizer,
+                ja_word_tokenizer=self.ja_word_tokenizer,
+                do_lowercase_and_remove_accent=self.do_lowercase_and_remove_accent,
+            )
+        )
 
     def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1=None):
         sequence = [self.bos_token_id, *token_ids_0, self.sep_token_id]

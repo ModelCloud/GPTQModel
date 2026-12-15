@@ -6,17 +6,16 @@ import json
 from pathlib import Path
 from threading import Lock
 
-import pcre
-from tokenicer.legacy_bpe import EndOfWordBPE, NativeWordBPE, native_bpe_decoder
+from tokenicer.legacy_bpe import (
+    EndOfWordBPE,
+    NativeWordBPE,
+    blenderbot_small_words,
+    ctrl_words,
+    native_bpe_decoder,
+)
 from tokenicer.local_asset import copy_assets
 
 from ._framework import PythonBackend
-
-
-_WORDS = pcre.compile(r"\S+\n?")
-_BEFORE_PUNCT = str.maketrans(
-    {char: " " + char for char in ".,!?()"} | {"'": " ' ", "\n": " __newln__ "}
-)
 
 
 def _load_native_ctrl(vocab_file, merges_file):
@@ -167,7 +166,7 @@ class CTRLTokenizer(PythonBackend):
         return self.clean_up_tokenization(text) if clean_up else text
 
     def _words(self, text):
-        return _WORDS.findall(text)
+        return ctrl_words(text)
 
     def _tokenize(self, text, **kwargs):
         result = []
@@ -288,7 +287,4 @@ class BlenderbotSmallTokenizer(CTRLTokenizer):
         return self.clean_up_tokenization(text) if cleanup else text
 
     def _words(self, text):
-        for word in _WORDS.findall(text):
-            if word.endswith("'\n"):
-                word = word[:-1]
-            yield from word.lower().translate(_BEFORE_PUNCT).split()
+        yield from blenderbot_small_words(text)

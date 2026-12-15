@@ -11,13 +11,6 @@ from tokenicer.engines.sentencepiece import (
 )
 
 
-def _literal_decode_model(processor):
-    """Return the loaded model bytes and pieces when decode has no denormalizer."""
-    raw = processor.serialized_model_proto()
-    proto = ModelProto.FromString(raw)
-    return raw, () if proto.denormalizer_spec.precompiled_charsmap else proto.pieces
-
-
 __all__ = [
     "ModelProto",
     "NormalizerSpec",
