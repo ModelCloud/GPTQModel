@@ -489,6 +489,98 @@ def test_cuda_paired_center_encode_matches_single_path_across_chunks(bits):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
+def test_cuda_seal_cached_launches_respect_specializations(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(17)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    probe = torch.randn(1, 8, 16, 128, device="cuda", dtype=torch.bfloat16)
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(probe, probe)
+    signs, book = layer.signs, layer.book
+
+    def encode_cases():
+        cases = []
+        for bits in (2, 3, 4):
+            rows = torch.randn(1, 8, 16, 128, device="cuda", dtype=torch.float32)
+            mean = rows.mean(-2, keepdim=True)
+            for fit_scale in (False, True):
+                cases.append((
+                    "center",
+                    lambda r=rows, m=mean, b=bits, f=fit_scale: sealkv_cuda.center_encode(
+                        r, m, b, book, fit_scale=f,
+                    ),
+                ))
+            cases.append((
+                "pair",
+                lambda r=rows, m=mean, b=bits: sealkv_cuda.center_encode_pair(
+                    r, r * 0.5, m, m * 0.5, b, b, book,
+                ),
+            ))
+        for bits, heads in ((2, 130), (4, 300)):
+            rows = torch.randn(1, heads, 16, 128, device="cuda", dtype=torch.float32)
+            mean = rows.mean(-2, keepdim=True)
+            cases.append((
+                "center_chunked",
+                lambda r=rows, m=mean, b=bits: sealkv_cuda.center_encode(r, m, b, book),
+            ))
+            cases.append((
+                "pair_chunked",
+                lambda r=rows, m=mean, b=bits: sealkv_cuda.center_encode_pair(
+                    r, r * 0.5, m, m * 0.5, b, b, book,
+                ),
+            ))
+        rows = torch.randn(1, 8, 16, 128, device="cuda", dtype=torch.float32)
+        mean = rows.mean(-2, keepdim=True)
+
+        def center_out(r=rows, m=mean):
+            targets = tuple(
+                torch.empty(*shape, device="cuda", dtype=dtype)
+                for shape, dtype in (
+                    ((1, 8, 16, 128 * 2 // 8), torch.uint8),
+                    ((1, 8, 1, 128 // 2), torch.uint8),
+                    ((1, 8, 1, 1), torch.bfloat16),
+                    ((1, 8, 16, 1), torch.bfloat16),
+                )
+            )
+            sealkv_cuda.center_encode(r, m, 2, book, out=targets)
+            return tuple(tensor.clone() for tensor in targets)
+
+        cases.append(("center_out", center_out))
+        return cases
+
+    def rotation_cases():
+        rows = torch.randn(2, 4, 16, 128, device="cuda", dtype=torch.bfloat16)
+        strided = torch.randn(2, 4, 32, 128, device="cuda", dtype=torch.bfloat16)[..., ::2, :]
+        cases = []
+        for tensor in (rows, strided):
+            cases.append((
+                "rotate",
+                lambda x=tensor: sealkv_cuda.rotate_for_sealing(x, signs),
+            ))
+            cases.append((
+                "rotate_pair",
+                lambda x=tensor: sealkv_cuda.rotate_pair_for_sealing_stacked(x, x, signs),
+            ))
+        return cases
+
+    cases = encode_cases() + rotation_cases()
+    monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+    cached = [run() for _, run in cases]
+    for (name, run), expected in zip(cases, cached, strict=True):
+        monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+        actual = run()
+        if isinstance(expected, tuple):
+            for index, (left, right) in enumerate(zip(actual, expected, strict=True)):
+                torch.testing.assert_close(left, right, rtol=0, atol=0, msg=f"{name}[{index}]")
+        else:
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0, msg=name)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
 def test_cuda_paired_center_encode_rejects_unequal_widths():
     """Mixed widths must use the per-name path: one launch cannot match both.
 
