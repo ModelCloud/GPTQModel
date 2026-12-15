@@ -27,6 +27,7 @@ from transformers.tokenization_utils import AddedToken, PreTrainedTokenizer
 
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
 from gptqmodel_torch.tokenization.local_asset import _bind_native_bytelevel_bpe
+from gptqmodel_torch.tokenization.mixed_bytelevel import decode_mixed_bytelevel_tokens
 
 from ..runtime import logging
 
@@ -299,20 +300,12 @@ class DreamBPETokenizer(PreTrainedTokenizer):
         non-ByteLevel characters. Emit each literal verbatim in place, flushing
         the pending byte stream first.
         """
-        added = self.added_tokens_encoder
-        parts = []
-        pending = bytearray()
-        for token in tokens:
-            if token in added:
-                if pending:
-                    parts.append(pending.decode("utf-8", errors=self.errors))
-                    pending.clear()
-                parts.append(token)
-            else:
-                pending.extend(self._byte_decoder[char] for char in token)
-        if pending:
-            parts.append(pending.decode("utf-8", errors=self.errors))
-        return "".join(parts)
+        return decode_mixed_bytelevel_tokens(
+            tokens,
+            byte_decoder=self._byte_decoder,
+            added_tokens=self.added_tokens_encoder,
+            errors=self.errors,
+        )
 
     def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
         native_bpe = self._native_bpe
