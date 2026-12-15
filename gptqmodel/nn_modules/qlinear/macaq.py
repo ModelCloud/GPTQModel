@@ -54,6 +54,36 @@ _E2M1_MAX = macaq_core.E2M1_MAX_MAGNITUDE
 # (#5631), the same contract as the AWQ decode-range cache.
 _DECODE_RANGE_DTYPES = (torch.float16, torch.bfloat16)
 
+# Match Triton's compile/load error types by name so this module does not
+# depend on Triton's exception layout or import path.
+_TRITON_COMPILE_ERROR_NAMES = frozenset({
+    "CompilationError",
+    "OutOfResources",
+    "PTXASError",
+    "MissingTTIR",
+})
+
+# RuntimeError messages Triton emits when it cannot build or load a kernel for
+# this device. Unrelated runtime failures (shape mismatches, invalid dtypes,
+# kernel bugs) must propagate instead of latching the Torch fallback.
+_TRITON_RUNTIME_FALLBACK_MARKERS = (
+    "macaq: triton",
+    "compilation failed",
+    "compilation error",
+    "could not create or locate cache dir",
+    "could not find kernel function",
+    "error encountered during parsing",
+    "failed to compile",
+    "failed to find c compiler",
+    "failed to find c++ compiler",
+    "failed to load newly compiled",
+    "no kernel image is available",
+    "out of resource",
+    "ptxas",
+    "triton only support cuda",
+    "unable to resolve jitfunction",
+)
+
 
 def _triton_failure_is_transient(exc: BaseException) -> bool:
     """Whether a failed Triton launch may succeed on a later forward.
@@ -66,8 +96,32 @@ def _triton_failure_is_transient(exc: BaseException) -> bool:
 
     if isinstance(exc, torch.cuda.OutOfMemoryError):
         return True
+    if not isinstance(exc, RuntimeError):
+        return False
     message = str(exc).lower()
     return "out of memory" in message or "outofmemory" in message
+
+
+def _triton_failure_can_fall_back(exc: BaseException) -> bool:
+    """Whether ``exc`` is a known Triton availability failure.
+
+    Programming errors (``AssertionError``, ``TypeError``, ``AttributeError``,
+    invalid shapes, ...) must reach the caller instead of silently latching
+    the portable Torch path.
+    """
+
+    if _triton_failure_is_transient(exc):
+        return True
+    if any(cls.__name__ in _TRITON_COMPILE_ERROR_NAMES for cls in type(exc).__mro__):
+        return True
+    if not isinstance(exc, (RuntimeError, ValueError)):
+        return False
+    message = str(exc).lower()
+    if "pointer argument cannot be accessed from triton" in message:
+        return True
+    return isinstance(exc, RuntimeError) and any(
+        marker in message for marker in _TRITON_RUNTIME_FALLBACK_MARKERS
+    )
 
 
 class MacaqLinear(WeightOnlyQuantLinear):
@@ -546,6 +600,8 @@ class MacaqLinear(WeightOnlyQuantLinear):
             try:
                 output = self._forward_triton(x_flat)
             except Exception as exc:
+                if not _triton_failure_can_fall_back(exc):
+                    raise
                 if not _triton_failure_is_transient(exc):
                     self._triton_disabled = True
                 log.warn.once(
