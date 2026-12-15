@@ -26,7 +26,7 @@ import numpy as np
 from huggingface_hub.dataclasses import validate_typed_dict
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_transforms import divide_to_patches
+from ...runtime import divide_to_patches
 from transformers.image_utils import SizeDict
 from ...runtime import PILImageResampling, validate_kwargs
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD

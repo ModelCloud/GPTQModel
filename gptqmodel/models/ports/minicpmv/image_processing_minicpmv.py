@@ -13,7 +13,6 @@ import PIL.ImageSequence
 import torch
 from PIL import Image
 from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
-from transformers.image_transforms import to_channel_dimension_format
 
 from ..runtime import (
     ChannelDimension,
@@ -23,6 +22,7 @@ from ..runtime import (
     is_torch_dtype,
     is_torch_tensor,
     requires_backends,
+    to_channel_dimension_format,
     to_numpy_array,
     valid_images,
 )

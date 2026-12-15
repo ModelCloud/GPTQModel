@@ -97,7 +97,7 @@
 +++ b/glm5_next/image_processing_glm5_next.py
 @@ -23,10 +23,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
 +from ...runtime import ImageInput, PILImageResampling

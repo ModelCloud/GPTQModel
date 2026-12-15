@@ -20,7 +20,7 @@
 +++ b/deepseek_vl/image_processing_deepseek_vl.py
 @@ -22,10 +22,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
 +from ...runtime import PILImageResampling
@@ -37,7 +37,7 @@
 +++ b/deepseek_vl/image_processing_pil_deepseek_vl.py
 @@ -21,10 +21,13 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import resize as np_resize
+ from ...runtime import resize as np_resize
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ChannelDimension, ImageInput, PILImageResampling
 +from ...runtime import ChannelDimension

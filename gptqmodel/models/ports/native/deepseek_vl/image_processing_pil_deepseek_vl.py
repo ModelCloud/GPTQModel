@@ -19,7 +19,7 @@ import numpy as np
 
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_transforms import resize as np_resize
+from ...runtime import resize as np_resize
 from transformers.image_utils import SizeDict
 from ...runtime import ChannelDimension
 from ...runtime import ImageInput, PILImageResampling
