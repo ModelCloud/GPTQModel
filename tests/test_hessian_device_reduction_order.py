@@ -6,8 +6,10 @@ from itertools import permutations
 import pytest
 import torch
 
+import gptqmodel.quantization.gsq_qqq as gsq_qqq
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import (
+    GSQConfig,
     MacaqConfig,
     NVFP4Config,
     QQQConfig,
@@ -119,4 +121,66 @@ def test_hessian_materialization_uses_device_order_not_arrival(
     assert torch.equal(hessian[0, 1], expected_offdiag_tensor), (
         f"{kind} arrival={arrival}: off-diagonal {hessian[0, 1].item()} != "
         f"{expected_offdiag_tensor.item()}"
+    )
+
+
+@pytest.mark.parametrize("arrival", list(permutations(range(3))))
+def test_qqq_gsq_moment_merge_uses_device_order_not_arrival(arrival, monkeypatch):
+    payloads = []
+    for values in (
+        [[1e20, 1e20], [1e20, 1e20]],
+        [[1e20, -1e20], [-1e20, 1e20]],
+        [[1.0, 1.0], [1.0, 1.0]],
+    ):
+        partial = torch.zeros((4, 4), dtype=torch.float32)
+        partial[:2, :2] = torch.tensor(values, dtype=torch.float32)
+        payloads.append(partial)
+
+    task = QQQ(
+        torch.nn.Linear(4, 2, bias=False),
+        QQQConfig(
+            bits=4,
+            group_size=-1,
+            desc_act=False,
+            gsq=GSQConfig(enabled=True, steps=1, candidates=2),
+            offload_to_disk=False,
+        ),
+    )
+    task._gsq_moments = {
+        torch.device(f"cuda:{index}"): (
+            payloads[index],
+            payloads[index],
+            1,
+        )
+        for index in arrival
+    }
+    result = [
+        torch.zeros(2, 4),
+        torch.ones(2, 1),
+        torch.zeros(2, 1),
+        torch.arange(4),
+        0.0,
+        0.0,
+        0.0,
+        torch.ones(2),
+        3,
+    ]
+    task._quantize_impl = lambda blocksize=128: result
+
+    seen = {}
+
+    def fake_refine(codes, scales, **kwargs):
+        seen["hessian"] = kwargs["hessian"].clone()
+        seen["cross"] = kwargs["cross_moment"].clone()
+        return codes, 0.0, 0.0, []
+
+    monkeypatch.setattr(gsq_qqq, "refine_qqq_codes", fake_refine)
+    task.quantize()
+
+    expected = torch.tensor(1.0, dtype=torch.float32)
+    assert torch.equal(seen["hessian"][0, 1], expected), (
+        f"arrival={arrival}: hessian off-diagonal {seen['hessian'][0, 1].item()} != 1.0"
+    )
+    assert torch.equal(seen["cross"][0, 1], expected), (
+        f"arrival={arrival}: cross off-diagonal {seen['cross'][0, 1].item()} != 1.0"
     )
