@@ -80,7 +80,7 @@ class _ErgoRouter(nn.Module):
 class _ErgoMoE(nn.Module):
     def __init__(self, config, group):
         super().__init__()
-        self.gate = _ErgoRouter(config)
+        self.router = _ErgoRouter(config)
         self.experts = nn.ModuleList(
             _ErgoMLP(config, group, intermediate=config["moe_intermediate_size"], normalized=True,
                      native=is_native_ergo(config))
@@ -90,7 +90,7 @@ class _ErgoMoE(nn.Module):
 
     def forward(self, x):
         tokens = x.flatten(0, 1)
-        weights, indices = self.gate(tokens)
+        weights, indices = self.router(tokens)
         routed = apply_experts(tokens, self.experts, indices, weights, accumulation_dtype=torch.float32)
         return routed.to(x.dtype).reshape_as(x) + self.shared_experts(x)
 
