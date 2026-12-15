@@ -78,6 +78,10 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     def checkpoint_key_for_save(name: str) -> str:
         if "token2wav." not in name:
             return name
+        name = name.replace(".self_attn.q.", ".attn.to_q.")
+        name = name.replace(".self_attn.k.", ".attn.to_k.")
+        name = name.replace(".self_attn.v.", ".attn.to_v.")
+        name = name.replace(".self_attn.out.", ".attn.to_out.")
         return name.replace(".mlp.", ".ff.")
 
     def after_model_load(self, model, load_quantized_model=False):
