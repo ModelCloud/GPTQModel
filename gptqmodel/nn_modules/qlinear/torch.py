@@ -45,7 +45,7 @@ from ._decode_dtype import (
     scales_fit_dtype,
 )
 from ._dequantize_model import dequantize_quantized_model
-from ._g_idx import validate_g_idx_bounds
+from ._g_idx import canonical_g_idx, validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
     autocast_active,
@@ -159,6 +159,11 @@ class _CompiledDequantizeWeight:
                 in_features=module.in_features,
                 decode_dtype=decode_dtype,
                 num_itr=num_itr,
+                contiguous_group_size=(
+                    module._decode_248_contiguous_group_stride()
+                    if num_itr == 1
+                    else None
+                ),
             )
 
     def __repr__(self):
@@ -259,6 +264,7 @@ def _decode_248_weight(
     in_features: int,
     decode_dtype: torch.dtype,
     num_itr: int,
+    contiguous_group_size: int | None = None,
 ) -> torch.Tensor:
     """Reconstruct a packed 2/4/8-bit weight from explicit operands.
 
@@ -272,6 +278,13 @@ def _decode_248_weight(
     overflows on the multiply here, before the caller widens the result, so the
     eval fast path used to return ``inf``/``NaN`` (#5606). The scale dtype is
     kept whenever it is safe, so a finite fast path is bitwise unchanged.
+
+    ``contiguous_group_size`` is set only when the caller verified that
+    ``g_idx_long`` is the canonical contiguous layout
+    ``arange(in_features) // group_size``. In that case a single-iteration
+    decode reshapes the codes to ``[groups, group_size, out_features]`` and
+    broadcasts the group scales/zero points instead of gathering them per row;
+    arbitrary permutations keep the gather path.
     """
 
     wide = decode_dtype != scales.dtype
@@ -301,6 +314,19 @@ def _decode_248_weight(
     weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
 
     if num_itr == 1:
+        if contiguous_group_size is not None and contiguous_group_size > 0:
+            num_groups = (in_features + contiguous_group_size - 1) // contiguous_group_size
+            if scales.shape[0] >= num_groups and zeros.shape[0] >= num_groups:
+                return _decode_248_contiguous_weight(
+                    weight,
+                    zeros,
+                    scales,
+                    in_features=in_features,
+                    group_size=contiguous_group_size,
+                    wide=wide,
+                    work_dtype=work_dtype,
+                    decode_dtype=decode_dtype,
+                )
         if wide:
             # ``code - zero`` is an exact small integer. Subtract in the
             # narrow dequant dtype and widen only the difference instead of
@@ -335,6 +361,72 @@ def _decode_248_weight(
             weights.append(scale_i[g_idx_i] * (weight_i - zeros_i[g_idx_i]))
 
     return torch.cat(weights, dim=1)
+
+
+def _decode_248_contiguous_weight(
+    weight: torch.Tensor,
+    zeros: torch.Tensor,
+    scales: torch.Tensor,
+    *,
+    in_features: int,
+    group_size: int,
+    wide: bool,
+    work_dtype: torch.dtype,
+    decode_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Decode canonical contiguous groups by broadcasting group metadata.
+
+    The caller has verified ``g_idx == arange(in_features) // group_size``.
+    Every row of a full group therefore reads the same scale and zero point,
+    so reshaping the unpacked codes to ``[groups, group_size, out_features]``
+    and broadcasting is elementwise identical to the per-row gather. A
+    trailing partial group (``in_features % group_size``) uses group
+    ``in_features // group_size`` for its remaining rows.
+    """
+    out_features = weight.shape[1]
+    if in_features == 0:
+        return weight.new_empty((0, out_features), dtype=decode_dtype)
+
+    full_groups = in_features // group_size
+    tail = in_features - full_groups * group_size
+    segments = []
+    if full_groups:
+        segments.append((0, full_groups * group_size, full_groups, group_size))
+    if tail:
+        segments.append((full_groups * group_size, in_features, 1, tail))
+
+    requires_grad = scales.requires_grad or zeros.requires_grad or weight.requires_grad
+    if requires_grad:
+        # ``out=`` rejects differentiable inputs; keep autograd working with
+        # out-of-place products on this rare decode path.
+        pieces = []
+        for row_start, row_end, groups, rows_per_group in segments:
+            group_start = row_start // group_size
+            rows = weight[row_start:row_end].reshape(groups, rows_per_group, out_features)
+            zeros_seg = zeros[group_start : group_start + groups].unsqueeze(1)
+            scales_seg = scales[group_start : group_start + groups]
+            if wide:
+                scales_seg = scales_seg.to(work_dtype)
+            value = scales_seg.unsqueeze(1) * (rows - zeros_seg)
+            if wide:
+                value = value.to(decode_dtype)
+            pieces.append(value.reshape(row_end - row_start, out_features))
+        return pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=0)
+
+    out = torch.empty((in_features, out_features), dtype=decode_dtype, device=weight.device)
+    for row_start, row_end, groups, rows_per_group in segments:
+        group_start = row_start // group_size
+        rows = weight[row_start:row_end].reshape(groups, rows_per_group, out_features)
+        zeros_seg = zeros[group_start : group_start + groups].unsqueeze(1)
+        scales_seg = scales[group_start : group_start + groups]
+        if wide:
+            scales_seg = scales_seg.to(work_dtype)
+        out_seg = out[row_start:row_end].reshape(groups, rows_per_group, out_features)
+        # ``out=`` promotes to the input dtype (``work_dtype`` for wide
+        # decodes) and casts once to ``decode_dtype``, matching the gather
+        # path's multiply followed by a cast without a full-size temporary.
+        torch.mul(scales_seg.unsqueeze(1), rows - zeros_seg, out=out_seg)
+    return out
 
 
 class _LinearWeightMetadata:
@@ -528,6 +620,8 @@ class TorchLinear(PackableQuantLinear):
         module._stream_double_buffers = 2
         module._g_idx_long_cache = None
         module._g_idx_long_cache_state = None
+        module._decode_g_idx_key = None
+        module._decode_g_idx_group_size = None
         module._zeros_cache = None
         module._zeros_cache_state = None
         module._embedding_zeros = None
@@ -1285,6 +1379,8 @@ class TorchLinear(PackableQuantLinear):
         self._zeros_cache_state = None
         self._g_idx_long_cache = None
         self._g_idx_long_cache_state = None
+        self._decode_g_idx_key = None
+        self._decode_g_idx_group_size = None
         self._embedding_zeros = None
         self._embedding_zeros_key = None
         self._embedding_row_state = None
@@ -1663,6 +1759,63 @@ class TorchLinear(PackableQuantLinear):
         self._maybe_offload_g_idx_to_cpu()
         return self.qweight, zeros, g_idx_long, self.scales, self._resolve_decode_dtype(dtype)
 
+    def _decode_248_contiguous_group_stride(self) -> int | None:
+        """Return ``group_size`` when ``g_idx`` is the canonical contiguous layout.
+
+        ``arange(in_features) // group_size`` lets the decoder broadcast group
+        scales and zero points instead of gathering them per row. Any
+        permutation, including ``desc_act`` orderings, keeps the per-row
+        gather. The verdict is cached under the live ``g_idx`` identity/version
+        so repeated forwards avoid a device comparison; replacement, moves and
+        in-place writes invalidate the key. ``_prepare_248_decode`` has already
+        offloaded ``g_idx`` to CPU on non-Triton accelerators, so the first
+        comparison does not synchronize the compute device.
+        """
+        if dynamo_is_compiling():
+            # A traced forward must not reuse a stale fast-path verdict after
+            # the caller rewrites ``g_idx``. ``optimize()`` computes this
+            # eagerly outside the compiled decoder, so that path stays fast.
+            return None
+        g_idx = self.g_idx
+        if g_idx is None or g_idx.is_meta:
+            return None
+        if g_idx.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+            # ``torch.equal`` performs a host synchronization; keep graph
+            # capture free of it when the cache has not been warmed.
+            return None
+
+        key = (
+            tensor_cache_key(g_idx),
+            self.in_features,
+            self.group_size,
+        )
+        if getattr(self, "_decode_g_idx_key", None) == key:
+            return self._decode_g_idx_group_size
+
+        group_size = self.group_size
+        in_features = self.in_features
+        g_idx_long = g_idx if g_idx.dtype == torch.int64 else g_idx.to(torch.int64)
+        contiguous = (
+            group_size > 0
+            and in_features > 0
+            and g_idx_long.numel() == in_features
+            and bool(
+                torch.equal(
+                    g_idx_long,
+                    canonical_g_idx(
+                        in_features,
+                        group_size,
+                        device=g_idx_long.device,
+                        dtype=g_idx_long.dtype,
+                    ),
+                )
+            )
+        )
+        value = group_size if contiguous else None
+        self._decode_g_idx_key = key
+        self._decode_g_idx_group_size = value
+        return value
+
     def _dequantize_weight_cached_248(
         self, num_itr: int = 1, dtype: torch.dtype | None = None
     ) -> torch.Tensor:
@@ -1679,6 +1832,11 @@ class TorchLinear(PackableQuantLinear):
             in_features=self.in_features,
             decode_dtype=decode_dtype,
             num_itr=num_itr,
+            contiguous_group_size=(
+                self._decode_248_contiguous_group_stride()
+                if num_itr == 1
+                else None
+            ),
         )
 
 def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
