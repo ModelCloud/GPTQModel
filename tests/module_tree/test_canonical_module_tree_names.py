@@ -69,9 +69,13 @@ FFN_CONTAINERS = {
     "shared_mlp",
 }
 FORBIDDEN_ATTENTION = {
+    "attention_out",
     "k_proj",
     "o_proj",
     "out_proj",
+    "project_k",
+    "project_q",
+    "project_v",
     "q_proj",
     "qkv_proj",
     "query_key_value",

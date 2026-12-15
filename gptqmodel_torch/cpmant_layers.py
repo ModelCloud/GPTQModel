@@ -47,16 +47,16 @@ class CpmAntAttention(nn.Module):
         self.dim_head = config.dim_head
         width = config.hidden_size
         attention_width = config.attention_heads * self.dim_head
-        self.project_q = linear(width, attention_width, bias=False)
-        self.project_k = linear(width, attention_width, bias=False)
-        self.project_v = linear(width, attention_width, bias=False)
-        self.attention_out = linear(attention_width, width, bias=False)
+        self.q = linear(width, attention_width, bias=False)
+        self.k = linear(width, attention_width, bias=False)
+        self.v = linear(width, attention_width, bias=False)
+        self.out = linear(attention_width, width, bias=False)
         self.dropout = nn.Dropout(config.dropout_p)
 
     def forward(self, hidden, attention_mask, position_bias, cache=None):
         q, k, v = (
             split_heads(projection(hidden), self.dim_head).transpose(1, 2)
-            for projection in (self.project_q, self.project_k, self.project_v)
+            for projection in (self.q, self.k, self.v)
         )
         if cache is not None:
             k, v = cache.update(k, v, self.index)
@@ -64,7 +64,7 @@ class CpmAntAttention(nn.Module):
         scores = (q @ k.transpose(-2, -1)) / math.sqrt(self.dim_head) + position_bias
         weights = scores.masked_fill(excluded, float("-inf")).softmax(-1).masked_fill(excluded, 0.0)
         context = self.dropout(weights) @ v
-        return self.attention_out(context.transpose(1, 2).flatten(2)), weights
+        return self.out(context.transpose(1, 2).flatten(2)), weights
 
 
 class CpmAntLayer(nn.Module):

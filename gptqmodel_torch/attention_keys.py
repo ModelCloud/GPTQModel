@@ -53,6 +53,7 @@ def resolve_embedding_name(module):
 SPLIT_PROJECTION_ALIASES = {
     "q_proj": "q",
     "proj_q": "q",
+    "project_q": "q",
     "query": "q",
     "wq": "q",
     "Wq": "q",
@@ -61,6 +62,7 @@ SPLIT_PROJECTION_ALIASES = {
     "to_q": "q",
     "k_proj": "k",
     "proj_k": "k",
+    "project_k": "k",
     "key": "k",
     "wk": "k",
     "Wk": "k",
@@ -69,6 +71,7 @@ SPLIT_PROJECTION_ALIASES = {
     "to_k": "k",
     "v_proj": "v",
     "proj_v": "v",
+    "project_v": "v",
     "value": "v",
     "wv": "v",
     "Wv": "v",
@@ -97,6 +100,7 @@ FUSED_PROJECTION_ALIASES = {
 OUTPUT_PROJECTION_ALIASES = {
     "o_proj": "out",
     "out_proj": "out",
+    "attention_out": "out",
     "wo": "out",
     "Wo": "out",
     "c_proj": "out",
