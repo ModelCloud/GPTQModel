@@ -18,9 +18,9 @@ import itertools
 
 import numpy as np
 
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import ImageInput, get_image_size, is_valid_image
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, TextKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

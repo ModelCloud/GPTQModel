@@ -271,11 +271,19 @@
          "thinker_config": Qwen3OmniMoeThinkerConfig,
 --- a/qwen3_omni_moe/processing_qwen3_omni_moe.py
 +++ b/qwen3_omni_moe/processing_qwen3_omni_moe.py
-@@ -21,9 +21,11 @@
- from transformers.feature_extraction_utils import BatchFeature
+@@ -20,16 +20,12 @@
+ from ...runtime import AudioInput
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput
- from transformers.processing_utils import OmniModalProcessorMixin
--from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, Unpack, VideosKwargs
+-from ...runtime import (
+-    MultiModalData,
+-    OmniModalProcessingKwargs,
+-    OmniModalProcessorMixin,
+-    ProcessingKwargs,
+-    Unpack,
+-    VideosKwargs,
+-)
++from ...runtime import OmniModalProcessorMixin
 +from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, VideosKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

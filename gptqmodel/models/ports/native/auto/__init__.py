@@ -689,14 +689,14 @@ def _sub_processor_framework(attribute):
     """(framework base class, checkpoint dict reader, declared-type key) for a sub-processor."""
 
     if attribute == "image_processor":
-        from transformers.image_processing_base import ImageProcessingMixin
+        from ...runtime import ImageProcessingMixin
 
         return ImageProcessingMixin, ImageProcessingMixin.get_image_processor_dict, "image_processor_type"
     if attribute == "video_processor":
-        from transformers.video_processing_utils import BaseVideoProcessor
+        from ...runtime import BaseVideoProcessor
 
         return BaseVideoProcessor, BaseVideoProcessor.get_video_processor_dict, "video_processor_type"
-    from transformers.feature_extraction_utils import FeatureExtractionMixin
+    from ...runtime import FeatureExtractionMixin
 
     return FeatureExtractionMixin, FeatureExtractionMixin.get_feature_extractor_dict, "feature_extractor_type"
 

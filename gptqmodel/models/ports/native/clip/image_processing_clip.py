@@ -15,7 +15,7 @@
 # limitations under the License.
 """Image processor class for CLIP."""
 
-from transformers.image_processing_backends import TorchvisionBackend
+from ...runtime import TorchvisionBackend
 from ...runtime import PILImageResampling
 from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from ...runtime import ImagesKwargs

@@ -18,7 +18,7 @@ Processor class for Llava.
 """
 
 from ...runtime import get_image_size, to_numpy_array
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import auto_docstring
 from ...runtime import logging

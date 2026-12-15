@@ -10,7 +10,8 @@ from copy import deepcopy
 from typing import Any, Dict
 
 import torch
-from transformers import ProcessorMixin
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY

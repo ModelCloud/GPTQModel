@@ -10,7 +10,8 @@ import math
 import numpy as np
 import torch
 from PIL import Image
-from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
+
+from ..runtime import BaseImageProcessor, BatchFeature
 
 
 # The vision tower's 2D rotary table covers at most this many patches per side.

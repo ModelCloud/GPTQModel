@@ -12,12 +12,19 @@ import pcre
 import torch
 import torchvision
 from torch.nn.utils.rnn import pad_sequence
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
-from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PaddingStrategy, TextInput, TruncationStrategy
 
-from ..runtime import ImageInput, TensorType, logging, make_list_of_images, valid_images
+from ..runtime import (
+    BaseImageProcessor,
+    BatchFeature,
+    ImageInput,
+    ProcessorMixin,
+    SequenceFeatureExtractor,
+    TensorType,
+    logging,
+    make_list_of_images,
+    valid_images,
+)
 from .tokenization_phi4 import Phi4MMTokenizer, enable_owned_phi4mm_decode
 
 

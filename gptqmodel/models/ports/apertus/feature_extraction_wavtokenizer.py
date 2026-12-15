@@ -14,10 +14,8 @@
 """Feature extractor class for WavTokenizer"""
 
 import numpy as np
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.feature_extraction_utils import BatchFeature
 
-from ..runtime import PaddingStrategy, TensorType, logging
+from ..runtime import BatchFeature, PaddingStrategy, SequenceFeatureExtractor, TensorType, logging
 
 
 logger = logging.get_logger(__name__)

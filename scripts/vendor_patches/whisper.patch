@@ -24,8 +24,8 @@
 +++ b/whisper/feature_extraction_whisper.py
 @@ -23,7 +23,8 @@
  from ...runtime import mel_filter_bank, spectrogram, window_function
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import TensorType, logging
 +from ...runtime import logging
 +from ...runtime import TensorType

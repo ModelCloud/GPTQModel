@@ -27,13 +27,14 @@
          Vision encoder layer index after which the window-attention merger is applied.
 --- a/minicpmv4_6/image_processing_minicpmv4_6.py
 +++ b/minicpmv4_6/image_processing_minicpmv4_6.py
-@@ -22,9 +22,13 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -21,9 +21,14 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import divide_to_patches, group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -46,13 +47,14 @@
  logger = logging.get_logger(__name__)
 --- a/minicpmv4_6/image_processing_pil_minicpmv4_6.py
 +++ b/minicpmv4_6/image_processing_pil_minicpmv4_6.py
-@@ -23,9 +23,13 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -22,9 +22,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
  from ...runtime import divide_to_patches
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -65,11 +67,12 @@
  logger = logging.get_logger(__name__)
 --- a/minicpmv4_6/processing_minicpmv4_6.py
 +++ b/minicpmv4_6/processing_minicpmv4_6.py
-@@ -18,9 +18,11 @@
+@@ -17,9 +17,12 @@
+ import numpy as np
  
  from ...runtime import ImageInput, make_flat_list_of_images
- from transformers.processing_utils import BatchFeature, ProcessorMixin
--from ...runtime import ProcessingKwargs, Unpack
+-from ...runtime import BatchFeature, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import BatchFeature, ProcessorMixin
 +from ...runtime import ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
@@ -81,13 +84,20 @@
  
 --- a/minicpmv4_6/video_processing_minicpmv4_6.py
 +++ b/minicpmv4_6/video_processing_minicpmv4_6.py
-@@ -28,9 +28,14 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -27,15 +27,15 @@
+ 
+ from ...runtime import BatchFeature
  from ...runtime import divide_to_patches
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, validate_kwargs
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    PILImageResampling,
+-    SizeDict,
+-    validate_kwargs,
+-)
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring, is_torch_available, logging
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling, validate_kwargs
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import VideosKwargs
@@ -96,6 +106,6 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoInput, VideoMetadata, group_videos_by_shape, reorder_videos
  

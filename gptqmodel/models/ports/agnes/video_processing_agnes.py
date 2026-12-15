@@ -18,13 +18,13 @@ import math
 
 import numpy as np
 import torch
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.image_utils import SizeDict
-from transformers.video_processing_utils import BaseVideoProcessor
 
 from ..runtime import (
+    BaseVideoProcessor,
+    BatchFeature,
     ChannelDimension,
     PILImageResampling,
+    SizeDict,
     TensorType,
     Unpack,
     VideoMetadata,

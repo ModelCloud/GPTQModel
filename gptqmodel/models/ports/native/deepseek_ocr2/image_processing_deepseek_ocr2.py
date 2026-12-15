@@ -19,10 +19,10 @@ from functools import lru_cache
 import torch
 from torchvision.transforms.v2 import functional as tvF
 
-from transformers.image_processing_backends import TorchvisionBackend
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import TorchvisionBackend
+from ...runtime import BatchFeature
 from ...runtime import group_images_by_shape, reorder_images
-from transformers.image_utils import SizeDict
+from ...runtime import SizeDict
 from ...runtime import PILImageResampling
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from ...runtime import ImagesKwargs

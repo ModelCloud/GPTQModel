@@ -539,7 +539,7 @@ class MageVLProcessor:
         )
 
         try:
-            from transformers.feature_extraction_utils import BatchFeature
+            from ..runtime import BatchFeature
 
             return BatchFeature(data=out)
         except Exception:

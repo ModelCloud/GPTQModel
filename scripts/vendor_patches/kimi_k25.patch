@@ -47,13 +47,14 @@
  __all__ = ["Kimi_K25Config", "Kimi_K25VisionConfig"]
 --- a/kimi_k25/image_processing_kimi_k25.py
 +++ b/kimi_k25/image_processing_kimi_k25.py
-@@ -24,9 +24,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -65,11 +66,14 @@
  class Kimi_K25ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/kimi_k25/processing_kimi_k25.py
 +++ b/kimi_k25/processing_kimi_k25.py
-@@ -20,7 +20,8 @@
+@@ -18,8 +18,10 @@
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import MultiModalData, ProcessingKwargs
+ import numpy as np
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
@@ -77,19 +81,21 @@
  
 --- a/kimi_k25/video_processing_kimi_k25.py
 +++ b/kimi_k25/video_processing_kimi_k25.py
-@@ -22,15 +22,13 @@
+@@ -21,16 +21,14 @@
+ import torchvision.transforms.v2.functional as tvF
  
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
+ from ...runtime import BatchFeature
 -from ...runtime import (
 -    IMAGENET_STANDARD_MEAN,
 -    IMAGENET_STANDARD_STD,
 -    ChannelDimension,
 -    PILImageResampling,
+-    SizeDict,
 -    get_image_size,
 -)
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension
 +from ...runtime import PILImageResampling, get_image_size
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
@@ -97,6 +103,6 @@
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import group_videos_by_shape, reorder_videos
  

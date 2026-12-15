@@ -5,11 +5,8 @@ from itertools import product
 
 import torch
 from torch.nn import functional as F
-from transformers.image_processing_backends import TorchvisionBackend
-from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import SizeDict
 
-from ..runtime import ImagesKwargs, PILImageResampling
+from ..runtime import BatchFeature, ImagesKwargs, PILImageResampling, SizeDict, TorchvisionBackend
 
 
 class TilingOptions(ImagesKwargs, total=False):

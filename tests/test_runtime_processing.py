@@ -87,14 +87,13 @@ def test_validators_match_the_framework(name, values):
         assert ours_error == theirs_error, (name, value)
 
 
-def test_ports_only_import_processors_from_transformers_processing_utils():
-    allowed = {"ProcessorMixin", "BatchFeature", "OmniModalProcessorMixin"}
+def test_ports_do_not_import_processing_helpers_from_transformers():
     offenders = []
     for path in sorted(Path("gptqmodel").rglob("*.py")):
+        if "gptqmodel/models/ports/runtime/" in path.as_posix():
+            continue
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == "transformers.processing_utils":
-                for alias in node.names:
-                    if alias.name not in allowed:
-                        offenders.append(f"{path}:{node.lineno}:{alias.name}")
+                offenders.append(f"{path}:{node.lineno}")
     assert offenders == []

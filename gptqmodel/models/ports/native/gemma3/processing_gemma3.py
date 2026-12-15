@@ -15,9 +15,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from transformers.feature_extraction_utils import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import ImageInput, make_nested_list_of_images
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

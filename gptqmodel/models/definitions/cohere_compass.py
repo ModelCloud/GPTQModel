@@ -6,9 +6,8 @@
 from typing import Dict
 
 import torch
-from transformers import ProcessorMixin
 
-from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
+from gptqmodel.models.ports.runtime import ProcessorMixin, create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.device import get_device
 from ...utils.model import MODALITY, get_module_by_name_prefix, move_to, nested_move_to

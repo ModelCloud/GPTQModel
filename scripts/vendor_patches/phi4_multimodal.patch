@@ -77,8 +77,8 @@
 +++ b/phi4_multimodal/feature_extraction_phi4_multimodal.py
 @@ -23,7 +23,9 @@
  from ...runtime import AudioInput, mel_filter_bank
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import TensorType, is_torch_available, logging
 +from ...runtime import is_torch_available
 +from ...runtime import logging
@@ -88,12 +88,15 @@
  if is_torch_available():
 --- a/phi4_multimodal/image_processing_phi4_multimodal.py
 +++ b/phi4_multimodal/image_processing_phi4_multimodal.py
-@@ -24,8 +24,11 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
- from ...runtime import ImageInput, PILImageResampling
+@@ -22,9 +22,13 @@
+ 
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+-from ...runtime import ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import ImagesKwargs
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
@@ -104,11 +107,14 @@
  logger = logging.get_logger(__name__)
 --- a/phi4_multimodal/processing_phi4_multimodal.py
 +++ b/phi4_multimodal/processing_phi4_multimodal.py
-@@ -20,7 +20,8 @@
+@@ -18,8 +18,10 @@
+ Processor class for Phi4Multimodal
+ """
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import MultiModalData, ProcessingKwargs
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr

@@ -18,8 +18,8 @@ import math
 import numpy as np
 
 from ...runtime import make_list_of_audio, mel_filter_bank
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.feature_extraction_utils import BatchFeature
+from ...runtime import SequenceFeatureExtractor
+from ...runtime import BatchFeature
 from ...runtime import is_torch_available
 from ...runtime import TensorType
 from ...runtime import requires

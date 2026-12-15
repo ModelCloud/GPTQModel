@@ -17,7 +17,7 @@ import math
 
 import torch
 
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import VideosKwargs
 from ...runtime import Unpack
 from ...runtime import (
@@ -29,7 +29,7 @@ from ...runtime import (
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
-from transformers.video_processing_utils import BaseVideoProcessor
+from ...runtime import BaseVideoProcessor
 from ...runtime import VideoInput
 
 

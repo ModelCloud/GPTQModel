@@ -95,13 +95,14 @@
          The image token index to encode the image prompt.
 --- a/glm5_next/image_processing_glm5_next.py
 +++ b/glm5_next/image_processing_glm5_next.py
-@@ -23,9 +23,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -22,9 +22,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -113,13 +114,14 @@
  class Glm5NextImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/glm5_next/image_processing_pil_glm5_next.py
 +++ b/glm5_next/image_processing_pil_glm5_next.py
-@@ -21,9 +21,12 @@
- from transformers.image_processing_backends import PilBackend
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+@@ -20,9 +20,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -131,11 +133,14 @@
  class Glm5NextImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/glm5_next/processing_glm5_next.py
 +++ b/glm5_next/processing_glm5_next.py
-@@ -19,7 +19,8 @@
+@@ -17,8 +17,10 @@
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import MultiModalData, ProcessingKwargs
+ import numpy as np
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
@@ -143,13 +148,21 @@
  
 --- a/glm5_next/video_processing_glm5_next.py
 +++ b/glm5_next/video_processing_glm5_next.py
-@@ -23,9 +23,13 @@
- from transformers.image_processing_backends import TorchvisionBackend
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ChannelDimension, PILImageResampling, get_image_size
+@@ -22,16 +22,14 @@
+ 
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    PILImageResampling,
+-    SizeDict,
+-    get_image_size,
+-)
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension
 +from ...runtime import PILImageResampling, get_image_size
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
@@ -157,6 +170,6 @@
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
  

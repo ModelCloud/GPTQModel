@@ -20,8 +20,8 @@ import torch
 import torch.nn.functional as F
 
 from ...runtime import mel_filter_bank
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.feature_extraction_utils import BatchFeature
+from ...runtime import SequenceFeatureExtractor
+from ...runtime import BatchFeature
 from ...runtime import logging
 from ...runtime import PaddingStrategy, TensorType
 from ...runtime import requires

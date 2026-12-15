@@ -27,13 +27,14 @@
          The visual indicator token ids to encode the image prompt.
 --- a/ovis2/image_processing_ovis2.py
 +++ b/ovis2/image_processing_ovis2.py
-@@ -24,9 +24,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -45,20 +46,22 @@
  # Helper functions for patch/tile calculations
 --- a/ovis2/image_processing_pil_ovis2.py
 +++ b/ovis2/image_processing_pil_ovis2.py
-@@ -23,16 +23,13 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -22,17 +22,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
  from ...runtime import to_channel_dimension_format
- from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    OPENAI_CLIP_MEAN,
 -    OPENAI_CLIP_STD,
 -    ChannelDimension,
 -    ImageInput,
 -    PILImageResampling,
+-    SizeDict,
 -    infer_channel_dimension_format,
 -)
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension, infer_channel_dimension_format
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
@@ -69,3 +72,15 @@
  
  
  # Adapted from gptqmodel.models.ports.native.ovis2.image_processing_ovis2.Ovis2ImageProcessorKwargs
+--- a/ovis2/processing_ovis2.py
++++ b/ovis2/processing_ovis2.py
+@@ -15,7 +15,8 @@
+ # limitations under the License.
+ 
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

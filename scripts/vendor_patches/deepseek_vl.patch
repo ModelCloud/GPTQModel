@@ -18,13 +18,14 @@
  
 --- a/deepseek_vl/image_processing_deepseek_vl.py
 +++ b/deepseek_vl/image_processing_deepseek_vl.py
-@@ -22,9 +22,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -21,9 +21,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -36,13 +37,21 @@
  class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/deepseek_vl/image_processing_pil_deepseek_vl.py
 +++ b/deepseek_vl/image_processing_pil_deepseek_vl.py
-@@ -21,9 +21,13 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -20,16 +20,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
  from ...runtime import resize as np_resize
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ChannelDimension, ImageInput, PILImageResampling
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    ImageInput,
+-    PILImageResampling,
+-    SizeDict,
+-)
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
@@ -53,3 +62,15 @@
  
  
  class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/deepseek_vl/processing_deepseek_vl.py
++++ b/deepseek_vl/processing_deepseek_vl.py
+@@ -15,7 +15,8 @@
+ # limitations under the License.
+ 
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

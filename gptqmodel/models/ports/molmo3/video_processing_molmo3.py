@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import torch
-from transformers.image_processing_utils import BatchFeature
-from transformers.video_processing_utils import BaseVideoProcessor
 
-from ..runtime import PILImageResampling, VideosKwargs
+from ..runtime import BaseVideoProcessor, BatchFeature, PILImageResampling, VideosKwargs
 from .image_processing_molmo2 import grid_positions, patch_vectors, pool_windows, resize_pixels
 
 

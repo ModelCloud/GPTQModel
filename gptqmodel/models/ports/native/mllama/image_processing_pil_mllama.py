@@ -20,11 +20,11 @@ from functools import lru_cache
 
 import numpy as np
 
-from transformers.image_processing_backends import PilBackend
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import PilBackend
+from ...runtime import BatchFeature
 from ...runtime import PaddingMode, get_image_size
 from ...runtime import pad as np_pad
-from transformers.image_utils import SizeDict
+from ...runtime import SizeDict
 from ...runtime import ChannelDimension
 from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD

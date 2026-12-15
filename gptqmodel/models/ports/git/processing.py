@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessorMixin
-
 from ..native.auto import NativeTokenizer
 from ..native.clip.image_processing_clip import CLIPImageProcessor
+from ..runtime import BatchFeature, ProcessorMixin
 
 
 class GitProcessor(ProcessorMixin):

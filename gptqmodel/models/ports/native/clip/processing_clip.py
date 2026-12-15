@@ -17,7 +17,7 @@
 Image/Text processor class for CLIP
 """
 
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import auto_docstring
 
 

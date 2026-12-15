@@ -17,11 +17,10 @@ import numpy as np
 import pcre
 import torch
 from PIL import Image
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessorMixin
 
 from ....utils.image import ImageFetchError, load_bytes_from_url, load_image_from_url
 from ....utils.image import fetch_image as _fetch_local_image
+from ..runtime import BatchFeature, ProcessorMixin
 from .image_processing_locateanything import LocateAnythingImageProcessor
 
 

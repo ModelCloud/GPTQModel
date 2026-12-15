@@ -19,8 +19,8 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from transformers.image_processing_utils import BatchFeature, get_size_dict
-from transformers.image_utils import SizeDict
+from ...runtime import BatchFeature, get_size_dict
+from ...runtime import SizeDict
 from ...runtime import PILImageResampling
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from ...runtime import VideosKwargs
@@ -29,7 +29,7 @@ from ...runtime import is_torchvision_available
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
-from transformers.video_processing_utils import BaseVideoProcessor
+from ...runtime import BaseVideoProcessor
 from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
 
 

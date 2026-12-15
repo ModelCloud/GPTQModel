@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional
 
 import torch
-from transformers import ProcessorMixin
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image

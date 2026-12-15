@@ -3,11 +3,10 @@ import math
 
 import numpy as np
 import torch
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessorMixin
 
 from ..native.auto import NativeTokenizer
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
+from ..runtime import BatchFeature, ProcessorMixin
 
 
 class MossTranscribeDiarizeFeatureExtractor(WhisperFeatureExtractor):

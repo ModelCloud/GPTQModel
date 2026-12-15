@@ -18,8 +18,8 @@ import math
 
 import numpy as np
 
-from transformers.image_processing_backends import PilBackend
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import PilBackend
+from ...runtime import BatchFeature
 from ...runtime import resize
 from ...runtime import ImageInput
 from ...runtime import ImagesKwargs

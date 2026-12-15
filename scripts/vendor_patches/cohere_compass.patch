@@ -88,13 +88,14 @@
  
 --- a/cohere_compass/image_processing_cohere_compass.py
 +++ b/cohere_compass/image_processing_cohere_compass.py
-@@ -25,9 +25,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -24,9 +24,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -106,13 +107,14 @@
  class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/cohere_compass/image_processing_pil_cohere_compass.py
 +++ b/cohere_compass/image_processing_pil_cohere_compass.py
-@@ -22,9 +22,12 @@
- from transformers.image_processing_backends import PilBackend
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+@@ -21,9 +21,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -124,11 +126,14 @@
  class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/cohere_compass/processing_cohere_compass.py
 +++ b/cohere_compass/processing_cohere_compass.py
-@@ -17,7 +17,8 @@
+@@ -15,8 +15,10 @@
+ # limitations under the License.
+ import numpy as np
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import MultiModalData, ProcessingKwargs
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
@@ -136,13 +141,14 @@
  
 --- a/cohere_compass/video_processing_cohere_compass.py
 +++ b/cohere_compass/video_processing_cohere_compass.py
-@@ -22,9 +22,13 @@
+@@ -21,9 +21,14 @@
+ from torchvision.transforms.v2 import functional as tvF
  
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
+ from ...runtime import BatchFeature
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import VideosKwargs
@@ -150,6 +156,6 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
  

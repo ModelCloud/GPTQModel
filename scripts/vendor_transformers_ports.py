@@ -381,10 +381,13 @@ RUNTIME_MOVES = {
     "transformers.processing_utils": (
         {
             "AudioKwargs",
+            "BatchFeature",
             "ImagesKwargs",
             "MultiModalData",
+            "OmniModalProcessorMixin",
             "OmniModalProcessingKwargs",
             "ProcessingKwargs",
+            "ProcessorMixin",
             "TextKwargs",
             "Unpack",
             "VideosKwargs",
@@ -392,6 +395,21 @@ RUNTIME_MOVES = {
         },
         "runtime",
     ),
+    "transformers.image_processing_utils": (
+        {
+            "BaseImageProcessor",
+            "BatchFeature",
+            "get_patch_output_size",
+            "get_size_dict",
+            "select_best_resolution",
+        },
+        "runtime",
+    ),
+    "transformers.image_processing_base": ({"BatchFeature", "ImageProcessingMixin"}, "runtime"),
+    "transformers.image_processing_backends": ({"PilBackend", "TorchvisionBackend"}, "runtime"),
+    "transformers.video_processing_utils": ({"BaseVideoProcessor"}, "runtime"),
+    "transformers.feature_extraction_utils": ({"BatchFeature", "FeatureExtractionMixin"}, "runtime"),
+    "transformers.feature_extraction_sequence_utils": ({"SequenceFeatureExtractor"}, "runtime"),
     "transformers.cache_utils": (None, "runtime"),
     "transformers.generation": (None, "runtime"),
     "transformers.generation.configuration_utils": (None, "runtime"),
@@ -414,6 +432,7 @@ RUNTIME_MOVES = {
             "OPENAI_CLIP_MEAN",
             "OPENAI_CLIP_STD",
             "PILImageResampling",
+            "SizeDict",
             "concatenate_list",
             "get_channel_dimension_axis",
             "get_image_size",
@@ -487,7 +506,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|image_transforms|video_utils|audio_utils|processing_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|image_transforms|image_processing_utils|image_processing_base|image_processing_backends|video_utils|video_processing_utils|audio_utils|processing_utils|feature_extraction_utils|feature_extraction_sequence_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

@@ -73,3 +73,15 @@
  
  
  __all__ = ["Exaone4_5_Config", "Exaone4_5_VisionConfig"]
+--- a/exaone4_5/processing_exaone4_5.py
++++ b/exaone4_5/processing_exaone4_5.py
+@@ -14,7 +14,8 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

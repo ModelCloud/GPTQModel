@@ -44,7 +44,7 @@
 @@ -16,7 +16,8 @@
  """Image processor class for SigLIP."""
  
- from transformers.image_processing_backends import PilBackend
+ from ...runtime import PilBackend
 -from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
@@ -56,7 +56,7 @@
 @@ -16,7 +16,8 @@
  """Image processor class for SigLIP."""
  
- from transformers.image_processing_backends import TorchvisionBackend
+ from ...runtime import TorchvisionBackend
 -from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD

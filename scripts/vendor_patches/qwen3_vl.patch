@@ -59,11 +59,14 @@
  
 --- a/qwen3_vl/processing_qwen3_vl.py
 +++ b/qwen3_vl/processing_qwen3_vl.py
-@@ -21,7 +21,8 @@
+@@ -19,8 +19,10 @@
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import _UNMARKED, MultiModalData, ProcessingKwargs
+ import numpy as np
+ 
+-from ...runtime import _UNMARKED, MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import _UNMARKED, MultiModalData, ProcessingKwargs
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
@@ -71,13 +74,14 @@
  
 --- a/qwen3_vl/video_processing_qwen3_vl.py
 +++ b/qwen3_vl/video_processing_qwen3_vl.py
-@@ -21,9 +21,14 @@
+@@ -20,9 +20,15 @@
+ import torch
  
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
+ from ...runtime import BatchFeature
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import VideosKwargs
@@ -86,6 +90,6 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
  

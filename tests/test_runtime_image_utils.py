@@ -131,13 +131,13 @@ def test_validate_kwargs_and_preprocess_arguments(caplog):
     validate_preprocess_arguments(do_rescale=True, rescale_factor=1 / 255, do_resize=True, size={"height": 1}, resample=1)
 
 
-def test_ports_only_import_size_dict_from_transformers_image_utils():
+def test_ports_do_not_import_image_helpers_from_transformers():
     offenders = []
     for path in sorted(Path("gptqmodel").rglob("*.py")):
+        if "gptqmodel/models/ports/runtime/" in path.as_posix():
+            continue
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == "transformers.image_utils":
-                for alias in node.names:
-                    if alias.name != "SizeDict":
-                        offenders.append(f"{path}:{node.lineno}:{alias.name}")
+                offenders.append(f"{path}:{node.lineno}")
     assert offenders == []

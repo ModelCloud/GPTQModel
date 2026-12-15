@@ -20,9 +20,9 @@ import math
 
 import numpy as np
 
-from transformers.image_processing_backends import PilBackend
-from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import SizeDict
+from ...runtime import PilBackend
+from ...runtime import BatchFeature
+from ...runtime import SizeDict
 from ...runtime import ImageInput, PILImageResampling, get_image_size
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from ...runtime import ImagesKwargs

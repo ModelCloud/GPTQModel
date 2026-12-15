@@ -5,11 +5,12 @@
 import copy
 
 import torch
-from transformers import ProcessorMixin
-from transformers.feature_extraction_utils import BatchFeature
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
+from ..runtime import BatchFeature
 from .configuration_ovis import IGNORE_ID, IMAGE_ATOM_ID, IMAGE_INDICATOR_IDS, IMAGE_TOKEN_ID, OvisConfig
 
 

@@ -249,11 +249,19 @@
      sub_configs_defaults = {
 --- a/qwen2_5_omni/processing_qwen2_5_omni.py
 +++ b/qwen2_5_omni/processing_qwen2_5_omni.py
-@@ -25,9 +25,11 @@
- from transformers.feature_extraction_utils import BatchFeature
+@@ -24,16 +24,12 @@
+ 
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput
- from transformers.processing_utils import OmniModalProcessorMixin
--from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, Unpack, VideosKwargs
+-from ...runtime import (
+-    MultiModalData,
+-    OmniModalProcessingKwargs,
+-    OmniModalProcessorMixin,
+-    ProcessingKwargs,
+-    Unpack,
+-    VideosKwargs,
+-)
++from ...runtime import OmniModalProcessorMixin
 +from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, VideosKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import AudioInput, PreTokenizedInput, TextInput

@@ -19,7 +19,7 @@ Processor class for Pixtral.
 
 import numpy as np
 
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import is_vision_available
 from ...runtime import auto_docstring

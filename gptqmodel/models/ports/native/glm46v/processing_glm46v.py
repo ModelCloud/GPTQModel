@@ -16,7 +16,7 @@
 
 import numpy as np
 
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import auto_docstring
 from ...runtime import logging

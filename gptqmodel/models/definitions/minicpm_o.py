@@ -5,7 +5,7 @@
 
 from copy import deepcopy
 
-from transformers import ProcessorMixin
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.audio import process_audio_info
 from ...utils.image import fetch_image

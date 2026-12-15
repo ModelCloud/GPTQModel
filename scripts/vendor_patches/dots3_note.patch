@@ -95,11 +95,23 @@
 +++ b/dots3_note/feature_extraction_dots3_note.py
 @@ -20,7 +20,8 @@
  from ...runtime import make_list_of_audio, mel_filter_bank
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import TensorType, is_torch_available
 +from ...runtime import is_torch_available
 +from ...runtime import TensorType
  from ...runtime import requires
+ 
+ 
+--- a/dots3_note/processing_dots3_note.py
++++ b/dots3_note/processing_dots3_note.py
+@@ -13,7 +13,8 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
+ from ...runtime import auto_docstring
  
  

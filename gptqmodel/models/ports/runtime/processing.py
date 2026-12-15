@@ -8,6 +8,11 @@ from typing import Annotated, Literal, TypedDict, Union
 import numpy as np
 import torch
 
+# Seams: the framework constructs these classes and its image processors check
+# their identity, so they stay framework-owned until processing itself is.
+from transformers.feature_extraction_utils import BatchFeature
+from transformers.processing_utils import OmniModalProcessorMixin, ProcessorMixin
+
 from .chat_templates import _CONTROL_TOKEN_START
 from .generic import PaddingStrategy, TensorType, TruncationStrategy
 from .image_utils import ChannelDimension, PILImageResampling
@@ -151,11 +156,14 @@ class MultiModalData:
 
 __all__ = [
     "AudioKwargs",
+    "BatchFeature",
     "ImagesKwargs",
     "MultiModalData",
+    "OmniModalProcessorMixin",
     "OmniModalProcessingKwargs",
     "PreTokenizedInput",
     "ProcessingKwargs",
+    "ProcessorMixin",
     "TextInput",
     "TextKwargs",
     "VideosKwargs",
