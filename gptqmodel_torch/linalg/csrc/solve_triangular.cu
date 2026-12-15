@@ -17,7 +17,7 @@ constexpr int kThreads = 128;
 // RHS, so substitution takes place in registers after one cooperative load of
 // the factor. The interleaved layout is a view of row-major Cholesky storage.
 // Its adjacent RHS rows are transposed through shared memory for coalescing.
-template <int Rows, bool Upper, bool Interleaved, bool Feedback = false>
+template <int Rows, bool Upper, bool Interleaved, bool Feedback = false, bool ColumnFirst = false>
 __global__ void solve_tile(const double* __restrict__ factor,
                            const double* __restrict__ rhs,
                            std::conditional_t<Feedback, float, double>* __restrict__ output,
@@ -28,8 +28,11 @@ __global__ void solve_tile(const double* __restrict__ factor,
   __shared__ double reciprocal[Rows];
   __shared__ double tile[Interleaved || Feedback ? Rows : 1][Interleaved || Feedback ? kThreads + 1 : 1];
 
-  const int system = blockIdx.x;
-  const int column_start = blockIdx.y * kThreads;
+  // Contiguous RHS views walk column tiles fastest so consecutive blocks
+  // stream through one system instead of jumping by a power-of-two system
+  // stride on large widths. Interleaved RHS views keep systems adjacent.
+  const int system = ColumnFirst ? blockIdx.y : blockIdx.x;
+  const int column_start = (ColumnFirst ? blockIdx.x : blockIdx.y) * kThreads;
   const int lane = threadIdx.x;
   const int diagonal_start = system * Rows;
   const int diagonal_end = diagonal_start + Rows;
@@ -125,9 +128,11 @@ void launch(const torch::Tensor& factor, const torch::Tensor& rhs,
             torch::Tensor& output, bool unitriangular, bool interleaved) {
   const int batch = factor.size(0);
   const int width = rhs.size(-1);
-  const dim3 grid(batch, (width + kThreads - 1) / kThreads);
+  const int tiles = (width + kThreads - 1) / kThreads;
+  const dim3 grid = interleaved ? dim3(batch, tiles) : dim3(tiles, batch);
   const auto stream = at::cuda::getCurrentCUDAStream();
-  const auto kernel = interleaved ? solve_tile<Rows, Upper, true> : solve_tile<Rows, Upper, false>;
+  const auto kernel = interleaved ? solve_tile<Rows, Upper, true, false, false>
+                                  : solve_tile<Rows, Upper, false, false, true>;
   kernel<<<grid, kThreads, 0, stream>>>(
       factor.data_ptr<double>(), rhs.data_ptr<double>(), output.data_ptr<double>(), width, batch,
       factor.stride(0), factor.stride(1), factor.stride(2), unitriangular);

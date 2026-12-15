@@ -61,6 +61,26 @@ def test_triangular_matches_cpu_oracle(batched_device, interleaved, width, rows,
     assert actual.device == device
 
 
+@pytest.mark.parametrize("interleaved", [False, True])
+@pytest.mark.parametrize("width,rows", [(256, 8), (256, 16), (8192, 8), (12288, 16)])
+def test_triangular_extended_widths_match_torch(batched_device, interleaved, width, rows):
+    device = batched_device
+    system, rhs = _operands(width, rows, device, interleaved)
+    assert native.solve_triangular_supported(system, rhs, upper=True)
+    expected = torch.linalg.solve_triangular(system, rhs, upper=True)
+    actual = native.solve_triangular(system, rhs, upper=True)
+    torch.testing.assert_close(actual, expected, rtol=1e-13, atol=1e-14)
+    assert actual.device == device and actual.dtype == torch.float64
+
+
+@pytest.mark.parametrize("width,rows", [(248, 8), (240, 16), (12296, 8), (12304, 16)])
+def test_triangular_width_envelope_rejects_unmeasured_shapes(device, width, rows):
+    batch = width // rows
+    system = torch.empty(1, dtype=torch.float64, device=device).expand(batch, rows, rows)
+    rhs = torch.empty(1, dtype=torch.float64, device=device).expand(batch, rows, width)
+    assert not native.solve_triangular_supported(system, rhs)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("rows,width", [(7, 31), (16, 257), (24, 1025), (31, 65), (32, 193)])
 @pytest.mark.parametrize("column_major,upper", [(False, False), (True, True)])

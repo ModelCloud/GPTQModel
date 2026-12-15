@@ -1758,6 +1758,16 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             output = solve_triangular(factor, rhs, upper=True)
             if not bool(torch.all(output == scale)):
                 raise AssertionError("CUDA/HIP FP64 triangular solve changed the exact dyadic result")
+            wide_width = 8192
+            wide_batch = wide_width // rows
+            wide_factor = factor[:1].expand(wide_batch, -1, -1)
+            if device.index == 0:
+                wide_rhs = rhs_rows.expand(wide_width, wide_batch, rows).contiguous().permute(1, 2, 0)
+            else:
+                wide_rhs = rhs_rows.reshape(1, rows, 1).expand(wide_batch, rows, wide_width).contiguous()
+            wide_output = solve_triangular(wide_factor, wide_rhs, upper=True)
+            if not bool(torch.all(wide_output == scale)):
+                raise AssertionError("CUDA/HIP FP64 wide triangular solve changed the exact dyadic result")
 
             cholesky = torch.eye(width, dtype=torch.float64, device=device).mul_(2)
             cholesky[rows:, :rows].fill_(2 * scale)
