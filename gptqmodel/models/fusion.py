@@ -22,9 +22,6 @@ from functools import lru_cache, update_wrapper
 from types import CellType, FunctionType, MethodType
 
 import torch
-from transformers.integrations import use_kernelized_func
-from transformers.utils.deprecation import deprecate_kwarg as _hf_deprecate_kwarg
-from transformers.utils.generic import can_return_tuple as _hf_can_return_tuple
 
 from ..nn_modules.qlinear import _check_forward_dtype
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
@@ -38,7 +35,7 @@ from ..utils.torch import dynamo_is_compiling
 from ._const import DEVICE, normalize_device
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
-from .ports.runtime import can_return_tuple, deprecate_kwarg
+from .ports.runtime.decorators import supported_forward_wrappers
 
 
 _FIELDS = (
@@ -50,31 +47,7 @@ _TENSORS = ("qweight", "qzeros", "scales", "bias", "g_idx", "g_idx_sort_indices"
 _SHARED_OPERANDS = (("qweight", 1), ("qzeros", 1), ("scales", 1), ("bias", 0))
 
 
-def _supported_forward_wrappers():
-    class Parent:
-        def forward(self):
-            pass
-
-    kernelized = use_kernelized_func([])(Parent).forward
-    deprecated = deprecate_kwarg("_deprecated", "0")(lambda: None)
-    # A parent that still carries the framework's decorator (a stock
-    # Transformers module rather than a GPT-QModel port) must be stripped the
-    # same way; otherwise fusion silently declines on every such model.
-    hf_deprecated = _hf_deprecate_kwarg("_deprecated", "0")(lambda: None)
-    tuple_output = can_return_tuple(lambda self: None)
-    hf_tuple_output = _hf_can_return_tuple(lambda self: None)
-    # Attention and MLP parents carry the package decorators, so both wrappers
-    # must be stripped before the projection calls can be rewritten.
-    return (
-        (kernelized.__code__, "orig_forward"),
-        (deprecated.__code__, "func"),
-        (hf_deprecated.__code__, "func"),
-        (tuple_output.__code__, "func"),
-        (hf_tuple_output.__code__, "func"),
-    )
-
-
-_FORWARD_WRAPPERS = _supported_forward_wrappers()
+_FORWARD_WRAPPERS = supported_forward_wrappers()
 
 
 def _set_operand(module, name, tensor):
