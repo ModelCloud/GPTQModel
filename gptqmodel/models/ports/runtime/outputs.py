@@ -5,14 +5,14 @@
 Field order, docstrings and defaults match the Transformers 5.26 ABI so a
 port's output can still be consumed by framework utilities (generation,
 pipelines) while the class itself lives in the package. ``ModelOutput``
-(``transformers.utils``) supplies the tuple/dict behaviour, so field order is
-part of the contract.
+supplies the tuple/dict behaviour, so field order is part of the contract.
 """
 
 from dataclasses import dataclass
 
 import torch
-from transformers.utils import ModelOutput
+
+from .model_output import ModelOutput
 
 
 class MultimodalModelOutput(ModelOutput):
