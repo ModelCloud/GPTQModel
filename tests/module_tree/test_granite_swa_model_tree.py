@@ -31,8 +31,8 @@ MODEL_CASES = (
     pytest.param(("granitemoe_swa", 64), id="granitemoe_swa-shared"),
     pytest.param(("granitemoe_swa", 0), id="granitemoe_swa-no-shared"),
 )
-MOE_ROOT = "block_sparse_moe"
-EXPERTS = "block_sparse_moe.experts"
+MOE_ROOT = "mlp"
+EXPERTS = "mlp.experts"
 
 
 def _config(model_type: str, shared_intermediate_size: int | None = None):
@@ -200,7 +200,7 @@ def test_moe_plan_reaches_live_hooks_and_looper_grouping(case):
     assert hooks.module_plan is case.plan
     for layer in case.layers:
         block = hooks.get_moe_block(layer, case.wrapper)
-        assert block is layer.block_sparse_moe
+        assert block is layer.mlp
         assert hooks.get_experts_module(block, case.wrapper) is block.experts
         # The shared MLP is a decoder sibling, outside the routed MoE root.
         assert hooks.get_shared_experts_module(block, case.wrapper) is None

@@ -157,3 +157,23 @@ def test_loader_and_standalone_preserve_leaf_under_renamed_moe_router():
 
     standalone = runtime_checkpoint_key_map(model, checkpoint)
     assert standalone == dict(zip(checkpoint, runtime, strict=True))
+
+
+def test_native_checkpoint_key_mapping_rewrites_released_moe_container_to_mlp():
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+    runtime = (
+        "model.layers.0.mlp.experts.gate_up_proj",
+        "model.layers.0.mlp.experts.down",
+        "model.layers.0.mlp.router.weight",
+    )
+    released = (
+        "model.layers.0.block_sparse_moe.experts.gate_up_proj",
+        "model.layers.0.block_sparse_moe.experts.down_proj",
+        "model.layers.0.block_sparse_moe.router.weight",
+    )
+    assert native_checkpoint_key_mapping(runtime, released) == dict(zip(released, runtime, strict=True))
+
+    # A family that still registers the released MoE container keeps its own name.
+    kept = ("model.layers.0.block_sparse_moe.experts.0.gate.weight",)
+    assert native_checkpoint_key_mapping(kept, kept) == {}

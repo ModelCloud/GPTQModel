@@ -7,6 +7,20 @@ from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
 
+def granite_moe_key_for_load(name: str) -> str:
+    return name.replace(".block_sparse_moe.", ".mlp.").replace(".shared_mlp.", ".shared_experts.")
+
+
+def granite_moe_key_for_save(name: str) -> str:
+    return name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp.")
+
+
+GRANITE_MOE_CHECKPOINT_ALIASES = (
+    (r"\.mlp\.", ".block_sparse_moe."),
+    (r"\.shared_experts\.", ".shared_mlp."),
+)
+
+
 class GraniteMoeQModel(BaseQModel):
     """Quantization definition for the Transformers Granite MoE decoder.
 
@@ -16,7 +30,11 @@ class GraniteMoeQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=granite_moe_key_for_load,
     )
+    checkpoint_key_for_load = staticmethod(granite_moe_key_for_load)
+    checkpoint_key_for_save = staticmethod(granite_moe_key_for_save)
+    lazy_checkpoint_aliases = GRANITE_MOE_CHECKPOINT_ALIASES
     fusable = FusableConfig("granitemoe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
 
@@ -34,7 +52,7 @@ class GraniteMoeQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "block_sparse_moe:moe:?": {
+            "mlp:moe:?": {
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

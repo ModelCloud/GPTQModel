@@ -90,6 +90,11 @@ def test_granite_checkpoint_key_mapping_preserves_the_released_schema(family, de
         released = f"{prefix}shared_mlp.{leaf}.weight"
         assert definition.checkpoint_key_for_save(canonical) == released
         assert definition.checkpoint_key_for_load(released) == canonical
+    for suffix in ("router.weight", "experts.0.gate.weight"):
+        canonical = f"{prefix}mlp.{suffix}"
+        released = f"{prefix}block_sparse_moe.{suffix}"
+        assert definition.checkpoint_key_for_save(canonical) == released
+        assert definition.checkpoint_key_for_load(released) == canonical
 
 
 def test_standalone_granite_exports_shared_mlp():
@@ -115,7 +120,7 @@ def test_native_granite_loads_shared_experts_layouts(tmp_path, family, layout):
     source.config.save_pretrained(checkpoint_path)
     if layout == "released":
         disk_state = {
-            name.replace(".shared_experts.", ".shared_mlp."): tensor.contiguous().clone()
+            name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp."): tensor.contiguous().clone()
             for name, tensor in state.items()
         }
     else:

@@ -435,13 +435,14 @@ def _run_family(root, family, expected_projections):
         checkpoint = _sarvam_checkpoint(checkpoint, config["num_hidden_layers"])
     if family.startswith("granite"):
         for i in range(config["num_hidden_layers"]):
-            block = f"model.layers.{i}.block_sparse_moe"
+            block = f"model.layers.{i}.mlp"
+            released_block = f"model.layers.{i}.block_sparse_moe"
             _fuse_expert_weights(checkpoint, block + ".experts", config["num_local_experts"])
             for canonical, original in (
                 ("experts.gate_up_proj", "input_linear.weight"), ("experts.down_proj", "output_linear.weight"),
                 ("router.weight", "router.layer.weight"),
             ):
-                checkpoint[f"{block}.{original}"] = checkpoint.pop(f"{block}.{canonical}")
+                checkpoint[f"{released_block}.{original}"] = checkpoint.pop(f"{block}.{canonical}")
     save_file(checkpoint, source / "model.safetensors")
     target = quantize_checkpoint(source, root / "packed", group_size=_GROUP, checkpoint_format="gptq_v2",
                                  calibration_data=_SAMPLES, desc_act=True)

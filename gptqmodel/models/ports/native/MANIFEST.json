@@ -704,7 +704,7 @@
   "status": "verbatim"
  },
  "granitemoe/configuration_granitemoe.py": {
-  "sha256": "6838b4acece509208839866b968589e008f172bef35e36725cbc0d2692a5afd4",
+  "sha256": "eb84c820c7790884a9681bd6a44bec853f5bfdf0ac97136bf585d32b5a5aff82",
   "status": "patched"
  },
  "granitemoe_swa/__init__.py": {
@@ -712,7 +712,7 @@
   "status": "verbatim"
  },
  "granitemoe_swa/configuration_granitemoe_swa.py": {
-  "sha256": "c86c2e12217c635e89a612b0ea7566d31430e4083edfc6f4f2d84330d8d6e0eb",
+  "sha256": "27695aad8e6d62982011895ac8503d71fcf1771519d7779951f2dc29eeb3470f",
   "status": "patched"
  },
  "granitemoehybrid/__init__.py": {
@@ -720,7 +720,7 @@
   "status": "verbatim"
  },
  "granitemoehybrid/configuration_granitemoehybrid.py": {
-  "sha256": "c112918d2b38498ab52040e3099f01ac3dacbfeffc01e4f6b5318b382a5f34ea",
+  "sha256": "46959412f7a2f305619a838074a3d2563b223a4ea26c298dbdea57046ca42d8c",
   "status": "patched"
  },
  "helium/__init__.py": {

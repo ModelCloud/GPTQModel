@@ -45,8 +45,8 @@ class _SharedExperts(nn.Module):
         return self.output_linear(F.silu(gate) * up)
 
 
-def export_granite_shared_experts_key(name):
-    return name.replace(".shared_experts.", ".shared_mlp.")
+def export_granite_moe_key(name):
+    return name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp.")
 
 
 class _GraniteMoeLayer(nn.Module):
@@ -57,7 +57,7 @@ class _GraniteMoeLayer(nn.Module):
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         self.self_attn.scale = config["attention_multiplier"]
         self.residual_multiplier = config["residual_multiplier"]
-        self.block_sparse_moe = _GraniteExperts(config, group)
+        self.mlp = _GraniteExperts(config, group)
         self.shared_experts = _SharedExperts(config, group) if config.get("shared_intermediate_size") else None
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
@@ -65,7 +65,7 @@ class _GraniteMoeLayer(nn.Module):
     def forward(self, x, rotations, mask, cache):
         x = x + self.residual_multiplier * self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         normalized = self.post_attention_layernorm(x)
-        update = self.block_sparse_moe(normalized)
+        update = self.mlp(normalized)
         if self.shared_experts is not None:
             update = update + self.shared_experts(normalized)
         return x + self.residual_multiplier * update
@@ -76,7 +76,7 @@ class StandaloneGraniteMoe(StandaloneGranite):
     layer_class = _GraniteMoeLayer
     supports_shared_experts = False
 
-    checkpoint_export_key = staticmethod(export_granite_shared_experts_key)
+    checkpoint_export_key = staticmethod(export_granite_moe_key)
 
     def __init__(self, config):
         config = dict(config)
@@ -96,9 +96,9 @@ class StandaloneGraniteMoe(StandaloneGranite):
 
 def normalize_granite_expert_index(index, config):
     aliases = {
-        ".block_sparse_moe.input_linear.weight": ".block_sparse_moe.experts.gate_up_proj",
-        ".block_sparse_moe.output_linear.weight": ".block_sparse_moe.experts.down",
-        ".block_sparse_moe.router.layer.weight": ".block_sparse_moe.router.weight",
+        ".block_sparse_moe.input_linear.weight": ".mlp.experts.gate_up_proj",
+        ".block_sparse_moe.output_linear.weight": ".mlp.experts.down",
+        ".block_sparse_moe.router.layer.weight": ".mlp.router.weight",
     }
     refs = {}
     for name, ref in index.refs.items():
@@ -106,6 +106,7 @@ def normalize_granite_expert_index(index, config):
             if name.endswith(old):
                 name = name[: -len(old)] + new
                 break
+        name = name.replace(".block_sparse_moe.", ".mlp.")
         if name in refs:
             raise ValueError(f"Conflicting Granite MoE checkpoint aliases for {name}")
         refs[name] = ref
@@ -117,7 +118,7 @@ def normalize_granite_expert_index(index, config):
         config["hidden_size"],
         config["intermediate_size"],
         config["model_type"],
-        module="block_sparse_moe",
+        module="mlp",
     )
 
 
