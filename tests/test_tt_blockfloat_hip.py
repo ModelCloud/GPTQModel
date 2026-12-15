@@ -263,6 +263,41 @@ def test_linear_matches_float32_gemm(bits, m, dtype):
 
 
 @pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_prefill_gemm_fp16_and_fp32_layout(bits, dtype):
+    """The fp32/fp16 prefill kernel (m >= 16) stages both tiles in shared memory.
+
+    Keep the exponents small enough that the 128-wide dot product stays inside
+    float16's finite range, so the fp16 instantiation can be compared directly
+    against the fp32 oracle.
+    """
+    rows, cols, m = 128, 128, 64
+    codes = _random_codes(rows, cols, bits, seed=bits + m)
+    exponents = torch.randint(
+        -8,
+        8,
+        (rows, cols // 16),
+        dtype=torch.int8,
+        device="cuda",
+        generator=torch.Generator(device="cuda").manual_seed(bits + m + 1),
+    )
+    weight = recompose_blockfloat(_unpack_codes(codes, bits, (rows, cols)), exponents, bits=bits)
+
+    gen = torch.Generator(device="cuda").manual_seed(37)
+    x = torch.randn(m, cols, device="cuda", generator=gen).to(dtype)
+    bias = torch.randn(rows, device="cuda", generator=gen).to(dtype)
+
+    got = linear(x, codes, exponents, bits, bias)
+    expected = x.float() @ weight.float().T + bias.float()
+    rounded = expected.to(dtype).float()
+
+    assert got.dtype == dtype
+    assert torch.isfinite(got).all()
+    norm_l1 = float((got.float() - rounded).abs().sum() / rounded.abs().sum().clamp_min(1e-6))
+    assert norm_l1 < ATOL, f"norm_l1={norm_l1}"
+
+
+@pytest.mark.parametrize("bits", [4, 8])
 def test_embedding_gathers_only_selected_rows(bits):
     rows, cols = 64, 128
     codes = _random_codes(rows, cols, bits, seed=5)
