@@ -27,7 +27,34 @@ _GEMMA15_RELEASE_SHARD_MAP = "26b54ac1be5b93385ccd2ac90680c15f966567ee36b21a8912
 _LEGACY_TABLES = ("llm.model.embed_tokens.weight", "llm.lm_head.weight")
 _LEGACY_VISION_PREFIX = "visual_tokenizer.backbone.vision_model."
 _PUBLISHER_VISION_PREFIX = "visual_tokenizer.backbone."
+_PUBLISHER_AIM_PREFIX = "visual_tokenizer.backbone.trunk."
 _COMMUNITY_VISION_PREFIX = "model.vision_tower.transformer."
+
+_COMMUNITY_AIM_LOAD = (
+    (".attention.q_proj.", ".self_attn.q."),
+    (".attention.k_proj.", ".self_attn.k."),
+    (".attention.v_proj.", ".self_attn.v."),
+    (".attention.out_proj.", ".self_attn.out."),
+    (".ffn.gate_proj.", ".mlp.gate."),
+    (".ffn.up_proj.", ".mlp.up."),
+    (".ffn.down_proj.", ".mlp.down."),
+    (".rms_norm1.", ".input_layernorm."),
+    (".rms_norm2.", ".post_attention_layernorm."),
+)
+_PUBLISHER_AIM_LOAD = (
+    (".attn.qkv.", ".self_attn.fused_qkv."),
+    (".attn.proj.", ".self_attn.out."),
+    (".mlp.fc1.", ".mlp.gate."),
+    (".mlp.fc3.", ".mlp.up."),
+    (".mlp.fc2.", ".mlp.down."),
+    (".norm_1.", ".input_layernorm."),
+    (".norm_2.", ".post_attention_layernorm."),
+)
+_LEGACY_VISION_LOAD = (
+    (".mlp.up.", ".mlp.fc1."),
+    (".mlp.down.", ".mlp.fc2."),
+    (".head.self_attn.", ".head.attention."),
+)
 
 _AIM_DEFAULTS = {
     "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "attention_heads": 8,
@@ -40,32 +67,23 @@ _SIGLIP_DEFAULTS = {
 }
 
 
-class _AIMAttention(_VisionAttention):
-    output_projection_name = "proj"
-
-
 class _AIMBlock(nn.Module):
     def __init__(self, config, community):
         super().__init__()
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        attention = _VisionAttention if community else _AIMAttention
         bias = config.get("use_bias", False)
-        self.parts = ("attention", "ffn", "rms_norm1", "rms_norm2") if community else ("attn", "mlp", "norm_1", "norm_2")
-        modules = (
-            attention(config, qkv_bias=config.get("qkv_bias", False), fused_qkv=not community,
-                      out_bias=bias and not community),
-            GatedMLP(width, config["intermediate_size"], bias=config.get("mlp_bias", bias), linear=nn.Linear),
-            LlamaRMSNorm(width, eps),
-            LlamaRMSNorm(width, eps),
+        self.self_attn = _VisionAttention(
+            config, qkv_bias=config.get("qkv_bias", False), fused_qkv=not community,
+            out_bias=bias and not community,
         )
-        for name, module in zip(self.parts, modules, strict=True):
-            self.add_module(name, module)
+        self.mlp = GatedMLP(width, config["intermediate_size"], bias=config.get("mlp_bias", bias), linear=nn.Linear)
+        self.input_layernorm = LlamaRMSNorm(width, eps)
+        self.post_attention_layernorm = LlamaRMSNorm(width, eps)
         self.activate = ACT2FN[config["hidden_act"]]
 
     def forward(self, tokens):
-        attention, ffn, norm1, norm2 = (getattr(self, name) for name in self.parts)
-        tokens = tokens + attention(norm1(tokens))
-        return tokens + ffn(norm2(tokens), self.activate)
+        tokens = tokens + self.self_attn(self.input_layernorm(tokens))
+        return tokens + self.mlp(self.post_attention_layernorm(tokens), self.activate)
 
 
 class _AIMEncoder(nn.Module):
@@ -271,25 +289,11 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
     prefill_class = _LegacyOvisPrefill
 
     def normalize_checkpoint_index(self, index):
-        """Accept canonical vision-MLP names from a GPTQModel dense checkpoint.
-
-        Released Ovis 1.x backbones spell the vision MLP ``fc1``/``fc2`` (and
-        ``fc1``/``fc3``/``fc2`` for the gated AIMv2 tower). The runtime
-        registers the canonical ``gate``/``up``/``down`` names, so map the
-        released spelling in while leaving the text decoder alone.
-        """
-        mapping = self._vision_mlp_names
+        """Translate released Ovis vision names onto the canonical runtime tree."""
 
         def vision_key(name):
-            if name.startswith(_COMMUNITY_VISION_PREFIX):
-                # The Ovis2 AIMv2 tower names its block attention ``attention``.
-                return name.replace(".self_attn.", ".attention.")
-            if name.startswith(_PUBLISHER_VISION_PREFIX):
-                # The released SigLIP head names its attention ``attention``; the
-                # vendored port registers the canonical ``self_attn`` container.
-                if name.startswith(_LEGACY_VISION_PREFIX):
-                    name = name.replace(".head.self_attn.", ".head.attention.")
-                for source, target in mapping:
+            if name.startswith(self._vision_load_prefix):
+                for source, target in self._vision_load_map:
                     if source in name:
                         return name.replace(source, target)
             return name
@@ -297,9 +301,9 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
         return rename_checkpoint_keys(index, vision_key, "Ovis vision")
 
     def checkpoint_export_key(self, name):
-        """Publish the released AIMv2 vision-MLP spellings."""
-        if name.startswith(_PUBLISHER_VISION_PREFIX):
-            for source, target in self._vision_mlp_export:
+        """Publish the released Ovis vision spellings."""
+        if name.startswith(self._vision_export_prefix):
+            for source, target in self._vision_export_map:
                 if source in name:
                     return name.replace(source, target)
         return name
@@ -316,26 +320,32 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
             vision = _AIM_DEFAULTS | options | {"model_type": "aimv2"}
             text = dict(config.get("text_config") or {})
             version = "2"
-            self._vision_mlp_names = ()
-            self._vision_mlp_export = ()
+            self._vision_load_prefix = _COMMUNITY_VISION_PREFIX
+            self._vision_load_map = _COMMUNITY_AIM_LOAD
+            self._vision_export_prefix = _COMMUNITY_VISION_PREFIX
+            self._vision_export_map = tuple((target, source) for source, target in _COMMUNITY_AIM_LOAD)
         else:
             options = config["visual_tokenizer_config"]
             kind = options.get("model_type")
             vision = dict(options["backbone_config"])
             if kind == "aimv2_visual_tokenizer" and vision.get("model_type") == "aimv2":
                 version, vision = "2", _AIM_DEFAULTS | vision
-                self._vision_mlp_names = ((".mlp.fc1.", ".mlp.gate."), (".mlp.fc3.", ".mlp.up."),
-                                          (".mlp.fc2.", ".mlp.down."))
-                self._vision_mlp_export = ((".mlp.gate.", ".mlp.fc1."), (".mlp.up.", ".mlp.fc3."),
-                                           (".mlp.down.", ".mlp.fc2."))
+                self._vision_load_prefix = _PUBLISHER_AIM_PREFIX
+                self._vision_load_map = _PUBLISHER_AIM_LOAD
+                self._vision_export_prefix = _PUBLISHER_AIM_PREFIX
+                self._vision_export_map = tuple((target, source) for source, target in _PUBLISHER_AIM_LOAD)
             elif kind == "clip_visual_tokenizer" and vision.get("model_type") == "clip_vision_model":
                 version, vision = ("1.5" if "hd_booster" in options else "1.0"), clip_vision_config(vision)
-                self._vision_mlp_names = ((".mlp.up.", ".mlp.fc1."), (".mlp.down.", ".mlp.fc2."))
-                self._vision_mlp_export = ()
+                self._vision_load_prefix = _LEGACY_VISION_PREFIX
+                self._vision_load_map = _LEGACY_VISION_LOAD
+                self._vision_export_prefix = _LEGACY_VISION_PREFIX
+                self._vision_export_map = ()
             elif kind == "siglip_visual_tokenizer" and vision.get("model_type") == "siglip_vision_model":
                 version, vision = ("1.5" if "hd_booster" in options else "1.6"), _SIGLIP_DEFAULTS | vision
-                self._vision_mlp_names = ((".mlp.up.", ".mlp.fc1."), (".mlp.down.", ".mlp.fc2."))
-                self._vision_mlp_export = ()
+                self._vision_load_prefix = _LEGACY_VISION_PREFIX
+                self._vision_load_map = _LEGACY_VISION_LOAD
+                self._vision_export_prefix = _LEGACY_VISION_PREFIX
+                self._vision_export_map = ()
             else:
                 raise ValueError("Unsupported Ovis visual tokenizer or backbone")
             version = config.get("ovis_version") or version
