@@ -21,10 +21,11 @@ import torch
 import torch.nn.functional as F
 from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import is_torch_xpu_available, logging
+from transformers.utils import is_torch_xpu_available
 from transformers.utils.generic import GeneralInterface
 from transformers.utils.import_utils import is_torch_flex_attn_available, is_torchdynamo_exporting
 
+from . import logging
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .decorators import deprecate_kwarg

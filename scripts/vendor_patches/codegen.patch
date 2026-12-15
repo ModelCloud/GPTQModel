@@ -42,7 +42,7 @@
      vocab_size: int = 50400
 --- a/codegen/tokenization_codegen.py
 +++ b/codegen/tokenization_codegen.py
-@@ -104,6 +104,9 @@
+@@ -105,6 +105,9 @@
          return_token_type_ids: bool = False,
          **kwargs,
      ):

@@ -42,9 +42,9 @@ from transformers.utils import (
     PROCESSOR_NAME,
     VIDEO_PROCESSOR_NAME,
     auto_docstring,
-    logging,
     safe_load_json_file,
 )
+from ...runtime import logging
 from ...runtime import TensorType
 from transformers.utils.hub import cached_file, resolve_revision
 from transformers.utils.import_utils import is_torchvision_available

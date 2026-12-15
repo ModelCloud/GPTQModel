@@ -25,7 +25,8 @@ from tokenizers import AddedToken, Tokenizer, decoders, pre_tokenizers, processo
 from tokenizers.models import BPE
 
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
-from transformers.utils import logging, to_py_obj
+from transformers.utils import to_py_obj
+from ...runtime import logging
 from .english_normalizer import BasicTextNormalizer, EnglishTextNormalizer
 
 

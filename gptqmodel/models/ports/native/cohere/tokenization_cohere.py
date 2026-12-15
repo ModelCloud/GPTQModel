@@ -22,7 +22,7 @@ from tokenizers import Tokenizer, decoders, normalizers, pre_tokenizers
 from tokenizers.models import BPE
 
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
-from transformers.utils import logging
+from ...runtime import logging
 
 
 logger = logging.get_logger(__name__)

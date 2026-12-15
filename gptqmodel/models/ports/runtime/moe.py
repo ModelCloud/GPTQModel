@@ -20,7 +20,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import wraps
 
-from transformers.utils import logging
 from transformers.utils.generic import GeneralInterface
 from transformers.utils.import_utils import (
     is_torch_available,
@@ -28,6 +27,7 @@ from transformers.utils.import_utils import (
     is_torch_less_or_equal,
 )
 
+from . import logging
 from .compiler import is_torchdynamo_compiling
 
 

@@ -34,7 +34,8 @@ from transformers.image_utils import (
     SizeDict,
 )
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import VideoMetadata, group_videos_by_shape, reorder_videos

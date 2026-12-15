@@ -16,7 +16,8 @@
 import numpy as np
 
 from transformers.processing_utils import MultiModalData, ProcessorMixin
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 
 
 logger = logging.get_logger(__name__)

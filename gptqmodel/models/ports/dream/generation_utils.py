@@ -20,11 +20,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple, Union
 
 import torch
-from transformers.utils import logging
 
 from gptqmodel_torch.dream_sampling import dream_refinement
 
-from ..runtime import GenerationConfig, ModelOutput
+from ..runtime import GenerationConfig, ModelOutput, logging
 
 
 logger = logging.get_logger(__name__)

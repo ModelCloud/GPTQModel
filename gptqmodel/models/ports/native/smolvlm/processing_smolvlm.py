@@ -21,7 +21,8 @@ from datetime import timedelta
 
 from transformers.image_utils import make_nested_list_of_images
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
-from transformers.utils import auto_docstring, is_num2words_available, logging
+from transformers.utils import auto_docstring, is_num2words_available
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 

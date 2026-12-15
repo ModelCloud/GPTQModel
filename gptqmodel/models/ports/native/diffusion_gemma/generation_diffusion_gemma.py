@@ -41,7 +41,7 @@ from ...runtime import (
     STATIC_CACHE_IMPLEMENTATIONS,
 )
 from ...runtime import BaseStreamer
-from transformers.utils import logging
+from ...runtime import logging
 
 from ...runtime import ModelOutput, deprecate_kwarg
 

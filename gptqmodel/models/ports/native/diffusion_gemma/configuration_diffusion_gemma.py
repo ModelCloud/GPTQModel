@@ -19,7 +19,8 @@ from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 
 from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 

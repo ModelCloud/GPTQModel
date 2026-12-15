@@ -32,7 +32,7 @@ from ...runtime import (
     WhisperTimeStampLogitsProcessor,
 )
 from ...runtime import StoppingCriteriaList
-from transformers.utils import logging
+from ...runtime import logging
 
 from ...runtime import BaseModelOutput, deprecate_kwarg
 from .tokenization_whisper import TASK_IDS, TO_LANGUAGE_CODE

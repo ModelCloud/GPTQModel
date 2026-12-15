@@ -1,20 +1,22 @@
 --- a/gemma/configuration_gemma.py
 +++ b/gemma/configuration_gemma.py
-@@ -17,10 +17,11 @@
+@@ -17,11 +17,12 @@
  
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring, logging
- 
+-
 -from transformers.configuration_utils import PreTrainedConfig
+-from ...rope_parameters import RopeParameters
+ from transformers.utils import auto_docstring
+ from ...runtime import logging
++
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
- from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring, logging
++from ...rope_parameters import RopeParameters
  
  
  logger = logging.get_logger(__name__)
-@@ -28,7 +29,7 @@
+@@ -29,7 +30,7 @@
  
  @auto_docstring(checkpoint="google/gemma-7b")
  @strict
@@ -23,7 +25,7 @@
      r"""
      use_bidirectional_attention (`bool`, *optional*):
          If True, the model will attend to all text tokens instead of using a causal mask.
-@@ -45,16 +46,16 @@
+@@ -46,16 +47,16 @@
  
      model_type = "gemma"
      base_model_tp_plan = {

@@ -17,9 +17,8 @@ from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
 from transformers.image_utils import ImageInput, make_list_of_images, valid_images
 from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PaddingStrategy, TextInput, TruncationStrategy
-from transformers.utils import logging
 
-from ..runtime import TensorType
+from ..runtime import TensorType, logging
 from .tokenization_phi4 import Phi4MMTokenizer, enable_owned_phi4mm_decode
 
 

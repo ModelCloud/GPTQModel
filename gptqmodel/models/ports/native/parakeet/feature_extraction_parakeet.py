@@ -19,7 +19,8 @@ import numpy as np
 from transformers.audio_utils import mel_filter_bank
 from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.utils import is_torch_available, logging
+from transformers.utils import is_torch_available
+from ...runtime import logging
 from ...runtime import TensorType
 from transformers.utils.import_utils import requires
 

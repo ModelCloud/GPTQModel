@@ -52,6 +52,18 @@
      sub_configs_defaults = {"encoder_config": ParakeetEncoderConfig}
  
      vocab_size: int = 8193
+--- a/parakeet/feature_extraction_parakeet.py
++++ b/parakeet/feature_extraction_parakeet.py
+@@ -20,7 +20,8 @@
+ from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
+ from transformers.feature_extraction_utils import BatchFeature
+ from transformers.utils import is_torch_available
+-from ...runtime import TensorType, logging
++from ...runtime import logging
++from ...runtime import TensorType
+ from transformers.utils.import_utils import requires
+ 
+ 
 --- a/parakeet/generation_parakeet.py
 +++ b/parakeet/generation_parakeet.py
 @@ -289,8 +289,8 @@

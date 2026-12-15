@@ -18,7 +18,17 @@
          Whether to use layernorm in the multimodal projector.
 --- a/lfm2_vl/image_processing_lfm2_vl.py
 +++ b/lfm2_vl/image_processing_lfm2_vl.py
-@@ -472,6 +472,16 @@
+@@ -30,7 +30,8 @@
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.utils import auto_docstring
+-from ...runtime import TensorType, logging
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -472,6 +473,16 @@
          image_sizes = [[new_height, new_width]] * batch_size
          return images, num_rows, num_cols, image_sizes
  
@@ -35,7 +45,7 @@
      def _preprocess(
          self,
          images: list["torch.Tensor"],
-@@ -498,7 +508,7 @@
+@@ -498,7 +509,7 @@
          disable_grouping: bool | None,
          **kwargs,
      ) -> BatchFeature:
@@ -44,7 +54,7 @@
              min_tiles = 1
              max_tiles = 1
              logger.debug(
-@@ -524,8 +534,6 @@
+@@ -524,8 +535,6 @@
              num_cols = [1] * stacked_images.shape[0]
              height, width = stacked_images.shape[-2:]
              image_sizes = [[height, width]] * stacked_images.shape[0]
@@ -53,7 +63,7 @@
              if do_resize:
                  stacked_images, num_rows, num_cols, image_sizes = self.resize_and_split(
                      stacked_images,
-@@ -540,6 +548,10 @@
+@@ -540,6 +549,10 @@
                      max_pixels_tolerance=max_pixels_tolerance,
                      resample=resample,
                  )
@@ -66,7 +76,7 @@
              cols_grouped[shape] = num_cols
 --- a/lfm2_vl/processing_lfm2_vl.py
 +++ b/lfm2_vl/processing_lfm2_vl.py
-@@ -311,7 +311,14 @@
+@@ -312,7 +312,14 @@
  
              num_image_tokens, num_image_patches = [], []
              for image_size in image_sizes:

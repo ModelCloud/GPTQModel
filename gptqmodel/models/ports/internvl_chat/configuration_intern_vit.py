@@ -6,9 +6,8 @@
 import os
 from typing import Union
 
-from transformers.utils import logging
-
 from ..configuration import ModelingConfig
+from ..runtime import logging
 
 
 logger = logging.get_logger(__name__)

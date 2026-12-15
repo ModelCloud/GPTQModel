@@ -25,7 +25,6 @@ from typing import Optional, Tuple, Union
 
 import torch
 from torch import nn
-from transformers.utils import logging
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import (
@@ -51,6 +50,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,
+    logging,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )

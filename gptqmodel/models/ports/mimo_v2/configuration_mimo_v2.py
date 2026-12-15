@@ -17,12 +17,11 @@
 
 from copy import deepcopy
 
-from transformers.utils import logging
-
 from gptqmodel_torch.mimo_projection import MiMoProjectionConfig
 
 from ..configuration import ModelingConfig, checkpoint_fields
 from ..configuration_group import GroupedConfigMixin
+from ..runtime import logging
 
 
 logger = logging.get_logger(__name__)

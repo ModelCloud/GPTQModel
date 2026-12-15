@@ -1,20 +1,21 @@
 --- a/llama4/configuration_llama4.py
 +++ b/llama4/configuration_llama4.py
-@@ -17,10 +17,11 @@
+@@ -17,19 +17,20 @@
  
  
  from huggingface_hub.dataclasses import strict
 -
  from transformers.configuration_utils import PreTrainedConfig
-+from transformers.utils import auto_docstring, logging
-+
-+from ...configuration import ModelingConfig
- from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring, logging
+-from ...rope_parameters import RopeParameters
+ from transformers.utils import auto_docstring
+ from ...runtime import logging
  
++from ...configuration import ModelingConfig
++from ...rope_parameters import RopeParameters
++
  
  logger = logging.get_logger(__name__)
-@@ -28,7 +29,7 @@
+ 
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
@@ -23,7 +24,7 @@
      r"""
      vision_output_dim (`int`, *optional*, defaults to 7680):
          Dimensionality of the vision model output. Includes output of transformer
-@@ -44,10 +45,10 @@
+@@ -45,10 +46,10 @@
      """
  
      base_model_tp_plan = {
@@ -38,7 +39,7 @@
          "vision_adapter.mlp.fc1": "colwise",
          "vision_adapter.mlp.fc2": "rowwise",
          "patch_embedding.linear": "colwise_gather_output",
-@@ -78,7 +79,7 @@
+@@ -79,7 +80,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
@@ -47,7 +48,7 @@
      r"""
      intermediate_size_mlp (`int`, *optional*, defaults to 16384):
          Intermediate size of dense MLP layers. Larger value increases FFN capacity and compute.
-@@ -111,19 +112,19 @@
+@@ -112,19 +113,19 @@
      model_type = "llama4_text"
      default_theta = 500000.0
      base_model_tp_plan = {
@@ -78,7 +79,7 @@
      }
      # No `base_model_ep_plan`: the experts take every token pre-scaled by its router score rather than the routing,
      # so there is nothing to dispatch. They shard with the tensor-parallel plan above.
-@@ -197,7 +198,7 @@
+@@ -198,7 +199,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict

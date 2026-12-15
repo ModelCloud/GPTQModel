@@ -20,7 +20,8 @@ from tokenizers.decoders import DecodeStream
 from transformers.audio_utils import AudioInput, make_list_of_audio
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 

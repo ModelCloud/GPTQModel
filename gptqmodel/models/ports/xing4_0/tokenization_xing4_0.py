@@ -8,9 +8,10 @@ from typing import Any, Dict, Optional, Tuple
 
 from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken
-from transformers.utils import logging
 
 from gptqmodel_torch.tokenization.special_tokens import SentencePieceSpecialTokensMixin
+
+from ..runtime import logging
 
 
 logger = logging.get_logger(__name__)

@@ -20,7 +20,8 @@ from typing import Any
 import numpy as np
 
 from transformers.processing_utils import _UNMARKED, MultiModalData, ProcessingKwargs, ProcessorMixin
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 

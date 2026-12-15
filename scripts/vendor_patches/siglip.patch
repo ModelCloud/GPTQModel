@@ -1,8 +1,8 @@
 --- a/siglip/configuration_siglip.py
 +++ b/siglip/configuration_siglip.py
-@@ -20,13 +20,15 @@
- from transformers.configuration_utils import PreTrainedConfig
- from transformers.utils import auto_docstring, logging
+@@ -21,13 +21,15 @@
+ from transformers.utils import auto_docstring
+ from ...runtime import logging
  
 +from ...configuration import ModelingConfig
 +
@@ -17,7 +17,7 @@
      r"""
      Example:
  
-@@ -69,7 +71,7 @@
+@@ -70,7 +72,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
@@ -26,7 +26,7 @@
      r"""
      vision_use_head ('bool', *optional*):
          Whether to use a vision head module or not.
-@@ -107,7 +109,7 @@
+@@ -108,7 +110,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
@@ -37,7 +37,7 @@
  
 --- a/siglip/tokenization_siglip.py
 +++ b/siglip/tokenization_siglip.py
-@@ -22,16 +22,14 @@
+@@ -22,17 +22,14 @@
  from shutil import copyfile
  from typing import TYPE_CHECKING, Any
  
@@ -51,13 +51,13 @@
  
  if TYPE_CHECKING:
      from transformers.tokenization_utils_base import TextInput
--from transformers.utils import logging, requires_backends
+-from transformers.utils import requires_backends
+ from ...runtime import logging
 -from transformers.utils.import_utils import requires
-+from transformers.utils import logging
  
  
  logger = logging.get_logger(__name__)
-@@ -42,7 +40,6 @@
+@@ -43,7 +40,6 @@
  SPIECE_UNDERLINE = "▁"
  
  
@@ -65,7 +65,7 @@
  class SiglipTokenizer(SentencePieceBackend):
      """
      Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
-@@ -99,8 +96,6 @@
+@@ -100,8 +96,6 @@
          do_lower_case=True,
          **kwargs,
      ) -> None:
@@ -74,7 +74,7 @@
          pad_token = (
              AddedToken(pad_token, rstrip=True, lstrip=True, normalized=False, special=True)
              if isinstance(pad_token, str)
-@@ -240,7 +235,7 @@
+@@ -241,7 +235,7 @@
          if not hasattr(self, "sp_model_kwargs"):
              self.sp_model_kwargs = {}
  

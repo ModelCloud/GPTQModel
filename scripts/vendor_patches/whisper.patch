@@ -22,7 +22,17 @@
          The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
 --- a/whisper/feature_extraction_whisper.py
 +++ b/whisper/feature_extraction_whisper.py
-@@ -140,35 +140,11 @@
+@@ -23,7 +23,8 @@
+ from transformers.audio_utils import mel_filter_bank, spectrogram, window_function
+ from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
+ from transformers.feature_extraction_utils import BatchFeature
+-from ...runtime import TensorType, logging
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ if is_torch_available():
+@@ -139,35 +140,11 @@
          Compute the log-mel spectrogram of the audio using PyTorch's GPU-accelerated STFT implementation with batching,
          yielding results similar to cpu computing with 1e-5 tolerance.
          """
@@ -80,7 +90,7 @@
  )
  from ...runtime import StoppingCriteriaList
 -from ...runtime import BaseModelOutput
- from transformers.utils import logging
+ from ...runtime import logging
 -from ...runtime import deprecate_kwarg
 +
 +from ...runtime import BaseModelOutput, deprecate_kwarg

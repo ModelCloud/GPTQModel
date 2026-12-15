@@ -22,7 +22,8 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import ImageInput, get_image_size, is_valid_image
 from transformers.processing_utils import ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin, TextKwargs, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 
