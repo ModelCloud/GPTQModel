@@ -169,6 +169,11 @@ def is_soundfile_available() -> bool:
     return _package_available("soundfile")
 
 
+@lru_cache
+def is_torchaudio_available() -> bool:
+    return _package_available("torchaudio")
+
+
 _BACKEND_MESSAGES = {
     "torch": (
         "{0} requires PyTorch >= 2.6, but PyTorch was not found or an older version is installed.\n"
@@ -199,6 +204,10 @@ _BACKEND_MESSAGES = {
         "installation page of its repo: https://github.com/google/sentencepiece#installation and follow the ones\n"
         "that match your environment. Please note that you may need to restart your runtime after installation.\n"
     ),
+    "torchaudio": (
+        "{0} requires the torchaudio library but it was not found in your environment. Please install it and restart your\n"
+        "runtime.\n"
+    ),
 }
 
 _BACKENDS = {
@@ -208,6 +217,7 @@ _BACKENDS = {
     "timm": is_timm_available,
     "mistral-common": is_mistral_common_available,
     "sentencepiece": lambda: _package_available("sentencepiece"),
+    "torchaudio": is_torchaudio_available,
 }
 
 
@@ -261,6 +271,7 @@ __all__ = [
     "is_torch_greater_or_equal",
     "is_torch_less_or_equal",
     "is_torch_xpu_available",
+    "is_torchaudio_available",
     "is_torchdynamo_exporting",
     "is_torchvision_available",
     "is_torchvision_v2_available",

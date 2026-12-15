@@ -198,6 +198,7 @@ from .import_utils import (
     is_torch_greater_or_equal,
     is_torch_less_or_equal,
     is_torch_xpu_available,
+    is_torchaudio_available,
     is_torchdynamo_exporting,
     is_torchvision_available,
     is_torchvision_v2_available,
@@ -213,6 +214,7 @@ from .layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
+from .loss import LOSS_MAPPING
 from .masking import (
     ALL_MASK_ATTENTION_FUNCTIONS,
     LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING,
@@ -328,6 +330,7 @@ __all__ = [
     "slice_logits_to_keep",
     "PreTrainedAudioTokenizerBase",
     "PreTrainedModel",
+    "LOSS_MAPPING",
     "PreTrainedConfig",
     "PretrainedConfig",
     "SubConfigSpec",
@@ -484,6 +487,7 @@ __all__ = [
     "is_torch_less_or_equal",
     "is_torch_tensor",
     "is_torch_xpu_available",
+    "is_torchaudio_available",
     "is_torchdynamo_exporting",
     "is_torchvision_available",
     "is_torchvision_v2_available",
