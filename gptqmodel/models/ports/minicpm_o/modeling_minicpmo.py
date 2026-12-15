@@ -39,7 +39,6 @@ from torch import nn
 from torch.nn.init import trunc_normal_
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
-from transformers.integrations import is_deepspeed_zero3_enabled
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -3686,8 +3685,6 @@ class Resampler(nn.Module):
         self._set_2d_pos_cache(self.max_size)
 
     def _set_2d_pos_cache(self, max_size, device="cpu"):
-        if is_deepspeed_zero3_enabled():
-            device = "cuda"
         pos_embed = torch.from_numpy(get_2d_sincos_pos_embed(self.embed_dim, max_size)).float().to(device)
         self.register_buffer("pos_embed", pos_embed, persistent=False)
         self._pos_cache_ready = not self.pos_embed.is_meta

@@ -98,6 +98,7 @@ from .generic import (
     maybe_autocast,
     to_py_obj,
 )
+from .hooks import force_module_hooks
 from .import_utils import (
     is_mistral_common_available,
     is_num2words_available,
@@ -220,6 +221,7 @@ __all__ = [
     "_get_template_variables",
     "add_start_docstrings",
     "constants",
+    "force_module_hooks",
     "is_mistral_common_available",
     "is_num2words_available",
     "is_numpy_array",

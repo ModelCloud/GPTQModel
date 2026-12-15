@@ -6,10 +6,10 @@ from shutil import copyfile
 from typing import Dict, List, Optional, Tuple, Union
 
 from tokenizers import AddedToken
-from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization.bpe import bytes_to_unicode
 from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
 from .encoding_k3 import build_chat_segments, is_batched_conversation

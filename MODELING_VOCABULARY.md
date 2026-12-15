@@ -152,6 +152,7 @@ Modeling code imports framework primitives from
 | `runtime.chat_templates` | `_get_template_variables` (undeclared chat-template variables) |
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |
 | `runtime.kwargs` | `accepts_precomputed_kwargs` |
+| `runtime.hooks` | `force_module_hooks` (fire a child module's hook around a parent forward) |
 | `runtime.initialization` | the guarded tensor initializers, imported as `init` |
 | `runtime.logging` | `get_logger`, `getLogger`, and the `warning_once` / `info_once` helpers without patching the stdlib logger |
 | `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |
