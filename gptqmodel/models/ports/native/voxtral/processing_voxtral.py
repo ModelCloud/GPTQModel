@@ -37,7 +37,7 @@ if is_mistral_common_available():
     from mistral_common.protocol.transcription.request import TranscriptionRequest
     from mistral_common.tokens.tokenizers.base import SpecialTokenPolicy
 
-from transformers.audio_utils import AudioInput, load_audio_as, make_list_of_audio
+from ...runtime import AudioInput, load_audio_as, make_list_of_audio
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import AudioKwargs, ProcessingKwargs, ProcessorMixin
 from ...runtime import Unpack
@@ -137,7 +137,7 @@ class VoxtralProcessor(ProcessorMixin):
 
         ```python
         from huggingface_hub import hf_hub_download
-        from transformers.audio_utils import load_audio_as
+        from ...runtime import load_audio_as
 
         audio_url = "https://huggingface.co/datasets/hf-internal-testing/dummy-audio-samples/resolve/main/bcn_weather.mp3"
         audio_path = hf_hub_download(repo_id="hf-internal-testing/dummy-audio-samples", filename="bcn_weather.mp3", repo_type="dataset")

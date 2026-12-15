@@ -148,7 +148,7 @@
 --- a/gemma4/feature_extraction_gemma4.py
 +++ b/gemma4/feature_extraction_gemma4.py
 @@ -23,7 +23,8 @@
- from transformers.audio_utils import mel_filter_bank, window_function
+ from ...runtime import mel_filter_bank, window_function
  from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
  from transformers.feature_extraction_utils import BatchFeature
 -from ...runtime import PaddingStrategy, TensorType, logging
