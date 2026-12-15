@@ -21,9 +21,9 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
 
+from ..models.ports.runtime import Conv1D
 from ..utils import nf12_codec
 from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
@@ -159,7 +159,7 @@ def weight_to_matrix(module: nn.Module) -> torch.Tensor:
             weight = weight.clone()
     if isinstance(module, _ConvNd):
         weight = weight.flatten(1)
-    elif isinstance(module, transformers.pytorch_utils.Conv1D):
+    elif isinstance(module, Conv1D):
         weight = weight.T
     return weight
 
@@ -207,7 +207,7 @@ class NF12Quantizer:
     def __init__(self, module: nn.Module, name: str | None = None):
         if not isinstance(
             module,
-            (nn.Linear, _ConvNd, transformers.pytorch_utils.Conv1D),
+            (nn.Linear, _ConvNd, Conv1D),
         ):
             raise NotImplementedError(
                 "NF12 supports nn.Linear, transformers.Conv1D, and ConvNd modules, "

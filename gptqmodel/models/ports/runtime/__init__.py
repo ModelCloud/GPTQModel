@@ -277,6 +277,7 @@ from .processing import (
     TextKwargs,
     VideosKwargs,
 )
+from .pytorch_utils import Conv1D, id_tensor_storage
 from .tokenization import (
     TOKENIZER_CONFIG_FILE,
     AddedToken,
@@ -384,6 +385,8 @@ __all__ = [
     "PilBackend",
     "ProcessingKwargs",
     "ProcessorMixin",
+    "Conv1D",
+    "id_tensor_storage",
     "EncodedInput",
     "EncodedInputPair",
     "PreTokenizedInput",

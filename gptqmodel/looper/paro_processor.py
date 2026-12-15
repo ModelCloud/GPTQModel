@@ -28,7 +28,6 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 
 import torch
 import torch.nn.functional as F
-import transformers
 from torch import nn
 from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
@@ -586,7 +585,9 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     @staticmethod
     def _storage_weight_matrix(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
         """Return an ``[out, in]`` matrix in the module's own storage layout."""
-        if isinstance(ParoProcessor._wrapped_module(module), transformers.pytorch_utils.Conv1D):
+        from ..models.ports.runtime import Conv1D
+
+        if isinstance(ParoProcessor._wrapped_module(module), Conv1D):
             return weight.t().contiguous()
         return weight
 
