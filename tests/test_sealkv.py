@@ -1597,6 +1597,58 @@ def test_single_batch_decode_reserves_and_reuses_its_tail():
 
 
 @pytest.mark.cuda
+@torch.inference_mode()
+def test_sealkv_decode_reuses_attention_plan_across_steps():
+    from types import SimpleNamespace
+
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(59)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    probe = torch.empty(1, 128, **options)
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    cache = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2)))
+    layer = cache.layers[0]
+    module = SimpleNamespace(
+        training=False,
+        config=SimpleNamespace(_attn_implementation="sdpa"),
+        _forward_hooks={},
+        scaling=128**-0.5,
+        layer_idx=0,
+    )
+    initial = torch.randn(1, 8, 640, 128, **options) * 0.125
+    layer.update(initial, -initial)
+    query = torch.randn(1, 32, 1, 128, **options) * 0.125
+    key, value = (torch.randn(1, 8, 1, 128, **options) * 0.125 for _ in range(2))
+
+    # A gradient-enabled caller falls back to the dense path.
+    with torch.enable_grad():
+        assert cache.sealkv_decode(module, query, key, value, None, {}) is None
+
+    for _ in range(2):
+        assert cache.sealkv_decode(module, query, key, value, None, {}) is not None
+    plan = layer._attention_plan
+    assert plan is not None
+    blocks = len(layer._chunks) - 2
+    assert plan[0][4] == blocks
+
+    # Appends that do not seal a block reuse the same launch geometry.
+    result = cache.sealkv_decode(module, query, key, value, None, {})
+    assert result is not None
+    assert layer._attention_plan is plan
+    assert layer._attention_plan[0][4] == blocks
+
+    # Sealing a new block invalidates the plan so splits and strip match it.
+    for _ in range(16):
+        cache.sealkv_decode(module, query, key, value, None, {})
+    assert len(layer._chunks) - 2 == blocks + 1
+    assert layer._attention_plan is not plan
+    assert layer._attention_plan[0][4] == blocks + 1
+
+
+@pytest.mark.cuda
 @pytest.mark.parametrize("batch", [1, 2])
 @torch.inference_mode()
 def test_full_tail_seal_does_not_materialize_a_shifted_tail(batch):

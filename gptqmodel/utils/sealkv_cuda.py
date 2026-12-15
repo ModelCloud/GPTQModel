@@ -1827,10 +1827,48 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **opt
     return runner(*args, stream=stream)
 
 
+def _attention_plan(query, sink, blocks, kb, vb):
+    """Cache the geometry-only part of the packed attention launch."""
+    batch, qheads, _, dim = query.shape
+    heads = sink["k"].shape[1]
+    group = qheads // heads
+    context = 384 + blocks * 16
+    grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
+    head_merge = grouped and dim == 128 and qheads >= 16
+    output_only = head_merge and batch == 1 and 4096 <= context <= 6144
+    strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
+    splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
+    rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
+    merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
+    wide_dot = (rotated or merge_rotates) and grouped and query.dtype == torch.bfloat16
+    rotation_dtype = torch.float32 if wide_dot else query.dtype
+    log_dim = dim.bit_length() - 1
+    split_width = 1 << (splits - 1).bit_length()
+    columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
+    merged_sig = _FLOAT32_ALIGNED if rotated and not merge_rotates else (query.dtype, True)
+    return (
+        (batch, qheads, dim, query.dtype, blocks, kb, vb, heads),
+        strip,
+        splits,
+        grouped,
+        group,
+        log_dim,
+        rotation_dtype,
+        wide_dot,
+        rotated,
+        merge_rotates,
+        split_width,
+        columns,
+        merged_sig,
+        _specialization(blocks),
+        _specialization(splits),
+    )
+
+
 def _packed_attention(
     query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *,
     workspace=None, strip=None, append=(), internal_aligned=False,
-    tail_storage=None, tail_length=None,
+    tail_storage=None, tail_length=None, plan=None,
 ):
     batch, qheads, _, dim = query.shape
     sink_k = sink["k"]
@@ -1843,19 +1881,60 @@ def _packed_attention(
         tail_v = tail["v"]
     heads = sink_k.shape[1]
     group = qheads // heads
-    context = 384 + blocks * 16
-    grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
-    head_merge = grouped and dim == 128 and qheads >= 16
-    output_only = head_merge and batch == 1 and 4096 <= context <= 6144
-    if strip is None:
-        strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
-    splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
-    mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
-    strides = (
-        (0, 0, 0)
-        if mask is None
-        else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
-    )
+    if (
+        plan is not None
+        and mask is None
+        and strip is None
+        and plan[0] == (batch, qheads, dim, query.dtype, blocks, kb, vb, heads)
+    ):
+        (
+            _,
+            strip,
+            splits,
+            grouped,
+            group,
+            log_dim,
+            rotation_dtype,
+            wide_dot,
+            rotated,
+            merge_rotates,
+            split_width,
+            columns,
+            merged_sig,
+            blocks_spec,
+            splits_spec,
+        ) = plan
+        mask_kind = 0
+        strides = (0, 0, 0)
+        stride_specs = (16, 16, 16)
+    else:
+        context = 384 + blocks * 16
+        grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
+        head_merge = grouped and dim == 128 and qheads >= 16
+        output_only = head_merge and batch == 1 and 4096 <= context <= 6144
+        if strip is None:
+            strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
+        splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
+        mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
+        strides = (
+            (0, 0, 0)
+            if mask is None
+            else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
+        )
+        rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
+        merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
+        wide_dot = (rotated or merge_rotates) and grouped and query.dtype == torch.bfloat16
+        rotation_dtype = torch.float32 if wide_dot else query.dtype
+        log_dim = dim.bit_length() - 1
+        split_width = 1 << (splits - 1).bit_length()
+        columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
+        merged_sig = _FLOAT32_ALIGNED if rotated and not merge_rotates else (query.dtype, True)
+        blocks_spec = _specialization(blocks)
+        splits_spec = _specialization(splits)
+        if mask is None:
+            stride_specs = (16, 16, 16)
+        else:
+            stride_specs = tuple(_specialization(value) for value in strides)
     device = query.device.index
     current_device = _GET_DEVICE()
     device_context = torch.cuda.device(device) if current_device != device else _NULL_CONTEXT
@@ -1879,21 +1958,12 @@ def _packed_attention(
             lse = query.new_empty(entries * 2, dtype=torch.float32)
             if reusable:
                 workspace[:] = (stream, partials, lse)
-        # Larger grouped batches amortize separate query and output rotations
-        # at shorter contexts, where repeating the rotation per split costs more.
-        rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
-        # A full-head merge can apply the inverse transform before its store.
-        # Bound the split tile so the wider merge stays small.
-        merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
         q = query.contiguous()
         out = torch.empty_like(q)
         # Early rotation creates values finer than the BF16 input grid. Keep
         # them through the grouped dots and round only the output to BF16.
-        wide_dot = (rotated or merge_rotates) and grouped and q.dtype == torch.bfloat16
-        rotation_dtype = torch.float32 if wide_dot else q.dtype
         qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
         merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
-        log_dim = dim.bit_length() - 1
         q_sig = _tensor_sig(q)
         qr_sig = (rotation_dtype, True) if rotated else q_sig
         if internal_aligned:
@@ -1962,7 +2032,6 @@ def _packed_attention(
         else:
             append_sig = ()
             append_spec = ()
-        splits_spec = _specialization(splits)
         split_signature = (
             q_sig,
             qr_sig,
@@ -2042,21 +2111,18 @@ def _packed_attention(
                 rotated or merge_rotates,
                 wide_dot,
                 strip,
-                _specialization(blocks),
+                blocks_spec,
                 _specialization(tail_len),
                 splits_spec,
-                _specialization(strides[0]),
-                _specialization(strides[1]),
-                _specialization(strides[2]),
+                stride_specs[0],
+                stride_specs[1],
+                stride_specs[2],
                 append_spec,
             ),
             stream,
             device,
             direct_ready=direct_ready,
         )
-        split_width = 1 << (splits - 1).bit_length()
-        columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
-        merged_sig = _FLOAT32_ALIGNED if rotated and not merge_rotates else (query.dtype, True)
         _launch(
             _attention_merge,
             (batch * qheads, dim // columns),
