@@ -337,7 +337,7 @@ _HIP_NATIVE_SYMBOLS = frozenset("""
     __float2int_rn __syncwarp
     __popc __clzll __brev __brevll __umul64hi
     __longlong_as_double __double_as_longlong
-    __half __half2 __half2float __float2half __float2half_rn __float2half_rz
+    __half __half_raw __half2 __half2float __float2half __float2half_rn __float2half_rz
     __halves2half2 __low2half __high2half __half22float2 __floats2half2_rn
     __lows2half2 __highs2half2 __half2half2 __hfma2
     __ushort_as_half __half_as_ushort __hmul __hadd __hsub __hlt __hgt __heq __hne __hle __hge
@@ -345,7 +345,7 @@ _HIP_NATIVE_SYMBOLS = frozenset("""
     __builtin_amdgcn_perm __builtin_amdgcn_ds_bpermute __builtin_nontemporal_load
     __gfx1102__ __gfx1103__ __gfx1150__ __gfx1151__ __gfx1200__ __gfx1201__ __gfx1202__
     __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12 __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12
-    __hip_bfloat16 __hip_bfloat162 __bfloat162float __float2bfloat16
+    __hip_bfloat16 __hip_bfloat162 __bfloat162float __float2bfloat16 __double2bfloat16
     __halves2bfloat162 __low2bfloat16 __high2bfloat16 __bfloat1622float2
     __float22bfloat162_rn __bfloat162bfloat162
 """.split())

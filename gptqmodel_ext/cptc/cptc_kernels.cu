@@ -10,6 +10,12 @@
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp16.h>
 using __nv_bfloat16 = __hip_bfloat16;
+
+// HIP has no double-to-half conversion intrinsic. Convert directly from double
+// to _Float16 so the repair epilogue rounds once, as CUDA's __double2half does.
+static __device__ __forceinline__ __half __double2half(double value) {
+  return __half(__half_raw{static_cast<_Float16>(value)});
+}
 #else
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
