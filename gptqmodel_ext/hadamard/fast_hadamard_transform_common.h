@@ -6,6 +6,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include <cstring>
 #include <type_traits>
 
 // HIP resolves `std::min` to a `__device__` overload, which cannot be used in a
@@ -142,7 +143,9 @@ inline __device__ void load_input(input_t *x, float x_vals[kNChunks][kNElts], in
     #pragma unroll
     for (int c = 0; c < kNChunks; ++c) {
         if ((c * blockDim.x + threadIdx.x) * kNElts < dim) {
-            reinterpret_cast<vec_t*>(x_vals_load)[c] = reinterpret_cast<const vec_t*>(x)[c * blockDim.x + threadIdx.x];
+            vec_t loaded = reinterpret_cast<const vec_t*>(x)[c * blockDim.x + threadIdx.x];
+            // Copy through vec_t storage instead of aliasing the input_t array.
+            memcpy(x_vals_load[c], &loaded, sizeof(vec_t));
         }
     }
     #pragma unroll
@@ -211,12 +214,27 @@ inline __device__ void store_output(
     #pragma unroll
     for (int c = 0; c < kNChunks; ++c) {
         if ((c * blockDim.x + threadIdx.x) * kNElts < dim) {
-            reinterpret_cast<vec_t*>(out)[c * blockDim.x + threadIdx.x] = reinterpret_cast<const vec_t*>(out_vals_store)[c];
+            vec_t stored;
+            // Copy through vec_t storage instead of aliasing the output_t array.
+            memcpy(&stored, out_vals_store[c], sizeof(vec_t));
+            reinterpret_cast<vec_t*>(out)[c * blockDim.x + threadIdx.x] = stored;
         }
     }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Permute the thread slot within a kNWarps-wide transpose so that both the
+// 16-byte path (groups of eight lanes) and the 8-byte half/bfloat16 path
+// (groups of sixteen lanes) hit distinct bank groups on the row and transposed
+// column accesses.  The map is an invertible linear transform on bits 0..3
+// with bits 4..7 preserved, so it is a bijection on [0, kNThreads).
+__device__ __forceinline__ int hadamard_exchange_smem_index(int index) {
+    int swizzled = index ^ ((index >> 5) & 3);
+    swizzled ^= ((index ^ (index >> 7)) & 1) << 2;
+    swizzled ^= ((index ^ (index >> 1)) & 1) << 3;
+    return swizzled;
+}
 
 // Pre=true means the exchange before the hadamard_mult_warp, Pre=false means after.
 template <int kNChunks, int kChunksPerExchange, int kNElts, int kWarpSize, int kNWarps, bool Pre, typename vec_t>
@@ -227,24 +245,33 @@ inline __device__ void exchange_smem_pre(float x_vals[kNChunks][kNElts], vec_t *
     const int lane_id = threadIdx.x % kWarpSize;
     const int row_t = threadIdx.x % kNWarps;
     const int col_t = threadIdx.x / kNWarps;
-    // We use the XOR swizzle trick (new_col = col ^ row) to avoid / reduce smem bank conflicts.
+    const int write_index = hadamard_exchange_smem_index(warp_id * kWarpSize + lane_id);
+    const int read_index = hadamard_exchange_smem_index(row_t * kWarpSize + col_t);
+    // Write and read the transposed slot through the same swizzle so the
+    // transpose is exact and both phases are bank-conflict free. Copy through
+    // vec_t storage instead of aliasing the float array, which would violate
+    // strict aliasing.
     #pragma unroll
     for (int c0 = 0; c0 < kNChunks / kChunksPerExchange; ++c0) {
         __syncthreads();
         #pragma unroll
         for (int c1 = 0; c1 < kChunksPerExchange; ++c1) {
+            vec_t packed[kNExchangePerVec];
+            memcpy(packed, x_vals[c0 * kChunksPerExchange + c1], sizeof(packed));
             #pragma unroll
             for (int r = 0; r < kNExchangePerVec; ++r) {
-                smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? warp_id * kWarpSize + lane_id ^ warp_id : row_t * kWarpSize + col_t ^ row_t)] = reinterpret_cast<vec_t*>(x_vals[c0 * kChunksPerExchange + c1])[r];
+                smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? write_index : read_index)] = packed[r];
             }
         }
         __syncthreads();
         #pragma unroll
         for (int c1 = 0; c1 < kChunksPerExchange; ++c1) {
+            vec_t packed[kNExchangePerVec];
             #pragma unroll
             for (int r = 0; r < kNExchangePerVec; ++r) {
-                reinterpret_cast<vec_t*>(x_vals[c0 * kChunksPerExchange + c1])[r] = smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? row_t * kWarpSize + col_t ^ row_t : warp_id * kWarpSize + lane_id ^ warp_id)];
+                packed[r] = smem[(c1 * kNExchangePerVec + r) * kNThreads + (Pre ? read_index : write_index)];
             }
+            memcpy(x_vals[c0 * kChunksPerExchange + c1], packed, sizeof(packed));
         }
     }
 }
