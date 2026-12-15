@@ -368,7 +368,7 @@ class Phi4MMProcessor(ProcessorMixin):
 
     @classmethod
     def from_pretrained(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
-        from transformers.utils.hub import cached_file
+        from ....utils.hub import cached_file
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)

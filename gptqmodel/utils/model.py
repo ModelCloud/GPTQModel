@@ -35,7 +35,6 @@ from packaging import version
 from torch.nn.modules.conv import _ConvNd
 from transformers import PretrainedConfig
 from transformers.pytorch_utils import id_tensor_storage
-from transformers.utils.hub import cached_file
 
 from gptqmodel_torch.model_nodes import inherit_module_node
 
@@ -105,7 +104,7 @@ from .ctx import ctx
 from .device import get_device
 from .hf import get_hf_config_dtype, resolve_checkpoint_subfolder
 from .host import to_cpu, to_cpu_pinned_staged
-from .hub import hf_hub_download, model_info
+from .hub import cached_file, hf_hub_download, model_info
 from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
 from .kernel import resolve_kernel_config, snapshot_kernel_config
 from .logger import log_time_block, setup_logger

@@ -95,6 +95,10 @@ serialization.
 | Weight save | `checkpoint_key_for_save`, conversion maps, and the checkpoint writer | Map canonical runtime paths to the selected published checkpoint schema. New GPT-QModel exports use canonical paths where the schema permits them. |
 | Framework integration | Model wrapper and public forward signature | Adapt required framework names such as `inputs_embeds`, `attention_mask`, `past_key_values`, and `hidden_states` before internal modeling. |
 
+Hub file resolution (tokenizer, processor, and checkpoint assets) goes through
+`gptqmodel/utils/hub.py`; modeling and processing ports do not import
+`transformers.utils.hub` directly.
+
 The runtime tree has one spelling for each module. Compatibility tables may
 recognize multiple external spellings, but they must converge before model
 construction. Calibration, packing, quantization replacement, cache logic,

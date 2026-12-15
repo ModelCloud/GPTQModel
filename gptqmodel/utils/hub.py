@@ -11,10 +11,13 @@ from transformers.utils import logging as transformers_logging
 
 
 cached_file = transformers_hub.cached_file
+cached_files = transformers_hub.cached_files
 create_repo = huggingface_hub.create_repo
+extract_commit_hash = transformers_hub.extract_commit_hash
 has_file = transformers_hub.has_file
 hf_hub_download = huggingface_hub.hf_hub_download
 list_repo_tree = huggingface_hub.list_repo_tree
+resolve_revision = transformers_hub.resolve_revision
 snapshot_download = huggingface_hub.snapshot_download
 
 disable_progress_bar = transformers_logging.disable_progress_bar

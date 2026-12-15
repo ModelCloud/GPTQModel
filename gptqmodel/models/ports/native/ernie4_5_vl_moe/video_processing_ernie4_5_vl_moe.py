@@ -40,7 +40,7 @@ from ...runtime import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAM
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
-from transformers.utils.hub import cached_file, resolve_revision
+from .....utils.hub import cached_file, resolve_revision
 from ...runtime import is_torchvision_available
 from ...runtime import is_tracing
 from transformers.video_processing_utils import BaseVideoProcessor

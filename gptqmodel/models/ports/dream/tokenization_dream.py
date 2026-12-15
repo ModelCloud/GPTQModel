@@ -440,7 +440,7 @@ def _has_serialized_tokenizer(model_id_or_path, kwargs):
     path = os.fspath(model_id_or_path)
     if os.path.isdir(path):
         return os.path.isfile(os.path.join(path, "tokenizer.json"))
-    from transformers.utils.hub import cached_file
+    from ....utils.hub import cached_file
 
     download_kwargs = {key: value for key, value in kwargs.items() if key in _DOWNLOAD_KEYS}
     return cached_file(

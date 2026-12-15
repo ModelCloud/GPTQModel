@@ -306,7 +306,7 @@ def _checkpoint_json(model_id_or_path, filename, **kwargs):
 
     import json
 
-    from transformers.utils import cached_file
+    from .....utils.hub import cached_file
 
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only") if key in kwargs}
     path = cached_file(

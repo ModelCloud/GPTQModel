@@ -124,7 +124,12 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
-@@ -26,7 +26,7 @@
+@@ -22,11 +22,11 @@
+ from transformers.image_utils import ImageInput
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+ from transformers.tokenization_utils_base import TextInput
+-from transformers.utils import resolve_revision
++from .....utils.hub import resolve_revision
  from ...runtime import auto_docstring
  from ...runtime import deprecate_attr
  from transformers.video_utils import VideoInput
@@ -157,12 +162,13 @@
 -    logging,
 -    safe_load_json_file,
 -)
+-from transformers.utils.hub import cached_file, resolve_revision
+-from ...runtime import is_torchvision_available, is_tracing
 +from ...runtime import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
- from transformers.utils.hub import cached_file, resolve_revision
--from ...runtime import is_torchvision_available, is_tracing
++from .....utils.hub import cached_file, resolve_revision
 +from ...runtime import is_torchvision_available
 +from ...runtime import is_tracing
  from transformers.video_processing_utils import BaseVideoProcessor

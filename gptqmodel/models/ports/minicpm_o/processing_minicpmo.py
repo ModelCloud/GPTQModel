@@ -1018,9 +1018,8 @@ class MiniCPMOProcessor(ProcessorMixin):
 
     @classmethod
     def from_pretrained(cls, path, **kwargs):
-        from transformers.utils import cached_file
-
         from ....utils.hf import load_hf_tokenizer
+        from ....utils.hub import cached_file
         from .configuration_minicpmo import MiniCPMOConfig
 
         kwargs.pop("trust_remote_code", None)

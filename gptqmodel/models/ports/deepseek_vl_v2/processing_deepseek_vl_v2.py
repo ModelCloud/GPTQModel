@@ -183,9 +183,8 @@ class DeepseekVLV2Processor(ProcessorMixin):
     def from_pretrained(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
         import json
 
-        from transformers.utils.hub import cached_file
-
         from ....utils.hf import load_hf_tokenizer
+        from ....utils.hub import cached_file
         from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 
         hub = {
