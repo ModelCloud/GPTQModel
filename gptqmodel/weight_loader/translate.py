@@ -962,27 +962,32 @@ class CheckpointTranslator:
         candidates: list[str] = []
         seen: set[str] = set()
         base_prefix = self._base_model_prefix
+        applied_renamings: dict[str, frozenset[int]] = {}
 
         def add(candidate: str) -> None:
             if candidate and candidate not in seen:
                 seen.add(candidate)
                 candidates.append(candidate)
 
-        def add_with_base_prefix_variants(candidate: str) -> None:
+        def add_with_base_prefix_variants(candidate: str, applied: frozenset[int]) -> None:
             add(candidate)
+            applied_renamings.setdefault(candidate, applied)
             if not base_prefix:
                 return
             prefix = f"{base_prefix}."
             if candidate.startswith(prefix):
                 stripped = candidate[len(prefix):]
                 add(stripped)
+                applied_renamings.setdefault(stripped, applied)
             else:
-                add(f"{prefix}{candidate}")
+                prefixed = f"{prefix}{candidate}"
+                add(prefixed)
+                applied_renamings.setdefault(prefixed, applied)
 
         # Start with the runtime name as-is plus its base-prefix variant so
         # rules authored in bare namespaces (e.g. `layers.*`) can still match
         # shell paths rooted at `model.layers.*`, and vice versa.
-        add_with_base_prefix_variants(name)
+        add_with_base_prefix_variants(name, frozenset())
 
         # Canonical runtime leaves are the modeling contract; the checkpoint may
         # still spell them the released way (`token_embedding` -> `embed_tokens`,
@@ -1008,44 +1013,64 @@ class CheckpointTranslator:
         # specific one. Inversion must therefore also try the opposite order
         # to recover checkpoint keys reliably.
         initial_candidates = list(candidates)
+        renaming_indices = {
+            id(renaming): index for index, renaming in enumerate(self._runtime_to_checkpoint_renamings)
+        }
 
-        def apply_chain(name_in: str, renamings: list[_LazyWeightRenaming]) -> None:
+        def apply_chain(
+            name_in: str,
+            renamings: list[_LazyWeightRenaming],
+            applied: frozenset[int],
+        ) -> None:
             states: list[str] = [name_in]
             seen_states: set[str] = {name_in}
-            add_with_base_prefix_variants(name_in)
+            add_with_base_prefix_variants(name_in, applied)
             for renaming in renamings:
+                index = renaming_indices[id(renaming)]
                 current_states = list(states)
                 for state in current_states:
+                    state_applied = applied_renamings.get(state, applied)
+                    if index in state_applied:
+                        continue
                     renamed, _ = renaming.rename_source_key(state)
                     if renamed == state or renamed in seen_states:
                         continue
                     seen_states.add(renamed)
                     states.append(renamed)
-                    add_with_base_prefix_variants(renamed)
+                    add_with_base_prefix_variants(renamed, state_applied | {index})
 
         forward_chain = list(self._runtime_to_checkpoint_renamings)
         reverse_chain = list(reversed(self._runtime_to_checkpoint_renamings))
         for candidate in initial_candidates:
-            apply_chain(candidate, forward_chain)
-            apply_chain(candidate, reverse_chain)
+            applied = applied_renamings.get(candidate, frozenset())
+            apply_chain(candidate, forward_chain, applied)
+            apply_chain(candidate, reverse_chain, applied)
 
         # Definition-declared rewrites (e.g. Qwen4 root PLE tables, the composed
         # DeepSeek-V4 indexer projection) that the conversion map cannot express.
+        aliased_candidates: list[tuple[str, frozenset[int]]] = []
         for candidate in tuple(candidates):
+            applied = applied_renamings.get(candidate, frozenset())
             for pattern, repl in self._checkpoint_aliases:
-                add(pattern.sub(repl, candidate, count=1))
+                aliased = pattern.sub(repl, candidate, count=1)
+                if aliased == candidate:
+                    continue
+                add(aliased)
+                applied_renamings.setdefault(aliased, applied)
+                entry = (aliased, applied)
+                if entry not in aliased_candidates:
+                    aliased_candidates.append(entry)
 
         # A definition may rename a runtime container (e.g. Granite's
         # ``mlp`` -> ``block_sparse_moe``) before the framework conversion map
         # applies. Feed those rewritten names back through the chain so
         # runtime->checkpoint converters that still spell the released
-        # container also resolve.
-        aliased_candidates = list(candidates)
-        for candidate in aliased_candidates:
-            if candidate in initial_candidates:
-                continue
-            apply_chain(candidate, forward_chain)
-            apply_chain(candidate, reverse_chain)
+        # container also resolve. Renamings already applied to the source
+        # candidate are skipped so a self-overlapping rule (e.g.
+        # ``language_model`` -> ``language_model.model``) is not re-applied.
+        for candidate, applied in aliased_candidates:
+            apply_chain(candidate, forward_chain, applied)
+            apply_chain(candidate, reverse_chain, applied)
 
         # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
         # published spelling must still resolve against the released keys.

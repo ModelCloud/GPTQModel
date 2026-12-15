@@ -582,6 +582,34 @@ def test_lazy_turtle_runtime_to_checkpoint_alias_candidates_do_not_expand_infini
     ]
 
 
+def test_lazy_turtle_declared_alias_chain_does_not_reapply_renaming(tmp_path):
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
+        {
+            "language_model.model": "language_model",
+            "language_model.lm_head": "lm_head",
+        }
+    )
+    definition = SimpleNamespace(lazy_checkpoint_aliases=((r"\.mlp\.", ".block_sparse_moe."),))
+
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {
+            "dummy.weight": torch.zeros(2, 2),
+        },
+        hf_conversion_map_reversed=reversed_map,
+        definition=definition,
+    )
+
+    candidates = turtle.translator._runtime_to_checkpoint_alias_candidates(
+        "language_model.layers.0.mlp.experts.weight"
+    )
+    assert "language_model.layers.0.mlp.experts.weight" in candidates
+    assert "language_model.model.layers.0.mlp.experts.weight" in candidates
+    assert "language_model.layers.0.block_sparse_moe.experts.weight" in candidates
+    assert "language_model.model.layers.0.block_sparse_moe.experts.weight" in candidates
+    assert not any(".model.model." in candidate for candidate in candidates)
+
+
 def test_lazy_turtle_applies_reversed_weight_renamings_with_capturing_groups(tmp_path):
     reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [_WeightRenamingStub(r"(.+)", r"timm_model.\1")]
@@ -1474,6 +1502,25 @@ _ENCODER_CROSS_ATTENTION_ALIAS = {
     **_DECODER_FC_ALIAS,
     "model.decoder.layers.1.cross_attn.q.weight": "model.decoder.layers.1.encoder_attn.q.weight",
 }
+_GRANITE_MOE_ALIASES = {
+    "model.layers.1.mlp.router.weight": "model.layers.1.block_sparse_moe.router.weight",
+    "model.layers.1.mlp.experts.0.gate.weight": "model.layers.1.block_sparse_moe.experts.0.gate.weight",
+    "model.layers.1.mlp.shared_experts.weight": "model.layers.1.block_sparse_moe.shared_experts.weight",
+    "model.layers.1.mlp.routed_expert_gate.weight": "model.layers.1.block_sparse_moe.routed_expert_gate.weight",
+    "model.layers.1.shared_experts.weight": "model.layers.1.shared_mlp.weight",
+}
+_GRINMOE_ALIASES = {
+    "model.layers.1.mlp.router.weight": "model.layers.1.block_sparse_moe.router.weight",
+    "model.layers.1.mlp.experts.0.gate.weight": "model.layers.1.block_sparse_moe.experts.0.gate.weight",
+    "model.layers.1.mlp.shared_experts.weight": "model.layers.1.block_sparse_moe.shared_experts.weight",
+    "model.layers.1.mlp.routed_expert_gate.weight": "model.layers.1.block_sparse_moe.routed_expert_gate.weight",
+}
+_KIMI_MOE_ALIASES = {
+    "model.layers.1.mlp.router.weight": "model.layers.1.block_sparse_moe.gate.weight",
+    "model.layers.1.mlp.experts.0.gate.weight": "model.layers.1.block_sparse_moe.experts.0.gate.weight",
+    "model.layers.1.mlp.shared_experts.weight": "model.layers.1.block_sparse_moe.shared_experts.weight",
+    "model.layers.1.mlp.routed_expert_gate.weight": "model.layers.1.block_sparse_moe.routed_expert_gate.weight",
+}
 
 
 _DECLARED_LAZY_ALIASES = {
@@ -1509,6 +1556,12 @@ _DECLARED_LAZY_ALIASES = {
     ), _ENCODER_CROSS_ATTENTION_ALIAS),
     **dict.fromkeys(("biogpt", "opt"), _DECODER_FC_ALIAS),
     "moshi": _MOSHI_ALIAS,
+    **dict.fromkeys(
+        ("granitemoe", "granitemoe_swa", "granitemoehybrid", "granitemoeshared"),
+        _GRANITE_MOE_ALIASES,
+    ),
+    "grinmoe": _GRINMOE_ALIASES,
+    **dict.fromkeys(("kimi_k3", "kimi_linear"), _KIMI_MOE_ALIASES),
     "chatglm": {
         "transformer.encoder.layers.1.mlp.fused_gate_up.weight":
             "transformer.encoder.layers.1.mlp.dense_h_to_4h.weight",
