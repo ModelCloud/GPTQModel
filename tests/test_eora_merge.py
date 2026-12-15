@@ -84,3 +84,70 @@ def test_eora_process_input_preserves_device():
     assert sample_count == 4
     assert contribution.device == device
     assert contribution.dtype == torch.float32
+
+
+def _segment_processor(segments, target_device=torch.device("cpu")):
+    processor = object.__new__(EoraProcessor)
+    processor.lock = threading.Lock()
+    processor._segment_accumulators = {"layer.proj": segments}
+    processor._module_target_devices = {"layer.proj": target_device}
+    return processor
+
+
+@pytest.mark.parametrize(
+    "arrival",
+    [
+        (0, 1, 2),
+        (0, 2, 1),
+        (1, 0, 2),
+        (1, 2, 0),
+        (2, 0, 1),
+        (2, 1, 0),
+    ],
+)
+def test_eora_finalize_reduces_segments_in_device_order(arrival):
+    # CPU payloads keyed by CUDA device identities simulate capture arrival
+    # order.  The cancelling off-diagonal exposes non-associative float sums.
+    payloads = [
+        torch.tensor([[1e20, 1e20], [1e20, 1e20]], dtype=torch.float32),
+        torch.tensor([[1e20, -1e20], [-1e20, 1e20]], dtype=torch.float32),
+        torch.ones(2, 2, dtype=torch.float32),
+    ]
+    segments = {
+        torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": 1}
+        for index in arrival
+    }
+    processor = _segment_processor(segments)
+
+    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
+
+    expected = torch.zeros(2, 2, dtype=torch.float32)
+    for index in range(3):
+        expected.add_(payloads[index])
+    expected.div_(3.0)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
+def test_eora_finalize_device_order_with_mixed_token_counts():
+    # Token counts only scale the final average divisor, so the segment
+    # reduction must still follow device identity rather than arrival order.
+    payloads = [
+        torch.tensor([[1e20, 1e20], [1e20, 1e10]], dtype=torch.float32),
+        torch.tensor([[1e20, -1e20], [-1e20, 1.0]], dtype=torch.float32),
+        torch.tensor([[1.0, 2.0], [2.0, 3.0]], dtype=torch.float32),
+    ]
+    counts = [2, 3, 5]
+    arrival = (2, 0, 1)
+    segments = {
+        torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": counts[index]}
+        for index in arrival
+    }
+    processor = _segment_processor(segments)
+
+    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
+
+    expected = torch.zeros(2, 2, dtype=torch.float32)
+    for index in range(3):
+        expected.add_(payloads[index])
+    expected.div_(sum(counts))
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))

@@ -25,6 +25,7 @@ from ..models.writer import (
     PROCESS_USED_MEMORY,
 )
 from ..quantization.config import CalibrationConfig, QuantizeConfig
+from ..quantization.device_order import device_reduction_key
 from ..utils.device import get_device
 from ..utils.logger import setup_logger
 from ..utils.model import move_to
@@ -256,13 +257,18 @@ class EoraProcessor(LoopProcessor):
                 f"EoRA statistics for module '{name}' were not collected before processing."
             )
 
+        # Reduce in device-identity order, never capture arrival order:
+        # floating-point sums are non-associative and worker arrival varies.
+        ordered_devices = sorted(segments, key=device_reduction_key)
+
         if target_device is None:
-            first_total = next(iter(segments.values()))["total"]
+            first_total = segments[ordered_devices[0]]["total"]
             target_device = torch.device(first_total.device)
 
         total = None
         token_count = 0
-        for record in segments.values():
+        for device in ordered_devices:
+            record = segments[device]
             contribution = record["total"]
             if contribution.device != target_device:
                 contribution = contribution.to(device=target_device, dtype=torch.float32)
