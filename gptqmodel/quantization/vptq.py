@@ -46,6 +46,7 @@ from ..utils.vptq import (
     vptq_index_bits,
     vptq_outlier_enabled,
 )
+from .device_order import device_reduction_key as _device_reduction_key
 from .gptq import gather_symmetric_permutation
 from .quantizer import _neutralize_dead_columns
 
@@ -801,8 +802,8 @@ class VPTQ:
         else:
             self._materialized_samples = 0
             merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device)
-        while self._device_hessian_partials:
-            dev, partial = self._device_hessian_partials.popitem()
+        for dev in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            partial = self._device_hessian_partials.pop(dev)
             if partial.device == target_device and partial.dtype == _HESSIAN_DTYPE:
                 merged.add_(partial)
             else:

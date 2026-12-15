@@ -36,6 +36,7 @@ from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
 from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
+from .device_order import device_reduction_key as _device_reduction_key
 from .fallback_smooth import (
     affine_fallback_quantize,
     element_saliency_weights,
@@ -320,12 +321,6 @@ class SharedHessianFactorCache:
 def _device_cache_key(device: torch.device) -> Tuple[str, Optional[int]]:
     dev = torch.device(device)
     return dev.type, dev.index
-
-
-def _device_reduction_key(device: torch.device) -> Tuple[str, int]:
-    """Order reductions by device identity, never worker arrival order."""
-    dev = torch.device(device)
-    return dev.type, -1 if dev.index is None else dev.index
 
 
 def _workspace_cache_key(device: torch.device) -> Tuple[str, Optional[int]]:

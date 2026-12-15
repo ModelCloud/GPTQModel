@@ -30,6 +30,7 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from ..utils.torch_linalg import cholesky_upper
+from .device_order import device_reduction_key as _device_reduction_key
 
 
 if TYPE_CHECKING:
@@ -963,8 +964,8 @@ class NVFP4Task:
         else:
             # Earlier callers or cohort followers can still own this snapshot.
             merged = self.hessian.to(target_device, dtype=torch.float32, copy=True)
-        while self._device_partials:
-            device, partial = self._device_partials.popitem()
+        for device in sorted(self._device_partials, key=_device_reduction_key):
+            partial = self._device_partials.pop(device)
             merged.add_(partial.to(target_device) if partial.device != target_device else partial)
             del partial
         self.hessian = merged

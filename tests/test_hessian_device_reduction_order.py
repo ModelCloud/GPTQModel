@@ -7,7 +7,19 @@ import pytest
 import torch
 
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization.config import (
+    MacaqConfig,
+    NVFP4Config,
+    QQQConfig,
+    TetraConfig,
+    VPTQConfig,
+)
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.macaq import Macaq
+from gptqmodel.quantization.nvfp4 import NVFP4Task
+from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.quantization.tetra import Tetra
+from gptqmodel.quantization.vptq import VPTQ
 
 
 @pytest.mark.parametrize("arrival", list(permutations(range(3))))
@@ -40,3 +52,71 @@ def test_hessian_reduction_uses_device_order_not_arrival(arrival):
         expected.add_(partials[index], alpha=2.0 / 3.0)
     assert task.nsamples == 3
     assert torch.equal(task.H.view(torch.uint8), expected.view(torch.uint8))
+
+
+def _task_factories():
+    def linear():
+        return torch.nn.Linear(16, 2, bias=False)
+
+    return {
+        "qqq": lambda: QQQ(linear(), QQQConfig()),
+        "vptq": lambda: VPTQ(
+            linear(),
+            VPTQConfig(
+                vector_lens=[-1, 4],
+                num_centroids=[-1, 16],
+                num_res_centroids=[-1, -1],
+            ),
+        ),
+        "tetra": lambda: Tetra(linear(), TetraConfig(search_effort="fast", percdamp=0.05)),
+        "macaq": lambda: Macaq(linear(), MacaqConfig()),
+        "nvfp4": lambda: NVFP4Task(linear(), NVFP4Config()),
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "dtype", "partial_attr", "count_attr", "expected_offdiag"),
+    [
+        ("qqq", torch.float32, "_device_hessian_partials", "_device_sample_counts", 2.0 / 3.0),
+        ("vptq", torch.float64, "_device_hessian_partials", "_device_sample_counts", 1.0 / 3.0),
+        ("tetra", torch.float64, "_device_hessian_partials", "_device_sample_counts", 1.0 / 3.0),
+        ("macaq", torch.float32, "_device_hessian_partials", "_device_sample_counts", 1.0),
+        ("nvfp4", torch.float32, "_device_partials", "_device_counts", 1.0),
+    ],
+)
+@pytest.mark.parametrize("arrival", list(permutations(range(3))))
+def test_hessian_materialization_uses_device_order_not_arrival(
+    kind, dtype, partial_attr, count_attr, expected_offdiag, arrival
+):
+    # Cancelling partials expose non-associative floating-point sums: adding
+    # the 1.0 payload before the two 1e20 payloads loses it, while adding it
+    # after them preserves it.  CPU payloads with CUDA identity keys simulate
+    # capture arrival order without needing multiple physical GPUs.
+    payloads = []
+    for values in (
+        [[1e20, 1e20], [1e20, 1e20]],
+        [[1e20, -1e20], [-1e20, 1e20]],
+        [[1.0, 1.0], [1.0, 1.0]],
+    ):
+        partial = torch.zeros((16, 16), dtype=dtype)
+        partial[:2, :2] = torch.tensor(values, dtype=dtype)
+        payloads.append(partial)
+
+    task = _task_factories()[kind]()
+    setattr(
+        task,
+        partial_attr,
+        {torch.device(f"cuda:{index}"): payloads[index] for index in arrival},
+    )
+    setattr(
+        task,
+        count_attr,
+        {torch.device(f"cuda:{index}"): 1 for index in arrival},
+    )
+
+    hessian = task.materialize_hessian(torch.device("cpu"))
+    expected_offdiag_tensor = torch.tensor(expected_offdiag, dtype=dtype)
+    assert torch.equal(hessian[0, 1], expected_offdiag_tensor), (
+        f"{kind} arrival={arrival}: off-diagonal {hessian[0, 1].item()} != "
+        f"{expected_offdiag_tensor.item()}"
+    )
