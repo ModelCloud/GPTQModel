@@ -1349,7 +1349,7 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit(do_not_specialize=["tail_stride"])
+    @jit(do_not_specialize=["tail_stride", "blocks", "splits"])
     def _attention_split(
         Q,
         QR,
@@ -1531,7 +1531,7 @@ if tl is not None:
             tl.store(LSE + 2 * out_row, m)
             tl.store(LSE + 2 * out_row + 1, total)
 
-    @jit
+    @jit(do_not_specialize=["splits"])
     def _attention_merge(
         PART, LSE, OUT, SIGNS, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr,
         LOG_D: tl.constexpr, ROTATE: tl.constexpr,
@@ -1939,8 +1939,6 @@ def _attention_plan(query, sink, blocks, kb, vb):
         split_width,
         columns,
         merged_sig,
-        _specialization(blocks),
-        _specialization(splits),
     )
 
 
@@ -1980,8 +1978,6 @@ def _packed_attention(
             split_width,
             columns,
             merged_sig,
-            blocks_spec,
-            splits_spec,
         ) = plan
         mask_kind = 0
         strides = (0, 0, 0)
@@ -2008,8 +2004,6 @@ def _packed_attention(
         split_width = 1 << (splits - 1).bit_length()
         columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
         merged_sig = _FLOAT32_ALIGNED if rotated and not merge_rotates else (query.dtype, True)
-        blocks_spec = _specialization(blocks)
-        splits_spec = _specialization(splits)
         if mask is None:
             stride_specs = (16, 16, 16)
         else:
@@ -2190,9 +2184,7 @@ def _packed_attention(
                 rotated or merge_rotates,
                 wide_dot,
                 strip,
-                blocks_spec,
                 _specialization(tail_len),
-                splits_spec,
                 stride_specs[0],
                 stride_specs[1],
                 stride_specs[2],
@@ -2214,7 +2206,6 @@ def _packed_attention(
                 columns,
                 log_dim,
                 merge_rotates,
-                splits_spec,
             ),
             stream,
             device,
