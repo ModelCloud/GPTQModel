@@ -216,6 +216,7 @@ class RuntimeConfig(_KernelSettings):
     floatx_cpu_simd_level: int = 2
     cpu_bf16x3_matmul: bool = True
     disable_bitblas: bool = False
+    bitblas_enable_tuning: Optional[bool] = None
     # GGUF checkpoint load strategy, shared by every backend that can read a
     # GGUF checkpoint (see KernelConfig for the semantics).
     gguf_native_quantized_loader: bool = True

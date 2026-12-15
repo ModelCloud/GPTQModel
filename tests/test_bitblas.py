@@ -17,6 +17,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils.importer import get_kernel_for_backend
+from gptqmodel.utils.kernel import KernelConfig
 from gptqmodel.utils.logger import render_table
 from tests.accelerator_gates import requires_nvidia_cuda
 
@@ -94,13 +95,28 @@ def test_bitblas_tuning_defaults_off_for_repack(monkeypatch):
     assert bitblas_utils._should_enable_bitblas_tuning(repack=False) is True
 
 
-def test_bitblas_tuning_env_override(monkeypatch):
-    """Allow callers to opt in or out of BitBLAS tuning explicitly."""
+def test_bitblas_tuning_config_override(monkeypatch):
+    """Allow callers to opt in or out of BitBLAS tuning through KernelConfig."""
     monkeypatch.setenv("BITBLAS_ENABLE_TUNING", "1")
-    assert bitblas_utils._should_enable_bitblas_tuning(repack=True) is True
+    enabled = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=True,
+        kernel=KernelConfig(bitblas_enable_tuning=True),
+    )
+    assert bitblas_utils._should_enable_bitblas_tuning(repack=True, qcfg=enabled) is True
 
-    monkeypatch.setenv("BITBLAS_ENABLE_TUNING", "0")
-    assert bitblas_utils._should_enable_bitblas_tuning(repack=False) is False
+    disabled = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=True,
+        kernel=KernelConfig(bitblas_enable_tuning=False),
+    )
+    assert bitblas_utils._should_enable_bitblas_tuning(repack=False, qcfg=disabled) is False
+    # The retired environment switch no longer participates.
+    assert bitblas_utils._should_enable_bitblas_tuning(repack=True) is False
 
 
 @requires_bitblas_runtime

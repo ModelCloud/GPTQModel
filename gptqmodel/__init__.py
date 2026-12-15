@@ -61,6 +61,7 @@ log = setup_logger()
 _RETIRED_KERNEL_ENV_VARS = {
     "APHRODITE_SWORDFISH_DENSE_M": "KernelConfig.swordfish_dense_m",
     "APHRODITE_SWORDFISH_DETERMINISTIC": "KernelConfig.swordfish_deterministic",
+    "BITBLAS_ENABLE_TUNING": "KernelConfig.bitblas_enable_tuning",
     "GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE": "KernelConfig.awq_fused_splitk_reduce",
     "GPTQMODEL_AWQ_TRITON_SCHEDULE": "KernelConfig.awq_triton_schedule",
     "GPTQMODEL_BITSANDBYTES_CPU_INT8_DENSE": "KernelConfig.bitsandbytes_cpu_int8_dense",
