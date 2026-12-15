@@ -47,6 +47,12 @@ Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /
 `save_blockfloat_model` in `gptqmodel/utils/tt_blockfloat_quant.py`.
 
+For a loaded GPTQ checkpoint, trace the source format through
+`checkpoint_qzeros_layout` into the export shell. Check that
+`resolve_resave_format_conversion` validates the load-time layout snapshot
+even when the requested format matches the source. Exercise the
+[same-format and conversion cases](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint).
+
 ## Verify packed size
 
 When a packed layout or its size claim changes, sum the payload byte ranges
