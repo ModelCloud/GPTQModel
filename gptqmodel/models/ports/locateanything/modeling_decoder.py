@@ -66,7 +66,13 @@ def _embed(model: nn.Module, input_ids, inputs_embeds, visual_features, image_to
 
 
 class LocateAnythingGenerationMixin:
-    """Generation input preparation shared by both decoder variants (SPEC 6.5)."""
+    """Decoder access and generation input preparation shared by both decoder variants."""
+
+    def get_decoder(self) -> nn.Module:
+        return self.model
+
+    def set_decoder(self, decoder: nn.Module) -> None:
+        self.model = decoder
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(

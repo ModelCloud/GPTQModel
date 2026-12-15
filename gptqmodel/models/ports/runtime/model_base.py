@@ -189,17 +189,6 @@ class PreTrainedModel(nn.Module, DistributedMixin):
             return self.base_model.get_decoder()
         return self
 
-    def set_decoder(self, decoder):
-        for name in ("language_model", "text_model", "decoder"):
-            if hasattr(self, name):
-                setattr(self, name, decoder)
-                return
-        if self.base_model is not self:
-            if hasattr(self.base_model, "set_decoder"):
-                self.base_model.set_decoder(decoder)
-            else:
-                self.model = decoder
-
     def _check_and_adjust_attn_implementation(
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
