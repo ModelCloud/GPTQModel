@@ -193,6 +193,11 @@ def slice_logits_to_keep(hidden_states: torch.Tensor, logits_to_keep: int | torc
     return hidden_states[:, logits_to_keep, :]
 
 
+def attention_backend_name(implementation: str | None) -> str | None:
+    """Return the backend name without its paged-cache prefix."""
+    return implementation.removeprefix("paged|") if implementation is not None else None
+
+
 class AttentionInterface(dict):
     """Registry of attention backends keyed by ``config._attn_implementation``."""
 
@@ -210,9 +215,8 @@ class AttentionInterface(dict):
 
     def get_interface(self, attn_implementation: str | None, default):
         """Resolve a backend from the package-owned attention registry."""
-        if attn_implementation is not None and attn_implementation.startswith("paged|"):
-            if attn_implementation != "paged|eager":
-                attn_implementation = attn_implementation.removeprefix("paged|")
+        if attn_implementation != "paged|eager":
+            attn_implementation = attention_backend_name(attn_implementation)
         return self.get(attn_implementation, default)
 
 
