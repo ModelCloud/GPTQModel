@@ -662,13 +662,26 @@ class NativeTokenizer:
             selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
             model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
             if model_type in {
-                "internvl", "jev", "ovis2_5",
-                "qwen2_audio", "qwen2_vl", "qwen2_5_vl", "qwen2_5_omni",
-                "qwen3_5_text", "qwen3_vl", "qwen3_vl_moe", "qwen3_omni_moe",
+                "dots3_note", "dots3_note_text", "hunyuan_vl", "internvl", "jev",
+                "ovis2", "ovis2_5", "qwen2_audio", "qwen2_vl", "qwen2_5_vl",
+                "qwen2_5_omni", "qwen3", "qwen3_5_text", "qwen3_vl",
+                "qwen3_vl_moe", "qwen3_omni_moe",
             }:
                 from ...qwen.tokenization_qwen2 import load_owned_qwen2_provider
 
                 return load_owned_qwen2_provider(tokenizer_class, model_id_or_path, **kwargs)
+        if tokenizer_class.__name__ == "Qwen3_5Tokenizer":
+            selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
+            model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
+            if model_type in {
+                "qwen3_5", "qwen3_5_moe", "qwen3_5_text", "qwen3_5_moe_text",
+                "qwen4_exp", "qwen4_exp_text",
+            }:
+                from ...qwen3_5_tokenizer import Qwen3_5TokenizerLoader
+
+                return Qwen3_5TokenizerLoader.from_pretrained(
+                    model_id_or_path, model_type=model_type, config=config, **kwargs
+                )
         tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
         if type(tokenizer) is not tokenizer_class:
             from transformers.tokenization_utils_tokenizers import TokenizersBackend

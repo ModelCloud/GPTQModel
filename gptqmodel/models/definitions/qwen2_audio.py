@@ -50,7 +50,11 @@ class Qwen2AudioGPTQ(BaseQModel):
     )
 
     def load_processor(self) -> ProcessorMixin:
-        return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
+        return self.__dict__.get("processor") or type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
 
     @classmethod
     def prepare_inputs_for_conversations(cls, processor, batch):

@@ -7,8 +7,10 @@ Qwen2 tokenizer; they are re-exported so the definition's loader names them
 without consulting checkpoint metadata.
 """
 
-from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
+from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as _VendoredQwen2Tokenizer
 from ..native.qwen3_vl.processing_qwen3_vl import Qwen3VLProcessor
+from ..qwen.tokenization_qwen2 import Qwen2Tokenizer as _OwnedQwen2Tokenizer
+from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
 from .configuration_sensenova_loop import SenseNovaLoopConfig, execution_plan
 from .modeling_sensenova_loop import (
     MHCRouter,
@@ -17,6 +19,14 @@ from .modeling_sensenova_loop import (
     SenseNovaLoopModel,
     SenseNovaLoopTextModel,
 )
+
+
+class Qwen2Tokenizer(_OwnedQwen2Tokenizer):
+    """Load the owned Qwen2 provider with native decode when available."""
+
+    @classmethod
+    def from_pretrained(cls, model_id_or_path, **kwargs):
+        return load_owned_qwen2_provider(_VendoredQwen2Tokenizer, model_id_or_path, **kwargs)
 
 
 __all__ = [

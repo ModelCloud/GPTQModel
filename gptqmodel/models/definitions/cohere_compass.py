@@ -278,7 +278,11 @@ class CohereCompassQModel(BaseQModel):
         return super().awq_get_modules_for_scaling(module, input_feat, prepared_kwargs)
 
     def load_processor(self) -> ProcessorMixin:
-        return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
+        return self.__dict__.get("processor") or type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
 
 
 __all__ = ["CohereCompassQModel"]

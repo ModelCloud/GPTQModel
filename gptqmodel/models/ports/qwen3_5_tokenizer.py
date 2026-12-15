@@ -20,6 +20,21 @@ class Qwen3_5Tokenizer(OwnedQwenTokenizer, _VendoredQwen3_5Tokenizer):
 register_transformers_equivalent(Qwen3_5Tokenizer, "Qwen3_5Tokenizer")
 
 
+def select_owned_provider(provider, options):
+    if (
+        provider is _VendoredQwen3_5Tokenizer
+        and not owned_bytelevel._EXPLICIT_PIPELINE.intersection(options)
+        and options.get("gguf_file") is None
+        and options.get("use_fast") is not False
+    ):
+        builder = owned_bytelevel._native_decoder_builder()
+        # The saved-graph encoder does not depend on the native decoder, so the
+        # owned class still wins on interpreters without one.
+        if builder is not None or saved_graph_supported():
+            return Qwen3_5Tokenizer, builder
+    return provider, None
+
+
 class Qwen3_5TokenizerLoader:
     @classmethod
     def from_pretrained(cls, path, *, model_type=None, config=None, **kwargs):
@@ -27,16 +42,7 @@ class Qwen3_5TokenizerLoader:
         provider = NativeTokenizer.tokenizer_class(
             path, model_type=model_type, config=config, **kwargs
         )
-        builder = None
-        if (
-            provider is _VendoredQwen3_5Tokenizer
-            and not owned_bytelevel._EXPLICIT_PIPELINE.intersection(kwargs)
-            and kwargs.get("gguf_file") is None
-            and kwargs.get("use_fast") is not False
-        ):
-            builder = owned_bytelevel._native_decoder_builder()
-            if builder is not None or saved_graph_supported():
-                provider = Qwen3_5Tokenizer
+        provider, builder = select_owned_provider(provider, kwargs)
         tokenizer = Tokenicer.load_provider(provider, path, **kwargs)
         if builder is not None and type(tokenizer) is provider:
             tokenizer._enable_owned_decode(builder)

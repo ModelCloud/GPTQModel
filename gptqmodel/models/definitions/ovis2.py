@@ -60,7 +60,11 @@ class Ovis2QModel(BaseQModel):
     )
 
     def load_processor(self) -> ProcessorMixin:
-        return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
+        return self.__dict__.get("processor") or type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
 
     @staticmethod
     def process_vision_info(
