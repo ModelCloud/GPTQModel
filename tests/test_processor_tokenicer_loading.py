@@ -43,6 +43,7 @@ def test_git_processor_tokenizer_uses_tokenicer(monkeypatch):
 
 def test_inkling2_processor_tokenizer_uses_tokenicer(monkeypatch):
     pytest.importorskip("PIL")
+    pytest.importorskip("torchvision")
     from gptqmodel.models.ports.inkling2_loop import image_processing
     from gptqmodel.models.ports.inkling2_loop import processing as mod
 
@@ -97,9 +98,9 @@ def test_fuyu_processor_tokenizer_uses_tokenicer(monkeypatch):
 def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
     pytest.importorskip("PIL")
     pytest.importorskip("torchvision")
-    from gptqmodel.models.nemotron_omni import processing as mod
     from gptqmodel.models.ports.native.nemotron_h_omni import image_processing_nemotron_h_omni as image_mod
     from gptqmodel.models.ports.native.nemotron_h_omni import video_processing_nemotron_h_omni as video_mod
+    from gptqmodel.models.ports.nemotron_omni import processing as mod
     from gptqmodel.utils import hf
 
     config = SimpleNamespace(
