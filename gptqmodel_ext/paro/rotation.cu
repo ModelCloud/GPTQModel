@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <torch/extension.h>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -34,7 +35,12 @@ __global__ void rotate_kernel(const scalar_t *__restrict__ x, scalar_t *__restri
                               const int16_t *__restrict__ idx_ij, const scalar_t *__restrict__ theta,
                               const scalar_t *__restrict__ scales, int64_t s, int64_t h,
                               int reverse) {
-  constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
+  // The padded layout uses an odd row stride (CTA_M + 1), which is coprime
+  // with the 32 shared-memory banks, so a warp's scalar column accesses are
+  // conflict-free.  The old CTA_M + 2 stride was even and left every scalar
+  // column access 2-way conflicted while restricting the Givens accesses to
+  // the even banks.
+  constexpr int ROW_STRIDE = ROW_PAD == 0 ? CTA_M : CTA_M + 1;
   __shared__ scalar_t x_grp[ROW_STRIDE * GROUP_SIZE];
 
   int j = blockIdx.x;
@@ -70,10 +76,11 @@ __global__ void rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__
                                                     const scalar_t *__restrict__ theta,
                                                     const scalar_t *__restrict__ scales, int64_t s,
                                                     int64_t h, int reverse) {
-  constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
   // FP32 workspace: the whole Givens sweep accumulates in FP32 and store_group
-  // performs the single BF16 rounding (#4317).  Explicit 16-byte alignment
-  // keeps the float2 row-pair view in apply_one aligned.
+  // performs the single BF16 rounding (#4317).  The stride stays even so the
+  // float2 row-pair view in apply_one stays aligned; the access class swizzles
+  // the physical columns to cut the remaining bank conflicts.
+  constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
   __shared__ __align__(16) float x_grp[ROW_STRIDE * GROUP_SIZE];
 
   int j = blockIdx.x;
@@ -85,7 +92,8 @@ __global__ void rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__
 
   float reg_theta[KROT];
   int reg_idx[KROT];
-  Access::template load_coeffs<KROT, GROUP_SIZE>(reg_theta, reg_idx, idx_ij, theta, h, g, t);
+  Access::template load_coeffs<ROW_STRIDE, KROT, GROUP_SIZE>(reg_theta, reg_idx, idx_ij, theta, h,
+                                                             g, t);
   __syncthreads();
 
 #pragma unroll
@@ -253,7 +261,10 @@ __global__ void rotate_pair_kernel(const scalar_t *__restrict__ x, const scalar_
                                    scalar_t *__restrict__ out, scalar_t *__restrict__ out2,
                                    const int16_t *__restrict__ idx_ij,
                                    const scalar_t *__restrict__ theta, int64_t s, int64_t h) {
-  constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
+  // Float uses scalar shared-memory accesses and can take the odd stride;
+  // the half2 workspace requires an even stride for its paired accesses.
+  constexpr int ROW_STRIDE =
+      std::is_same_v<scalar_t, float> ? (ROW_PAD == 0 ? CTA_M : CTA_M + 1) : CTA_M + ROW_PAD;
   __shared__ scalar_t x_grp[ROW_STRIDE * GROUP_SIZE];
 
   const int j = blockIdx.x;
@@ -415,7 +426,8 @@ __global__ void rotate_pair_grad_kernel(const scalar_t *__restrict__ x,
                                         const scalar_t *__restrict__ theta,
                                         float *__restrict__ partials, int64_t s, int64_t h,
                                         int granules) {
-  constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
+  constexpr int ROW_STRIDE =
+      std::is_same_v<scalar_t, float> ? (ROW_PAD == 0 ? CTA_M : CTA_M + 1) : CTA_M + ROW_PAD;
   constexpr int HALF_GROUP = GROUP_SIZE / 2;
   constexpr int GRANULE = kRotatePairGradRowGranule;
   static_assert(CTA_M % GRANULE == 0, "CTA_M must be a multiple of the gradient row granule");
@@ -814,10 +826,14 @@ int resolve_cta_m(at::ScalarType dtype, int explicit_value) {
 }
 
 int resolve_row_pad(at::ScalarType dtype, int explicit_value) {
+  (void)dtype;
   if (explicit_value == 0 || explicit_value == 2) {
     return explicit_value;
   }
-  return dtype == at::kFloat ? 0 : 2;
+  // The padded layout uses an odd row stride, so every dtype prefers it over
+  // the power-of-two unpadded stride that concentrates accesses on a subset of
+  // shared-memory banks.
+  return 2;
 }
 
 LaunchConfig resolve_legacy_launch_config(at::ScalarType dtype, int explicit_cta_m, int explicit_row_pad) {

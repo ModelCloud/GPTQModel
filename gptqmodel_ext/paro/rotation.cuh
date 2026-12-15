@@ -241,6 +241,22 @@ template <typename scalar_t, typename Traits>
 struct RotateAccess16BitFloatWorkspace {
   using pair_t = typename Traits::pair_t;
 
+  // Each thread owns adjacent columns 2t and 2t+1.  An even row stride keeps
+  // those columns aligned for the float2 row-pair view in apply_one, but it
+  // also maps every column to an even bank offset.  When the stride is 4k+2,
+  // XORing the low bit of the column index with its bit 4 swaps adjacent
+  // columns for half of a warp and spreads its loads/stores across all 16
+  // banks of the matching parity, halving the conflict replays.  Strides that
+  // are multiples of 4 cannot cover more banks this way, so leave them alone.
+  template <int ROW_STRIDE>
+  __device__ __forceinline__ static int phys_col(int c) {
+    if constexpr ((ROW_STRIDE % 4) == 2) {
+      return c ^ ((c >> 4) & 1);
+    } else {
+      return c;
+    }
+  }
+
   template <int CTA_M, int ROW_STRIDE, int GROUP_SIZE, bool USE_SCALE>
   __device__ static void load_group(float *__restrict__ x_grp,
                                     const scalar_t *__restrict__ x,
@@ -248,6 +264,8 @@ struct RotateAccess16BitFloatWorkspace {
                                     const int64_t h, const int j, const int g, const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized access");
     const int offset = GROUP_SIZE * g + 2 * t;
+    const int col0 = phys_col<ROW_STRIDE>(2 * t) * ROW_STRIDE;
+    const int col1 = phys_col<ROW_STRIDE>(2 * t + 1) * ROW_STRIDE;
     float2 scale_pair;
     if constexpr (USE_SCALE) {
       scale_pair = Traits::to_float2(*reinterpret_cast<const pair_t *>(scales + offset));
@@ -260,13 +278,13 @@ struct RotateAccess16BitFloatWorkspace {
       if (row < s) {
         const float2 x_pair =
             Traits::to_float2(*reinterpret_cast<const pair_t *>(x + row * h + offset));
-        x_grp[(2 * t) * ROW_STRIDE + i] = x_pair.x * scale_pair.x;
-        x_grp[(2 * t + 1) * ROW_STRIDE + i] = x_pair.y * scale_pair.y;
+        x_grp[col0 + i] = x_pair.x * scale_pair.x;
+        x_grp[col1 + i] = x_pair.y * scale_pair.y;
       }
     }
   }
 
-  template <int KROT, int GROUP_SIZE>
+  template <int ROW_STRIDE, int KROT, int GROUP_SIZE>
   __device__ static void load_coeffs(float reg_theta[KROT], int reg_idx[KROT],
                                      const int16_t *__restrict__ idx_ij,
                                      const scalar_t *__restrict__ theta, const int64_t h,
@@ -274,7 +292,16 @@ struct RotateAccess16BitFloatWorkspace {
 #pragma unroll
     for (int r = 0; r < KROT; r++) {
       reg_theta[r] = Traits::to_float(theta[r * h / 2 + g * GROUP_SIZE / 2 + t]);
-      reg_idx[r] = *reinterpret_cast<const int *>(idx_ij + r * h + g * GROUP_SIZE + 2 * t);
+      const int packed = *reinterpret_cast<const int *>(idx_ij + r * h + g * GROUP_SIZE + 2 * t);
+      if constexpr ((ROW_STRIDE % 4) == 2) {
+        // Mask and pre-apply the column permutation once per rotation so the
+        // inner apply_one loop indexes the shared array directly.
+        const int i = static_cast<uint16_t>(packed & 0xFFFF) % GROUP_SIZE;
+        const int j = static_cast<uint16_t>((packed >> 16) & 0xFFFF) % GROUP_SIZE;
+        reg_idx[r] = (phys_col<ROW_STRIDE>(j) << 16) | phys_col<ROW_STRIDE>(i);
+      } else {
+        reg_idx[r] = packed;
+      }
     }
   }
 
@@ -286,14 +313,21 @@ struct RotateAccess16BitFloatWorkspace {
     // view aligned relative to the 16-byte-aligned shared array.
     static_assert((CTA_M % 2) == 0, "CTA_M must be even for float2 row pairs");
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for float2 row pairs");
-    const uint16_t i = static_cast<uint16_t>(ij & 0xFFFF) % GROUP_SIZE;
-    const uint16_t j = static_cast<uint16_t>((ij >> 16) & 0xFFFF) % GROUP_SIZE;
+    int i = static_cast<uint16_t>(ij & 0xFFFF);
+    int j = static_cast<uint16_t>((ij >> 16) & 0xFFFF);
+    if constexpr ((ROW_STRIDE % 4) != 2) {
+      // The swizzled layouts were already masked and mapped by load_coeffs.
+      i %= GROUP_SIZE;
+      j %= GROUP_SIZE;
+    }
+    const int ci = i * ROW_STRIDE;
+    const int cj = j * ROW_STRIDE;
     float s_, c_;
     __sincosf(theta, &s_, &c_);
 #pragma unroll
     for (int m = 0; m < CTA_M / 2; ++m) {
-      float2 *pi2 = reinterpret_cast<float2 *>(x_grp + i * ROW_STRIDE + 2 * m);
-      float2 *pj2 = reinterpret_cast<float2 *>(x_grp + j * ROW_STRIDE + 2 * m);
+      float2 *pi2 = reinterpret_cast<float2 *>(x_grp + ci + 2 * m);
+      float2 *pj2 = reinterpret_cast<float2 *>(x_grp + cj + 2 * m);
       const float2 xi = *pi2;
       const float2 xj = *pj2;
       float2 yi, yj;
@@ -313,13 +347,14 @@ struct RotateAccess16BitFloatWorkspace {
                                      const int j, const int g, const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized access");
     const int base = GROUP_SIZE * g + 2 * t;
+    const int col0 = phys_col<ROW_STRIDE>(2 * t) * ROW_STRIDE;
+    const int col1 = phys_col<ROW_STRIDE>(2 * t + 1) * ROW_STRIDE;
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
       const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
       if (row < s) {
         *reinterpret_cast<pair_t *>(out + row * h + base) =
-            Traits::from_floats(x_grp[(2 * t) * ROW_STRIDE + i],
-                                x_grp[(2 * t + 1) * ROW_STRIDE + i]);
+            Traits::from_floats(x_grp[col0 + i], x_grp[col1 + i]);
       }
     }
   }
