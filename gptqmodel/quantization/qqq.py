@@ -926,11 +926,12 @@ class QQQ:
         if not self._gsq_moments:
             raise ValueError("QQQ GSQ requires collected calibration moments")
         teacher = self.layer.weight.detach().float().clone()
-        parts = iter(self._gsq_moments.values())
-        hessian, cross, _ = next(parts)
+        devices = sorted(self._gsq_moments, key=_device_reduction_key)
+        hessian, cross, _ = self._gsq_moments[devices[0]]
         hessian = safe_move_to(hessian, teacher.device)
         cross = safe_move_to(cross, teacher.device)
-        for part_hessian, part_cross, _ in parts:
+        for device in devices[1:]:
+            part_hessian, part_cross, _ = self._gsq_moments[device]
             hessian = hessian + safe_move_to(part_hessian, teacher.device)
             cross = cross + safe_move_to(part_cross, teacher.device)
         result = list(self._quantize_impl(blocksize=blocksize))
