@@ -100,7 +100,11 @@ class Exaone4_5QModel(BaseQwen3VLGPTQ):
 
     def load_processor(self):
         # BaseQModel already built the vendored processor; reuse that instance.
-        return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
+        return self.__dict__.get("processor") or type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
 
 
 __all__ = ["Exaone4QModel", "Exaone4_5QModel"]

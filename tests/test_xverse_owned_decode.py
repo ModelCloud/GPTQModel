@@ -90,6 +90,11 @@ def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeyp
         over_limit = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
         assert type(over_limit) is RustTokenizersBackend
     monkeypatch.setattr(tokenization_xverse, "_native_metaspace_builders", lambda: None)
+    saved_graph = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    assert type(saved_graph) is tokenization_xverse.TokenizersBackend
+    assert saved_graph.decode(row) == reference.decode(row)
+
+    monkeypatch.setattr(tokenization_xverse, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizersBackend
     assert fallback.decode(row) == reference.decode(row)

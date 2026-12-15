@@ -876,10 +876,14 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     elif model_type in {
         "llava_onevision1_5", "ovis2_5", "ovis2_6_moe", "ovis2_6_next",
         "qwen2", "qwen2_5_vl", "qwen2_moe", "qwen3_5_text", "qwen3_moe", "qwen3_next",
+        "dots3_note", "dots3_note_text", "qwen3_5_moe_text", "qwen4_exp_text",
     }:
-        from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider
+        from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider as select_qwen2
+        from ..models.ports.qwen3_5_tokenizer import select_owned_provider as select_qwen3_5
 
-        provider, native_decoder = select_owned_provider(provider, load_kwargs)
+        provider, native_decoder = select_qwen2(provider, load_kwargs)
+        if native_decoder is None:
+            provider, native_decoder = select_qwen3_5(provider, load_kwargs)
     elif model_type == "omniasr":
         from ..models.ports.omniasr.tokenization_omniasr import select_owned_provider
 

@@ -10,6 +10,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend as Rust
 from gptqmodel_torch.tokenization.owned_byte_fallback import _OwnedByteFallbackDecode
 from gptqmodel_torch.tokenization.owned_bytelevel import _EXPLICIT_PIPELINE, _supports_compact_decode
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
+from gptqmodel_torch.tokenization.saved_graph_encode import saved_graph_supported
 
 
 _MAX_XVERSE_NATIVE_VOCAB_SIZE = 131_072
@@ -37,8 +38,15 @@ def enable_xverse_decode(tokenizer, load_kwargs):
         or load_kwargs.get("vocab_file") is not None
         or load_kwargs.get("merges_file") is not None
         or load_kwargs.get("use_fast") is False
-        or (builders := _native_metaspace_builders()) is None
     ):
+        return tokenizer
+
+    builders = _native_metaspace_builders()
+    if builders is None:
+        # The saved-graph encoder does not depend on the native decoder, so
+        # the owned class still wins on interpreters without one.
+        if saved_graph_supported():
+            object.__setattr__(tokenizer, "__class__", TokenizersBackend)
         return tokenizer
 
     backend = tokenizer._tokenizer

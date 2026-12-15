@@ -98,7 +98,11 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, B
         return image_inputs or None
 
     def load_processor(self) -> ProcessorMixin:
-        return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
+        return self.__dict__.get("processor") or type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
 
     def _prepare_calibration_batches(self, conversations, batch_size):
         processor = self.__dict__.get("processor") or self.load_processor()
@@ -232,6 +236,10 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, B
             self.pre_lm_head_norm_module = f"{text_prefix}.norm"
         # need to load processor for save processor_config and chat_template
         if not load_quantized_model and self.require_load_processor:
-            self.processor = type(self).loader.load_processor(self.model_local_path, config=model.config)
+            self.processor = type(self).loader.load_processor(
+                self.model_local_path,
+                config=model.config,
+                tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+            )
 
         return model
