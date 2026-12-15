@@ -23,7 +23,8 @@ from transformers.processing_utils import (
     ProcessingKwargs,
     ProcessorMixin,
 )
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 from gptqmodel_torch.llava_config import llava_image_token_count

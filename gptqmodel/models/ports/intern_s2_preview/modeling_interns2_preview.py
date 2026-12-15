@@ -22,7 +22,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -51,6 +51,7 @@ from ..runtime import (
     can_return_tuple,
     create_causal_mask,
     deprecate_kwarg,
+    logging,
     torch_compilable_check,
 )
 from .configuration_interns2_preview import (

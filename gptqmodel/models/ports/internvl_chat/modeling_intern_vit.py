@@ -9,13 +9,12 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import logging
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import BaseModelOutput, BaseModelOutputWithPooling, GradientCheckpointingLayer, capture_outputs
+from ..runtime import BaseModelOutput, BaseModelOutputWithPooling, GradientCheckpointingLayer, capture_outputs, logging
 from ..runtime import initialization as init
 from .configuration_intern_vit import InternVisionConfig
 

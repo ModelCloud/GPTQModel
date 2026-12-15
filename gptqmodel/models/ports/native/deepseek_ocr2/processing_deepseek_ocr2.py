@@ -22,7 +22,8 @@ import math
 from transformers.image_utils import make_flat_list_of_images
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from transformers.tokenization_utils_base import TextInput
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 

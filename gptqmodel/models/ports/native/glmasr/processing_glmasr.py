@@ -21,7 +21,8 @@ from transformers.audio_utils import AudioInput, make_audio_chat_template_conten
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import TextInput
-from transformers.utils import auto_docstring, is_torch_available, logging
+from transformers.utils import auto_docstring, is_torch_available
+from ...runtime import logging
 from ...runtime import deprecate_attr
 from transformers.utils.import_utils import requires
 

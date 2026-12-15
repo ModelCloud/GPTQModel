@@ -25,8 +25,8 @@ from transformers.utils import (
     is_torchvision_available,
     is_torchvision_v2_available,
     is_vision_available,
-    logging,
 )
+from ...runtime import logging
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import VideoInput

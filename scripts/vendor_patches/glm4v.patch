@@ -67,3 +67,27 @@
      r"""
      image_start_token_id (`int`, *optional*, defaults to 151339):
          The image start token index to encode the start of image.
+--- a/glm4v/image_processing_glm4v.py
++++ b/glm4v/image_processing_glm4v.py
+@@ -32,7 +32,8 @@
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.utils import auto_docstring
+-from ...runtime import TensorType, logging
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)
+--- a/glm4v/image_processing_pil_glm4v.py
++++ b/glm4v/image_processing_pil_glm4v.py
+@@ -30,7 +30,8 @@
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.utils import auto_docstring
+-from ...runtime import TensorType, logging
++from ...runtime import logging
++from ...runtime import TensorType
+ 
+ 
+ logger = logging.get_logger(__name__)

@@ -21,7 +21,7 @@ from torchvision.transforms.v2 import functional as tvF
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import PILImageResampling, SizeDict
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import (
     VideoMetadata,
@@ -31,7 +31,7 @@ from transformers.video_utils import (
     reorder_videos,
 )
 
-from ..runtime import TensorType
+from ..runtime import TensorType, logging
 
 
 logger = logging.get_logger(__name__)

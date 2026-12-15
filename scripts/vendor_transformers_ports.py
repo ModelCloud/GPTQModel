@@ -317,6 +317,7 @@ RUNTIME_MOVES = {
     "transformers.utils": (
         {
             "ModelOutput",
+            "logging",
             "PaddingStrategy",
             "TensorType",
             "TransformersKwargs",
@@ -355,13 +356,14 @@ RUNTIME_MOVES = {
     "transformers.generation.utils": (None, "runtime"),
     "transformers.masking_utils": (None, "runtime"),
     "transformers.vision_utils": (None, "runtime"),
+    "transformers.utils.logging": (None, "runtime"),
     "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
     "transformers.utils.import_utils": ({"is_tracing"}, "runtime"),
     "transformers.utils.output_capturing": ({"OutputRecorder", "capture_outputs"}, "runtime"),
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

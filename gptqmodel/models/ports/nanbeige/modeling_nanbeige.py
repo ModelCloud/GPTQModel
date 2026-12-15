@@ -16,7 +16,6 @@ from typing import Dict, List, Optional, Tuple, Union
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import logging
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -39,6 +38,7 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     deprecate_kwarg,
+    logging,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init

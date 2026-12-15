@@ -23,7 +23,8 @@ from tokenizers import Tokenizer, decoders, pre_tokenizers, processors
 from tokenizers.models import BPE
 
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
-from transformers.utils import is_torch_available, logging
+from transformers.utils import is_torch_available
+from ...runtime import logging
 
 
 if TYPE_CHECKING:

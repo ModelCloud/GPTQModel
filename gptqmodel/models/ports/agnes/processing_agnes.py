@@ -18,10 +18,11 @@ import json
 
 import numpy as np
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
 from transformers.utils.hub import cached_file
 
 from ....utils.hf import load_hf_tokenizer
+from ..runtime import logging
 from .configuration_agnes import AgnesConfig
 from .image_processing_agnes import AgnesImageProcessor
 from .video_processing_agnes import AgnesVideoProcessor

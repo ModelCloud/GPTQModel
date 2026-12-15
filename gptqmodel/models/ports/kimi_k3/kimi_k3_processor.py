@@ -6,8 +6,8 @@ tokenizer's Python encoder; this processor adds multimodal media preprocessing.
 
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import ProcessorMixin
-from transformers.utils import logging
 
+from ..runtime import logging
 from .kimi_k3_vision_processing import KimiK3VisionProcessor
 from .media_utils import ensure_media_type
 

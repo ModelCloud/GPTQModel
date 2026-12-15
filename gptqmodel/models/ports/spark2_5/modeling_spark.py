@@ -19,7 +19,6 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import logging
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
@@ -45,6 +44,7 @@ from ..runtime import (
     create_causal_mask,
     create_sliding_window_causal_mask,
     deprecate_kwarg,
+    logging,
     merge_with_config_defaults,
 )
 from .configuration_spark import Spark2_5Config

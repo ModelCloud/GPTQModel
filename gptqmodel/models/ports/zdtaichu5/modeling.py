@@ -9,13 +9,12 @@ from typing import List, Optional, Tuple
 
 import torch
 from torch import nn
-from transformers.utils import logging
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
-from ..runtime import DynamicCache, GenerationMixin, deprecate_kwarg
+from ..runtime import DynamicCache, GenerationMixin, deprecate_kwarg, logging
 from .configuration import ZDTaichu5_0_Config
 
 

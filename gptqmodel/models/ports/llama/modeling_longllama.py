@@ -26,7 +26,6 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 from torch.nn import CrossEntropyLoss
-from transformers.utils import logging
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -44,6 +43,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,
+    logging,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init

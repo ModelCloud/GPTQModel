@@ -15,9 +15,8 @@
 # limitations under the License.
 """Dream model configuration"""
 
-from transformers.utils import logging
-
 from ..configuration import ModelingConfig
+from ..runtime import logging
 
 
 logger = logging.get_logger(__name__)

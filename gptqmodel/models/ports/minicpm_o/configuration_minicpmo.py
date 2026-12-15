@@ -18,8 +18,6 @@ import os
 from dataclasses import dataclass
 from typing import Union
 
-from transformers.utils import logging
-
 from gptqmodel_torch.config_group import FlatConfigGroup
 
 from ..configuration import ModelingConfig
@@ -27,6 +25,7 @@ from ..configuration_group import GroupedConfigMixin
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.whisper.configuration_whisper import WhisperConfig
+from ..runtime import logging
 from .modeling_navit_siglip import SiglipVisionConfig
 
 

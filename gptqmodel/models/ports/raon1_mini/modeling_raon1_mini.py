@@ -26,7 +26,6 @@ from typing import ClassVar, Unpack
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import logging
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.mx import decode_mxfp8_rows as dequantize_mxfp8
@@ -68,6 +67,7 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     deprecate_kwarg,
+    logging,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )

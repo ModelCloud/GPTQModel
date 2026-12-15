@@ -2,9 +2,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from the pinned XingChen-AGI release; see NOTICE.
-from transformers.utils import logging
-
 from ..configuration import ModelingConfig
+from ..runtime import logging
 
 
 logger = logging.get_logger(__name__)

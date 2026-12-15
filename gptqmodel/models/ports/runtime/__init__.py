@@ -12,7 +12,7 @@ generation seams. Modeling code imports from here, never from
 
 from transformers.utils import ModelOutput
 
-from . import initialization
+from . import initialization, logging
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
 from .cache import (
@@ -163,6 +163,7 @@ __all__ = [
     "PaddingStrategy",
     "TensorType",
     "initialization",
+    "logging",
     "get_max_seqlen",
     "get_vision_attention_seqlens",
     "get_vision_cu_seqlens",

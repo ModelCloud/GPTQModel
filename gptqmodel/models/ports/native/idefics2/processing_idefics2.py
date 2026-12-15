@@ -30,7 +30,8 @@ from transformers.processing_utils import (
     Unpack,
 )
 from transformers.tokenization_utils_base import AddedToken, TextInput
-from transformers.utils import auto_docstring, logging
+from transformers.utils import auto_docstring
+from ...runtime import logging
 from ...runtime import deprecate_attr
 
 

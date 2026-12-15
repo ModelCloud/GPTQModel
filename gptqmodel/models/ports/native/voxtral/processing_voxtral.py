@@ -21,9 +21,9 @@ from transformers.utils import (
     is_mistral_common_available,
     is_soundfile_available,
     is_torch_available,
-    logging,
     requires_backends,
 )
+from ...runtime import logging
 from transformers.utils.import_utils import requires
 
 

@@ -148,6 +148,7 @@ Modeling code imports framework primitives from
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |
 | `runtime.kwargs` | `accepts_precomputed_kwargs` |
 | `runtime.initialization` | the guarded tensor initializers, imported as `init` |
+| `runtime.logging` | `get_logger`, `getLogger`, and the `warning_once` / `info_once` helpers without patching the stdlib logger |
 | `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |
 | `runtime.masking` | `create_causal_mask`, `create_sliding_window_causal_mask`, `create_bidirectional_mask`, `create_chunked_causal_mask`, `create_recurrent_attention_mask`, `create_compression_mask`, `create_masks_for_generate` |
 | `runtime.moe` | `use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS` |

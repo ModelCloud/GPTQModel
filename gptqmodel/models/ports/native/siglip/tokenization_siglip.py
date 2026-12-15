@@ -29,7 +29,7 @@ from gptqmodel_torch.tokenization import SentencePieceBackend, SentencePieceProc
 
 if TYPE_CHECKING:
     from transformers.tokenization_utils_base import TextInput
-from transformers.utils import logging
+from ...runtime import logging
 
 
 logger = logging.get_logger(__name__)

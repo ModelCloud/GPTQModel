@@ -1,20 +1,22 @@
 --- a/mistral/configuration_mistral.py
 +++ b/mistral/configuration_mistral.py
-@@ -16,10 +16,11 @@
+@@ -16,11 +16,12 @@
  """Mistral model configuration"""
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring, logging
- 
+-
 -from transformers.configuration_utils import PreTrainedConfig
+-from ...rope_parameters import RopeParameters
+ from transformers.utils import auto_docstring
+ from ...runtime import logging
++
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
- from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring, logging
++from ...rope_parameters import RopeParameters
  
  
  logger = logging.get_logger(__name__)
-@@ -27,7 +28,7 @@
+@@ -28,7 +29,7 @@
  
  @auto_docstring(checkpoint="mistralai/Mistral-7B-v0.1")
  @strict
@@ -23,7 +25,7 @@
      r"""
      Example:
  
-@@ -47,16 +48,16 @@
+@@ -48,16 +49,16 @@
      model_type = "mistral"
      # Default tensor parallel plan for base model `MistralModel`
      base_model_tp_plan = {
