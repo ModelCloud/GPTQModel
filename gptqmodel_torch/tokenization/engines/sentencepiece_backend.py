@@ -10,7 +10,9 @@ import logging
 import os
 from shutil import copyfile
 
-from .._framework import AddedToken, PreTrainedTokenizer
+from tokenizers import AddedToken
+
+from .._framework import PreTrainedTokenizer
 from .config import EngineConfig
 from .sentencepiece import ModelProto, SentencePieceProcessor
 

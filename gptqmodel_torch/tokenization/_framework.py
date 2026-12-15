@@ -11,7 +11,6 @@ from importlib import import_module
 
 
 _EXPORTS = {
-    "AddedToken": ("transformers.tokenization_utils_base", "AddedToken"),
     "AutoConfig": ("transformers", "AutoConfig"),
     "AutoTokenizer": ("transformers", "AutoTokenizer"),
     "PreTrainedModel": ("transformers", "PreTrainedModel"),
@@ -28,7 +27,6 @@ _EXPORTS = {
     "cached_file": ("transformers.utils.hub", "cached_file"),
     "get_class_from_dynamic_module": ("transformers.dynamic_module_utils", "get_class_from_dynamic_module"),
     "tokenizer_class_from_name": ("transformers.models.auto.tokenization_auto", "tokenizer_class_from_name"),
-    "tokenizers_logger": ("transformers.tokenization_utils_tokenizers", "logger"),
 }
 
 

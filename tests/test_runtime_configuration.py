@@ -1,21 +1,55 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The package-owned configuration seam preserves framework config identity."""
+"""The configuration seam preserves framework identity and owns small helpers."""
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 import transformers.configuration_utils as framework
 
 from gptqmodel.models.ports import runtime
 
 
-def test_configuration_seam_preserves_framework_identity():
+def test_configuration_seam_preserves_framework_config_identity():
     assert runtime.PreTrainedConfig is framework.PreTrainedConfig
     assert runtime.PretrainedConfig is framework.PreTrainedConfig
     assert runtime.SubConfigSpec is framework.SubConfigSpec
-    assert runtime.classproperty is framework.classproperty
-    assert runtime.remap_legacy_layer_types is framework.remap_legacy_layer_types
+
+
+def test_package_classproperty_evaluates_on_the_class():
+    class Model:
+        name = "demo"
+
+        @runtime.classproperty
+        def label(cls):
+            return f"model:{cls.name}"
+
+    assert Model.label == "model:demo"
+    assert Model().label == "model:demo"
+
+
+@pytest.mark.parametrize(
+    "layer_types",
+    [
+        [],
+        ["full_attention", "linear_attention", "indexed_attention", "other"],
+        ["attention", "mamba", "deepseek_sparse_attention", "qwen_sparse_attention", "minimax_m3_sparse"],
+    ],
+)
+def test_remap_legacy_layer_types_matches_framework(layer_types):
+    assert runtime.remap_legacy_layer_types(layer_types) == framework.remap_legacy_layer_types(layer_types)
+
+
+def test_remap_legacy_layer_types_updates_config_in_place():
+    config = SimpleNamespace(layer_types=["attention", "mamba"], mtp_layer_types=["attention"])
+    assert runtime.remap_legacy_layer_types(config=config) is None
+    assert config.layer_types == ["full_attention", "linear_attention"]
+    assert config.mtp_layer_types == ["full_attention"]
+
+    with pytest.raises(ValueError, match="exactly one"):
+        runtime.remap_legacy_layer_types(["attention"], config=SimpleNamespace())
 
 
 def test_ports_do_not_import_configuration_utils_from_transformers():

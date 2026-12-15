@@ -350,8 +350,9 @@ def test_owned_codegen_decode_preserves_truncation_and_cleanup(tmp_path, monkeyp
 
 
 def test_owned_bytelevel_keeps_native_cache_with_transformers_cleanup(monkeypatch):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend, logger
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+    from gptqmodel_torch.tokenization import owned_bytelevel
     from gptqmodel_torch.tokenization.owned_bytelevel import OwnedByteLevelDecode
 
     class OwnedTokenizer(OwnedByteLevelDecode, TokenizersBackend):
@@ -362,7 +363,7 @@ def test_owned_bytelevel_keeps_native_cache_with_transformers_cleanup(monkeypatc
     tokenizer = OwnedTokenizer(tokenizer_object=raw, clean_up_tokenization_spaces=True)
     native_calls = []
     warnings = []
-    monkeypatch.setattr(logger, "warning_once", warnings.append)
+    monkeypatch.setattr(owned_bytelevel, "_warn_bpe_cleanup_once", warnings.append)
 
     class Decoder:
         def __init__(self, pieces):
