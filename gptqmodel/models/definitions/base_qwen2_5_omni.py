@@ -74,6 +74,12 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     require_load_processor = True
     conversation_calibration = True
 
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        if "token2wav." not in name:
+            return name
+        return name.replace(".mlp.", ".ff.")
+
     def after_model_load(self, model, load_quantized_model=False):
         # The thinker decoder lives under `thinker.model` before transformers
         # 5.22 and under `thinker.model.language_model` after it.

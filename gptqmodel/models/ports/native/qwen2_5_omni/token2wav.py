@@ -381,20 +381,21 @@ class DiTDecoderLayer(nn.Module):
         self.attn_norm = AdaptiveNorm(c.hidden_size)
         self.self_attn = DiTAttention(c)
         self.ff_norm = nn.LayerNorm(c.hidden_size, eps=1e-6, elementwise_affine=False)
-        self.ff = DiTMLP(c)
+        self.mlp = DiTMLP(c)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-        external = prefix + "attn."
-        canonical = prefix + "self_attn."
-        for key in [name for name in state_dict if name.startswith(external)]:
-            state_dict[canonical + key[len(external):]] = state_dict.pop(key)
+        for external_name, canonical_name in (("attn.", "self_attn."), ("ff.", "mlp.")):
+            external = prefix + external_name
+            canonical = prefix + canonical_name
+            for key in [name for name in state_dict if name.startswith(external)]:
+                state_dict[canonical + key[len(external):]] = state_dict.pop(key)
         return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward(self, hidden_states, timestep, position_embeddings=None, block_diff=None):
         norm, gate, shift, scale, ff_gate = self.attn_norm(hidden_states, timestep)
         mask = (block_diff >= -self.look_backward_block) & (block_diff <= self.look_ahead_block)
         x = hidden_states + gate[:, None] * self.self_attn(norm, position_embeddings, mask)
-        return x + ff_gate[:, None] * self.ff(self.ff_norm(x) * (1 + scale[:, None]) + shift[:, None])
+        return x + ff_gate[:, None] * self.mlp(self.ff_norm(x) * (1 + scale[:, None]) + shift[:, None])
 
 
 class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniPreTrainedModel):
