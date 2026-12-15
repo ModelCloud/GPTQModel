@@ -1191,7 +1191,41 @@ if tl is not None:
         STREAM: tl.constexpr, PIN_BOOK: tl.constexpr,
     ):
         nbytes: tl.constexpr = B * D // 8
-        if D == 128 or (D >= 32 and B != 3):
+        if B == 2 and D >= 32:
+            # 32-bit words hold sixteen 2-bit codes. Load each word once and
+            # expand it in registers instead of gathering per column.
+            words: tl.constexpr = B * D // 32
+            codes_per_word: tl.constexpr = 32 // B
+            base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
+            w = tl.arange(0, words)
+            if STREAM:
+                payload = tl.load(base + w[None, :], valid[:, None], 0, eviction_policy="evict_first")
+            else:
+                payload = tl.load(base + w[None, :], valid[:, None], 0)
+            following = tl.gather(
+                payload,
+                tl.broadcast_to(((w + 1) % words)[None, :], (token.shape[0], words)),
+                1,
+            )
+            lo = tl.reshape(
+                tl.broadcast_to(payload[:, :, None], (token.shape[0], words, codes_per_word)),
+                (token.shape[0], D),
+            )
+            hi = tl.reshape(
+                tl.broadcast_to(following[:, :, None], (token.shape[0], words, codes_per_word)),
+                (token.shape[0], D),
+            )
+            shift = (col * B % 32)[None, :]
+            window = tl.inline_asm_elementwise(
+                "shf.r.wrap.b32 $0, $1, $2, $3;",
+                constraints="=r,r,r,r",
+                args=[lo, hi, tl.broadcast_to(shift, lo.shape)],
+                dtype=tl.uint32,
+                is_pure=True,
+                pack=1,
+            )
+            code = window & 1023
+        elif D == 128 or (D >= 32 and B != 3):
             words: tl.constexpr = B * D // 32
             base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
             index = (col * B // 32)[None, :]
