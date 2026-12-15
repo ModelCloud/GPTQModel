@@ -330,10 +330,10 @@ class DiTAttention(nn.Module):
         super().__init__()
         self.heads = c.attention_heads
         width = c.head_dim * self.heads
-        self.to_q = nn.Linear(c.hidden_size, width)
-        self.to_k = nn.Linear(c.hidden_size, width)
-        self.to_v = nn.Linear(c.hidden_size, width)
-        self.to_out = nn.ModuleList([nn.Linear(width, c.hidden_size), nn.Dropout(c.dropout)])
+        self.q = nn.Linear(c.hidden_size, width)
+        self.k = nn.Linear(c.hidden_size, width)
+        self.v = nn.Linear(c.hidden_size, width)
+        self.out = nn.ModuleList([nn.Linear(width, c.hidden_size), nn.Dropout(c.dropout)])
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None):
         x = hidden_states
@@ -341,7 +341,7 @@ class DiTAttention(nn.Module):
         def heads(proj):
             return proj(x).reshape(*x.shape[:2], self.heads, -1).transpose(1, 2)
 
-        q, k, v = heads(self.to_q), heads(self.to_k), heads(self.to_v)
+        q, k, v = heads(self.q), heads(self.k), heads(self.v)
         if position_embeddings is not None:
 
             def reorder(first):
@@ -351,7 +351,7 @@ class DiTAttention(nn.Module):
             q = torch.cat((qr, q[:, 1:]), dim=1)
             k = torch.cat((kr, k[:, 1:]), dim=1)
         y = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask)
-        return self.to_out[1](self.to_out[0](y.transpose(1, 2).reshape(x.size(0), x.size(1), -1)))
+        return self.out[1](self.out[0](y.transpose(1, 2).reshape(x.size(0), x.size(1), -1)))
 
 
 class DiTMLP(nn.Module):
@@ -384,11 +384,16 @@ class DiTDecoderLayer(nn.Module):
         self.mlp = DiTMLP(c)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        from gptqmodel_torch.attention_keys import canonicalize_attention_key
+
         for external_name, canonical_name in (("attn.", "self_attn."), ("ff.", "mlp.")):
             external = prefix + external_name
             canonical = prefix + canonical_name
             for key in [name for name in state_dict if name.startswith(external)]:
-                state_dict[canonical + key[len(external):]] = state_dict.pop(key)
+                renamed = canonical + key[len(external):]
+                if external_name == "attn.":
+                    renamed = canonicalize_attention_key(renamed)
+                state_dict[renamed] = state_dict.pop(key)
         return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward(self, hidden_states, timestep, position_embeddings=None, block_diff=None):
