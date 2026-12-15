@@ -1754,6 +1754,60 @@ def test_decode_pointer_cache_matches_uncached_launches():
 
 @pytest.mark.cuda
 @torch.inference_mode()
+@pytest.mark.parametrize(
+    ("key_bits", "value_bits", "codebook", "fit"),
+    [
+        (2, 2, "cptc", False),
+        (3, 2, "cptc", False),
+        (4, 2, "cptc", False),
+        (2, 2, "cptc-rate2", "per-token"),
+    ],
+)
+def test_encode_pointer_cache_matches_uncached_seals(key_bits, value_bits, codebook, fit):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(61)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    probe = torch.empty(1, 128, **options)
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    spec = SealKVConfig(
+        bits=KVBitsConfig(key_bits, value_bits), codebook=codebook, two_direction_fit=fit,
+    )
+    cached = make_kv_quant_cache(config, spec).layers[0]
+    uncached = make_kv_quant_cache(config, spec).layers[0]
+    initial = torch.randn(1, 4, 640, 128, **options) * 0.125
+    cached.update(initial, -initial)
+    uncached.update(initial, -initial)
+    query = torch.randn(1, 16, 1, 128, **options) * 0.125
+    keys = [torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(56)]
+    values = [torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(56)]
+
+    for step in range(56):
+        expected = cached._decode_attention(query, keys[step], values[step], None, 128**-0.5)
+        if step == 16:
+            # The first full-tail seal populates the encode pointer cache.
+            assert any(entry is not None for entry in cached._encode_ptrs)
+        # Drop the cached pointers to force a rebuild for every seal.
+        uncached._encode_ptrs = [None, None, None, None, None]
+        actual = uncached._decode_attention(query, keys[step], values[step], None, 128**-0.5)
+        assert torch.equal(expected, actual)
+        if step == 20:
+            # Packed batch transforms replace the arena and must invalidate
+            # cached encode pointers.
+            cached.reorder_cache(torch.tensor([0], device="cuda"))
+            uncached.reorder_cache(torch.tensor([0], device="cuda"))
+            assert cached._encode_ptrs == [None, None, None, None, None]
+        if step == 48:
+            assert any(entry is not None for entry in cached._encode_ptrs)
+
+    for actual, expected in zip(cached.materialize(), uncached.materialize()):
+        assert torch.equal(actual, expected)
+
+
+@pytest.mark.cuda
+@torch.inference_mode()
 def test_sealkv_decode_reuses_attention_plan_across_steps():
     from types import SimpleNamespace
 

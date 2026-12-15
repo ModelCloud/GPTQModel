@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """CUDA kernels for SealKV trellis encoding, replay and packed single-query attention."""
 
+import operator
 import threading
 from contextlib import nullcontext
 
@@ -302,6 +303,18 @@ def _check_encode_out(tensor, numel):
     return tensor
 
 
+
+def _cached_pointers(cache, slot, tensors):
+    if cache is not None:
+        entry = cache[slot]
+        if entry is not None and all(map(operator.is_, entry[0], tensors)):
+            return entry[1]
+    pointers = tuple(tensor.data_ptr() for tensor in tensors)
+    if cache is not None:
+        cache[slot] = (tensors, pointers)
+    return pointers
+
+
 def _new_encode_scratch(like, width, trace_a, trace_b, capacity, paired):
     if paired:
         return (
@@ -339,7 +352,7 @@ def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired):
 
 def center_encode(
     rotated, mean, bits, book, *, out=None, fit_scale=False, arena=None, slot=0, name="k",
-    internal_aligned=False,
+    internal_aligned=False, pointer_cache=None,
 ):
     """Center, normalize and trellis-encode 16-token blocks in one launch per batch.
 
@@ -422,6 +435,17 @@ def center_encode(
                 book, back, payload, row_base, head_base, offset_output,
                 width, tokens, bits,
             )
+            if pointer_cache is not None:
+                stable = _cached_pointers(
+                    pointer_cache, 2 if name == "k" else 3,
+                    (normalized, packed_mean, step, scale, book, back, payload),
+                )
+                direct_args = (
+                    rotated.data_ptr(), mean.data_ptr(), *stable,
+                    row_base, head_base, offset_output, width, tokens, bits,
+                )
+            else:
+                direct_args = None
             _launch(
                 _center_encode_block,
                 (rows,),
@@ -433,10 +457,18 @@ def center_encode(
                 ),
                 stream,
                 device,
+                direct_args=direct_args,
                 num_warps=warps,
                 enable_fp_fusion=False,
             )
             if fit_scale:
+                if pointer_cache is not None:
+                    fit_ptrs = _cached_pointers(
+                        pointer_cache, 1, (normalized, payload, book, scale),
+                    )
+                    fit_args = (*fit_ptrs, row_base, width, bits, offset_output)
+                else:
+                    fit_args = None
                 _launch(
                     _fit_scale_block,
                     (rows,),
@@ -450,6 +482,7 @@ def center_encode(
                     ),
                     stream,
                     device,
+                    direct_args=fit_args,
                 )
         else:
             flat = rotated.view(-1, width)
@@ -539,6 +572,7 @@ def center_encode(
 def center_encode_pair(
     rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *,
     out=None, fit_scale=False, arena=None, slot=0, internal_aligned=False,
+    pointer_cache=None,
 ):
     """Center and encode key and value blocks in one paired launch.
 
@@ -660,6 +694,25 @@ def center_encode_pair(
                 payload_k, payload_v, row_base, head_base, offset_output,
                 width, tokens, key_bits, value_bits,
             )
+            if pointer_cache is not None:
+                stable = _cached_pointers(
+                    pointer_cache, 0,
+                    (
+                        normalized_k, normalized_v,
+                        packed_mean_k, packed_mean_v, step_k, step_v,
+                        scale_k, scale_v, book, back_k, back_v,
+                        payload_k, payload_v,
+                    ),
+                )
+                direct_args = (
+                    rotated_k.data_ptr(), rotated_v.data_ptr(),
+                    mean_k.data_ptr(), mean_v.data_ptr(),
+                    *stable,
+                    row_base, head_base, offset_output,
+                    width, tokens, key_bits, value_bits,
+                )
+            else:
+                direct_args = None
             _launch(
                 _center_encode_pair_block,
                 (rows, 2),
@@ -671,10 +724,18 @@ def center_encode_pair(
                 ),
                 stream,
                 device,
+                direct_args=direct_args,
                 num_warps=warps,
                 enable_fp_fusion=False,
             )
             if fit_scale:
+                if pointer_cache is not None:
+                    fit_ptrs = _cached_pointers(
+                        pointer_cache, 1, (normalized_v, payload_v, book, scale_v),
+                    )
+                    fit_args = (*fit_ptrs, row_base, width, value_bits, offset_output)
+                else:
+                    fit_args = None
                 _launch(
                     _fit_scale_block,
                     (rows,),
@@ -688,6 +749,7 @@ def center_encode_pair(
                     ),
                     stream,
                     device,
+                    direct_args=fit_args,
                 )
         else:
             flat_k = rotated_k.view(-1, width)
@@ -1715,7 +1777,9 @@ def rotate_pair_for_sealing(rows_k, rows_v, signs):
     return out[0], out[1]
 
 
-def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None, internal_aligned=False):
+def rotate_pair_for_sealing_stacked(
+    rows_k, rows_v, signs, *, tokens=None, internal_aligned=False, pointer_cache=None,
+):
     """Rotate keys and values into one buffer so a single mean covers both."""
     if rows_v.shape != rows_k.shape or rows_v.dtype != rows_k.dtype or rows_v.device != rows_k.device:
         raise ValueError("SealKV CUDA paired rotation requires matching key and value rows")
@@ -1730,6 +1794,7 @@ def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None, inter
         raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
     strides, heads, token_count = layout_k if layout_k else ((), 0, 0)
     device = rows_k.device.index
+    log_dim = width.bit_length() - 1
     signature = (
         (
             (rows_k.dtype, True),
@@ -1747,25 +1812,38 @@ def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None, inter
             (torch.float32, True),
         )
     )
+    if pointer_cache is not None:
+        rk_ptr, rv_ptr, signs_ptr = _cached_pointers(
+            pointer_cache, 4, (rows_k, rows_v, signs),
+        )
+        out_ptr = out.data_ptr()
+        out1_ptr = out_ptr + out[0].numel() * 4
+        direct_args = (
+            rk_ptr, rv_ptr, signs_ptr, out_ptr, out1_ptr,
+            width, log_dim, strides, heads, token_count,
+        )
+    else:
+        direct_args = None
     with _device_context(device):
         _launch(
             _rotate_pair_rows,
             (out.numel() // (2 * width), 2),
             (
                 rows_k, rows_v, signs, out[0], out[1],
-                width, width.bit_length() - 1, strides, heads, token_count,
+                width, log_dim, strides, heads, token_count,
             ),
             (
                 "rotate_pair",
                 signature,
                 width,
-                width.bit_length() - 1,
+                log_dim,
                 strides,
                 heads,
                 token_count,
             ),
             _current_stream(device),
             device,
+            direct_args=direct_args,
         )
     return out
 
@@ -1982,13 +2060,17 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, direc
     compiled, runners, direct = entry
     if compiled is False:
         return kernel[grid](*args, **options)
+    grid_len = len(grid)
+    grid_x = grid[0]
+    grid_y = grid[1] if grid_len > 1 else 1
+    grid_z = grid[2] if grid_len > 2 else 1
     if direct is not None and (direct_ready if direct_ready is not None else _direct_launch_ready()):
         launch, function, metadata, cooperative, pdl, annotations, signature = direct
         launch_args = args if direct_args is None else direct_args
         return launch(
-            grid[0],
-            grid[1] if len(grid) > 1 else 1,
-            grid[2] if len(grid) > 2 else 1,
+            grid_x,
+            grid_y,
+            grid_z,
             stream,
             function,
             cooperative,
@@ -2003,7 +2085,7 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, direc
             signature,
             launch_args,
         )
-    shape = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
+    shape = (grid_x, grid_y, grid_z)
     runner = runners.get(shape)
     if runner is None:
         try:
@@ -2156,7 +2238,13 @@ def _packed_attention(
         # them through the grouped dots and round only the output to BF16.
         qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
         merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
-        q_sig = _tensor_sig(q)
+        direct_ready = _direct_launch_ready()
+        if direct_ready:
+            q_ptr = q.data_ptr()
+            q_sig = (q.dtype, q_ptr & 15 == 0)
+        else:
+            q_ptr = None
+            q_sig = _tensor_sig(q)
         qr_sig = (rotation_dtype, True) if rotated else q_sig
         if internal_aligned:
             sink_k_sig = (sink_k.dtype, True)
@@ -2172,7 +2260,6 @@ def _packed_attention(
             tail_v_sig = _tensor_sig(tail_v)
             book_sig = _tensor_sig(book)
             signs_sig = _tensor_sig(signs)
-        direct_ready = _direct_launch_ready()
         stable_ptrs = None
         tail_k_ptr = tail_v_ptr = None
         if direct_ready:
@@ -2238,11 +2325,10 @@ def _packed_attention(
                 tail_v_ptr = tail_v.data_ptr()
                 if pointer_cache is not None:
                     pointer_cache[2] = (tail_k, tail_v, tail_k_ptr, tail_v_ptr)
-            q_ptr = q.data_ptr()
             qr_ptr = qr.data_ptr() if rotated else q_ptr
             out_ptr = out.data_ptr()
         else:
-            q_ptr = qr_ptr = out_ptr = None
+            qr_ptr = out_ptr = None
         if rotated:
             _launch(
                 _rotate_rows,
@@ -2259,34 +2345,44 @@ def _packed_attention(
                 ),
             )
         tail_rows = tail_length if tail_length is not None else tail_k.shape[-2]
-        if append and len(append) > 2:
+        append_len = len(append) if append else 0
+        if append_len > 2:
             tail_len = tail_rows + 1 - append[5]
-        elif append:
+        elif append_len:
             tail_len = tail_rows + 1
         else:
             tail_len = tail_rows
         tail_stride = tail_k.stride(1)
-        if append:
-            if len(append) == 2:
-                append_sig = (_tensor_sig(append[0]), _tensor_sig(append[1]))
+        if append_len:
+            if direct_ready:
+                append_k_ptr = append[0].data_ptr()
+                append_v_ptr = append[1].data_ptr()
+                append_k_sig = (append[0].dtype, append_k_ptr & 15 == 0)
+                append_v_sig = (append[1].dtype, append_v_ptr & 15 == 0)
+            else:
+                append_k_ptr = append_v_ptr = None
+                append_k_sig = _tensor_sig(append[0])
+                append_v_sig = _tensor_sig(append[1])
+            if append_len == 2:
+                append_sig = (append_k_sig, append_v_sig)
                 append_spec = ()
             elif internal_aligned:
                 append_sig = (
-                    _tensor_sig(append[0]),
-                    _tensor_sig(append[1]),
+                    append_k_sig,
+                    append_v_sig,
                     (append[2].dtype, True),
                     (append[3].dtype, True),
                 )
             else:
                 append_sig = (
-                    _tensor_sig(append[0]),
-                    _tensor_sig(append[1]),
+                    append_k_sig,
+                    append_v_sig,
                     _tensor_sig(append[2]),
                     _tensor_sig(append[3]),
                 )
-            if len(append) > 2:
+            if append_len > 2:
                 append_rest = append[4:]
-                if len(append_rest) == 3:
+                if append_len == 7:
                     a0, a1, a2 = append_rest
                     append_spec = (
                         _specialization(a0) if type(a0) is int else a0,
@@ -2302,16 +2398,16 @@ def _packed_attention(
             append_sig = ()
             append_spec = ()
         append_ptr = ()
-        if stable_ptrs is not None and append:
-            if len(append) == 2:
-                append_ptr = (append[0].data_ptr(), append[1].data_ptr())
+        if stable_ptrs is not None and append_len:
+            if append_len == 2:
+                append_ptr = (append_k_ptr, append_v_ptr)
             else:
                 out_k_ptr = tail_k_ptr if append[2] is tail_k else append[2].data_ptr()
                 out_v_ptr = tail_v_ptr if append[3] is tail_v else append[3].data_ptr()
-                if len(append) == 7:
+                if append_len == 7:
                     append_ptr = (
-                        append[0].data_ptr(),
-                        append[1].data_ptr(),
+                        append_k_ptr,
+                        append_v_ptr,
                         out_k_ptr,
                         out_v_ptr,
                         append[4],
@@ -2320,8 +2416,8 @@ def _packed_attention(
                     )
                 else:
                     append_ptr = (
-                        append[0].data_ptr(),
-                        append[1].data_ptr(),
+                        append_k_ptr,
+                        append_v_ptr,
                         out_k_ptr,
                         out_v_ptr,
                         *append[4:],
