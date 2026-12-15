@@ -10,6 +10,15 @@ from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
+def _text_mlp_key(name: str, source: str, target: str) -> str:
+    for prefix in ("language_model.model.layers.", "model.layers."):
+        if name.startswith(prefix):
+            layer, sep, tail = name[len(prefix):].partition(".")
+            if sep and tail.startswith(f"{source}."):
+                return f"{prefix}{layer}.{target}.{tail[len(source) + 1:]}"
+    return name
+
+
 class Llama4QModel(BaseQModel):
     # some bug in the attention_mask of transformers.modeling_llama4,
     # so batch quantization for Llama4 is temporarily not supported.
@@ -43,14 +52,22 @@ class Llama4QModel(BaseQModel):
         return getattr(config, "text_config", config)
 
     @classmethod
-    def _drop_dense_feed_forward(cls, tree):
-        """Remove the dense ``feed_forward`` fallback from every tree variant."""
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        return _text_mlp_key(name, "feed_forward", "mlp")
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        return _text_mlp_key(name, "mlp", "feed_forward")
+
+    @classmethod
+    def _drop_dense_mlp(cls, tree):
+        """Remove the dense ``mlp`` fallback from every tree variant."""
 
         for variant in cls._iter_module_tree_variants(tree):
             for item in variant:
                 if not isinstance(item, dict):
                     continue
-                branch = item.get("feed_forward:moe")
+                branch = item.get("mlp:moe")
                 if isinstance(branch, dict):
                     branch.pop("", None)
 
@@ -65,7 +82,7 @@ class Llama4QModel(BaseQModel):
             # any decoder layer, so the dense fallback #4245 declared for
             # Maverick's interleaved layers cannot resolve. Drop it instead of
             # relaxing `layer_modules_strict` for the whole family (#4689).
-            cls._drop_dense_feed_forward(tree)
+            cls._drop_dense_mlp(tree)
         return tree
 
     module_tree = [
@@ -77,7 +94,7 @@ class Llama4QModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "feed_forward:moe": {
+            "mlp:moe": {
                 "router": ("router:!",), # Llama4Router.forward() returns two values, skipping its quantization.
                 "experts:0": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
@@ -119,7 +136,7 @@ class Llama4TextQModel(Llama4QModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "feed_forward:moe": {
+            "mlp:moe": {
                 "router": ("router:!",),
                 "experts:0": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),

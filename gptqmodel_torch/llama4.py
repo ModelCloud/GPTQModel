@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from .attention import eager_gqa
+from .checkpoint import rename_checkpoint_keys
 from .llama import _AppendCache, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .llama4_layers import Llama4Router, Llama4TextMLP, _rotate
 from .llama4_vision import (
@@ -104,24 +105,37 @@ class _Llama4Layer(nn.Module):
         self.post_attention_layernorm = _RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.self_attn = _Llama4Attention(config, index, heads, kv, dim, group)
         linear = partial(packed_linear, config, group_size=group)
-        self.feed_forward = _SparseMLP(cfg, linear) if index in cfg.moe_layers else Llama4TextMLP(cfg, linear=linear)
+        self.mlp = _SparseMLP(cfg, linear) if index in cfg.moe_layers else Llama4TextMLP(cfg, linear=linear)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        return x + self.feed_forward(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 def expert_index(index, config, prefix=""):
+    index = rename_checkpoint_keys(
+        index, lambda name: name.replace(".feed_forward.", ".mlp."), "Llama 4",
+    )
     return normalize_expert_index(
         index, config["local_experts"], config["hidden_size"], config["intermediate_size"], "Llama 4",
-        module="feed_forward", layers=prefix + "model.layers", transposed=True,
+        module="mlp", layers=prefix + "model.layers", transposed=True,
     )
+
+
+def _export_text_mlp_key(name):
+    for prefix in ("language_model.model.layers.", "model.layers."):
+        if name.startswith(prefix):
+            layer, sep, tail = name[len(prefix):].partition(".")
+            if sep and tail.startswith("mlp."):
+                return f"{prefix}{layer}.feed_forward.{tail[4:]}"
+    return name
 
 
 class StandaloneLlama4Text(_StandaloneDecoder):
     family = "llama4_text"
     layer_class = _Llama4Layer
     chunked_attention = True
+    checkpoint_export_key = staticmethod(_export_text_mlp_key)
 
     def __init__(self, config):
         cfg = {
@@ -218,6 +232,7 @@ class _VisionTower(nn.Module):
 class StandaloneLlama4(_ImageTokenDecoder):
     tied_embedding_key = "language_model.model.token_embedding.weight"
     tied_head_key = "language_model.lm_head.weight"
+    checkpoint_export_key = staticmethod(_export_text_mlp_key)
 
     def __init__(self, config):
         nn.Module.__init__(self)

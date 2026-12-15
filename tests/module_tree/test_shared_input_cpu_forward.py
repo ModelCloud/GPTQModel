@@ -266,7 +266,7 @@ CASES = {
             num_experts_per_tok=2,
             head_dim=16,
         ),
-        [("feed_forward.experts.0.gate_proj", "feed_forward.experts.0.up_proj")],
+        [("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj")],
     ),
     "glm": (
         lambda: _vendored_cfg(
