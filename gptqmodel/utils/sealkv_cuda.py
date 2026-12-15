@@ -1034,11 +1034,11 @@ if tl is not None:
             pos = 128 + blocks * 16 + t
             offset = (kvrow.to(tl.int64) * tail_stride + t * D)[:, None] + col[None, :]
             if len(APPEND):
-                new_k, new_v, out_k, out_v, kb, kh, kd, vb, vh, vd, IN_PLACE = APPEND
+                new_k, new_v, out_k, out_v, kb, kh, kd, vb, vh, vd, IN_PLACE, SHIFT, OUT_STRIDE = APPEND
                 old = t < tail - 1
                 added = (t == tail - 1)[:, None]
-                k = tl.load(TK + offset, old[:, None], 0)
-                v = tl.load(TV + offset, old[:, None], 0)
+                k = tl.load(TK + offset + SHIFT * D, old[:, None], 0)
+                v = tl.load(TV + offset + SHIFT * D, old[:, None], 0)
                 if (split - 128 // T) == (tail - 1) // T:
                     batch = (kvrow // (QH // GROUP)).to(tl.int64)
                     head = (kvrow % (QH // GROUP)).to(tl.int64)
@@ -1047,11 +1047,11 @@ if tl is not None:
                     k = tl.where(added, key[None, :], k)
                     v = tl.where(added, value[None, :], v)
                     if IN_PLACE:
-                        dest = kvrow.to(tl.int64) * tail_stride + (tail - 1) * D + col
+                        dest = kvrow.to(tl.int64) * OUT_STRIDE + (tail - 1) * D + col
                         tl.store(out_k + dest, key)
                         tl.store(out_v + dest, value)
                 if not IN_PLACE:
-                    dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+                    dest = (kvrow.to(tl.int64) * OUT_STRIDE + t * D)[:, None] + col[None, :]
                     tl.store(out_k + dest, k, valid[:, None])
                     tl.store(out_v + dest, v, valid[:, None])
             else:
@@ -1609,7 +1609,7 @@ def _packed_attention(
                 stream,
                 device,
             )
-        tail_len = tail["k"].shape[-2] + bool(append)
+        tail_len = tail["k"].shape[-2] + 1 - append[11] if append else tail["k"].shape[-2]
         tail_stride = tail["k"].stride(1)
         group = qheads // heads
         mask_tensor = mask if mask is not None else query
@@ -1707,7 +1707,10 @@ def _packed_attention(
                 _specialization(strides[0]),
                 _specialization(strides[1]),
                 _specialization(strides[2]),
-                tuple(append[4:]) if append else (),
+                tuple(
+                    _specialization(value) if type(value) is int else value
+                    for value in append[4:]
+                ) if append else (),
             ),
             stream,
             device,

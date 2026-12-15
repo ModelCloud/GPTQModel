@@ -744,13 +744,15 @@ class SealKVLayer(TurboQuantLayer):
                 scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
                 next_key, next_value = scratch.unbind()
                 new_tail = {"k": next_key, "v": next_value}
+                out_stride = (tokens + 1) * dim
             else:
                 new_tail = _DenseTail(reserved, tokens + 1)
+                out_stride = self.window * dim
             append = (
                 key, value, new_tail["k"], new_tail["v"],
                 key.stride(0), key.stride(1), key.stride(3),
                 value.stride(0), value.stride(1), value.stride(3),
-                reserved is not None,
+                reserved is not None, 0, out_stride,
             )
             arena = self._arena
         elif (
@@ -772,22 +774,24 @@ class SealKVLayer(TurboQuantLayer):
             }
             self._validate_update(key, value)
             self._seal({n: tail[n][..., :self.block_size, :] for n in ("k", "v")}, out=slot)
+            batch, heads, _, dim = tail["k"].shape
+            length = self.window - self.block_size + 1
             if self.batch_size > 1:
-                storage = {
-                    n: tail[n].new_empty((*tail[n].shape[:-2], self.window, tail[n].shape[-1]))
-                    for n in ("k", "v")
-                }
-                for n, x in (("k", key), ("v", value)):
-                    storage[n][..., : self.window - self.block_size, :].copy_(
-                        tail[n][..., self.block_size:, :],
-                    )
-                    storage[n][..., self.window - self.block_size : self.window - self.block_size + 1, :].copy_(x)
-                tail = _DenseTail(storage, self.window - self.block_size + 1)
+                scratch = key.new_empty((2, batch, heads, self.window, dim))
+                next_key, next_value = scratch.unbind()
+                new_tail = _DenseTail({"k": next_key, "v": next_value}, length)
+                out_stride = self.window * dim
             else:
-                tail = {
-                    n: torch.cat((tail[n][..., self.block_size:, :], x), -2)
-                    for n, x in (("k", key), ("v", value))
-                }
+                scratch = key.new_empty((2, batch, heads, length, dim))
+                next_key, next_value = scratch.unbind()
+                new_tail = {"k": next_key, "v": next_value}
+                out_stride = length * dim
+            append = (
+                key, value, new_tail["k"], new_tail["v"],
+                key.stride(0), key.stride(1), key.stride(3),
+                value.stride(0), value.stride(1), value.stride(3),
+                False, self.block_size, out_stride,
+            )
             chunks = chunks[:-1] + [_ArenaBlock(self._arena, used), tail]
             arena = self._arena
         else:
