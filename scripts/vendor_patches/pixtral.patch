@@ -45,13 +45,14 @@
  def _num_image_tokens(image_size: tuple[int, int], patch_size: tuple[int, int]) -> int:
 --- a/pixtral/processing_pixtral.py
 +++ b/pixtral/processing_pixtral.py
-@@ -25,7 +25,8 @@
+@@ -24,7 +24,9 @@
+     ProcessingKwargs,
      ProcessorMixin,
  )
- from transformers.utils import is_vision_available
--from ...runtime import auto_docstring, logging
+-from ...runtime import auto_docstring, is_vision_available, logging
++from ...runtime import is_vision_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
- from transformers.utils.import_utils import requires
+ from ...runtime import requires
  

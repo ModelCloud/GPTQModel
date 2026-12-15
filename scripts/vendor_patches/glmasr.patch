@@ -36,13 +36,14 @@
  
 --- a/glmasr/processing_glmasr.py
 +++ b/glmasr/processing_glmasr.py
-@@ -22,7 +22,8 @@
+@@ -21,7 +21,9 @@
+ from transformers.feature_extraction_utils import BatchFeature
  from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
  from transformers.tokenization_utils_base import TextInput
- from transformers.utils import is_torch_available
--from ...runtime import auto_docstring, logging
+-from ...runtime import auto_docstring, is_torch_available, logging
++from ...runtime import is_torch_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
- from transformers.utils.import_utils import requires
+ from ...runtime import requires
  

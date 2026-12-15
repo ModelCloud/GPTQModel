@@ -19,7 +19,7 @@ import torch
 
 from transformers.image_processing_utils import BatchFeature
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import (
+from ...runtime import (
     is_torch_available,
     is_torchvision_available,
     is_torchvision_v2_available,

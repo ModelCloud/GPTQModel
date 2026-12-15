@@ -766,7 +766,7 @@ def _resolve_backend(backend, use_fast):
     if backend is None and use_fast is not None:
         backend = "torchvision" if use_fast else "pil"
     if backend is None:
-        from transformers.utils import is_torchvision_available
+        from ...runtime import is_torchvision_available
 
         backend = "torchvision" if is_torchvision_available() else "pil"
     return backend

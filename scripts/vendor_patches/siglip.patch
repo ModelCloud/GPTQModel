@@ -41,7 +41,7 @@
  
 --- a/siglip/tokenization_siglip.py
 +++ b/siglip/tokenization_siglip.py
-@@ -22,17 +22,14 @@
+@@ -22,16 +22,14 @@
  from shutil import copyfile
  from typing import TYPE_CHECKING, Any
  
@@ -55,13 +55,13 @@
  
  if TYPE_CHECKING:
      from transformers.tokenization_utils_base import TextInput
--from transformers.utils import requires_backends
- from ...runtime import logging
--from transformers.utils.import_utils import requires
+-from ...runtime import logging, requires_backends
+-from ...runtime import requires
++from ...runtime import logging
  
  
  logger = logging.get_logger(__name__)
-@@ -43,7 +40,6 @@
+@@ -42,7 +40,6 @@
  SPIECE_UNDERLINE = "▁"
  
  
@@ -69,7 +69,7 @@
  class SiglipTokenizer(SentencePieceBackend):
      """
      Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
-@@ -100,8 +96,6 @@
+@@ -99,8 +96,6 @@
          do_lower_case=True,
          **kwargs,
      ) -> None:
@@ -78,7 +78,7 @@
          pad_token = (
              AddedToken(pad_token, rstrip=True, lstrip=True, normalized=False, special=True)
              if isinstance(pad_token, str)
-@@ -241,7 +235,7 @@
+@@ -240,7 +235,7 @@
          if not hasattr(self, "sp_model_kwargs"):
              self.sp_model_kwargs = {}
  

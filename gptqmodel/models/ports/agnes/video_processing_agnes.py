@@ -21,11 +21,10 @@ import torch
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import ChannelDimension, PILImageResampling, SizeDict, get_image_size
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import is_torchvision_available
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import VideoMetadata, group_videos_by_shape, reorder_videos
 
-from ..runtime import TensorType, logging
+from ..runtime import TensorType, is_torchvision_available, logging
 from .image_processing_agnes import _resolve_pixel_size
 
 

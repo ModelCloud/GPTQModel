@@ -24,11 +24,11 @@ from transformers.processing_utils import (
     ProcessingKwargs,
     ProcessorMixin,
 )
-from transformers.utils import is_vision_available
+from ...runtime import is_vision_available
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr
-from transformers.utils.import_utils import requires
+from ...runtime import requires
 
 
 if is_vision_available():

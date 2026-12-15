@@ -144,7 +144,8 @@ Modeling code imports framework primitives from
 | `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, output dataclasses, the generic task heads |
 | `runtime.decorators` | `auto_docstring`, `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr` |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
-| `runtime.generic` | `ExplicitEnum`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast` |
+| `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, torch/numpy type predicates |
+| `runtime.import_utils` | optional-dependency availability checks (`is_torch_available`, `is_vision_available`, `is_torchvision_available`, ...), torch version comparisons, `requires`, `requires_backends` |
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |
 | `runtime.kwargs` | `accepts_precomputed_kwargs` |
 | `runtime.initialization` | the guarded tensor initializers, imported as `init` |

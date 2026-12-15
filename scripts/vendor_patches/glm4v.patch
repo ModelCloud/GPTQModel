@@ -107,11 +107,12 @@
  
 --- a/glm4v/video_processing_glm4v.py
 +++ b/glm4v/video_processing_glm4v.py
-@@ -29,7 +29,8 @@
+@@ -28,7 +28,9 @@
+     SizeDict,
  )
  from transformers.processing_utils import Unpack, VideosKwargs
- from transformers.utils import is_torchvision_available
--from ...runtime import TensorType, auto_docstring
+-from ...runtime import TensorType, auto_docstring, is_torchvision_available
++from ...runtime import is_torchvision_available
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  from transformers.video_processing_utils import BaseVideoProcessor

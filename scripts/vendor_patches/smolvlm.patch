@@ -55,11 +55,12 @@
  class SmolVLMImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/smolvlm/processing_smolvlm.py
 +++ b/smolvlm/processing_smolvlm.py
-@@ -22,7 +22,8 @@
+@@ -21,7 +21,9 @@
+ 
  from transformers.image_utils import make_nested_list_of_images
  from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
- from transformers.utils import is_num2words_available
--from ...runtime import auto_docstring, logging
+-from ...runtime import auto_docstring, is_num2words_available, logging
++from ...runtime import is_num2words_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
@@ -67,11 +68,12 @@
  
 --- a/smolvlm/video_processing_smolvlm.py
 +++ b/smolvlm/video_processing_smolvlm.py
-@@ -28,7 +28,9 @@
+@@ -27,7 +27,10 @@
+     SizeDict,
  )
  from transformers.processing_utils import Unpack, VideosKwargs
- from transformers.utils import is_torchvision_available
--from ...runtime import TensorType, auto_docstring, logging
+-from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
++from ...runtime import is_torchvision_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType

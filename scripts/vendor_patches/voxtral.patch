@@ -27,13 +27,19 @@
  
 --- a/voxtral/processing_voxtral.py
 +++ b/voxtral/processing_voxtral.py
-@@ -22,7 +22,8 @@
+@@ -17,13 +17,13 @@
+ import io
+ 
+ from ...runtime import (
+-    auto_docstring,
+     is_mistral_common_available,
+     is_soundfile_available,
      is_torch_available,
+-    logging,
      requires_backends,
  )
--from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
- from transformers.utils.import_utils import requires
+ from ...runtime import requires
  
  
