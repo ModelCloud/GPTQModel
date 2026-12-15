@@ -38,14 +38,14 @@ class _Lfm2Experts(nn.Module):
         self.top_k = config["experts_per_token"]
         self.normalize = config["norm_topk_prob"]
         self.factor = config["routed_scaling_factor"]
-        self.gate = nn.Linear(config["hidden_size"], count, bias=False)
+        self.router = nn.Linear(config["hidden_size"], count, bias=False)
         self.register_buffer("expert_bias", torch.zeros(count) if config["use_expert_bias"] else None)
         expert_config = {**config, "intermediate_size": config["moe_intermediate_size"]}
         self.experts = nn.ModuleList(_MLP(expert_config, group) for _ in range(count))
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        weights = F.linear(tokens.float(), self.gate.weight.float()).sigmoid()
+        weights = F.linear(tokens.float(), self.router.weight.float()).sigmoid()
         scores = weights if self.expert_bias is None else weights + self.expert_bias
         selected = scores.topk(self.top_k, dim=-1).indices
         weights = weights.gather(-1, selected)
@@ -76,7 +76,7 @@ class StandaloneLfm2Moe(StandaloneLfm2):
         # and the released `feed_forward`/`w1`/`w2`/`w3` spellings.
         index = rename_checkpoint_keys(
             index,
-            lambda key: key.replace(".feed_forward.", ".mlp.").replace(".mlp.router.", ".mlp.gate."),
+            lambda key: key.replace(".feed_forward.", ".mlp."),
             "LFM2",
         )
         index = normalize_lfm2_mlp_index(index)
