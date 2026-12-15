@@ -240,6 +240,21 @@ def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_forma
     return payload
 
 
+def read_optional_checkpoint_metadata(model_id_or_path, filename, **kwargs):
+    """Read a sidecar JSON object from the selected local or Hub checkpoint."""
+    selection = get_config_selection_kwargs(kwargs)
+    if os.path.isdir(model_id_or_path):
+        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+    elif os.path.exists(model_id_or_path):
+        return None
+    else:
+        path = _hub_config_path(os.fspath(model_id_or_path), filename, selection)
+        if path is None:
+            return None
+        root = path.parent
+    return checkpoint_config(root, filename, optional=True)
+
+
 def _hub_config_path(repo_id, filename, selection):
     # Keep legacy transport options on the compatibility path.
     if any(key in selection for key in ("proxies", "resume_download", "_commit_hash")):

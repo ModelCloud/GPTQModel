@@ -3,9 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Configuration for the pinned XVERSE dense, 256K and MoE implementations."""
 
-import json
+from gptqmodel_torch.checkpoint_metadata import read_optional_checkpoint_metadata
 
-from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
 
 
@@ -137,28 +136,16 @@ class XverseConfig(ModelingConfig):
         )
 
     @classmethod
-    def get_config_dict(cls, pretrained_model_name_or_path, **kwargs):
-        data, remaining = super().get_config_dict(pretrained_model_name_or_path, **kwargs)
-        # This private HF4 execution preference is not an architecture field.
-        # Explicit caller attn_implementation still reaches the TF5 validator.
+    def _read_pretrained_config_dict(cls, model_id_or_path, **kwargs):
+        data, remaining = super()._read_pretrained_config_dict(model_id_or_path, **kwargs)
+        # Checkpoint metadata must not choose an execution backend.
         data.pop("_attn_implementation", None)
         if "xverse_rope_persistent" not in data:
-            hub_kwargs = {
-                k: kwargs[k]
-                for k in ("cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder")
-                if k in kwargs
-            }
             for name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
-                index = cached_file(
-                    pretrained_model_name_or_path,
-                    name,
-                    _raise_exceptions_for_missing_entries=False,
-                    _raise_exceptions_for_connection_errors=False,
-                    **hub_kwargs,
-                )
+                index = read_optional_checkpoint_metadata(model_id_or_path, name, **kwargs)
                 if index is not None:
-                    with open(index, encoding="utf-8") as stream:
-                        keys = json.load(stream)["weight_map"]
-                    data["xverse_rope_persistent"] = any(k.endswith(".self_attn.rotary_emb.inv_freq") for k in keys)
+                    data["xverse_rope_persistent"] = any(
+                        key.endswith(".self_attn.rotary_emb.inv_freq") for key in index["weight_map"]
+                    )
                     break
         return data, remaining

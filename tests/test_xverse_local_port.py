@@ -225,8 +225,9 @@ def test_independent_full_decoder_equations_and_rotated_kv(moe, shared, kv, bias
         num_key_value_heads=kv,
         attention_bias=bias,
         rope_theta=500000 if moe else 10000,
-        _attn_implementation=implementation,
+        attn_implementation=implementation,
     )
+    assert model.config._attn_implementation == implementation
     ids = torch.tensor([[4, 9, 12, 8, 7], [7, 11, 14, 16, 18]])
     mask = torch.ones_like(ids)
     mask[1, 0] = 0
@@ -720,26 +721,28 @@ def test_generation_policy_is_loaded_saved_and_effective(tmp_path):
     assert model.generation_config.to_dict() == initial
 
 
+@pytest.mark.parametrize("subfolder", ["", "nested"])
 @pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.parametrize("index_name", ["model.safetensors.index.json", "pytorch_model.bin.index.json"])
-def test_released_index_metadata_preserves_exported_rope_without_loading_pickle(tmp_path, persistent, index_name):
+def test_released_index_metadata_preserves_exported_rope_without_loading_pickle(tmp_path, persistent, index_name, subfolder):
+    checkpoint = tmp_path / subfolder
+    checkpoint.mkdir(exist_ok=True)
     config = tiny_config(num_experts=4, moe_top_k=2)
     raw = config.to_dict()
     del raw["xverse_rope_persistent"]
     raw["_attn_implementation"] = "flash_attention_2"
-    (tmp_path / "config.json").write_text(json.dumps(raw))
+    (checkpoint / "config.json").write_text(json.dumps(raw))
     weight_map = {"model.embed_tokens.weight": "never-read.bin"}
     if persistent:
         weight_map["model.layers.0.self_attn.rotary_emb.inv_freq"] = "never-read.bin"
-    (tmp_path / index_name).write_text(json.dumps({"weight_map": weight_map}))
-    loaded = load_model_config(tmp_path)
+    (checkpoint / index_name).write_text(json.dumps({"weight_map": weight_map}))
+    loaded = load_model_config(tmp_path, subfolder=subfolder)
     assert loaded.xverse_rope_persistent is persistent
     assert loaded._attn_implementation is None
-    assert XverseQModel.loader.from_config(loaded).config._attn_implementation == "sdpa"
-    with pytest.raises(ValueError, match="Flash Attention 2"):
-        XverseQModel.loader.from_config(loaded, attn_implementation="flash_attention_2")
-    # Attention dispatches through ALL_ATTENTION_FUNCTIONS.
-    assert XverseForCausalLM.is_backend_compatible()
+    model = XverseQModel.loader.from_config(loaded)
+    assert ("model.layers.0.self_attn.rotary_emb.inv_freq" in model.state_dict()) is persistent
+    assert model.config._attn_implementation == "sdpa"
+    assert XverseQModel.loader.from_config(loaded, attn_implementation="eager").config._attn_implementation == "eager"
     loaded.save_pretrained(tmp_path / "roundtrip")
     assert XverseQModel.loader.load_config(tmp_path / "roundtrip").xverse_rope_persistent is persistent
 
