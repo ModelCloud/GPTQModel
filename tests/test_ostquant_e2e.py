@@ -16,6 +16,7 @@ from gptqmodel.models import base as model_base
 from gptqmodel.quantization import ost
 from gptqmodel.quantization.config import METHOD, OstQuantConfig
 from gptqmodel.quantization.ost.stage import staged_checkpoint_path
+from gptqmodel.utils.tied_weights import lm_head_is_tied
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -26,9 +27,11 @@ _CALIBRATION_TEXTS = [
 ] * 2
 
 
-def _build_tiny_fixture(model_dir: Path, model_type: str):
+def _build_tiny_fixture(model_dir: Path, model_type: str, *, tie_word_embeddings=None):
     from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 
+    if tie_word_embeddings is None:
+        tie_word_embeddings = model_type == "qwen2"
     write_tiny_tokenizer(model_dir, texts=_CALIBRATION_TEXTS)
     tokenizer = PreTrainedTokenizerFast.from_pretrained(model_dir)
 
@@ -47,7 +50,7 @@ def _build_tiny_fixture(model_dir: Path, model_type: str):
         pad_token_id=tokenizer.pad_token_id,
         bos_token_id=tokenizer.bos_token_id,
         eos_token_id=tokenizer.eos_token_id,
-        tie_word_embeddings=model_type == "qwen2",
+        tie_word_embeddings=tie_word_embeddings,
     )
     torch.manual_seed(0)
     model = model_class(config)
@@ -55,6 +58,29 @@ def _build_tiny_fixture(model_dir: Path, model_type: str):
         model.model.norm.weight.copy_(torch.linspace(0.5, 1.5, config.hidden_size))
     model.save_pretrained(model_dir)
     return tokenizer
+
+
+def _output_head_is_independent(model) -> bool:
+    input_embeddings = model.get_input_embeddings()
+    output_embeddings = model.get_output_embeddings()
+    if output_embeddings is input_embeddings:
+        return False
+    input_weight = getattr(input_embeddings, "weight", None)
+    output_weight = getattr(output_embeddings, "weight", None)
+    if not (torch.is_tensor(input_weight) and torch.is_tensor(output_weight)):
+        return True
+    if input_weight is output_weight:
+        return False
+    if input_weight.is_meta or output_weight.is_meta:
+        return True
+    try:
+        return not (
+            input_weight.untyped_storage().data_ptr()
+            == output_weight.untyped_storage().data_ptr()
+            and input_weight.data_ptr() == output_weight.data_ptr()
+        )
+    except Exception:
+        return True
 
 
 @pytest.mark.slow
@@ -170,6 +196,117 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         ).logits
     assert torch.isfinite(reloaded_logits).all()
     assert torch.allclose(reloaded_logits, logits, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("model_type", ["llama", "qwen2"])
+@pytest.mark.parametrize(
+    "quantize_head",
+    [pytest.param(False, id="dense_head"), pytest.param(True, id="quantized_head")],
+)
+def test_ostquant_tied_embeddings_fuse_save_and_reload(
+    tmp_path: Path, model_type, quantize_head
+):
+    """OSTQuant separates a tied head and persists the untied result."""
+
+    model_dir = tmp_path / "native"
+    quantized_dir = tmp_path / "quantized"
+    model_dir.mkdir()
+
+    tokenizer = _build_tiny_fixture(
+        model_dir, model_type, tie_word_embeddings=True
+    )
+    calibration = []
+    for text in _CALIBRATION_TEXTS:
+        encoded = tokenizer(text, return_tensors="pt")
+        calibration.append(
+            {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]}
+        )
+    encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
+
+    dense = GPTQModel.load(str(model_dir), backend=BACKEND.TORCH, device="cpu")
+    with torch.inference_mode():
+        dense_logits = dense.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits.float()
+
+    quantize_config = OstQuantConfig(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        lm_head=quantize_head,
+        device="cpu",
+        ost_steps=1,
+        ost_kl_top=8,
+        ost_seed=5,
+    )
+    model = GPTQModel.load(
+        str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+    )
+    assert (
+        model.model.get_input_embeddings().weight
+        is model.model.get_output_embeddings().weight
+    )
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    assert model.quantized is True
+    assert model.model.config.tie_word_embeddings is False
+    assert lm_head_is_tied(model.model) is False
+    assert _output_head_is_independent(model.model)
+    assert torch.equal(
+        model.model.model.norm.weight,
+        torch.ones_like(model.model.model.norm.weight),
+    )
+    if quantize_head:
+        assert model.model.lm_head.bits == quantize_config.bits
+        assert model.model.lm_head.group_size == quantize_config.group_size
+    else:
+        assert torch.is_tensor(model.model.get_output_embeddings().weight)
+        assert not torch.equal(
+            model.model.get_output_embeddings().weight,
+            model.model.get_input_embeddings().weight,
+        )
+
+    with torch.inference_mode():
+        logits = model.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits.float()
+    assert torch.isfinite(logits).all()
+    relative = ((logits - dense_logits).norm() / dense_logits.norm()).item()
+    assert relative < 0.15, f"quantized logits drifted from dense baseline: {relative:.3e}"
+
+    model.save(quantized_dir)
+    with open(quantized_dir / "config.json") as handle:
+        saved = json.load(handle)
+    assert saved["tie_word_embeddings"] is False
+
+    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    assert reloaded.model.config.tie_word_embeddings is False
+    assert _output_head_is_independent(reloaded.model)
+    if quantize_head:
+        assert reloaded.model.lm_head.bits == quantize_config.bits
+        assert reloaded.model.lm_head.group_size == quantize_config.group_size
+        assert torch.equal(reloaded.model.lm_head.qweight, model.model.lm_head.qweight)
+    else:
+        torch.testing.assert_close(
+            reloaded.model.get_output_embeddings().weight,
+            model.model.get_output_embeddings().weight,
+            rtol=0,
+            atol=0,
+        )
+    with torch.inference_mode():
+        reloaded_logits = reloaded.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits.float()
+    assert torch.isfinite(reloaded_logits).all()
+    torch.testing.assert_close(reloaded_logits, logits, atol=1e-3, rtol=1e-3)
+    reloaded_relative = (
+        (reloaded_logits - dense_logits).norm() / dense_logits.norm()
+    ).item()
+    assert reloaded_relative < 0.15
 
 
 @pytest.mark.slow

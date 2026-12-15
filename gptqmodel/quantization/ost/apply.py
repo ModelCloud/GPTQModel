@@ -10,6 +10,7 @@ from typing import Dict, Sequence
 import torch
 
 from ...utils.logger import setup_logger
+from ...utils.tied_weights import untie_output_head
 from ..config import METHOD
 from .common import extract_logits as _extract_logits
 from .state import build_ost_state, fuse_state
@@ -150,12 +151,9 @@ def apply_ostquant(
         tied = bool(getattr(model.config, "tie_word_embeddings", False)) and (
             head.weight is embedding.weight
         )
-        original_head_weight = head.weight
-        if tied:
-            head.weight = torch.nn.Parameter(
-                original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
-            )
-            model.config.tie_word_embeddings = False
+        untie_rollback = (
+            untie_output_head(model, state.head_name, head=head) if tied else None
+        )
 
         rollback = None
         try:
@@ -206,9 +204,8 @@ def apply_ostquant(
         except BaseException:
             if rollback is not None:
                 rollback()
-            if tied:
-                head.weight = original_head_weight
-                model.config.tie_word_embeddings = True
+            if untie_rollback is not None:
+                untie_rollback()
             raise
 
         stats["neutrality_relative_error"] = relative

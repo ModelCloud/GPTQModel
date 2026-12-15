@@ -120,7 +120,11 @@ from .packing import (
     _requests_auto_pack_impl,
 )
 from .tensor import tensor_buffer
-from .tied_weights import tied_weights_keys
+from .tied_weights import (
+    clear_output_head_tie,
+    output_head_module_name,
+    tied_weights_keys,
+)
 from .torch import HAS_CUDA, as_torch_device, release_pinned_host_cache, torch_empty_cache
 
 
@@ -6608,11 +6612,21 @@ def resolve_position_limit(config: Any) -> Optional[int]:
 
 def untie_word_embeddings(model: nn.Module) -> nn.Module:
     """Clone a tied output head so embedding endpoints can be quantized independently."""
+    get_output_embeddings = getattr(model, "get_output_embeddings", None)
+    output_embeddings = (
+        get_output_embeddings() if callable(get_output_embeddings) else None
+    )
+    output_head_name = (
+        output_head_module_name(model, output_embeddings)
+        if output_embeddings is not None
+        else None
+    )
     if not getattr(model.config, "tie_word_embeddings", False):
+        if output_head_name is not None:
+            clear_output_head_tie(model, output_head_name)
         return model
 
     input_embeddings = model.get_input_embeddings()
-    output_embeddings = model.get_output_embeddings()
     if input_embeddings is None or output_embeddings is None:
         raise ValueError("Cannot untie word embeddings without both input and output embedding modules.")
 
@@ -6634,6 +6648,7 @@ def untie_word_embeddings(model: nn.Module) -> nn.Module:
     if output_embeddings is not input_embeddings:
         _transfer_cpu_offload_hook(model, output_embeddings, new_head)
     model.set_output_embeddings(new_head)
+    clear_output_head_tie(model, output_head_name)
     return model
 
 

@@ -1234,7 +1234,7 @@ def _save_module_replacement_safetensors(
     config = getattr(model, "config", None)
     # The loaded model's snapshot already resolved tying from the decoder config
     # and the checkpoint (#4799); the config.json flag is only a fallback.
-    resolved_tie = lm_head_is_tied(model)
+    resolved_tie = lm_head_is_tied(model, prefer_runtime=True)
     tie_word_embeddings = word_embeddings_tied(config)
     if resolved_tie is not None:
         tie_word_embeddings = resolved_tie
@@ -2578,7 +2578,11 @@ def ModelWriter(cls):
             # distinct head (#4799). A packed head cannot be tied to the input
             # embedding, and the loader resolves that pair as untied, so
             # recording `true` would make the saved checkpoint unloadable.
-            resolved_tie = lm_head_is_tied(self.model)
+            resolved_tie = lm_head_is_tied(
+                self.model,
+                getattr(self, "lm_head", "lm_head"),
+                prefer_runtime=True,
+            )
             if resolved_tie is not None:
                 tie_word_embeddings = resolved_tie
             if isinstance(output_head, BaseQuantLinear):
@@ -2698,7 +2702,11 @@ def ModelWriter(cls):
         # embedding, and the loader resolves that pair as untied, so persist
         # the resolved decision or the saved checkpoint cannot be reloaded
         # (#4799, #9666).
-        resolved_tie = lm_head_is_tied(self.model)
+        resolved_tie = lm_head_is_tied(
+            self.model,
+            getattr(self, "lm_head", "lm_head"),
+            prefer_runtime=True,
+        )
         if resolved_tie is not None:
             config.tie_word_embeddings = resolved_tie
         output_embeddings = self.get_output_embeddings() if callable(

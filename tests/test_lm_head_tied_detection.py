@@ -11,6 +11,13 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.looper.module_looper import ModuleLooper
+from gptqmodel.quantization.rotation.rotation import fuse_layer_norms
+from gptqmodel.utils.model import untie_word_embeddings
+from gptqmodel.utils.tied_weights import (
+    retie_tied_weights,
+    snapshot_materialized_tied_weights,
+    tied_weights_keys,
+)
 
 
 class _TiedModel(nn.Module):
@@ -120,3 +127,65 @@ def test_resolved_tied_snapshot_wins_over_independent_storage():
     model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
 
     assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def _tied_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    return LlamaForCausalLM(
+        LlamaConfig(
+            hidden_size=32,
+            intermediate_size=64,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            num_hidden_layers=1,
+            vocab_size=64,
+            tie_word_embeddings=True,
+        )
+    )
+
+
+def test_untie_word_embeddings_clears_snapshot_so_retie_keeps_head_independent():
+    model = _tied_llama()
+    snapshot_materialized_tied_weights(model)
+    assert tied_weights_keys(model) == {
+        "lm_head.weight": "model.embed_tokens.weight"
+    }
+
+    untie_word_embeddings(model)
+
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+    assert tied_weights_keys(model) == {}
+    assert model.all_tied_weights_keys == {}
+    assert retie_tied_weights(model) is False
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+
+
+def test_rotation_untie_clears_snapshot_so_retie_keeps_head_independent():
+    model = _tied_llama()
+    snapshot_materialized_tied_weights(model)
+
+    fuse_layer_norms(
+        model,
+        "model.norm",
+        "model.layers",
+        "lm_head",
+        untie_output_head=True,
+    )
+
+    assert model.config.tie_word_embeddings is False
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+    assert tied_weights_keys(model) == {}
+    assert model.all_tied_weights_keys == {}
+    assert retie_tied_weights(model) is False
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+
+
+def test_retie_respects_an_explicit_config_untie_with_a_stale_snapshot():
+    model = _TiedModel(tie_word_embeddings=False, declared=True)
+    model.lm_head.weight = nn.Parameter(model.embed_tokens.weight.detach().clone())
+    model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+    model.all_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+
+    assert retie_tied_weights(model) is False
+    assert model.lm_head.weight is not model.embed_tokens.weight

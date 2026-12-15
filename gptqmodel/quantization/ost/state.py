@@ -27,6 +27,7 @@ from torch.utils.checkpoint import checkpoint
 from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
 from ...utils.metal_linalg import eigh as _metal_eigh
+from ...utils.tied_weights import untie_output_head
 from ..rotation.hadamard_utils import hadamard_supported, random_hadamard_matrix
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
@@ -965,6 +966,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
     head = model.get_submodule(state.head_name)
     original_head_weight = head.weight
     tied_parameter = tied and original_head_weight is embedding.weight
+    untie_rollback = None
 
     def backup(parameter: torch.nn.Parameter) -> None:
         if not any(existing is parameter for existing, _ in backups):
@@ -994,17 +996,13 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
         with torch.no_grad():
             for parameter, value in backups:
                 parameter.copy_(value)
-            if tied_parameter:
-                head.weight = original_head_weight
-                model.config.tie_word_embeddings = True
+        if untie_rollback is not None:
+            untie_rollback()
 
     if tied_parameter:
         # Folding the final norm into the head requires an independent head
         # weight; a tied head would otherwise corrupt the embedding.
-        head.weight = torch.nn.Parameter(
-            original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
-        )
-        model.config.tie_word_embeddings = False
+        untie_rollback = untie_output_head(model, state.head_name, head=head)
 
     storage_dtype = state.dtype
     dtype = _work_dtype(storage_dtype)

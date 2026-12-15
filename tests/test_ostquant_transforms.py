@@ -25,6 +25,12 @@ from gptqmodel.quantization.ost.state import (
     streamed_layer_parameters,
 )
 from gptqmodel.quantization.quantizer import FitLimits, Quantizer
+from gptqmodel.utils.tied_weights import (
+    lm_head_is_tied,
+    retie_tied_weights,
+    snapshot_materialized_tied_weights,
+    tied_weights_keys,
+)
 
 
 class _Owner:
@@ -176,6 +182,44 @@ def test_fusion_is_neutral_and_rollback_restores_the_model(factory, learned_qk):
     if tied:
         assert model.lm_head.weight is model.model.embed_tokens.weight
         assert model.config.tie_word_embeddings is True
+
+
+def test_fuse_state_untie_updates_snapshot_and_restores_it_on_rollback():
+    model = _qwen2_model()
+    snapshot_materialized_tied_weights(model)
+    original_snapshot = {"lm_head.weight": "model.embed_tokens.weight"}
+    assert tied_weights_keys(model) == original_snapshot
+    assert model.all_tied_weights_keys == original_snapshot
+    assert lm_head_is_tied(model) is True
+
+    state = _state(model)
+    original_embedding = model.model.embed_tokens.weight.detach().clone()
+    original_head = model.lm_head.weight.detach().clone()
+    expected_head = (
+        original_head * state.w_final.to(original_head.dtype)
+    ) @ state.r_res.to(original_head.dtype)
+
+    rollback = fuse_state(state, model)
+    try:
+        assert model.lm_head.weight is not model.model.embed_tokens.weight
+        assert model.config.tie_word_embeddings is False
+        assert tied_weights_keys(model) == {}
+        assert model.all_tied_weights_keys == {}
+        assert lm_head_is_tied(model) is False
+        assert torch.equal(
+            model.model.norm.weight, torch.ones_like(model.model.norm.weight)
+        )
+        torch.testing.assert_close(model.lm_head.weight, expected_head, rtol=1e-5, atol=1e-6)
+        assert retie_tied_weights(model) is False
+        assert model.lm_head.weight is not model.model.embed_tokens.weight
+    finally:
+        rollback()
+
+    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.config.tie_word_embeddings is True
+    assert tied_weights_keys(model) == original_snapshot
+    assert model.all_tied_weights_keys == original_snapshot
+    assert torch.equal(model.model.embed_tokens.weight, original_embedding)
 
 
 def test_bf16_residual_is_the_storage_cast_not_the_transform():

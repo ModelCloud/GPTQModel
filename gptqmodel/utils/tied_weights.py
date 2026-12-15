@@ -33,6 +33,7 @@ it to decide whether the output head may be dropped as a duplicate.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable, Dict, Optional
 
 import torch
@@ -41,6 +42,151 @@ import torch
 # Snapshot attribute stamped on the loaded model: ``{target: source}`` parameter
 # names for the pairs the checkpoint really ties.
 TIED_WEIGHTS_SNAPSHOT_ATTR = "_gptqmodel_tied_weights_keys"
+_MISSING = object()
+
+
+@dataclass(frozen=True)
+class OutputHeadTieState:
+    """Tie metadata captured before untying the output head."""
+
+    snapshot: object
+    all_tied_weights_keys: object
+
+
+def _is_output_head_target(name: str, lm_head_name: str) -> bool:
+    return name.endswith(".weight") and name.startswith(f"{lm_head_name}.")
+
+
+def output_head_module_name(model, output_embeddings=None) -> str:
+    """Return the module path of ``model``'s output head."""
+
+    if output_embeddings is None:
+        getter = getattr(model, "get_output_embeddings", None)
+        if callable(getter):
+            try:
+                output_embeddings = getter()
+            except Exception:
+                output_embeddings = None
+    if output_embeddings is not None:
+        for name, module in model.named_modules():
+            if module is output_embeddings:
+                return name or "lm_head"
+    return "lm_head"
+
+
+def _copy_tie_attr(model, name: str):
+    if not hasattr(model, name):
+        return _MISSING
+    value = getattr(model, name)
+    return dict(value) if isinstance(value, dict) else value
+
+
+def _restore_tie_attr(model, name: str, value) -> None:
+    try:
+        if value is _MISSING:
+            if name in getattr(model, "__dict__", {}):
+                delattr(model, name)
+        else:
+            setattr(model, name, value)
+    except Exception:  # pragma: no cover - read-only proxies
+        pass
+
+
+def clear_output_head_tie(
+    model, lm_head_name: Optional[str] = None
+) -> OutputHeadTieState:
+    """Remove the output head from the runtime tie snapshot.
+
+    Both the loader snapshot and Transformers' ``all_tied_weights_keys`` are
+    updated so a later materialization or re-tie cannot replace an explicitly
+    untied head. The returned state restores both mappings on rollback.
+    """
+
+    if lm_head_name is None:
+        lm_head_name = output_head_module_name(model)
+    previous = OutputHeadTieState(
+        snapshot=_copy_tie_attr(model, TIED_WEIGHTS_SNAPSHOT_ATTR),
+        all_tied_weights_keys=_copy_tie_attr(model, "all_tied_weights_keys"),
+    )
+    snapshot = tied_weights_keys(model)
+    if snapshot is not None:
+        setattr(
+            model,
+            TIED_WEIGHTS_SNAPSHOT_ATTR,
+            {
+                target: source
+                for target, source in snapshot.items()
+                if not _is_output_head_target(target, lm_head_name)
+            },
+        )
+    all_tied = getattr(model, "all_tied_weights_keys", None)
+    if isinstance(all_tied, dict):
+        try:
+            model.all_tied_weights_keys = {
+                target: source
+                for target, source in all_tied.items()
+                if not _is_output_head_target(target, lm_head_name)
+            }
+        except Exception:  # pragma: no cover - read-only proxies
+            pass
+    return previous
+
+
+def restore_output_head_tie(model, state: OutputHeadTieState) -> None:
+    """Restore metadata captured by :func:`clear_output_head_tie`."""
+
+    _restore_tie_attr(model, TIED_WEIGHTS_SNAPSHOT_ATTR, state.snapshot)
+    _restore_tie_attr(model, "all_tied_weights_keys", state.all_tied_weights_keys)
+
+
+def untie_output_head(
+    model,
+    lm_head_name: Optional[str] = None,
+    *,
+    head=None,
+) -> Callable[[], None]:
+    """Give an output head independent storage and clear its tie metadata.
+
+    The caller decides whether the head is tied. Returns a rollback callable
+    that restores the original Parameter, config flag and tie metadata.
+    """
+
+    if lm_head_name is None:
+        lm_head_name = output_head_module_name(model)
+    if head is None:
+        head = model.get_submodule(lm_head_name)
+    original_weight = head.weight
+    head.weight = torch.nn.Parameter(
+        original_weight.detach().clone(),
+        requires_grad=original_weight.requires_grad,
+    )
+    config = getattr(model, "config", None)
+    previous_tie = (
+        getattr(config, "tie_word_embeddings", _MISSING)
+        if config is not None
+        else _MISSING
+    )
+    previous_state = clear_output_head_tie(model, lm_head_name)
+    if config is not None:
+        try:
+            config.tie_word_embeddings = False
+        except Exception:  # pragma: no cover - read-only config proxies
+            pass
+
+    def rollback() -> None:
+        head.weight = original_weight
+        if config is not None:
+            try:
+                if previous_tie is _MISSING:
+                    if hasattr(config, "tie_word_embeddings"):
+                        delattr(config, "tie_word_embeddings")
+                else:
+                    config.tie_word_embeddings = previous_tie
+            except Exception:  # pragma: no cover - read-only config proxies
+                pass
+        restore_output_head_tie(model, previous_state)
+
+    return rollback
 
 
 def text_config_tie_word_embeddings(config) -> Optional[bool]:
@@ -236,13 +382,54 @@ def tied_weights_keys(model) -> Optional[Dict[str, str]]:
     return None
 
 
-def lm_head_is_tied(model, lm_head_name: str = "lm_head") -> Optional[bool]:
+def lm_head_runtime_is_tied(model) -> Optional[bool]:
+    """Return whether the live output head shares storage with the input embedding.
+
+    ``None`` means the pair cannot be compared yet (missing modules or meta
+    parameters), so callers fall back to the load-time snapshot.
+    """
+
+    try:
+        input_embeddings = model.get_input_embeddings()
+        output_embeddings = model.get_output_embeddings()
+    except (AttributeError, TypeError, NotImplementedError):
+        return None
+    input_weight = getattr(input_embeddings, "weight", None)
+    output_weight = getattr(output_embeddings, "weight", None)
+    if not (torch.is_tensor(input_weight) and torch.is_tensor(output_weight)):
+        return None
+    if getattr(input_weight, "is_meta", False) or getattr(output_weight, "is_meta", False):
+        return None
+    if output_weight is input_weight:
+        return True
+    try:
+        return (
+            input_weight.untyped_storage().data_ptr()
+            == output_weight.untyped_storage().data_ptr()
+            and input_weight.data_ptr() == output_weight.data_ptr()
+        )
+    except Exception:  # pragma: no cover - backend without untyped_storage
+        return None
+
+
+def lm_head_is_tied(
+    model,
+    lm_head_name: str = "lm_head",
+    *,
+    prefer_runtime: bool = False,
+) -> Optional[bool]:
     """Return the snapshot's verdict for the output head.
 
     ``None`` means no snapshot exists and the caller must keep its own
-    config-based decision.
+    config-based decision. With ``prefer_runtime=True``, a materialized
+    independent head overrides a stale snapshot, which save paths need after a
+    runtime untie.
     """
 
+    if prefer_runtime:
+        runtime = lm_head_runtime_is_tied(model)
+        if runtime is not None:
+            return runtime
     snapshot = tied_weights_keys(model)
     if snapshot is None:
         return None
@@ -251,7 +438,7 @@ def lm_head_is_tied(model, lm_head_name: str = "lm_head") -> Optional[bool]:
     target = f"{lm_head_name}.weight"
     if target in snapshot:
         return True
-    return any(name.endswith(".weight") and name.startswith(f"{lm_head_name}.") for name in snapshot)
+    return any(_is_output_head_target(name, lm_head_name) for name in snapshot)
 
 
 def _get_parameter_or_buffer(model, name: str):
@@ -279,12 +466,15 @@ def retie_tied_weights(model) -> bool:
     stamped, so models loaded outside the lazy path keep their behavior.
     """
 
+    config = getattr(model, "config", None)
+    if config is not None and getattr(config, "tie_word_embeddings", None) is False:
+        # An explicit runtime untie must survive later materializations.
+        return False
     snapshot = tied_weights_keys(model)
     if snapshot is None:
         tie = getattr(model, "tie_weights", None)
         if not callable(tie):
             return False
-        config = getattr(model, "config", None)
         if config is not None and not word_embeddings_tied(config):
             return False
         tie()
