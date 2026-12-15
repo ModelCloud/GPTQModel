@@ -1219,6 +1219,40 @@ def test_batched_decode_appends_without_copying_the_protected_tail(monkeypatch):
 
 
 @pytest.mark.cuda
+def test_decode_attention_runs_without_grad_when_grad_is_enabled(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(53)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    query = torch.randn(1, 16, 1, 128, **options) * 0.125
+    if not sealkv_cuda.supported(query):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layers = [make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0] for _ in range(2)]
+    initial = torch.randn(1, 4, 640, 128, **options) * 0.125
+    key, value = (torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(2))
+    for layer in layers:
+        layer.update(initial, -initial)
+
+    with torch.no_grad():
+        expected = layers[0]._decode_attention(query, key, value, None, 128**-0.5)
+
+    seen = []
+    original = layers[1]._validate_update
+
+    def record(key_states, value_states):
+        seen.append(torch.is_grad_enabled())
+        return original(key_states, value_states)
+
+    monkeypatch.setattr(layers[1], "_validate_update", record)
+    with torch.enable_grad():
+        actual = layers[1]._decode_attention(query, key, value, None, 128**-0.5)
+    assert seen == [False]
+    assert not actual.requires_grad
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.cuda
 @torch.inference_mode()
 def test_full_tail_seals_straight_into_the_arena(monkeypatch):
     from gptqmodel.utils import sealkv_cuda

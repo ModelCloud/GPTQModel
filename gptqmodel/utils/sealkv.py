@@ -309,6 +309,8 @@ class SealKVLayer(TurboQuantLayer):
         self._arena = None
         self._arena_used = 0
         self._attention_workspace = state.attention_workspace
+        self._grouped_query_key = None
+        self._grouped_query = False
         self.mlx_backend = None
 
     def _prepare(self):
@@ -735,8 +737,20 @@ class SealKVLayer(TurboQuantLayer):
             )
         return size
 
-    @torch.no_grad()
+    def _grouped_tiles(self, query):
+        key = (query.shape[1], query.dtype, query.shape[-1])
+        if key != self._grouped_query_key:
+            self._grouped_query_key = key
+            self._grouped_query = self.cuda_backend.uses_grouped_tiles(query, self.num_heads)
+        return self._grouped_query
+
     def _decode_attention(self, query, key, value, mask, scale):
+        if torch.is_grad_enabled():
+            with torch.no_grad():
+                return self._decode_attention_impl(query, key, value, mask, scale)
+        return self._decode_attention_impl(query, key, value, mask, scale)
+
+    def _decode_attention_impl(self, query, key, value, mask, scale):
         chunks = self._chunks
         tail = chunks[-1]
         append = ()
@@ -747,7 +761,7 @@ class SealKVLayer(TurboQuantLayer):
             and self._arena is not None and self._arena_used == len(chunks) - 2
             and key.shape[-2] == 1
             and "k" in tail and tail["k"].shape[-2] < self.window
-            and self.cuda_backend.uses_grouped_tiles(query, self.num_heads)
+            and self._grouped_tiles(query)
         ):
             self._validate_update(key, value)
             batch, heads, tokens, dim = tail["k"].shape
