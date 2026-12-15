@@ -13,8 +13,8 @@ from pathlib import Path
 
 import torch
 from transformers import ProcessorMixin
-from transformers.utils import cached_file
 
+from ....utils.hub import cached_file
 from .configuration_minicpm import MiniCPMVConfig
 from .image_processing_minicpmv import MiniCPMVBatchFeature, MiniCPMVImageProcessor
 

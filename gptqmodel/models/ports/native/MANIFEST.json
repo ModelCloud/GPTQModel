@@ -300,11 +300,11 @@
   "status": "patched"
  },
  "ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py": {
-  "sha256": "5c87348c44beea896e40bc1df4379fbf3eddc1d8f9dc9cf8b5889a96e8c75e0d",
+  "sha256": "5f627e48950134444477633a0ef6e314418a35f8149192d305e81f1a2e219a0d",
   "status": "patched"
  },
  "ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py": {
-  "sha256": "81bc040bb386b8806146a2545d07fc841ccadbc9bf8b159b716c8a05eb86d195",
+  "sha256": "a3116dffa094941a7fd010efe7febbddd19891f36eb902ff380bfb5b6e801235",
   "status": "patched"
  },
  "exaone4/__init__.py": {

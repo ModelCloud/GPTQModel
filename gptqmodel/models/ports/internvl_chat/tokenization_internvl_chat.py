@@ -4,10 +4,9 @@
 
 import json
 
-from transformers.utils.hub import cached_file
-
 from gptqmodel_torch.tokenization import Tokenicer
 
+from ....utils.hub import cached_file
 from .configuration_internvl_chat import InternVLChatConfig
 
 

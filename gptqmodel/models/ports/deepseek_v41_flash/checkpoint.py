@@ -8,7 +8,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import torch
-from transformers.utils.hub import cached_file, cached_files, extract_commit_hash
 
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.deepseek_v41.checkpoint import runtime_key as _runtime_key
@@ -19,6 +18,7 @@ from ....quantization.dtype import is_fp4_packed_dtype
 from ....utils.artifact_security import validate_safetensors_file, validate_template_files
 from ....utils.backend import BACKEND
 from ....utils.checkpoint_paths import assert_source_read_allowed
+from ....utils.hub import cached_file, cached_files, extract_commit_hash
 from ....utils.macaq_triton import TRITON_AVAILABLE
 from ....utils.marlin import marlin_runtime_available, marlin_runtime_error
 from ....utils.offload import _read_safetensors_header

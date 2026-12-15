@@ -291,9 +291,8 @@ class LocateAnythingProcessor(ProcessorMixin):
 
     @classmethod
     def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
-        from transformers.utils import cached_file
-
         from ....utils.hf import load_hf_tokenizer
+        from ....utils.hub import cached_file
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)

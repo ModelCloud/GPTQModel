@@ -23,7 +23,6 @@ from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/sup
 )
 from transformers import __version__ as _FRAMEWORK_VERSION
 from transformers.initialization import no_init_weights
-from transformers.utils import cached_file
 
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
@@ -41,6 +40,7 @@ from .checkpoint_paths import (
     resolve_checkpoint_subfolder,
     validate_relative_checkpoint_path,
 )
+from .hub import cached_file
 
 
 __all__ = [
@@ -628,7 +628,7 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
             selection.setdefault("token", selection.pop("use_auth_token"))
         path = cached_file(model_id_or_path, filename, **selection)
         # All later reads from this Hub source must see the inspected revision.
-        from transformers.utils.hub import extract_commit_hash
+        from .hub import extract_commit_hash
 
         commit = extract_commit_hash(path, None)
         if commit:

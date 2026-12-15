@@ -5,8 +5,7 @@
 
 import json
 
-from transformers.utils.hub import cached_file
-
+from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
 
 

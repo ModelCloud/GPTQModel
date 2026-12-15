@@ -22,7 +22,7 @@ import numpy as np
 from transformers.image_utils import ImageInput
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import TextInput
-from transformers.utils import resolve_revision
+from .....utils.hub import resolve_revision
 from ...runtime import auto_docstring
 from ...runtime import deprecate_attr
 from transformers.video_utils import VideoInput

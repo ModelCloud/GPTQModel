@@ -4,7 +4,7 @@
 
 import torch
 from ...runtime import GenerationMixin
-from transformers.utils import cached_file
+from .....utils.hub import cached_file
 from .._qwen_omni_generation import OmniGeneration
 from .configuration_qwen2_5_omni import (  # noqa: F401 (configuration exports)
     Qwen2_5OmniVisionEncoderConfig,
