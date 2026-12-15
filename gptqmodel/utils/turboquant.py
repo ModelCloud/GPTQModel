@@ -478,6 +478,18 @@ class TurboQuantLayer(CacheLayerMixin):
 
     def _validate_update(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
         shape = key_states.shape
+        if (
+            len(shape) == 4
+            and shape == value_states.shape
+            and shape[-1] == self.head_dim
+            and shape[0] == self.batch_size
+            and shape[1] == self.num_heads
+            and key_states.dtype is self.dtype
+            and value_states.dtype is self.dtype
+            and key_states.device == self.device
+            and value_states.device == self.device
+        ):
+            return
         if key_states.ndim != 4 or value_states.ndim != 4:
             raise ValueError(
                 "TurboQuant KV cache expects [batch, kv_heads, seq_len, head_dim] states, got "

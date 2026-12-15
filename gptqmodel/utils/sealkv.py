@@ -309,6 +309,10 @@ def _packed_group_view(group, fields):
 
 def _decode_append(key, value, new_tail, in_place, shift, out_stride):
     if key.is_contiguous() and value.is_contiguous():
+        if in_place and shift == 0:
+            # The kernel already holds the tail storage as its TK/TV operands,
+            # so an in-place append only needs the incoming token.
+            return key, value
         return key, value, new_tail["k"], new_tail["v"], in_place, shift, out_stride
     return (
         key, value, new_tail["k"], new_tail["v"],

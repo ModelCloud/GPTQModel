@@ -296,6 +296,61 @@ def test_packed_attention_internal_aligned_matches_checked_path():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
+def test_in_place_decode_append_matches_full_append():
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils.sealkv import _decode_append
+
+    torch.manual_seed(23)
+    dim, qheads, heads, batch, blocks = 128, 32, 8, 1, 4
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    source = torch.randn(batch, heads, blocks * layer.block_size, dim, **opts)
+    records = []
+    for i in range(0, blocks * layer.block_size, layer.block_size):
+        block = source[..., i : i + layer.block_size, :]
+        records.append(layer._seal({"k": block, "v": -block}))
+    arena = {name: torch.stack([record[name] for record in records]) for name in records[0]}
+
+    tail_rows = 7
+    storage = {n: torch.randn(batch, heads, layer.window, dim, **opts) for n in ("k", "v")}
+    key = torch.randn(batch, heads, 1, dim, **opts)
+    value = torch.randn(batch, heads, 1, dim, **opts)
+    out_stride = layer.window * dim
+    compact = _decode_append(key, value, storage, True, 0, out_stride)
+    assert len(compact) == 2 and compact[0] is key and compact[1] is value
+    strided_key = torch.randn(batch, heads, 1, dim * 2, **opts)[..., ::2]
+    strided_value = torch.randn(batch, heads, 1, dim * 2, **opts)[..., ::2]
+    assert len(_decode_append(strided_key, strided_value, storage, True, 0, out_stride)) == 13
+
+    def run(compact_append):
+        tail = {n: storage[n].clone() for n in ("k", "v")}
+        append = (
+            compact
+            if compact_append
+            else (key, value, tail["k"], tail["v"], True, 0, out_stride)
+        )
+        out = sealkv_cuda._packed_attention(
+            q, sink, None, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
+            append=append, internal_aligned=True, tail_storage=tail, tail_length=tail_rows,
+        )
+        return out, tail
+
+    compact_out, compact_tail = run(True)
+    full_out, full_tail = run(False)
+    assert torch.equal(compact_out.view(torch.uint8), full_out.view(torch.uint8))
+    for name in ("k", "v"):
+        assert torch.equal(compact_tail[name].view(torch.uint8), full_tail[name].view(torch.uint8))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
 def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
     from gptqmodel.utils import sealkv_cuda
 
