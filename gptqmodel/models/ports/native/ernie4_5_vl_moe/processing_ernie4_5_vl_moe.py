@@ -20,7 +20,8 @@ from shutil import SameFileError, copyfile
 import numpy as np
 
 from transformers.image_utils import ImageInput
-from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+from ...runtime import Unpack
 from transformers.tokenization_utils_base import TextInput
 from .....utils.hub import resolve_revision
 from ...runtime import auto_docstring

@@ -18,7 +18,8 @@ import math
 import torch
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.processing_utils import Unpack, VideosKwargs
+from transformers.processing_utils import VideosKwargs
+from ...runtime import Unpack
 from ...runtime import (
     is_torch_available,
     is_torchvision_available,

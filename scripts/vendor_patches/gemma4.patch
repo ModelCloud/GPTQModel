@@ -159,10 +159,10 @@
  logger = logging.get_logger(__name__)
 --- a/gemma4/image_processing_gemma4.py
 +++ b/gemma4/image_processing_gemma4.py
-@@ -22,7 +22,9 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -23,7 +23,9 @@
  from transformers.image_utils import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -172,10 +172,10 @@
  logger = logging.get_logger(__name__)
 --- a/gemma4/image_processing_pil_gemma4.py
 +++ b/gemma4/image_processing_pil_gemma4.py
-@@ -23,7 +23,10 @@
- from transformers.image_transforms import resize
+@@ -24,7 +24,10 @@
  from transformers.image_utils import ImageInput
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, is_vision_available, logging
 +from ...runtime import is_vision_available
 +from ...runtime import auto_docstring
@@ -186,9 +186,9 @@
  if is_vision_available():
 --- a/gemma4/processing_gemma4.py
 +++ b/gemma4/processing_gemma4.py
-@@ -22,7 +22,8 @@
- from transformers.image_utils import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+@@ -23,7 +23,8 @@
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -198,9 +198,9 @@
  
 --- a/gemma4/video_processing_gemma4.py
 +++ b/gemma4/video_processing_gemma4.py
-@@ -20,14 +20,14 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.processing_utils import Unpack, VideosKwargs
+@@ -21,14 +21,14 @@
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
  from ...runtime import (
 -    TensorType,
 -    auto_docstring,

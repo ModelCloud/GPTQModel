@@ -15,7 +15,8 @@ from torchvision.transforms import InterpolationMode
 
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import PILImageResampling, SizeDict
-from transformers.processing_utils import Unpack, VideosKwargs
+from transformers.processing_utils import VideosKwargs
+from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor

@@ -27,10 +27,10 @@
          Vision encoder layer index after which the window-attention merger is applied.
 --- a/minicpmv4_6/image_processing_minicpmv4_6.py
 +++ b/minicpmv4_6/image_processing_minicpmv4_6.py
-@@ -24,7 +24,9 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+@@ -25,7 +25,9 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -40,10 +40,10 @@
  logger = logging.get_logger(__name__)
 --- a/minicpmv4_6/image_processing_pil_minicpmv4_6.py
 +++ b/minicpmv4_6/image_processing_pil_minicpmv4_6.py
-@@ -25,7 +25,9 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+@@ -26,7 +26,9 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -53,9 +53,9 @@
  logger = logging.get_logger(__name__)
 --- a/minicpmv4_6/processing_minicpmv4_6.py
 +++ b/minicpmv4_6/processing_minicpmv4_6.py
-@@ -19,7 +19,8 @@
- from transformers.image_utils import ImageInput, make_flat_list_of_images
- from transformers.processing_utils import BatchFeature, ProcessingKwargs, ProcessorMixin, Unpack
+@@ -20,7 +20,8 @@
+ from transformers.processing_utils import BatchFeature, ProcessingKwargs, ProcessorMixin
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -65,10 +65,10 @@
  
 --- a/minicpmv4_6/video_processing_minicpmv4_6.py
 +++ b/minicpmv4_6/video_processing_minicpmv4_6.py
-@@ -30,7 +30,10 @@
- from transformers.image_utils import PILImageResampling, SizeDict, validate_kwargs
+@@ -31,7 +31,10 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, is_torch_available, logging
 +from ...runtime import is_torch_available
 +from ...runtime import auto_docstring

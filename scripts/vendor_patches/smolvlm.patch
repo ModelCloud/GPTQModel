@@ -31,10 +31,10 @@
          The scale factor for the image encoder.
 --- a/smolvlm/image_processing_pil_smolvlm.py
 +++ b/smolvlm/image_processing_pil_smolvlm.py
-@@ -26,7 +26,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, make_nested_list_of_images
+@@ -27,7 +27,8 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -43,10 +43,10 @@
  class SmolVLMImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/smolvlm/image_processing_smolvlm.py
 +++ b/smolvlm/image_processing_smolvlm.py
-@@ -28,7 +28,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, make_nested_list_of_images
+@@ -29,7 +29,8 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -68,10 +68,10 @@
  
 --- a/smolvlm/video_processing_smolvlm.py
 +++ b/smolvlm/video_processing_smolvlm.py
-@@ -23,7 +23,10 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -24,7 +24,10 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
 +from ...runtime import is_torchvision_available
 +from ...runtime import auto_docstring

@@ -20,7 +20,7 @@ import os
 import numpy as np
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import ImageInput
-from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from transformers.video_utils import VideoInput
 
@@ -28,7 +28,7 @@ from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
 from ..native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from ..native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
-from ..runtime import auto_docstring, logging
+from ..runtime import Unpack, auto_docstring, logging
 from .configuration_interns2_preview import InternS2PreviewConfig
 
 

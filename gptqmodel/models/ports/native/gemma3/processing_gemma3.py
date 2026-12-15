@@ -17,7 +17,8 @@
 
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import ImageInput, make_nested_list_of_images
-from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from ...runtime import auto_docstring
 from ...runtime import deprecate_attr

@@ -18,10 +18,10 @@
  
 --- a/llava/image_processing_llava.py
 +++ b/llava/image_processing_llava.py
-@@ -29,7 +29,8 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -30,7 +30,8 @@
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -30,10 +30,10 @@
  @auto_docstring
 --- a/llava/image_processing_pil_llava.py
 +++ b/llava/image_processing_pil_llava.py
-@@ -22,7 +22,8 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -23,7 +23,8 @@
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType

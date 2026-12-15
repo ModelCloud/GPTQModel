@@ -17,14 +17,13 @@
 from collections.abc import Iterable
 
 from transformers.image_utils import SizeDict
-from transformers.processing_utils import Unpack
 
 from ..native.qwen2_vl.image_processing_qwen2_vl import (
     Qwen2VLImageProcessor,
     Qwen2VLImageProcessorKwargs,
     smart_resize,
 )
-from ..runtime import auto_docstring
+from ..runtime import Unpack, auto_docstring
 
 
 AgnesImageProcessorKwargs = Qwen2VLImageProcessorKwargs

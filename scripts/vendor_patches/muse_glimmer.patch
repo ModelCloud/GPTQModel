@@ -91,10 +91,10 @@
  
 --- a/muse_glimmer/image_processing_muse_glimmer.py
 +++ b/muse_glimmer/image_processing_muse_glimmer.py
-@@ -25,7 +25,8 @@
- from transformers.image_transforms import group_images_by_shape, reorder_images
+@@ -26,7 +26,8 @@
  from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -115,10 +115,10 @@
  logger = logging.get_logger(__name__)
 --- a/muse_glimmer/video_processing_muse_glimmer.py
 +++ b/muse_glimmer/video_processing_muse_glimmer.py
-@@ -23,7 +23,9 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -24,7 +24,9 @@
  from transformers.image_utils import PILImageResampling, SizeDict
- from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging

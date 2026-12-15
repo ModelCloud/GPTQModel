@@ -25,9 +25,9 @@ from transformers.processing_utils import (
     OmniModalProcessingKwargs,
     OmniModalProcessorMixin,
     ProcessingKwargs,
-    Unpack,
     VideosKwargs,
 )
+from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging

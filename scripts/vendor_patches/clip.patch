@@ -41,8 +41,8 @@
          Dictionary of configuration options used to initialize [`CLIPTextConfig`].
 --- a/clip/image_processing_clip.py
 +++ b/clip/image_processing_clip.py
-@@ -21,6 +21,8 @@
- from transformers.processing_utils import ImagesKwargs, Unpack
+@@ -22,6 +22,8 @@
+ from ...runtime import Unpack
  from ...runtime import auto_docstring
  
 +from gptqmodel_torch.clip_image import center_crop
@@ -50,7 +50,7 @@
  
  @auto_docstring
  class CLIPImageProcessor(TorchvisionBackend):
-@@ -36,6 +38,9 @@
+@@ -37,6 +39,9 @@
      do_normalize = True
      do_convert_rgb = True
  

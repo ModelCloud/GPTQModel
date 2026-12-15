@@ -80,9 +80,9 @@
          blank_mask = tokens == self.config.blank_token_id
 --- a/parakeet/processing_parakeet.py
 +++ b/parakeet/processing_parakeet.py
-@@ -20,7 +20,8 @@
- from transformers.audio_utils import AudioInput, make_list_of_audio
- from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
+@@ -21,7 +21,8 @@
+ from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring

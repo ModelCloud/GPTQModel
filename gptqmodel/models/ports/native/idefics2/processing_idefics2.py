@@ -23,12 +23,8 @@ from typing import TYPE_CHECKING, Union
 
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import ImageInput, is_valid_image, load_image
-from transformers.processing_utils import (
-    MultiModalData,
-    ProcessingKwargs,
-    ProcessorMixin,
-    Unpack,
-)
+from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+from ...runtime import Unpack
 from transformers.tokenization_utils_base import AddedToken, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging

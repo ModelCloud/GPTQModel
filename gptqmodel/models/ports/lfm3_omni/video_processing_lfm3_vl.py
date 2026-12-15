@@ -20,7 +20,7 @@ import torch
 from torchvision.transforms.v2 import functional as tvF
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import PILImageResampling, SizeDict
-from transformers.processing_utils import Unpack, VideosKwargs
+from transformers.processing_utils import VideosKwargs
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import (
     VideoMetadata,
@@ -30,7 +30,7 @@ from transformers.video_utils import (
     reorder_videos,
 )
 
-from ..runtime import TensorType, auto_docstring, logging
+from ..runtime import TensorType, Unpack, auto_docstring, logging
 
 
 logger = logging.get_logger(__name__)

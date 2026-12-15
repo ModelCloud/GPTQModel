@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The ports take ``Unpack`` from the runtime package, not the framework."""
 
-import subprocess
+import ast
 import typing
 from pathlib import Path
 
@@ -14,22 +14,16 @@ def test_unpack_is_typing_unpack():
 
 
 def test_no_modeling_module_imports_unpack_from_the_framework():
-    """Modeling code must take ``Unpack`` from the package.
+    """Every port takes ``Unpack`` from the package."""
 
-    The vendored image/video processors still import it from the framework: they
-    are generated files covered by recorded vendor patches, so migrating them is
-    a separate, patch-recording change.
-    """
-    result = subprocess.run(
-        ["git", "grep", "-l", "from transformers.processing_utils import .*Unpack", "--", "gptqmodel"],
-        capture_output=True,
-        text=True,
-    )
-    offenders = [
-        line
-        for line in result.stdout.splitlines()
-        if Path(line.split(":", 1)[0]).name.startswith("modeling_")
-    ]
+    offenders = []
+    for path in sorted(Path("gptqmodel/models/ports").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "transformers.processing_utils":
+                for alias in node.names:
+                    if alias.name == "Unpack":
+                        offenders.append(f"{path}:{node.lineno}")
     assert not offenders, offenders
 
 

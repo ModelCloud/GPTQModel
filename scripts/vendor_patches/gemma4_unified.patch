@@ -113,10 +113,10 @@
  if is_torch_available():
 --- a/gemma4_unified/image_processing_gemma4_unified.py
 +++ b/gemma4_unified/image_processing_gemma4_unified.py
-@@ -22,7 +22,8 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -23,7 +23,8 @@
  from transformers.image_utils import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -125,9 +125,9 @@
  class Gemma4UnifiedImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma4_unified/processing_gemma4_unified.py
 +++ b/gemma4_unified/processing_gemma4_unified.py
-@@ -21,7 +21,8 @@
- from transformers.image_utils import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+@@ -22,7 +22,8 @@
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -137,10 +137,10 @@
  
 --- a/gemma4_unified/video_processing_gemma4_unified.py
 +++ b/gemma4_unified/video_processing_gemma4_unified.py
-@@ -21,7 +21,8 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -22,7 +22,8 @@
  from transformers.image_utils import PILImageResampling
- from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType

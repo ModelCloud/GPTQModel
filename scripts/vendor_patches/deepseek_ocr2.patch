@@ -150,10 +150,10 @@
          Configuration for the vision encoders. Defaults to `DeepseekOcr2VisionConfig()`.
 --- a/deepseek_ocr2/image_processing_deepseek_ocr2.py
 +++ b/deepseek_ocr2/image_processing_deepseek_ocr2.py
-@@ -25,7 +25,8 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -26,7 +26,8 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -162,10 +162,10 @@
  class DeepseekOcr2ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/deepseek_ocr2/image_processing_pil_deepseek_ocr2.py
 +++ b/deepseek_ocr2/image_processing_pil_deepseek_ocr2.py
-@@ -31,7 +31,8 @@
- )
+@@ -32,7 +32,8 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
