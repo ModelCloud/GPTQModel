@@ -9931,6 +9931,17 @@ class ParoConfig(PreProcessorConfig):
             log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.PARO}`")
             self.format = FORMAT.PARO
         super().__post_init__()
+        if not self.sym:
+            raise ValueError(
+                "ParoConfig: `sym=False` is not supported by the Paro runtime; "
+                "use `sym=True`."
+            )
+        for layer, override in (self.dynamic or {}).items():
+            if isinstance(override, dict) and override.get("sym") is False:
+                raise ValueError(
+                    "ParoConfig: `sym=False` is not supported by the Paro runtime; "
+                    f"layer `{layer}` must use `sym=True`."
+                )
         self.gsq = normalize_gsq_config(self.gsq)
         if self.gsq is not None and self.gsq.enabled:
             if self.bits != 4 or self.opt_scope != "module" or self.opt_train_on_noisy_inputs:
