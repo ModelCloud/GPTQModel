@@ -26,11 +26,10 @@ PORT = Path(__file__).parents[2] / "gptqmodel/models/ports/raon1_mini"
 def _runtime_key(name):
     """Map a released Raon key to the runtime spelling.
 
-    The dense attention/FFN leaves are canonical, but the MoE router keeps
-    ``moe.gate`` and the attention output gate keeps ``self_attn.g_proj``.
+    The dense attention/FFN leaves and MoE router are canonical; the
+    attention output gate keeps ``self_attn.g_proj``.
     """
     mapped = canonicalize_checkpoint_key(name)
-    mapped = mapped.replace(".moe.router", ".moe.gate")
     return mapped.replace(".self_attn.gate.", ".self_attn.g_proj.")
 
 

@@ -445,7 +445,7 @@ class Raon1MiniMoE(nn.Module):
         self.intermediate_size = config.moe_intermediate_size
         self.gate_beta = config.activation_situ_beta
         self.value_beta = config.activation_situ_linear_beta
-        self.gate = Raon1MiniRouter(config)
+        self.router = Raon1MiniRouter(config)
         if expert is None:
             expert = partial(Raon1MiniMLP, intermediate_size=config.moe_intermediate_size, linear=linear)
         self.experts = nn.ModuleList(expert(config) for _ in range(config.experts))
@@ -455,7 +455,7 @@ class Raon1MiniMoE(nn.Module):
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         batch, seq, dim = hidden.shape
         flat = hidden.reshape(-1, dim)
-        top, probs = self.gate(flat)
+        top, probs = self.router(flat)
         out = torch.zeros_like(flat, dtype=torch.float32)
         hits = torch.bincount(top.flatten(), minlength=self.num_experts)
         for expert_index in hits.nonzero().flatten().tolist():

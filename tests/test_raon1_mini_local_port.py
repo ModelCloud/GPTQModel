@@ -649,7 +649,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
     folded = {
         f"model.layers.{i}.{norm}.weight"
         for i in range(len(model.model.layers))
-        for norm in ("input_layernorm", "post_attention_layernorm", "moe.gate")
+        for norm in ("input_layernorm", "post_attention_layernorm", "moe.router")
     }
     dense = {
         name: value.clone()

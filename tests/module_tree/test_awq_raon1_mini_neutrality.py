@@ -47,7 +47,7 @@ def test_raon_awq_folds_preserve_rda_mla_dense_and_moe_output(layout, settings, 
         checked = assert_awq_folds_neutral(Raon1MiniQModel, model, layer, forward)
         attention = RDA_INPUTS if layer.is_rda else MLA_INPUTS
         if layer.is_moe:
-            ffn = ("post_attention_layernorm", MOE_GATE_UP, ["moe.gate"])
+            ffn = ("post_attention_layernorm", MOE_GATE_UP, ["moe.router"])
         else:
             ffn = ("post_attention_layernorm", ["mlp.gate", "mlp.up"], [])
         assert checked == [("input_layernorm", attention, []), ffn]
