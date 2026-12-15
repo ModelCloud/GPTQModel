@@ -14,8 +14,9 @@ import copy
 from typing import Callable, Dict, Optional, Tuple
 
 import torch
-import transformers
 from torch.nn import Module
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -151,7 +152,7 @@ class NVFP4Processor(SharedInputCaptureProcessor):
         replay_weight = result.weight.to(
             dtype=module.weight.dtype, device=module.weight.device
         )
-        if isinstance(module.module, transformers.Conv1D):
+        if isinstance(module.module, Conv1D):
             replay_weight = replay_weight.T.contiguous()
         if self.calculate_w_wq_diff:
             w_wq_diff = module.weight.data.to(torch.float32) - replay_weight.to(torch.float32)

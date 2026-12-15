@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 import torch
-import transformers
 from torch.nn import Module
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..exllamav3.modules.quant.exl3_lib.quantize import (
     EXL3_HESSIAN_NUMERICAL_CONTRACT,
@@ -2391,7 +2392,7 @@ class EXL3Processor(SharedInputCaptureProcessor):
 
         target = module.module if isinstance(module, NamedModule) else module
 
-        if isinstance(target, transformers.Conv1D):
+        if isinstance(target, Conv1D):
             stored = quantized_weight
             if stored.shape[1] > target.weight.shape[1]:
                 stored = stored[:, : target.weight.shape[1]]

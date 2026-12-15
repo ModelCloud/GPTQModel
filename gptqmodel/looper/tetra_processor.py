@@ -5,8 +5,9 @@ import copy
 from typing import Callable, Dict, Optional, Tuple
 
 import torch
-import transformers
 from torch.nn import Module
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -121,7 +122,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, transformers.Conv1D):
+        if isinstance(module.module, Conv1D):
             return weight.t()
         return weight
 

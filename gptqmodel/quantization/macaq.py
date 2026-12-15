@@ -44,7 +44,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
 from ..utils.arch import rocm_arch
@@ -849,7 +850,7 @@ def macaq_quantize_activations(
 
 
 class Macaq:
-    """Torch MACaQ quantizer for one ``nn.Linear`` / ``transformers.Conv1D`` module."""
+    """Torch MACaQ quantizer for one ``nn.Linear`` / ``Conv1D`` module."""
 
     def __init__(self, module: nn.Module, qcfg=None):
         from .config import MacaqConfig
@@ -865,14 +866,14 @@ class Macaq:
             self.layer = module
             self.name = getattr(module, "name", module.__class__.__name__)
 
-        if not isinstance(self.layer, (nn.Linear, transformers.Conv1D)):
+        if not isinstance(self.layer, (nn.Linear, Conv1D)):
             raise ValueError(
                 f"MACaQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{self.layer.__class__.__name__}`."
             )
 
         weight = self.layer.weight
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             rows, columns = weight.shape[1], weight.shape[0]
         else:
             rows, columns = weight.shape[0], weight.shape[1]
@@ -990,7 +991,7 @@ class Macaq:
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             weight = weight.t()
         return weight.float()
 

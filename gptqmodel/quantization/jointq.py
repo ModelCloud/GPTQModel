@@ -29,8 +29,8 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
 
+from gptqmodel_torch.conv1d import Conv1D
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..looper.named_module import NamedModule
@@ -948,7 +948,7 @@ class JointQ(GPTQ):
         if not torch.allclose(zeros, torch.full_like(zeros, zero)):
             raise ValueError("JointQ requires the symmetric fixed zero point.")
 
-        if isinstance(self.module, transformers.Conv1D):
+        if isinstance(self.module, Conv1D):
             reconstruction_gptq = reconstruction_gptq.T
         reconstruction_gptq = safe_move_to(reconstruction_gptq.reshape(weight.shape), device)
         g_idx = safe_move_to(g_idx, device)

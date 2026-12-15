@@ -25,7 +25,8 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
@@ -35,7 +36,7 @@ from .sinq import SINQ, _kurtosis, apply_sinq_scale
 
 
 # A-SINQ calibrates both projection layouts the weight-only looper quantizes.
-_TARGET_TYPES = (nn.Linear, transformers.Conv1D)
+_TARGET_TYPES = (nn.Linear, Conv1D)
 
 
 @dataclass
@@ -158,7 +159,7 @@ def _top_candidates(
 
 @torch.inference_mode()
 def compute_sinq_awq_scale(
-    linear: nn.Linear | transformers.Conv1D,
+    linear: nn.Linear | Conv1D,
     activations: torch.Tensor,
     qcfg: SINQConfig,
     *,
@@ -184,7 +185,7 @@ def compute_sinq_awq_scale(
             f"{type(linear).__name__}."
         )
     weight = linear.weight.detach().float()
-    if isinstance(linear, transformers.Conv1D):
+    if isinstance(linear, Conv1D):
         # ``Conv1D`` stores ``[in_features, out_features]`` and computes
         # ``x @ weight``; the search and the SINQ fit use ``[out, in]``.
         weight = weight.t().contiguous()
@@ -473,7 +474,7 @@ def compute_sinq_awq_scales(
             result.skipped.append(name)
             continue
         resolved = qcfg.resolve_module_config(name)
-        in_features = module.weight.shape[0] if isinstance(module, transformers.Conv1D) else module.in_features
+        in_features = module.weight.shape[0] if isinstance(module, Conv1D) else module.in_features
         module_config = clone_weight_only_config_for_module(
             qcfg, name, resolved_cfg=resolved, in_features=in_features,
         )

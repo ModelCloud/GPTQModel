@@ -12,8 +12,9 @@ from typing import Any, Callable, Dict, Iterable, Optional, Type
 
 import torch
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
 from ..nn_modules.exllamav3 import ExllamaV3Linear
@@ -35,7 +36,7 @@ def _resolve_linear_shape(submodule: nn.Module) -> tuple[int, int]:
         return target.in_features, target.out_features
     if isinstance(target, _ConvNd):
         return target.in_channels, target.out_channels
-    if isinstance(target, transformers.Conv1D):
+    if isinstance(target, Conv1D):
         return target.weight.shape[0], target.weight.shape[1]
 
     in_features = getattr(target, "in_features", None)
@@ -96,7 +97,7 @@ def replace_exllamav3_placeholders(
             # must receive the packed EXL3 buffers.
             module_name = key_converter(f"{source_name}.weight").removesuffix(".weight")
         submodule = module_lookup.get(module_name)
-        if not isinstance(submodule, (nn.Linear, transformers.Conv1D, _ConvNd)):
+        if not isinstance(submodule, (nn.Linear, Conv1D, _ConvNd)):
             continue
         if module_name in replacements:
             raise ValueError(f"Multiple EXL3 tensor_storage entries resolve to `{module_name}`.")

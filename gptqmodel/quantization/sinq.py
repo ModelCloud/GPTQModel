@@ -26,7 +26,8 @@ import time
 from typing import NamedTuple
 
 import torch
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from .config import SINQConfig
 from .quantizer import SCALE_STORAGE_FLOOR, FitLimits, narrowing_loses_codes
@@ -1103,7 +1104,7 @@ class SINQ(RTN):
             start = stop
         mean_abs_err = weights.abs_().mean().item()
 
-        if isinstance(self.module, transformers.Conv1D):
+        if isinstance(self.module, Conv1D):
             quantized = quantized.t()
             replay = replay.t()
 
