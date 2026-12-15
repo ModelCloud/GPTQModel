@@ -34,7 +34,6 @@
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 // Full wave32 mask: HIP's *_sync builtins take a 64-bit mask, CUDA's a 32-bit one.
@@ -348,24 +347,47 @@ __global__ __launch_bounds__(kDequantTiles * kSteps) void dequant_kernel(
   }
 }
 
-// Narrow the FP32 rotated activation to the 16-bit activation dtype and flag
-// rows where narrowing loses a nonzero value or produces a non-finite one.
+constexpr uint8_t kRepairSubnormal = 1;
+constexpr uint8_t kRepairNonfinite = 2;
+
+// Leave subnormal terms out of the narrow projection and record their indices
+// for the FP32 epilogue. Nonfinite operands require a full packed recovery.
 template <typename T>
 __global__ void narrow_rotated_kernel(const float* __restrict__ xr, T* __restrict__ narrowed,
-                                      uint8_t* __restrict__ repair_rows, int K) {
+                                      uint8_t* __restrict__ repair_rows, uint32_t* __restrict__ subnormal_masks,
+                                      int K, int mask_words, int summary_words) {
   const int m = blockIdx.x;
   const float* src = xr + static_cast<size_t>(m) * K;
   T* dst = narrowed + static_cast<size_t>(m) * K;
-  bool repair = false;
-  for (int k = threadIdx.x; k < K; k += blockDim.x) {
-    const float v = src[k];
-    const T narrowed_v = static_cast<T>(v);
-    dst[k] = narrowed_v;
-    const float n = static_cast<float>(narrowed_v);
-    repair = repair || !isfinite(n) || (v != 0.f && n == 0.f);
+  uint32_t* masks = subnormal_masks + static_cast<size_t>(m) * (mask_words + summary_words);
+  constexpr float min_normal = std::is_same_v<T, at::Half> ? 0x1p-14f : 0x1p-126f;
+  const int lane = threadIdx.x % kWarp;
+  bool has_subnormal = false;
+  bool has_nonfinite = false;
+  for (int word = threadIdx.x / kWarp; word < mask_words; word += blockDim.x / kWarp) {
+    const int k = word * kWarp + lane;
+    const float v = k < K ? src[k] : 0.f;
+    const bool subnormal = v != 0.f && fabsf(v) < min_normal;
+    const T narrowed_v = static_cast<T>(subnormal ? 0.f : v);
+    if (k < K) dst[k] = narrowed_v;
+    const auto mask = __ballot_sync(FITQ_FULL_MASK, subnormal);
+    if (lane == 0) masks[word] = static_cast<uint32_t>(mask);
+    has_subnormal |= mask != 0;
+    has_nonfinite |= !isfinite(static_cast<float>(narrowed_v));
   }
-  const bool any = __syncthreads_or(repair);
-  if (threadIdx.x == 0) repair_rows[m] = any ? 1 : 0;
+  const bool any_subnormal = __syncthreads_or(has_subnormal);
+  const bool any_nonfinite = __syncthreads_or(has_nonfinite);
+  if (any_subnormal && !any_nonfinite) {
+    // One summary bit per mask word lets the epilogue skip normal-only spans.
+    for (int group = threadIdx.x / kWarp; group < summary_words; group += blockDim.x / kWarp) {
+      const int word = group * kWarp + lane;
+      const auto summary = __ballot_sync(FITQ_FULL_MASK, word < mask_words && masks[word] != 0);
+      if (lane == 0) masks[mask_words + group] = static_cast<uint32_t>(summary);
+    }
+  }
+  if (threadIdx.x == 0) {
+    repair_rows[m] = (any_subnormal ? kRepairSubnormal : 0) | (any_nonfinite ? kRepairNonfinite : 0);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -545,11 +567,20 @@ struct RotationRepair {
   const float* xr = nullptr;
   const uint32_t* streams = nullptr;
   const uint8_t* repair_rows = nullptr;
+  const uint32_t* subnormal_masks = nullptr;
+  int mask_words = 0;
+  int summary_words = 0;
   Code code{};
   int family = 0;
   int K = 0;
   float centre = 0.f;
 };
+
+__device__ __forceinline__ uint32_t repair_step_word(const RotationRepair& repair, const uint32_t* tile, int step) {
+  if (repair.family == 0) return step_word<0>(tile, step, repair.code);
+  if (repair.family == 1) return step_word<1>(tile, step, repair.code);
+  return step_word<2>(tile, step, repair.code);
+}
 
 __device__ __noinline__ float recover_rotated_product(
     const RotationRepair& repair, int m, int n, float unit, float scale) {
@@ -560,9 +591,7 @@ __device__ __noinline__ float recover_rotated_product(
   for (int k_tile = 0; k_tile < tiles_k; ++k_tile, tile += repair.code.W) {
     for (int group = 0; group < 4; ++group) {
       const int step = (n % kTile) * 4 + group;
-      const uint32_t word = repair.family == 0 ? step_word<0>(tile, step, repair.code)
-          : (repair.family == 1 ? step_word<1>(tile, step, repair.code)
-                                : step_word<2>(tile, step, repair.code));
+      const uint32_t word = repair_step_word(repair, tile, step);
       for (int lane = 0; lane < 4; ++lane) {
         const double weight = static_cast<double>((word >> (8 * lane)) & 255u) - repair.centre;
         acc += static_cast<double>(x[k_tile * kTile + group * 4 + lane]) * weight;
@@ -570,6 +599,33 @@ __device__ __noinline__ float recover_rotated_product(
     }
   }
   return static_cast<float>(acc * unit * scale);
+}
+
+__device__ __noinline__ double recover_subnormal_terms(const RotationRepair& repair, int m, int n, double centre) {
+  const int tiles_k = repair.K / kTile;
+  const uint32_t* tiles = repair.streams + static_cast<size_t>(n / kTile) * tiles_k * repair.code.W;
+  const float* x = repair.xr + static_cast<size_t>(m) * repair.K;
+  const uint32_t* masks = repair.subnormal_masks +
+                          static_cast<size_t>(m) * (repair.mask_words + repair.summary_words);
+  double acc = 0.0;
+  for (int group = 0; group < repair.summary_words; ++group) {
+    uint32_t summary = masks[repair.mask_words + group];
+    while (summary != 0) {
+      const int word = group * kWarp + __ffs(summary) - 1;
+      uint32_t mask = masks[word];
+      while (mask != 0) {
+        const int k = word * kWarp + __ffs(mask) - 1;
+        const uint32_t* tile = tiles + static_cast<size_t>(k / kTile) * repair.code.W;
+        const int step = (n % kTile) * 4 + (k % kTile) / 4;
+        const uint32_t codes = repair_step_word(repair, tile, step);
+        const double weight = static_cast<double>((codes >> (8 * (k % 4))) & 255u) - centre;
+        acc += static_cast<double>(x[k]) * weight;
+        mask &= mask - 1;
+      }
+      summary &= summary - 1;
+    }
+  }
+  return acc;
 }
 
 template <typename T>
@@ -582,7 +638,7 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
   const int base = blockIdx.x * chunk;
   const int t = threadIdx.x;
   const bool live = 8 * t < chunk;
-  const bool row_repair = repair.repair_rows != nullptr && repair.repair_rows[m] != 0;
+  const uint8_t row_repair = repair.repair_rows != nullptr ? repair.repair_rows[m] : 0;
   float sumx = 0.f;
   if (raw) {
     for (int i = 0; i < n_sum_parts; ++i) sumx += sum_parts[static_cast<size_t>(m) * n_sum_parts + i];
@@ -594,13 +650,20 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
     if (live) {
       const int n = base + 8 * t + i;
       for (int s = 0; s < splits; ++s) a += partial[(static_cast<size_t>(s) * M + m) * N + n];
-      if (raw) a = (a - centre_frac * sumx) * unit * __half2float(s_row[n]);
-      // A 16-bit MMA/GEMM operand can overflow or flush a nonzero rotated
-      // activation to zero while the FP32 projection remains finite. Repair
-      // affected rows, and any non-finite result, before inverse rotation.
-      if (repair.xr != nullptr &&
-          (row_repair ||
-           (!isfinite(a) && (std::is_same_v<T, at::Half> || std::is_same_v<T, at::BFloat16>)))) {
+      if ((row_repair & kRepairSubnormal) && !(row_repair & kRepairNonfinite) && isfinite(a)) {
+        const double scale = static_cast<double>(unit) * __half2float(s_row[n]);
+        if (raw) {
+          // MMA sums q - floor(c); sumx already includes the omitted activations.
+          const double omitted = recover_subnormal_terms(repair, m, n, repair.centre - centre_frac);
+          a = static_cast<float>((a + omitted - centre_frac * static_cast<double>(sumx)) * scale);
+        } else {
+          const double omitted = recover_subnormal_terms(repair, m, n, repair.centre);
+          a = static_cast<float>(a + omitted * scale);
+        }
+      } else if (raw) {
+        a = (a - centre_frac * sumx) * unit * __half2float(s_row[n]);
+      }
+      if (repair.xr != nullptr && ((row_repair & kRepairNonfinite) || !isfinite(a))) {
         a = recover_rotated_product(repair, m, n, unit, __half2float(s_row[n]));
       }
     }
@@ -713,27 +776,31 @@ at::Tensor fitq_gemv(const at::Tensor& xr, const at::Tensor& streams, int64_t N,
   return partial;
 }
 
-static std::pair<at::Tensor, at::Tensor> fitq_narrow_rotated(const at::Tensor& xr, at::ScalarType dtype) {
+static std::tuple<at::Tensor, at::Tensor, at::Tensor> fitq_narrow_rotated(const at::Tensor& xr, at::ScalarType dtype) {
   check_cuda(xr, at::kFloat, "xr");
   TORCH_CHECK(dtype == at::kHalf || dtype == at::kBFloat16, "FITQ narrow: unsupported activation dtype ", dtype);
   const int64_t M = xr.size(0), K = xr.size(1);
   const at::cuda::CUDAGuard guard(xr.device());
   auto narrowed = at::empty(xr.sizes(), xr.options().dtype(dtype));
   auto repair_rows = at::empty({M}, xr.options().dtype(at::kByte));
-  if (M == 0) return {narrowed, repair_rows};
+  const int64_t mask_words = (K + kWarp - 1) / kWarp;
+  const int64_t summary_words = (mask_words + kWarp - 1) / kWarp;
+  auto subnormal_masks = at::empty({M, mask_words + summary_words}, xr.options().dtype(at::kInt));
+  if (M == 0) return {narrowed, repair_rows, subnormal_masks};
+  auto* masks = reinterpret_cast<uint32_t*>(subnormal_masks.data_ptr<int32_t>());
   auto stream = at::cuda::getCurrentCUDAStream();
   const int threads = 256;
   if (dtype == at::kHalf) {
     narrow_rotated_kernel<at::Half><<<static_cast<unsigned>(M), threads, 0, stream>>>(
-        xr.data_ptr<float>(), narrowed.data_ptr<at::Half>(), repair_rows.data_ptr<uint8_t>(),
-        static_cast<int>(K));
+        xr.data_ptr<float>(), narrowed.data_ptr<at::Half>(), repair_rows.data_ptr<uint8_t>(), masks,
+        static_cast<int>(K), static_cast<int>(mask_words), static_cast<int>(summary_words));
   } else {
     narrow_rotated_kernel<at::BFloat16><<<static_cast<unsigned>(M), threads, 0, stream>>>(
-        xr.data_ptr<float>(), narrowed.data_ptr<at::BFloat16>(), repair_rows.data_ptr<uint8_t>(),
-        static_cast<int>(K));
+        xr.data_ptr<float>(), narrowed.data_ptr<at::BFloat16>(), repair_rows.data_ptr<uint8_t>(), masks,
+        static_cast<int>(K), static_cast<int>(mask_words), static_cast<int>(summary_words));
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
-  return {narrowed, repair_rows};
+  return {narrowed, repair_rows, subnormal_masks};
 }
 
 at::Tensor fitq_dequant_impl(const at::Tensor& streams, const at::Tensor& s_row, int64_t N, int64_t K, int64_t family,
@@ -932,10 +999,11 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
   const at::Tensor& xr = std::get<0>(rotated);
   const at::Tensor& parts = std::get<1>(rotated);
   const bool narrow_rotated = x_dtype != at::kFloat && M > gemv_max;
-  at::Tensor xr_narrow;
+  at::Tensor xr_narrow = x2;
   at::Tensor repair_rows;
-  if (narrow_rotated) {
-    std::tie(xr_narrow, repair_rows) = fitq_narrow_rotated(xr, x_dtype);
+  at::Tensor subnormal_masks;
+  if (narrow_rotated && rot_in) {
+    std::tie(xr_narrow, repair_rows, subnormal_masks) = fitq_narrow_rotated(xr, x_dtype);
   }
   at::Tensor partial;
   bool raw;
@@ -980,19 +1048,17 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
                                x_dtype);
     // The high-precision result must survive the inverse output rotation
     // and stored bias. A half result can overflow or round before either.
-#if defined(__HIP_PLATFORM_AMD__)
-    partial = at::mm(narrow_rotated ? xr_narrow : xr, w.t()).to(at::kFloat).unsqueeze(0);
-#else
-    partial = (x_dtype == at::kFloat ? at::mm(xr, w.t())
-                                    : at::mm(xr_narrow, w.t(), at::kFloat)).unsqueeze(0);
-#endif
+    partial = (narrow_rotated ? at::mm(xr_narrow, w.t(), at::kFloat) : at::mm(xr, w.t())).unsqueeze(0);
     raw = false;
   }
   RotationRepair repair;
-  if ((x_dtype == at::kHalf || x_dtype == at::kBFloat16) && rot_in && M > gemv_max) {
+  if (repair_rows.defined()) {
     repair.xr = xr.data_ptr<float>();
     repair.streams = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
     repair.repair_rows = repair_rows.data_ptr<uint8_t>();
+    repair.subnormal_masks = reinterpret_cast<const uint32_t*>(subnormal_masks.data_ptr<int32_t>());
+    repair.mask_words = static_cast<int>((K + kWarp - 1) / kWarp);
+    repair.summary_words = static_cast<int>(subnormal_masks.size(1)) - repair.mask_words;
     repair.code = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
     repair.family = static_cast<int>(family);
     repair.K = static_cast<int>(K);

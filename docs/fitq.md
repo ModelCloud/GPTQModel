@@ -495,26 +495,35 @@ solver.
 
 ### Activation range before the native output rotation
 
-Fused MMA and vendor GEMM read the FP32 input rotation through 16-bit
-operands when the activation dtype is FP16 or BF16. Narrowing a rotated
-coefficient can overflow to infinity or flush a nonzero value to zero; the
-latter still produces a finite projection while dropping its contribution.
-The native forward flags affected rows while narrowing and recomputes only
-those rows from the FP32 rotation and packed tile codes before the inverse
-output rotation, bias and cast.
+Fused MMA and vendor GEMM read the FP32 input rotation through FP16 or BF16
+operands. A rotated coefficient in the subnormal range can round to zero or
+lose much of its precision. `narrow_rotated_kernel` writes zero for these
+coefficients and records their positions in a per-row bit mask.
+`recover_subnormal_terms` decodes only the packed entries needed to add those
+terms to the projection. Non-finite operands or projections still take
+`recover_rotated_product` for full packed recovery.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Input to MMA and prefill | Narrow every coefficient and recover rows for overflow or a nonzero-to-zero cast. | Mask coefficients in the subnormal range in `narrow_rotated_kernel` and recover their contributions in `finish_kernel`. |
+| Prefill output | ROCm rounded the vendor GEMM output to the activation dtype. | `fitq_forward` requests FP32 GEMM output on both platforms and leaves the final cast to `finish_kernel`. |
 
 ```mermaid
 flowchart TD
-    A["fitq_forward rotates activations in FP32"] --> B["Narrow x~ and record per-row overflow or underflow flags"]
-    B --> C["Packed GEMV, fused MMA, or vendor GEMM"]
-    C --> D["fitq_finish_impl"]
-    D --> E{"Row flagged or intermediate nonfinite?"}
-    E -->|yes| F["recover_rotated_product reads FP32 x~ and packed tile codes"]
-    E -->|no| G["Use reduced native partials"]
-    F --> H["Inverse output rotation, bias and cast"]
-    G --> H
+    A["fitq_rotate_in produces FP32 activations"] --> B{"Rotated 16-bit MMA or prefill?"}
+    B -->|yes| C["narrow_rotated_kernel tracks subnormal positions and overflow"]
+    B -->|no| D["Use the existing projection operands"]
+    C --> E["Fused MMA or FP32-output vendor GEMM"]
+    D --> F["Packed GEMV, fused MMA, or vendor GEMM"]
+    E --> G{"finish_kernel checks the projection and row flags"}
+    G -->|non-finite| H["recover_rotated_product recomputes the packed dot product"]
+    G -->|subnormal| I["recover_subnormal_terms adds omitted contributions"]
+    G -->|ordinary| J["Inverse output rotation, bias and cast"]
+    F --> J
+    H --> J
+    I --> J
 ```
 
-GEMV consumes the FP32 rotation directly; the 16-bit MMA and prefill paths
-use the flagged rows. Ordinary rows keep their existing launch and temporary
-storage.
+GEMV consumes the FP32 rotation directly. The bit masks are temporary and
+use one bit per input coefficient and one summary bit per mask word,
+with each row padded to full 32-bit words.
