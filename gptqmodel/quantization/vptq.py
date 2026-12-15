@@ -549,9 +549,10 @@ def _weighted_kmeans(
     """Reproducible weighted k-means (Lloyd) on `[num_vectors, vector_len]`.
 
     ``component_scale``, when given, is the per-vector per-component scale of
-    the stored weight space. Assignment minimizes the scaled squared error
-    while the centroid mean still divides by the per-vector weights, because a
-    component scale shared by all vectors cancels from the mean.
+    the stored weight space. Both assignment and the centroid update minimize
+    the scaled squared error: each vector component is weighted by
+    ``weights * component_scale ** 2``, so a component whose bucket total is
+    non-positive keeps its previous centroid.
 
     The centroid update reduces with
     :func:`_deterministic_segment_sum`, so repeated runs with the same inputs and
@@ -602,36 +603,64 @@ def _weighted_kmeans(
         # twice per Lloyd iteration was pure duplicated work, and the
         # reduction order (and therefore the codebook bits) is unchanged.
         plan = _segment_plan(num_centroids, assignment)
-        counts = _segment_sum_with_plan(plan, weights)
-        empty = counts <= 0
-        # The centroid is the weighted mean `sum(w * x) / sum(w)`, so a
-        # non-empty bucket must divide by its own total weight even when that
-        # total is tiny. Clamping the divisor to `_EPS` kept the true weighted
-        # sum but inflated the denominator: a bucket holding one sample of
-        # weight `1e-14` became `1e-14 * x / 1e-12 = 0.01 * x`. Only a bucket
-        # with a non-positive total has no mean; it keeps its old centroid.
-        divisor = torch.where(empty, torch.ones_like(counts), counts)
-        # Subnormal weight totals would underflow `w * x` to zero before the
-        # division could cancel the scale. Rescale only those buckets, by the
-        # same factor on both the products and the divisor, so the mean is
-        # unchanged while the arithmetic stays in the normal range. The
-        # reciprocal is bounded by the dtype maximum so a subnormal total
-        # cannot produce `inf`. Every other bucket keeps factor 1, and
-        # multiplying by an exact 1.0 leaves its previous bits unchanged.
-        tiny = ~empty & (counts < torch.finfo(counts.dtype).tiny)
-        if bool(tiny.any()):
-            factor = torch.where(
-                tiny,
-                divisor.reciprocal().clamp(max=torch.finfo(counts.dtype).max),
-                torch.ones_like(counts),
-            )
-            weighted = data * (weights * factor[assignment]).unsqueeze(1)
-            divisor = divisor * factor
+        if component_scale is None:
+            counts = _segment_sum_with_plan(plan, weights)
+            empty = counts <= 0
+            # The centroid is the weighted mean `sum(w * x) / sum(w)`, so a
+            # non-empty bucket must divide by its own total weight even when
+            # that total is tiny. Clamping the divisor to `_EPS` kept the true
+            # weighted sum but inflated the denominator: a bucket holding one
+            # sample of weight `1e-14` became `1e-14 * x / 1e-12 = 0.01 * x`.
+            # Only a bucket with a non-positive total has no mean; it keeps
+            # its old centroid.
+            divisor = torch.where(empty, torch.ones_like(counts), counts)
+            # Subnormal weight totals would underflow `w * x` to zero before
+            # the division could cancel the scale. Rescale only those buckets,
+            # by the same factor on both the products and the divisor, so the
+            # mean is unchanged while the arithmetic stays in the normal
+            # range. The reciprocal is bounded by the dtype maximum so a
+            # subnormal total cannot produce `inf`. Every other bucket keeps
+            # factor 1, and multiplying by an exact 1.0 leaves its previous
+            # bits unchanged.
+            tiny = ~empty & (counts < torch.finfo(counts.dtype).tiny)
+            if bool(tiny.any()):
+                factor = torch.where(
+                    tiny,
+                    divisor.reciprocal().clamp(max=torch.finfo(counts.dtype).max),
+                    torch.ones_like(counts),
+                )
+                weighted = data * (weights * factor[assignment]).unsqueeze(1)
+                divisor = divisor * factor
+            else:
+                weighted = data * weights.unsqueeze(1)
+            sums = _segment_sum_with_plan(plan, weighted)
+            updated = sums / divisor.unsqueeze(1)
+            centroids = torch.where(empty.unsqueeze(1), centroids, updated)
         else:
-            weighted = data * weights.unsqueeze(1)
-        sums = _segment_sum_with_plan(plan, weighted)
-        updated = sums / divisor.unsqueeze(1)
-        centroids = torch.where(empty.unsqueeze(1), centroids, updated)
+            # The stored-weight objective weights each component of each
+            # vector by `weights * component_scale ** 2`, so every component
+            # has its own bucket total. A component with no positive total
+            # (for example a padded row or a zero row scale) keeps its old
+            # centroid. The same tiny-total rescaling applies per component.
+            scale = component_scale.to(dtype=data.dtype, device=data.device)
+            component_weights = weights.unsqueeze(1) * scale.square()
+            counts = _segment_sum_with_plan(plan, component_weights)
+            empty = counts <= 0
+            divisor = torch.where(empty, torch.ones_like(counts), counts)
+            tiny = ~empty & (counts < torch.finfo(counts.dtype).tiny)
+            if bool(tiny.any()):
+                factor = torch.where(
+                    tiny,
+                    divisor.reciprocal().clamp(max=torch.finfo(counts.dtype).max),
+                    torch.ones_like(counts),
+                )
+                weighted = data * (component_weights * factor[assignment])
+                divisor = divisor * factor
+            else:
+                weighted = data * component_weights
+            sums = _segment_sum_with_plan(plan, weighted)
+            updated = sums / divisor
+            centroids = torch.where(empty, centroids, updated)
 
         # Enqueue the independent centroid update before waiting for inertia.
         inertia = float(inertia.item())

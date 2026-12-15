@@ -4256,7 +4256,92 @@ def test_vptq_row_normalized_codebook_fit_minimizes_stored_weight_error(device):
     for index in range(centroids.shape[0]):
         members = assignment == index
         if bool(members.any()):
-            refined[index] = vectors[members].mean(dim=0)
+            member_weights = component_scale[members].square()
+            refined[index] = (
+                (vectors[members] * member_weights).sum(dim=0)
+                / member_weights.sum(dim=0)
+            )
+    after = (
+        (vectors[:, None, :] - refined[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1).min(dim=1).values
+    improvement = float((before.sum() - after.sum()) / before.sum())
+    assert improvement <= 0.01, (
+        "row-normalized codebook is not stationary under the stored-weight "
+        f"objective: one weighted Lloyd step reduces SSE by {improvement:.3%}"
+    )
+
+
+def test_vptq_weighted_kmeans_weights_centroid_update_by_component_scale():
+    """The centroid update must minimize the same scaled objective as assignment."""
+
+    data = torch.tensor([[0.0, 0.0], [2.0, 0.0]])
+    component_scale = torch.tensor([[1.0, 1.0], [3.0, 1.0]])
+    centroids, assignment = _weighted_kmeans(
+        data,
+        1,
+        None,
+        iters=2,
+        tol=0.0,
+        seed=0,
+        component_scale=component_scale,
+    )
+    assert assignment.tolist() == [0, 0]
+    # Weighted mean is (1*0 + 9*2) / (1 + 9) = 1.8, not the unweighted 1.0.
+    torch.testing.assert_close(
+        centroids, torch.tensor([[1.8, 0.0]]), rtol=1e-6, atol=1e-6
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_row_normalized_codebook_fit_weights_centroids_by_row_scale(device):
+    """Row blocks with different scales must weight the centroid update."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8020)
+    gains = torch.tensor(
+        [1.0, 1.0, 1000.0, 1000.0, 1.0, 1.0, 1000.0, 1000.0], device=device
+    )
+    base = torch.rand(8, 32, generator=generator).to(device)
+    weight = (base * gains[:, None]).float()
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=30, kmeans_tol=1e-8,
+        group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    # Independent FP64 oracle: one weighted Lloyd assignment + weighted mean
+    # step. The component scale is squared because the stored-weight objective
+    # is sum_j (s_j * (x_j - c_j))^2.
+    centroids = result.centroids[1].to(device=device, dtype=torch.float64)
+    scale = result.weight_scale.to(device=device, dtype=torch.float64)
+    bias = result.weight_bias.to(device=device, dtype=torch.float64)
+    normalized = (weight.to(torch.float64) - bias[:, None]) / scale[:, None]
+    vectors, _ = _matrix_to_vectors(normalized, 2)
+    component_scale, _ = _matrix_to_vectors(scale.unsqueeze(1), 2)
+    component_scale = component_scale.repeat(32, 1)
+    component_weights = component_scale.square()
+
+    distance = (
+        (vectors[:, None, :] - centroids[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1)
+    before, assignment = distance.min(dim=1)
+    refined = centroids.clone()
+    for index in range(centroids.shape[0]):
+        members = assignment == index
+        if bool(members.any()):
+            member_weights = component_weights[members]
+            refined[index] = (
+                (vectors[members] * member_weights).sum(dim=0)
+                / member_weights.sum(dim=0)
+            )
     after = (
         (vectors[:, None, :] - refined[None, :, :]) * component_scale[:, None, :]
     ).square().sum(dim=-1).min(dim=1).values
