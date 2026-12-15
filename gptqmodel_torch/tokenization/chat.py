@@ -4,8 +4,8 @@
 """Select a chat renderer while preserving tokenizer and processor behavior."""
 
 from tokenicer.chat import render_chat_result
-from transformers import PreTrainedTokenizerBase
 
+from ._framework import PreTrainedTokenizerBase
 from .tokenicer import Tokenicer
 
 

@@ -25,13 +25,14 @@ from threading import Lock, RLock
 from typing import Any, List, Optional, Tuple, Union
 from weakref import WeakValueDictionary
 
-from transformers import (
+from ._framework import (
     AutoTokenizer,
     PreTrainedModel,
     PreTrainedTokenizerBase,
     PreTrainedTokenizerFast,
+    get_class_from_dynamic_module,
+    resolve_tokenizer_class,
 )
-from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
 
 try:
@@ -261,7 +262,7 @@ class Tokenicer():
         model_config=None,
         **kwargs,
     ):
-        from transformers.models.auto.tokenization_auto import TOKENIZER_MAPPING_NAMES, tokenizer_class_from_name
+        from ._framework import TOKENIZER_MAPPING_NAMES, tokenizer_class_from_name
 
         load_kwargs = Tokenicer.prepare_load_kwargs(pretrained_model_name_or_path, **kwargs)
         trust_remote_code = load_kwargs.get("trust_remote_code") is True
@@ -368,7 +369,7 @@ class Tokenicer():
         if options.get("gguf_file") or options.get("mistral_format") or options.get("tokenizer_type"):
             return None
         if provider is None:
-            from transformers.models.auto.tokenization_auto import tokenizer_class_from_name
+            from ._framework import tokenizer_class_from_name
 
             if model_type is None:
                 try:
@@ -404,7 +405,7 @@ class Tokenicer():
         name = getattr(provider, "__name__", "")
         if not name.endswith("Tokenizer") or name.endswith("TokenizerFast"):
             return provider
-        from transformers.models.auto.tokenization_auto import tokenizer_class_from_name
+        from ._framework import tokenizer_class_from_name
 
         try:
             fast = tokenizer_class_from_name(name + "Fast")
@@ -416,7 +417,7 @@ class Tokenicer():
             # Transformers 5.x aliases ``LlamaTokenizerFast`` back to the slow
             # class; its backend builds the fast tokenizer from the
             # SentencePiece model, which is what AutoTokenizer returns.
-            from transformers.tokenization_utils_tokenizers import TokenizersBackend
+            from ._framework import TokenizersBackend
 
             return TokenizersBackend
         return provider
@@ -575,12 +576,10 @@ class Tokenicer():
         *,
         trust_remote_code: bool = False,
     ):
-        import transformers
-
         if tokenizer_cls_name == "PreTrainedTokenizer":
-            return getattr(transformers, "PreTrainedTokenizerFast", None)
+            return resolve_tokenizer_class("PreTrainedTokenizerFast")
 
-        tokenizer_cls = getattr(transformers, tokenizer_cls_name, None)
+        tokenizer_cls = resolve_tokenizer_class(tokenizer_cls_name)
         if tokenizer_cls is not None:
             # Some checkpoints only expose a base tokenizer marker in
             # tokenizer_config.json. Prefer the fast implementation.

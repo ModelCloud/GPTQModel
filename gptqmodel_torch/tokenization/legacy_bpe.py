@@ -9,7 +9,8 @@ from threading import Lock
 
 import pcre
 from tokenicer.legacy_bpe import EndOfWordBPE, NativeWordBPE, native_bpe_decoder
-from transformers.tokenization_python import PythonBackend
+
+from ._framework import PythonBackend
 
 
 _WORDS = pcre.compile(r"\S+\n?")

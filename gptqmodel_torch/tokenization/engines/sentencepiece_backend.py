@@ -6,18 +6,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from shutil import copyfile
 
-from transformers.tokenization_python import PreTrainedTokenizer
-from transformers.tokenization_utils_base import AddedToken
-from transformers.utils import logging
-
+from .._framework import AddedToken, PreTrainedTokenizer
 from .config import EngineConfig
 from .sentencepiece import ModelProto, SentencePieceProcessor
 
 
-logger = logging.get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 VOCAB_FILES_NAMES = {"vocab_file": "tokenizer.model"}
 

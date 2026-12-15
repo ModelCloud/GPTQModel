@@ -59,7 +59,7 @@ def auto_config(path, trust_remote):
         return _namespace_config_from_dict(config_dict, path)
 
     try:
-        from transformers import AutoConfig
+        from ._framework import AutoConfig
 
         config = AutoConfig.from_pretrained(path, trust_remote_code=trust_remote)
     except Exception:

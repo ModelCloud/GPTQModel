@@ -10,7 +10,7 @@ from tokenizers import AddedToken
 
 
 def _configure_sentencepiece_backend(extractor, options):
-    from transformers.convert_slow_tokenizer import SpmConverter
+    from ._framework import SpmConverter
 
     vocab = options.pop("vocab", None)
     options.pop("merges", None)
@@ -42,8 +42,7 @@ def _configure_sentencepiece_backend(extractor, options):
 
 
 def _sentencepiece(cls, filename, options):
-    from transformers.convert_slow_tokenizer import SLOW_TO_FAST_CONVERTERS, SentencePieceExtractor
-
+    from ._framework import SLOW_TO_FAST_CONVERTERS, SentencePieceExtractor
     from .engines.sentencepiece_model_pb2 import ModelProto
 
     extractor = SentencePieceExtractor.__new__(SentencePieceExtractor)
@@ -63,8 +62,7 @@ def _sentencepiece(cls, filename, options):
 
 
 def _rank_file(cls, filename, options):
-    from transformers.convert_slow_tokenizer import TikTokenConverter
-
+    from ._framework import TikTokenConverter
     from .engines.tiktoken import load_tiktoken_bpe
 
     ranks = load_tiktoken_bpe(filename)
@@ -88,7 +86,7 @@ def _rank_file(cls, filename, options):
 
 @lru_cache(maxsize=128)
 def _native_provider(provider):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    from ._framework import TokenizersBackend
 
     if not issubclass(provider, TokenizersBackend):
         return provider
