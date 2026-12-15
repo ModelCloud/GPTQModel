@@ -339,7 +339,7 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = GRINMoEAttention(config, layer_idx)
-        self.block_sparse_moe = GRINMoESparseMoeBlock(config)
+        self.mlp = GRINMoESparseMoeBlock(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
 
@@ -352,7 +352,7 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + hidden_states
         residual = hidden_states
-        hidden_states, _ = self.block_sparse_moe(self.post_attention_layernorm(hidden_states))
+        hidden_states, _ = self.mlp(self.post_attention_layernorm(hidden_states))
         return residual + hidden_states
 
 
