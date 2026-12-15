@@ -316,6 +316,44 @@ def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
     assert model.head.weight is model.embed.weight
 
 
+@pytest.mark.parametrize("stored_name", ["embed.weight", "head.weight"])
+def test_load_into_existing_tied_group_from_one_member(tmp_path, stored_name):
+    """A tied checkpoint stores one member; the other is loaded by re-tying."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = {name: tensor.contiguous() for name, tensor in reference.state_dict().items()}
+    state.pop("head.weight")
+    if stored_name == "head.weight":
+        state["head.weight"] = state.pop("embed.weight")
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = Tiny()
+    with torch.no_grad():
+        model.embed.weight.zero_()
+
+    report = load_into_existing(model, str(tmp_path), strict=True)
+
+    assert report.missing == []
+    assert report.unexpected == []
+    assert stored_name in report.loaded
+    assert len(report.loaded) == len(state)
+    assert model.head.weight is model.embed.weight
+    torch.testing.assert_close(model.embed.weight, reference.embed.weight, rtol=0, atol=0)
+
+
+def test_load_into_existing_reports_a_wholly_missing_tied_group(tmp_path):
+    reference = Tiny()
+    state = {name: tensor.contiguous() for name, tensor in reference.state_dict().items()}
+    state.pop("head.weight")
+    state.pop("embed.weight")
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    report = load_into_existing(Tiny(), str(tmp_path))
+
+    assert report.missing == ["embed.weight", "head.weight"]
+
+
 def test_inplace_checkpoint_plans_skipped_and_unowned_tensors_before_reads(tmp_path, monkeypatch):
     from gptqmodel.weight_loader import reader
 
