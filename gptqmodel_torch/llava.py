@@ -347,7 +347,7 @@ class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
 
 
-def _normalize_image_checkpoint_index(index):
+def _normalize_image_checkpoint_prefixes(index):
     # Older HF checkpoints put the head inside language_model and some
     # CLIP versions wrapped the embedding/encoder modules in vision_model.
     aliases = (
@@ -358,7 +358,11 @@ def _normalize_image_checkpoint_index(index):
         ("vision_tower.", "model.vision_tower."),
         ("multi_modal_projector.", "model.multi_modal_projector."),
     )
-    index = rename_checkpoint_prefixes(index, aliases, "image")
+    return rename_checkpoint_prefixes(index, aliases, "image")
+
+
+def _normalize_image_checkpoint_index(index):
+    index = _normalize_image_checkpoint_prefixes(index)
 
     def vision_mlp(name):
         # Newer InternVL vision towers spell the patch-merger MLP ``up``/``down``;
