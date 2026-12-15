@@ -88,19 +88,19 @@ class _MemoryAttention(nn.Module):
 
 
 class _Memory(nn.Module):
-    def __init__(self, cfg, *, attention=None, feed_forward=None):
+    def __init__(self, cfg, *, attention=None, mlp=None):
         super().__init__()
         size, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(2 * size, eps)
         self.self_attn = _MemoryAttention(cfg) if attention is None else attention
         self.pre_ff_layernorm = _RMSNorm(size, eps)
-        if feed_forward is None:
-            feed_forward = _MLP(cfg, None, linear=nn.Linear)
-            feed_forward.activation = F.gelu if cfg["hidden_act"] == "gelu" else F.silu
-        self.feed_forward = feed_forward
+        if mlp is None:
+            mlp = _MLP(cfg, None, linear=nn.Linear)
+            mlp.activation = F.gelu if cfg["hidden_act"] == "gelu" else F.silu
+        self.mlp = mlp
 
     def project_output(self, x, index):
-        return self.feed_forward(x)
+        return self.mlp(x)
 
     def forward(self, x, original, mask, cache, index, rotations):
         joined = self.input_layernorm(torch.cat((x, original), dim=-1))

@@ -76,7 +76,7 @@ def test_zamba2_shared_memory_and_paged_continuation(packed_zamba2, format_, dev
     assert owners == tuple(range(1, memories + 1))
     for slot, owner in enumerate(owners):
         memory = model.model.layers[owner].shared_transformer
-        assert list(memory.feed_forward.gate_up_proj_adapter_list) == [str(n) for n in range(slot, 4, memories)]
+        assert list(memory.mlp.gate_up_proj_adapter_list) == [str(n) for n in range(slot, 4, memories)]
 
     prompt = [3, 7, 18, 8, 4]
     ids = torch.tensor([prompt], device=device)
