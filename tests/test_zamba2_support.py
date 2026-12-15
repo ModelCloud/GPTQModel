@@ -154,18 +154,18 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     # loader's shell before Defuser splits the MLP.
     stale = dict(model.all_tied_weights_keys)
     assert any(
-        key.endswith("layers.3.shared_transformer.feed_forward.gate_up_proj.weight")
+        key.endswith("layers.3.shared_transformer.mlp.gate_up_proj.weight")
         for key in stale
     )
 
     for layer in model.model.layers:
         shared = getattr(layer, "shared_transformer", None)
         if shared is not None:
-            assert patch_split_gate_up_mlp(shared.feed_forward, variant="zamba2")
+            assert patch_split_gate_up_mlp(shared.mlp, variant="zamba2")
 
     snapshot = snapshot_tied_weights_keys(model)
-    target = "model.layers.3.shared_transformer.feed_forward."
-    source = "model.layers.1.shared_transformer.feed_forward."
+    target = "model.layers.3.shared_transformer.mlp."
+    source = "model.layers.1.shared_transformer.mlp."
     assert snapshot[target + "gate_proj.weight"] == source + "gate_proj.weight"
     assert snapshot[target + "up_proj.weight"] == source + "up_proj.weight"
     assert not any(key.endswith(".gate_up_proj.weight") for key in snapshot)
@@ -183,9 +183,9 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     qmodel.shell_direct_meta_materialize = lambda **_: None
 
     assert materialize_remaining_meta_modules(qmodel, device=torch.device("cpu")) == []
-    assert target_module.feed_forward.gate_proj.weight is source_module.feed_forward.gate_proj.weight
-    assert target_module.feed_forward.up_proj.weight is source_module.feed_forward.up_proj.weight
-    assert not target_module.feed_forward.gate_proj.weight.is_meta
+    assert target_module.mlp.gate_proj.weight is source_module.mlp.gate_proj.weight
+    assert target_module.mlp.up_proj.weight is source_module.mlp.up_proj.weight
+    assert not target_module.mlp.gate_proj.weight.is_meta
 
 
 def test_recurrent_geometry_round_trips_grouped_and_flat_inputs(tmp_path):

@@ -54,11 +54,11 @@ class _AdaptedMemory(_Memory):
         ordinals = config["hybrid_ordinals"]
         ids = tuple(range(memory_slot, len(ordinals), config["mem_blocks"]))
         attention = _AdaptedAttention(config, ids) if config["use_shared_attention_adapter"] else _MemoryAttention(config)
-        super().__init__(config, attention=attention, feed_forward=_AdaptedMLP(config, ids))
+        super().__init__(config, attention=attention, mlp=_AdaptedMLP(config, ids))
         self.hybrid_ordinals = ordinals
 
     def project_output(self, x, index):
-        return self.feed_forward(x, str(self.hybrid_ordinals[index]))
+        return self.mlp(x, str(self.hybrid_ordinals[index]))
 
 
 class _Zamba2Hybrid(_Hybrid):
@@ -89,9 +89,12 @@ class StandaloneZamba2(_SharedMemoryDecoder):
         return _rotary(position_ids, self.head_dim, self.rope, dtype) if self.config["use_mem_rope"] else None
 
     def normalize_checkpoint_index(self, index):
+        def canonical(name):
+            return name.replace(".feed_forward.", ".mlp.").replace(".mlp.gate_up_proj.", ".mlp.fused_gate_up.")
+
         index = rename_checkpoint_keys(
             index,
-            lambda name: name.replace(".feed_forward.gate_up_proj.", ".feed_forward.fused_gate_up."),
+            canonical,
             "Zamba2",
         )
         # Published owners retain global hybrid ordinals as sparse adapter keys.
@@ -100,7 +103,7 @@ class StandaloneZamba2(_SharedMemoryDecoder):
         for slot, owner in enumerate(self.config["memory_owners"]):
             path = f"model.layers.{owner}.{self.shared_name}."
             memory = self.text_backbone.layers[owner].shared_transformer
-            banks = [("feed_forward.gate_up_proj_adapter_list", memory.feed_forward.gate_up_proj_adapter_list)]
+            banks = [("mlp.gate_up_proj_adapter_list", memory.mlp.gate_up_proj_adapter_list)]
             if self.config["use_shared_attention_adapter"]:
                 attention = memory.self_attn
                 banks.extend((
@@ -120,4 +123,4 @@ class StandaloneZamba2(_SharedMemoryDecoder):
     @staticmethod
     def checkpoint_export_key(name):
         """Publish the released fused-MLP spelling."""
-        return name.replace(".feed_forward.fused_gate_up.", ".feed_forward.gate_up_proj.")
+        return name.replace(".mlp.", ".feed_forward.").replace(".fused_gate_up.", ".gate_up_proj.")

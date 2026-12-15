@@ -137,13 +137,13 @@ class ZambaAttentionDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.self_attn = ZambaAttention(config)
-        self.feed_forward = ZambaMLP(config)
+        self.mlp = ZambaMLP(config)
         self.input_layernorm = ZambaRMSNorm(config.attention_hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = ZambaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, **kwargs):
         x, _ = self.self_attn(self.input_layernorm(hidden_states), layer_idx, attention_mask, cache, **kwargs)
-        return self.feed_forward(self.pre_ff_layernorm(x))
+        return self.mlp(self.pre_ff_layernorm(x))
 
 
 class ZambaMambaDecoderLayer(GradientCheckpointingLayer):
