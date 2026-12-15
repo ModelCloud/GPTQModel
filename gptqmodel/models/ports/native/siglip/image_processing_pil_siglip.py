@@ -16,7 +16,7 @@
 """Image processor class for SigLIP."""
 
 from transformers.image_processing_backends import PilBackend
-from transformers.image_utils import PILImageResampling
+from ...runtime import PILImageResampling
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from ...runtime import auto_docstring
 

@@ -71,8 +71,13 @@
  
 --- a/qwen3_vl/video_processing_qwen3_vl.py
 +++ b/qwen3_vl/video_processing_qwen3_vl.py
-@@ -24,7 +24,10 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -21,10 +21,14 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
++from ...runtime import PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging

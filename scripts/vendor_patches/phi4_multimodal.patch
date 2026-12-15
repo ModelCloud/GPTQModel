@@ -88,8 +88,8 @@
  if is_torch_available():
 --- a/phi4_multimodal/image_processing_phi4_multimodal.py
 +++ b/phi4_multimodal/image_processing_phi4_multimodal.py
-@@ -25,7 +25,9 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+@@ -26,7 +26,9 @@
+ from ...runtime import ImageInput, PILImageResampling
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging

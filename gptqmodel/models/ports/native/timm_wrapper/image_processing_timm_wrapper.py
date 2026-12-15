@@ -21,7 +21,7 @@ import torch
 
 from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
 from transformers.image_transforms import to_pil_image
-from transformers.image_utils import ImageInput, make_flat_list_of_images
+from ...runtime import ImageInput, make_flat_list_of_images
 from ...runtime import logging
 from ...runtime import TensorType
 from ...runtime import is_timm_available, is_torch_available, requires

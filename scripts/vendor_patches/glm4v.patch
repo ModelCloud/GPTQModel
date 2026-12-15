@@ -69,8 +69,13 @@
          The image start token index to encode the start of image.
 --- a/glm4v/image_processing_glm4v.py
 +++ b/glm4v/image_processing_glm4v.py
-@@ -27,7 +27,9 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -24,10 +24,13 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
@@ -82,8 +87,13 @@
  logger = logging.get_logger(__name__)
 --- a/glm4v/image_processing_pil_glm4v.py
 +++ b/glm4v/image_processing_pil_glm4v.py
-@@ -25,7 +25,9 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -22,10 +22,13 @@
+ from transformers.image_processing_backends import PilBackend
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
@@ -107,8 +117,13 @@
  
 --- a/glm4v/video_processing_glm4v.py
 +++ b/glm4v/video_processing_glm4v.py
-@@ -25,7 +25,9 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -22,10 +22,13 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, is_torchvision_available

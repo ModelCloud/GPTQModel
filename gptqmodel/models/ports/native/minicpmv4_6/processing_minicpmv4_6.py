@@ -16,7 +16,7 @@
 
 import numpy as np
 
-from transformers.image_utils import ImageInput, make_flat_list_of_images
+from ...runtime import ImageInput, make_flat_list_of_images
 from transformers.processing_utils import BatchFeature, ProcessingKwargs, ProcessorMixin
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

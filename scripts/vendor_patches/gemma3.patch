@@ -54,8 +54,13 @@
          The number of tokens per image embedding.
 --- a/gemma3/image_processing_gemma3.py
 +++ b/gemma3/image_processing_gemma3.py
-@@ -28,7 +28,8 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -25,10 +25,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -66,8 +71,19 @@
  class Gemma3ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma3/image_processing_pil_gemma3.py
 +++ b/gemma3/image_processing_pil_gemma3.py
-@@ -26,7 +26,8 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -23,16 +23,12 @@
+ from transformers.image_processing_backends import PilBackend
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    get_image_size,
+-)
++from ...runtime import ImageInput, PILImageResampling, get_image_size
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring

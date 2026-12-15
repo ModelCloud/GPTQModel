@@ -75,8 +75,13 @@
  
 --- a/qwen2_vl/image_processing_pil_qwen2_vl.py
 +++ b/qwen2_vl/image_processing_pil_qwen2_vl.py
-@@ -27,7 +27,8 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -24,10 +24,12 @@
+ from transformers.image_processing_backends import PilBackend
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -87,8 +92,13 @@
  # Adapted from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl.Qwen2VLImageProcessorKwargs
 --- a/qwen2_vl/image_processing_qwen2_vl.py
 +++ b/qwen2_vl/image_processing_qwen2_vl.py
-@@ -34,7 +34,8 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -31,10 +31,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -111,8 +121,13 @@
  
 --- a/qwen2_vl/video_processing_qwen2_vl.py
 +++ b/qwen2_vl/video_processing_qwen2_vl.py
-@@ -31,7 +31,9 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -28,10 +28,13 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
++from ...runtime import PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging

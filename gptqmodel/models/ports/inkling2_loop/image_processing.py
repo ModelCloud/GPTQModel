@@ -18,10 +18,10 @@ import torch
 from torchvision.transforms.v2 import functional as tvF
 from transformers.image_processing_backends import TorchvisionBackend
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import ChannelDimension, ImageInput, ImageType, SizeDict, get_image_type
+from transformers.image_utils import SizeDict
 from transformers.processing_utils import ImagesKwargs
 
-from ..runtime import Unpack, auto_docstring
+from ..runtime import ChannelDimension, ImageInput, ImageType, Unpack, auto_docstring, get_image_type
 
 
 @auto_docstring(custom_intro="Constructs an Inkling2 image processor.")

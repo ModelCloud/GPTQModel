@@ -19,7 +19,7 @@ import torch
 from torchvision.transforms.v2 import functional as tvF
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import PILImageResampling
+from ...runtime import PILImageResampling
 from transformers.processing_utils import VideosKwargs
 from ...runtime import Unpack
 from ...runtime import auto_docstring

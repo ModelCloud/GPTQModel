@@ -22,17 +22,19 @@ import numpy as np
 import pcre
 import torch
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.image_utils import is_pil_image, is_valid_image, make_flat_list_of_images
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, VideosKwargs
 
 from ..runtime import (
     AudioInput,
     auto_docstring,
     is_numpy_array,
+    is_pil_image,
     is_torch_tensor,
+    is_valid_image,
     is_valid_video,
     make_batched_metadata,
     make_batched_videos,
+    make_flat_list_of_images,
     make_list_of_audio,
 )
 from .modeling_lfm3_omni import Lfm3OmniFeatureExtractorKwargs

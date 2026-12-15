@@ -34,7 +34,7 @@ from ...runtime import VideoInput
 
 
 if is_vision_available():
-    from transformers.image_utils import PILImageResampling
+    from ...runtime import PILImageResampling
 
 if is_torch_available():
     import torch

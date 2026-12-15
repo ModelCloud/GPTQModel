@@ -3,9 +3,10 @@ import torch
 from torch.nn import functional as F
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_processing_backends import TorchvisionBackend
-from transformers.image_utils import PILImageResampling, SizeDict, make_flat_list_of_images
+from transformers.image_utils import SizeDict
 from transformers.processing_utils import ProcessorMixin
 
+from ..runtime import PILImageResampling, make_flat_list_of_images
 from .tokenization_fuyu import FuyuTokenizer
 
 

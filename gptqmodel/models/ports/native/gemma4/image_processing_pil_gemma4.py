@@ -21,7 +21,7 @@ import numpy as np
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import resize
-from transformers.image_utils import ImageInput
+from ...runtime import ImageInput
 from transformers.processing_utils import ImagesKwargs
 from ...runtime import Unpack
 from ...runtime import is_vision_available
@@ -31,7 +31,7 @@ from ...runtime import TensorType
 
 
 if is_vision_available():
-    from transformers.image_utils import PILImageResampling
+    from ...runtime import PILImageResampling
 
 
 logger = logging.get_logger(__name__)

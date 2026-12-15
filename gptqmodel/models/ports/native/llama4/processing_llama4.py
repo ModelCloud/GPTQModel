@@ -17,7 +17,7 @@
 
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 
-from transformers.image_utils import make_flat_list_of_images
+from ...runtime import make_flat_list_of_images
 from ...runtime import auto_docstring
 from ...runtime import deprecate_attr
 

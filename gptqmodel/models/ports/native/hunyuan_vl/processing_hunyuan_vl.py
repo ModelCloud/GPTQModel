@@ -15,7 +15,7 @@
 # limitations under the License.
 import pcre
 
-from transformers.image_utils import ImageInput
+from ...runtime import ImageInput
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

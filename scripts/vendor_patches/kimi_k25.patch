@@ -47,8 +47,13 @@
  __all__ = ["Kimi_K25Config", "Kimi_K25VisionConfig"]
 --- a/kimi_k25/image_processing_kimi_k25.py
 +++ b/kimi_k25/image_processing_kimi_k25.py
-@@ -27,7 +27,8 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -24,10 +24,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -71,8 +76,20 @@
  
 --- a/kimi_k25/video_processing_kimi_k25.py
 +++ b/kimi_k25/video_processing_kimi_k25.py
-@@ -25,7 +25,8 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -22,16 +22,13 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ChannelDimension,
+-    PILImageResampling,
+-    get_image_size,
+-)
++from ...runtime import ChannelDimension
++from ...runtime import PILImageResampling, get_image_size
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring

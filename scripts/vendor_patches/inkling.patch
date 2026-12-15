@@ -108,8 +108,8 @@
  
 --- a/inkling/image_processing_inkling.py
 +++ b/inkling/image_processing_inkling.py
-@@ -25,7 +25,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, validate_preprocess_arguments
+@@ -26,7 +26,8 @@
+ from ...runtime import ImageInput, PILImageResampling, validate_preprocess_arguments
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring

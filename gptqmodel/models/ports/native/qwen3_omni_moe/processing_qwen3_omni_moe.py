@@ -19,7 +19,7 @@ import numpy as np
 
 from ...runtime import AudioInput
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.image_utils import ImageInput
+from ...runtime import ImageInput
 from transformers.processing_utils import (
     MultiModalData,
     OmniModalProcessingKwargs,

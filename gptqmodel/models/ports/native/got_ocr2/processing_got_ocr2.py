@@ -19,7 +19,7 @@ import itertools
 import numpy as np
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import ImageInput, get_image_size, is_valid_image
+from ...runtime import ImageInput, get_image_size, is_valid_image
 from transformers.processing_utils import (
     ImagesKwargs,
     MultiModalData,
