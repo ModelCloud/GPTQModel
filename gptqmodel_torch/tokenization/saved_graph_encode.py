@@ -8,10 +8,8 @@ Transformers mixin and the historical module-level knobs used by callers and
 tests.
 """
 
-import json
 from time import perf_counter
 
-from tokenicer.engines._saved_graph import SavedGraph
 from tokenicer.runtime import (
     SavedGraphEncoder,
     saved_graph_supported,
@@ -25,13 +23,7 @@ _GRAPH_SPEED_ROWS = 3
 
 _encoder = SavedGraphEncoder()
 _cache = _encoder.cache
-
-
-def _saved_graph(serialized):
-    try:
-        return SavedGraph(json.loads(serialized), apply_batch_defaults=False)
-    except (TypeError, ValueError):
-        return None
+_saved_graph = SavedGraphEncoder._default_graph
 
 
 def _sync():

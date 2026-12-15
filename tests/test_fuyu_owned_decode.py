@@ -50,7 +50,7 @@ def _checkpoint(path, config_cls, *, duplicate_special=False, extra_pieces=0):
     return config
 
 
-def _test_builders(monkeypatch, calls, owner):
+def _test_builders(monkeypatch, calls):
     def native_table(pieces, descriptor):
         decoder = decoders.Sequence([
             decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(),
@@ -82,19 +82,29 @@ def _test_builders(monkeypatch, calls, owner):
             mask[token_id // 8] |= 1 << (token_id % 8)
         return bytes(mask)
 
-    monkeypatch.setattr(owner, "_native_decoder_builders", lambda: (native_table, skip_mask))
+    original = owned_byte_fallback._tokenicer_owned_byte_fallback_decode
+
+    def with_builders(backend):
+        return original(
+            backend,
+            builders=(native_table, skip_mask),
+            max_bpe_vocab_size=owned_byte_fallback._MAX_BPE_VOCAB_SIZE,
+            max_amortized_bpe_vocab_size=owned_byte_fallback._MAX_AMORTIZED_BPE_VOCAB_SIZE,
+        )
+
+    monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", with_builders)
 
 
 @pytest.mark.parametrize(
-    "config_cls, owner",
-    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_byte_fallback), (Phi3Config, owned_byte_fallback)],
+    "config_cls",
+    [FuyuConfig, PersimmonConfig, Phi3Config],
     ids=["fuyu", "persimmon", "phi3"],
 )
-def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch, config_cls, owner):
+def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch, config_cls):
     config = _checkpoint(tmp_path, config_cls)
     baseline = RustTokenizer.from_pretrained(tmp_path)
     calls = []
-    _test_builders(monkeypatch, calls, owner)
+    _test_builders(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     options = {
@@ -150,15 +160,15 @@ def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_p
 
 
 @pytest.mark.parametrize(
-    "config_cls, owner",
-    [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_byte_fallback), (Phi3Config, owned_byte_fallback)],
+    "config_cls",
+    [FuyuConfig, PersimmonConfig, Phi3Config],
     ids=["fuyu", "persimmon", "phi3"],
 )
-def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch, config_cls, owner):
+def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch, config_cls):
     config = _checkpoint(tmp_path, config_cls)
     baseline = RustTokenizer.from_pretrained(tmp_path)
     calls = []
-    _test_builders(monkeypatch, calls, owner)
+    _test_builders(monkeypatch, calls)
     explicit = load_hf_tokenizer(
         tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
     )
@@ -168,9 +178,10 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
     slow = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True, use_fast=False)
     assert type(slow) is RustTokenizer
     assert slow.decode(ids) == baseline.decode(ids)
-    monkeypatch.setattr(owner, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
     if config_cls is FuyuConfig:
         # Fuyu also owns a saved-graph encoder; disable both capabilities.
+        monkeypatch.setattr(tokenization_fuyu, "_supports_compact_decode", lambda: False)
         monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: False)
     if config_cls is PersimmonConfig:
         monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: False)
@@ -183,7 +194,7 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
 def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, FuyuConfig)
     reference = RustTokenizer.from_pretrained(tmp_path)
-    monkeypatch.setattr(tokenization_fuyu, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
     monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: True)
 
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
@@ -197,7 +208,7 @@ def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_pa
 def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, PersimmonConfig)
     reference = RustTokenizer.from_pretrained(tmp_path)
-    monkeypatch.setattr(owned_byte_fallback, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
     monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: True)
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
 
@@ -225,7 +236,7 @@ def test_fuyu_tokenizer_uses_owned_provider_for_declared_gpt2_provider(tmp_path,
 def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, Phi3Config)
     calls = []
-    _test_builders(monkeypatch, calls, owned_byte_fallback)
+    _test_builders(monkeypatch, calls)
     monkeypatch.setattr(owned_byte_fallback, "_MAX_AMORTIZED_BPE_VOCAB_SIZE", 1)
 
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
@@ -238,7 +249,7 @@ def test_large_bpe_byte_fallback_waits_for_decode_volume(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, Phi3Config, extra_pieces=200)
     reference = RustTokenizer.from_pretrained(tmp_path)
     calls = []
-    _test_builders(monkeypatch, calls, owned_byte_fallback)
+    _test_builders(monkeypatch, calls)
     monkeypatch.setattr(owned_byte_fallback, "_MAX_BPE_VOCAB_SIZE", 128)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     row = [1, 2] * 64
@@ -262,7 +273,7 @@ def test_ernie_byte_fallback_attaches_after_media_token_normalization(tmp_path, 
     _checkpoint(tmp_path, Phi3Config)
     config = ErnieVLConfig()
     calls = []
-    _test_builders(monkeypatch, calls, owned_byte_fallback)
+    _test_builders(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     explicit = load_hf_tokenizer(
         tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
@@ -279,14 +290,14 @@ def test_ernie_byte_fallback_attaches_after_media_token_normalization(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_byte_fallback)],
+    "config_cls", [FuyuConfig, PersimmonConfig],
     ids=["fuyu", "persimmon"],
 )
-def test_owned_byte_fallback_filters_every_id_for_a_special_spelling(tmp_path, monkeypatch, config_cls, owner):
+def test_owned_byte_fallback_filters_every_id_for_a_special_spelling(tmp_path, monkeypatch, config_cls):
     config = _checkpoint(tmp_path, config_cls, duplicate_special=True)
     reference = RustTokenizer.from_pretrained(tmp_path)
     calls = []
-    _test_builders(monkeypatch, calls, owner)
+    _test_builders(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     row = [1, 2, 6] * 64
     assert reference.decode(row, skip_special_tokens=True) == " ".join(["a"] * 64)
