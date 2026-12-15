@@ -14,7 +14,9 @@ from torch import nn
 from gptqmodel.models import writer
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _save_module_replacement_safetensors
+from gptqmodel.utils.tied_weights import untie_output_head
 from gptqmodel.weight_loader import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 def test_embedding_replacement_rewrites_only_affected_shard(tmp_path):
@@ -235,26 +237,27 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     ],
     ids=["both", "input-only", "output-only"],
 )
+@pytest.mark.parametrize("lazy", [False, True], ids=["session", "checkpoint-source"])
 def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
-    tmp_path, prefixes, expected_removed, expected_weight_map, expected_keys
+    tmp_path, prefixes, expected_removed, expected_weight_map, expected_keys, lazy
 ):
     source = tmp_path / "source"
     saved = tmp_path / "saved"
     source.mkdir()
     saved.mkdir()
     shard_name = "model.safetensors"
-    save_file({"embed_tokens.weight": torch.ones(4, 3)}, str(source / shard_name))
+    shared_weight = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    save_file({"embed_tokens.weight": shared_weight}, source / shard_name)
     (source / "config.json").write_text('{"tie_word_embeddings": true}\n', encoding="utf-8")
 
     class TiedModel(nn.Module):
         def __init__(self):
             super().__init__()
-            # Requantization unties the runtime modules, while the source
-            # checkpoint still records that the omitted output weight was tied.
-            self.config = SimpleNamespace(tie_word_embeddings=False)
-            self.embed_tokens = nn.Module()
-            self.embed_tokens.register_buffer("qweight", torch.ones(2, 2, dtype=torch.int32))
+            self.config = SimpleNamespace(tie_word_embeddings=True)
+            self._tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+            self.embed_tokens = nn.Embedding.from_pretrained(shared_weight)
             self.lm_head = nn.Linear(3, 4, bias=False)
+            self.lm_head.weight = self.embed_tokens.weight
 
         def get_input_embeddings(self):
             return self.embed_tokens
@@ -263,10 +266,15 @@ def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
             return self.lm_head
 
     model = TiedModel()
-    turtle = SimpleNamespace(
-        root=str(source),
-        weight_map={"embed_tokens.weight": shard_name},
+    session = CheckpointSession(str(source))
+    turtle = (
+        CheckpointSource(session=session, config=model.config, target_model=model)
+        if lazy else session
     )
+    untie_output_head(model)
+    if "embed_tokens" in prefixes:
+        model.embed_tokens = nn.Module()
+        model.embed_tokens.register_buffer("qweight", torch.ones(2, 2, dtype=torch.int32))
 
     rewritten, weight_map, _size, removed = _save_module_replacement_safetensors(
         model,
@@ -281,6 +289,9 @@ def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
     assert weight_map == expected_weight_map
     with safe_open(str(saved / shard_name), framework="pt", device="cpu") as handler:
         assert set(handler.keys()) == expected_keys
+        torch.testing.assert_close(handler.get_tensor("lm_head.weight"), shared_weight)
+        if "embed_tokens" not in prefixes:
+            torch.testing.assert_close(handler.get_tensor("embed_tokens.weight"), shared_weight)
 
 
 def test_model_save_routes_embedding_only_lifecycle_with_metadata(tmp_path):

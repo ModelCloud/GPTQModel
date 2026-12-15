@@ -15,6 +15,7 @@ from gptqmodel.utils.tied_weights import (
     lm_head_is_tied,
     lm_head_runtime_is_tied,
     restore_output_head_tie,
+    retie_tied_weights,
     untie_output_head,
 )
 
@@ -26,6 +27,8 @@ class _TiedModel(nn.Module):
         self.embed_tokens = nn.Embedding(8, 4)
         self.lm_head = nn.Linear(4, 8, bias=False)
         self.lm_head.weight = self.embed_tokens.weight
+        self.extra = nn.Linear(4, 8, bias=False)
+        self.extra.weight = self.embed_tokens.weight
         self._gptqmodel_tied_weights_keys = {
             "lm_head.weight": "embed_tokens.weight",
             "extra.weight": "embed_tokens.weight",
@@ -99,3 +102,16 @@ def test_lm_head_runtime_check_falls_back_to_snapshot_for_meta_weights():
 
     assert lm_head_runtime_is_tied(model) is None
     assert lm_head_is_tied(model, prefer_runtime=True) is True
+
+
+
+def test_retie_after_untying_head_restores_other_pairs():
+    model = _TiedModel()
+    untie_output_head(model)
+    untied_head = model.lm_head.weight
+    model.embed_tokens.weight = nn.Parameter(torch.full_like(untied_head, 2.0))
+
+    assert retie_tied_weights(model)
+
+    assert model.extra.weight is model.embed_tokens.weight
+    assert model.lm_head.weight is untied_head

@@ -467,9 +467,6 @@ def retie_tied_weights(model) -> bool:
     """
 
     config = getattr(model, "config", None)
-    if config is not None and getattr(config, "tie_word_embeddings", None) is False:
-        # An explicit runtime untie must survive later materializations.
-        return False
     snapshot = tied_weights_keys(model)
     if snapshot is None:
         tie = getattr(model, "tie_weights", None)
@@ -480,7 +477,16 @@ def retie_tied_weights(model) -> bool:
         tie()
         return True
 
+    # An explicit runtime untie only supersedes the output-head entries.
+    untied_head = (
+        output_head_module_name(model)
+        if snapshot and getattr(config, "tie_word_embeddings", None) is False
+        else None
+    )
+    applied = False
     for target, source in snapshot.items():
+        if untied_head is not None and _is_output_head_target(target, untied_head):
+            continue
         source_param = _get_parameter_or_buffer(model, source)
         if source_param is None:
             continue
@@ -493,13 +499,14 @@ def retie_tied_weights(model) -> bool:
         else:
             parent, attribute = model, target
         setattr(parent, attribute, source_param)
+        applied = True
         adjust_bias = getattr(model, "_adjust_bias", None)
         if callable(adjust_bias):
             try:
                 adjust_bias(parent, source_param)
             except Exception:  # pragma: no cover - defensive
                 pass
-    return bool(snapshot)
+    return applied
 
 
 _TIED_WEIGHT_COMPARE_WINDOW_BYTES = 2 * 1024**2

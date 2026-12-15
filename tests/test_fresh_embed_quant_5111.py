@@ -277,3 +277,35 @@ def test_requantize_both_on_tied_quantized_checkpoint_still_works(tied_quantized
         out = model.model(input_ids=torch.tensor([[4, 5, 6, 7]]))
     assert out.logits.shape == (1, 4, 128)
     assert torch.isfinite(out.logits).all()
+
+
+@pytest.mark.parametrize("mode", [QuantizeEmbed.INPUT, QuantizeEmbed.OUTPUT])
+def test_requantize_one_tied_endpoint_saves_both_weights(tied_quantized_dir, tmp_path, mode):
+    model = GPTQModel.load(tied_quantized_dir, device="cpu", dtype=torch.bfloat16)
+    assert lm_head_quantization_is_tied(model) is True
+    model.requantize(
+        CalibrationConfig(dataset=_texts(), batch_size=2),
+        embed_quant_mode=mode,
+    )
+
+    input_ids = torch.tensor([[4, 5, 6, 7]])
+    with torch.inference_mode():
+        expected = model.model(input_ids=input_ids).logits
+    assert torch.isfinite(expected).all()
+
+    output = tmp_path / "requantized"
+    model.save(output)
+    reloaded = GPTQModel.load(str(output), device="cpu", dtype=torch.bfloat16)
+    assert reloaded.model.config.tie_word_embeddings is False
+    for original, restored in (
+        (model.get_input_embeddings(), reloaded.get_input_embeddings()),
+        (model.get_output_embeddings(), reloaded.get_output_embeddings()),
+    ):
+        if isinstance(original, BaseQuantLinear):
+            assert isinstance(restored, BaseQuantLinear)
+            assert torch.equal(original.qweight, restored.qweight)
+        else:
+            torch.testing.assert_close(original.weight, restored.weight, rtol=0, atol=0)
+    with torch.inference_mode():
+        actual = reloaded.model(input_ids=input_ids).logits
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

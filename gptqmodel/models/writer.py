@@ -109,7 +109,6 @@ from ..utils.sharding import parse_max_shard_size as _parse_max_shard_size
 from ..utils.tied_weights import (
     lm_head_is_tied,
     retie_tied_weights,
-    word_embeddings_tied,
 )
 from ..utils.torch import torch_empty_cache
 from ..version import __version__
@@ -1117,7 +1116,9 @@ def _materialize_meta_layers_from_source(
     return materialized
 
 
-def _checkpoint_prefixes_for_replacement(prefix: str, checkpoint_source) -> set[str]:
+def _checkpoint_prefixes_for_replacement(
+    prefix: str, checkpoint_source, *, resolve_tensor_sources: bool = True
+) -> set[str]:
     prefixes = {prefix}
     resolver = getattr(checkpoint_source, "resolve_module_path", None)
     if callable(resolver):
@@ -1125,7 +1126,7 @@ def _checkpoint_prefixes_for_replacement(prefix: str, checkpoint_source) -> set[
         if resolved:
             prefixes.add(resolved)
     tensor_resolver = getattr(checkpoint_source, "resolve_tensor_source", None)
-    if callable(tensor_resolver):
+    if resolve_tensor_sources and callable(tensor_resolver):
         for leaf in ("weight", "bias"):
             try:
                 checkpoint_name, _expert_index, _split_index, _split_dim = tensor_resolver(prefix, leaf)
@@ -1231,71 +1232,62 @@ def _save_module_replacement_safetensors(
     if not prefixes:
         raise ValueError("Module replacement save requires at least one module prefix.")
 
-    config = getattr(model, "config", None)
-    # The loaded model's snapshot already resolved tying from the decoder config
-    # and the checkpoint (#4799); the config.json flag is only a fallback.
-    resolved_tie = lm_head_is_tied(model, prefer_runtime=True)
-    tie_word_embeddings = word_embeddings_tied(config)
-    if resolved_tie is not None:
-        tie_word_embeddings = resolved_tie
-    elif not tie_word_embeddings:
-        source_config_path = os.path.join(checkpoint_source.root, "config.json")
-        if os.path.exists(source_config_path):
-            try:
-                with open(source_config_path, "r", encoding="utf-8") as handle:
-                    tie_word_embeddings = bool(json.load(handle).get("tie_word_embeddings", False))
-            except (OSError, TypeError, ValueError):
-                pass
     input_prefix = _module_name(model, model.get_input_embeddings()) if hasattr(model, "get_input_embeddings") else None
     output_prefix = _module_name(model, model.get_output_embeddings()) if hasattr(model, "get_output_embeddings") else None
 
-    # Untying happens before endpoint quantization. If only the input endpoint
-    # was requested, the cloned output head must still be serialized because
-    # the saved config is no longer tied.
-    if (
-        tie_word_embeddings
-        and input_prefix
-        and output_prefix
-        and input_prefix in prefixes
-        and output_prefix not in prefixes
+    # Requantization unties the live endpoints. For shard placement, consult
+    # the source checkpoint, which may only store one member of the pair.
+    partners = {}
+    if input_prefix and output_prefix and input_prefix != output_prefix and (
+        input_prefix in prefixes or output_prefix in prefixes
     ):
-        prefixes = sorted({*prefixes, output_prefix})
+        source_ties = getattr(checkpoint_source, "tied_weights_keys", None)
+        if source_ties is not None:
+            source_tied = source_ties.get(f"{output_prefix}.weight") == f"{input_prefix}.weight"
+        else:
+            source_config = _read_source_config(checkpoint_source.root) or {}
+            source_tied = source_config.get("tie_word_embeddings") is True
+        if source_tied:
+            partners = {input_prefix: output_prefix, output_prefix: input_prefix}
+
+    matches_by_prefix = {}
+    for prefix in sorted(set(prefixes) | partners.keys()):
+        # A tie fallback resolves the omitted endpoint to its partner's
+        # tensor. That tensor belongs to the partner in the source shard.
+        checkpoint_prefixes = _checkpoint_prefixes_for_replacement(
+            prefix, checkpoint_source, resolve_tensor_sources=prefix not in partners
+        )
+        matches_by_prefix[prefix] = {
+            name: shard for name, shard in checkpoint_source.weight_map.items()
+            if _tensor_matches_prefixes(name, checkpoint_prefixes)
+        }
+
+    # Save the independent live copy of any omitted partner when replacing
+    # the endpoint that used to provide its weight.
+    prefixes = sorted(set(prefixes) | {
+        partner for prefix, partner in partners.items()
+        if prefix in prefixes and not any(name.endswith(".weight") for name in matches_by_prefix[partner])
+    })
 
     drop_by_shard: Dict[str, set[str]] = {}
     replacements_by_shard: Dict[str, Dict[str, torch.Tensor]] = {}
     removed_tensor_names: List[str] = []
-    matched_shards_by_prefix: Dict[str, List[str]] = {}
     for prefix in prefixes:
-        checkpoint_prefixes = _checkpoint_prefixes_for_replacement(prefix, checkpoint_source)
-        matched_shards = []
-        for tensor_name, shard_name in checkpoint_source.weight_map.items():
-            if _tensor_matches_prefixes(tensor_name, checkpoint_prefixes):
-                drop_by_shard.setdefault(shard_name, set()).add(tensor_name)
-                if tensor_name not in removed_tensor_names:
-                    removed_tensor_names.append(tensor_name)
-                if shard_name not in matched_shards:
-                    matched_shards.append(shard_name)
-        matched_shards_by_prefix[prefix] = matched_shards
-
-    tied_input_shards = list(matched_shards_by_prefix.get(input_prefix, [])) if input_prefix else []
-    if tie_word_embeddings and input_prefix and not tied_input_shards:
-        input_checkpoint_prefixes = _checkpoint_prefixes_for_replacement(input_prefix, checkpoint_source)
-        for tensor_name, shard_name in checkpoint_source.weight_map.items():
-            if _tensor_matches_prefixes(tensor_name, input_checkpoint_prefixes) and shard_name not in tied_input_shards:
-                tied_input_shards.append(shard_name)
-
-    for prefix in prefixes:
-        matched_shards = matched_shards_by_prefix[prefix]
-        if not matched_shards and tie_word_embeddings and prefix == output_prefix:
-            matched_shards = tied_input_shards
-        if not matched_shards:
+        matches = matches_by_prefix[prefix]
+        for name, shard in matches.items():
+            drop_by_shard.setdefault(shard, set()).add(name)
+            if name not in removed_tensor_names:
+                removed_tensor_names.append(name)
+        placement_matches = matches or matches_by_prefix.get(partners.get(prefix), {})
+        if not placement_matches:
             raise ValueError(f"Could not find checkpoint tensor for module `{prefix}`.")
+        shard = next(iter(placement_matches.values()))
         try:
             module = model.get_submodule(prefix)
         except AttributeError as exc:
             raise ValueError(f"Module replacement module `{prefix}` is not present in the model tree.") from exc
-        replacements = replacements_by_shard.setdefault(matched_shards[0], {})
-        drop_by_shard.setdefault(matched_shards[0], set())
+        replacements = replacements_by_shard.setdefault(shard, {})
+        drop_by_shard.setdefault(shard, set())
         # This is a checkpoint write: a kernel that replaced its packed tensors
         # with a private runtime layout must fail closed here instead of
         # publishing words no loader can read. Read-only `state_dict()` callers

@@ -37,6 +37,9 @@ class _TiedModel(nn.Module):
     def get_output_embeddings(self):
         return self.lm_head
 
+    def set_output_embeddings(self, module):
+        self.lm_head = module
+
 
 def _looper(model, *, checkpoint_has_head: bool):
     looper = object.__new__(ModuleLooper)
@@ -189,3 +192,27 @@ def test_retie_respects_an_explicit_config_untie_with_a_stale_snapshot():
 
     assert retie_tied_weights(model) is False
     assert model.lm_head.weight is not model.embed_tokens.weight
+
+
+def test_untie_word_embeddings_splits_shared_storage_with_false_config():
+    model = _TiedModel(tie_word_embeddings=False, declared=True)
+    model.lm_head.weight = model.embed_tokens.weight
+    model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+    expected = model.embed_tokens.weight.detach().clone()
+
+    untie_word_embeddings(model)
+
+    assert model.lm_head.weight is not model.embed_tokens.weight
+    assert tied_weights_keys(model) == {}
+    torch.testing.assert_close(model.lm_head.weight, expected, rtol=0, atol=0)
+
+
+def test_untie_word_embeddings_preserves_distinct_head_with_true_config():
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    model._gptqmodel_tied_weights_keys = {}
+    original_head = model.lm_head
+
+    untie_word_embeddings(model)
+
+    assert model.config.tie_word_embeddings is False
+    assert model.lm_head is original_head

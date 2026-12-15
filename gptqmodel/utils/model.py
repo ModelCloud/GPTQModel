@@ -122,6 +122,7 @@ from .packing import (
 from .tensor import tensor_buffer
 from .tied_weights import (
     clear_output_head_tie,
+    lm_head_is_tied,
     output_head_module_name,
     tied_weights_keys,
 )
@@ -6616,21 +6617,26 @@ def untie_word_embeddings(model: nn.Module) -> nn.Module:
     output_embeddings = (
         get_output_embeddings() if callable(get_output_embeddings) else None
     )
-    output_head_name = (
-        output_head_module_name(model, output_embeddings)
-        if output_embeddings is not None
-        else None
-    )
-    if not getattr(model.config, "tie_word_embeddings", False):
-        if output_head_name is not None:
-            clear_output_head_tie(model, output_head_name)
+    configured_tie = getattr(model.config, "tie_word_embeddings", False)
+    if output_embeddings is None:
+        if not configured_tie:
+            return model
+        raise ValueError("Cannot untie word embeddings without both input and output embedding modules.")
+
+    output_head_name = output_head_module_name(model, output_embeddings)
+    resolved_tie = lm_head_is_tied(model, output_head_name, prefer_runtime=True)
+    if resolved_tie is None:
+        resolved_tie = configured_tie
+    if not resolved_tie:
+        if configured_tie:
+            model.config.tie_word_embeddings = False
+        clear_output_head_tie(model, output_head_name)
         return model
 
     input_embeddings = model.get_input_embeddings()
-    if input_embeddings is None or output_embeddings is None:
+    if input_embeddings is None:
         raise ValueError("Cannot untie word embeddings without both input and output embedding modules.")
 
-    model.config.tie_word_embeddings = False
     new_head = nn.Linear(
         input_embeddings.weight.shape[1],
         input_embeddings.weight.shape[0],
@@ -6648,6 +6654,7 @@ def untie_word_embeddings(model: nn.Module) -> nn.Module:
     if output_embeddings is not input_embeddings:
         _transfer_cpu_offload_hook(model, output_embeddings, new_head)
     model.set_output_embeddings(new_head)
+    model.config.tie_word_embeddings = False
     clear_output_head_tie(model, output_head_name)
     return model
 
