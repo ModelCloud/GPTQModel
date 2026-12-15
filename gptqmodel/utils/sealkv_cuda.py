@@ -2218,26 +2218,60 @@ def _packed_attention(
         # During graph capture the graph allocator owns its scratch instead.
         reusable = workspace is not None and not _IS_CAPTURING()
         entries = batch * qheads * splits
-        if (
+        reused = (
             reusable
             and workspace
             and workspace[0] == stream
             and workspace[1].device == query.device
             and workspace[1].numel() >= entries * dim
             and workspace[2].numel() >= entries * 2
-        ):
-            _, partials, lse = workspace
+        )
+        if reused:
+            partials, lse = workspace[1], workspace[2]
         else:
             partials = query.new_empty(entries * dim, dtype=torch.float32)
             lse = query.new_empty(entries * 2, dtype=torch.float32)
-            if reusable:
-                workspace[:] = (stream, partials, lse)
         q = query.contiguous()
         out = torch.empty_like(q)
         # Early rotation creates values finer than the BF16 input grid. Keep
         # them through the grouped dots and round only the output to BF16.
-        qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
-        merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
+        if rotated:
+            qr = workspace[3] if reused and len(workspace) > 3 else None
+            if (
+                qr is None
+                or qr.shape != q.shape
+                or qr.dtype != rotation_dtype
+                or qr.device != q.device
+            ):
+                qr = torch.empty_like(q, dtype=rotation_dtype)
+                if reused:
+                    if len(workspace) < 4:
+                        workspace.extend([None] * (4 - len(workspace)))
+                    workspace[3] = qr
+            if merge_rotates:
+                merged = out
+            else:
+                merged = workspace[4] if reused and len(workspace) > 4 else None
+                if (
+                    merged is None
+                    or merged.shape != q.shape
+                    or merged.dtype != torch.float32
+                    or merged.device != q.device
+                ):
+                    merged = torch.empty_like(q, dtype=torch.float32)
+                    if reused:
+                        if len(workspace) < 5:
+                            workspace.extend([None] * (5 - len(workspace)))
+                        workspace[4] = merged
+        else:
+            qr = q
+            merged = out
+        if reusable and not reused:
+            workspace[:] = (
+                stream, partials, lse,
+                qr if rotated else None,
+                merged if rotated and not merge_rotates else None,
+            )
         direct_ready = _direct_launch_ready()
         if direct_ready:
             q_ptr = q.data_ptr()

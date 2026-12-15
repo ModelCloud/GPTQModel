@@ -617,6 +617,62 @@ def test_packed_attention_reuses_workspace_across_batches():
     torch.testing.assert_close(run(8, workspace), larger, rtol=0, atol=0)
 
 
+@pytest.mark.cuda
+@torch.inference_mode()
+def test_packed_attention_reuses_rotation_scratch():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(53)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    dim, heads, qheads, blocks = 128, 2, 8, 500
+    probe = torch.randn(1, heads, 128, dim, **options)
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    layer.lazy_initialization(probe, probe)
+
+    def inputs(batch):
+        q = torch.randn(batch, qheads, 1, dim, **options)
+        sink = {name: torch.randn(batch, heads, 128, dim, **options) for name in ("k", "v")}
+        tail = {name: torch.randn(batch, heads, 256, dim, **options) for name in ("k", "v")}
+        arena = {}
+        for name in ("k", "v"):
+            shape = (blocks, batch, heads)
+            arena[name + "_codes"] = torch.randint(
+                256, (*shape, 16, dim * 2 // 8), device="cuda", dtype=torch.uint8,
+            )
+            arena[name + "_mean"] = torch.randint(
+                256, (*shape, 1, dim // 2), device="cuda", dtype=torch.uint8,
+            )
+            arena[name + "_step"] = torch.full((*shape, 1, 1), 0.125, **options)
+            arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **options)
+        return q, sink, tail, arena
+
+    def run(inputs, workspace):
+        q, sink, tail, arena = inputs
+        return sealkv_cuda._packed_attention(
+            q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
+            workspace=workspace,
+        )
+
+    workspace = []
+    first = inputs(1)
+    expected = run(first, workspace)
+    qr, merged = workspace[3], workspace[4]
+    assert qr is not None and merged is not None
+    assert torch.equal(run(first, workspace), expected)
+    assert workspace[3] is qr
+    assert workspace[4] is merged
+
+    # A larger batch must replace the rotation scratch and stay exact.
+    larger = inputs(2)
+    actual = run(larger, workspace)
+    assert workspace[3] is not qr
+    assert workspace[4] is not merged
+    assert torch.equal(actual, run(larger, []))
+
+
 @pytest.mark.parametrize(
     "batch,context,output_only,key_bits,value_bits,expected",
     [
