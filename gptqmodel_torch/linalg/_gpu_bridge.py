@@ -45,6 +45,10 @@ def supported_device(tensor: torch.Tensor, *, kernel: str | None = None) -> bool
     if type(tensor) is not torch.Tensor or tensor.device.type != "cuda":
         return False
     target = _device_target(tensor.device)
+    return _supported_target(target, kernel)
+
+
+def _supported_target(target: str | None, kernel: str | None = None) -> bool:
     return target is not None and (target != "sm_120" or kernel in _BLACKWELL_KERNELS)
 
 

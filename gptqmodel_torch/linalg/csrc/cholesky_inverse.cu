@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <type_traits>
+#include <vector>
 
 namespace {
 
@@ -21,22 +22,40 @@ __device__ T multiply_add(T x, T y, T value) {
     return fma(x, y, value);
 }
 
-template <bool write_product, bool compact_status = false, typename T = float>
+template <bool write_product, bool compact_status = false, typename T = float, bool batched = false>
 __global__ void invert_diagonal_tiles(
-    const T* factor, T* output, int* info, int n, int row_stride, int col_stride) {
+    const T* factor, T* output, int* info, int n, int row_stride, int col_stride,
+    int64_t batch_stride = 0, int64_t output_batch_stride = 0) {
     __shared__ T lower[diagonal_tile][diagonal_tile + 1];
     __shared__ T solved[diagonal_tile][diagonal_tile + 1];
-    const int base = blockIdx.x * diagonal_tile;
+    __shared__ T inverse_diagonal[diagonal_tile];
+    const int matrix = batched ? static_cast<int>(blockIdx.x) : 0;
+    const int base = batched ? 0 : blockIdx.x * diagonal_tile;
     const int width = min(diagonal_tile, n - base);
+    const int64_t input_base = static_cast<int64_t>(matrix) * batch_stride;
+    const int64_t output_base = static_cast<int64_t>(matrix) * output_batch_stride;
     const int lane = threadIdx.x;
-    for (int position = lane; position < diagonal_tile * diagonal_tile; position += blockDim.x) {
-        const int row = position / diagonal_tile;
-        const int col = position % diagonal_tile;
-        if (row < width && col <= row) {
-            lower[row][col] = factor[(base + row) * row_stride + (base + col) * col_stride];
+    if (width == diagonal_tile) {
+        for (int position = lane; position < diagonal_tile * diagonal_tile; position += blockDim.x) {
+            const int row = position / diagonal_tile;
+            const int col = position % diagonal_tile;
+            if (col <= row) {
+                lower[row][col] = factor[input_base + (base + row) * row_stride + (base + col) * col_stride];
+            }
+        }
+    } else {
+        for (int position = lane; position < width * width; position += blockDim.x) {
+            const int row = position / width;
+            const int col = position % width;
+            if (col <= row) {
+                lower[row][col] = factor[input_base + (base + row) * row_stride + (base + col) * col_stride];
+            }
         }
     }
     __syncthreads();
+    if (lane < width) {
+        inverse_diagonal[lane] = T(1) / lower[lane][lane];
+    }
     if constexpr (write_product || compact_status) {
         if (lane == 0) {
             int pivot = 0;
@@ -45,9 +64,16 @@ __global__ void invert_diagonal_tiles(
                     pivot = base + row + 1;
                 }
             }
-            info[write_product ? 0 : blockIdx.x + 1] = pivot;
+            if constexpr (batched) {
+                if (pivot != 0) {
+                    atomicMin(info, (matrix + 1) * (n + 1) + pivot);
+                }
+            } else {
+                info[write_product ? 0 : blockIdx.x + 1] = pivot;
+            }
         }
     }
+    __syncthreads();
     if (lane < width) {
         if constexpr (!write_product && !compact_status) {
             if (lower[lane][lane] == 0.0f) {
@@ -59,13 +85,25 @@ __global__ void invert_diagonal_tiles(
         }
         // Each lane owns a column and reads only its own preceding results.
         for (int row = lane; row < width; ++row) {
-            T value = row == lane ? 1.0f : 0.0f;
-            for (int k = lane; k < row; ++k) {
+            T s0 = T(0);
+            T s1 = T(0);
+            T s2 = T(0);
+            T s3 = T(0);
+            int k = lane;
+            for (; k + 3 < row; k += 4) {
+                s0 = multiply_add(-lower[row][k], solved[k][lane], s0);
+                s1 = multiply_add(-lower[row][k + 1], solved[k + 1][lane], s1);
+                s2 = multiply_add(-lower[row][k + 2], solved[k + 2][lane], s2);
+                s3 = multiply_add(-lower[row][k + 3], solved[k + 3][lane], s3);
+            }
+            T value = row == lane ? T(1) : T(0);
+            value += (s0 + s1) + (s2 + s3);
+            for (; k < row; ++k) {
                 value = multiply_add(-lower[row][k], solved[k][lane], value);
             }
-            solved[row][lane] = value / lower[row][row];
+            solved[row][lane] = value * inverse_diagonal[row];
             if constexpr (!write_product) {
-                output[(base + row) * n + base + lane] = solved[row][lane];
+                output[output_base + (base + row) * n + base + lane] = solved[row][lane];
             }
         }
     }
@@ -75,13 +113,24 @@ __global__ void invert_diagonal_tiles(
             const int row = position / width;
             const int col = position % width;
             if (col <= row) {
-                T value = 0.0f;
-                for (int k = row; k < width; ++k) {
+                T s0 = T(0);
+                T s1 = T(0);
+                T s2 = T(0);
+                T s3 = T(0);
+                int k = row;
+                for (; k + 3 < width; k += 4) {
+                    s0 = multiply_add(solved[k][row], solved[k][col], s0);
+                    s1 = multiply_add(solved[k + 1][row], solved[k + 1][col], s1);
+                    s2 = multiply_add(solved[k + 2][row], solved[k + 2][col], s2);
+                    s3 = multiply_add(solved[k + 3][row], solved[k + 3][col], s3);
+                }
+                T value = (s0 + s1) + (s2 + s3);
+                for (; k < width; ++k) {
                     value = multiply_add(solved[k][row], solved[k][col], value);
                 }
-                output[row * n + col] = value;
+                output[output_base + row * n + col] = value;
                 if (row != col) {
-                    output[col * n + row] = value;
+                    output[output_base + col * n + row] = value;
                 }
             }
         }
@@ -97,19 +146,39 @@ __device__ T broadcast_pivot(T value, int lane) {
 #endif
 }
 
-template <typename T, int tile, bool warp_columns>
+template <typename T, int tile, bool warp_columns, bool batched = false>
 __global__ void invert_small_factor(
-    const T* factor, T* output, int* info, int n, int row_stride, int col_stride) {
+    const T* factor, T* output, int* info, int n, int row_stride, int col_stride,
+    int64_t batch_stride = 0, int64_t output_batch_stride = 0) {
     constexpr int lanes = 32;
     __shared__ T lower[tile][tile + 1];
+    __shared__ T inverse_diagonal[tile];
     const int thread = threadIdx.x;
     const int first_row = thread % lanes;
-    for (int position = thread; position < tile * tile; position += blockDim.x) {
-        const int row = position / tile;
-        const int col = position % tile;
-        if (row < n && col <= row) {
-            lower[row][col] = factor[row * row_stride + col * col_stride];
+    const int matrix = batched ? static_cast<int>(blockIdx.x) : 0;
+    const int64_t input_base = static_cast<int64_t>(matrix) * batch_stride;
+    const int64_t output_base = static_cast<int64_t>(
+        batched ? matrix : 0) * output_batch_stride;
+    if (n == tile) {
+        for (int position = thread; position < tile * tile; position += blockDim.x) {
+            const int row = position / tile;
+            const int col = position % tile;
+            if (col <= row) {
+                lower[row][col] = factor[input_base + row * row_stride + col * col_stride];
+            }
         }
+    } else {
+        for (int position = thread; position < n * n; position += blockDim.x) {
+            const int row = position / n;
+            const int col = position % n;
+            if (col <= row) {
+                lower[row][col] = factor[input_base + row * row_stride + col * col_stride];
+            }
+        }
+    }
+    __syncthreads();
+    if (thread < n) {
+        inverse_diagonal[thread] = T(1) / lower[thread][thread];
     }
     __syncthreads();
     if (thread == 0) {
@@ -117,7 +186,13 @@ __global__ void invert_small_factor(
         for (int row = 0; row < n && pivot == 0; ++row) {
             if (lower[row][row] == T(0)) pivot = row + 1;
         }
-        *info = pivot;
+        if constexpr (batched) {
+            if (pivot != 0) {
+                atomicMin(info, (matrix + 1) * (n + 1) + pivot);
+            }
+        } else {
+            *info = pivot;
+        }
     }
 
     // Transpose L^-1 into the unused upper triangle of the shared factor.
@@ -125,11 +200,23 @@ __global__ void invert_small_factor(
     if constexpr (!warp_columns) {
         if (thread < n) {
             for (int row = thread; row < n; ++row) {
+                T s0 = T(0);
+                T s1 = T(0);
+                T s2 = T(0);
+                T s3 = T(0);
+                int k = thread;
+                for (; k + 3 < row; k += 4) {
+                    s0 = multiply_add(-lower[row][k], lower[thread][k + 1], s0);
+                    s1 = multiply_add(-lower[row][k + 1], lower[thread][k + 2], s1);
+                    s2 = multiply_add(-lower[row][k + 2], lower[thread][k + 3], s2);
+                    s3 = multiply_add(-lower[row][k + 3], lower[thread][k + 4], s3);
+                }
                 T value = row == thread ? T(1) : T(0);
-                for (int k = thread; k < row; ++k) {
+                value += (s0 + s1) + (s2 + s3);
+                for (; k < row; ++k) {
                     value = multiply_add(-lower[row][k], lower[thread][k + 1], value);
                 }
-                lower[thread][row + 1] = value / lower[row][row];
+                lower[thread][row + 1] = value * inverse_diagonal[row];
             }
         }
     } else {
@@ -139,7 +226,7 @@ __global__ void invert_small_factor(
             T first = first_row == col ? T(1) : T(0);
             T second = first_row + lanes == col ? T(1) : T(0);
             for (int k = col; k < min(n, lanes); ++k) {
-                if (first_row == k) first /= lower[k][k];
+                if (first_row == k) first *= inverse_diagonal[k];
                 const T value = broadcast_pivot(first, k);
                 if (first_row > k && first_row < n) first = multiply_add(-lower[first_row][k], value, first);
                 if constexpr (tile > lanes) {
@@ -150,7 +237,7 @@ __global__ void invert_small_factor(
             if constexpr (tile > lanes) {
                 const int row = first_row + lanes;
                 for (int k = max(col, lanes); k < n; ++k) {
-                    if (row == k) second /= lower[k][k];
+                    if (row == k) second *= inverse_diagonal[k];
                     const T value = broadcast_pivot(second, k - lanes);
                     if (row > k && row < n) second = multiply_add(-lower[row][k], value, second);
                 }
@@ -159,16 +246,37 @@ __global__ void invert_small_factor(
         }
     }
     __syncthreads();
-    for (int position = thread; position < tile * tile; position += blockDim.x) {
-        const int row = position / tile;
-        const int col = position % tile;
-        if (row < n && col <= row) {
-            T value = T(0);
-            for (int k = row; k < n; ++k) {
-                value = multiply_add(lower[row][k + 1], lower[col][k + 1], value);
-            }
-            output[row * n + col] = value;
-            if (row != col) output[col * n + row] = value;
+    auto write_gram = [&](int row, int col) {
+        T s0 = T(0);
+        T s1 = T(0);
+        T s2 = T(0);
+        T s3 = T(0);
+        int k = row;
+        for (; k + 3 < n; k += 4) {
+            s0 = multiply_add(lower[row][k + 1], lower[col][k + 1], s0);
+            s1 = multiply_add(lower[row][k + 2], lower[col][k + 2], s1);
+            s2 = multiply_add(lower[row][k + 3], lower[col][k + 3], s2);
+            s3 = multiply_add(lower[row][k + 4], lower[col][k + 4], s3);
+        }
+        T value = (s0 + s1) + (s2 + s3);
+        for (; k < n; ++k) {
+            value = multiply_add(lower[row][k + 1], lower[col][k + 1], value);
+        }
+        output[output_base + row * n + col] = value;
+        if (row != col) output[output_base + col * n + row] = value;
+    };
+    if (n == tile) {
+        for (int position = thread; position < tile * tile; position += blockDim.x) {
+            const int row = position / tile;
+            const int col = position % tile;
+            if (col <= row) write_gram(row, col);
+        }
+    } else {
+        const int elements = n * n;
+        for (int position = thread; position < elements; position += blockDim.x) {
+            const int row = position / n;
+            const int col = position % n;
+            if (col <= row) write_gram(row, col);
         }
     }
 }
@@ -476,9 +584,35 @@ __global__ void multiply_tiles(
     }
 }
 
-bool dense_square_storage(const at::Tensor& matrix) {
-    return matrix.layout() == at::kStrided &&
-        (matrix.is_contiguous() || (matrix.stride(0) == 1 && matrix.stride(1) == matrix.size(0)));
+bool dense_matrix_storage(const at::Tensor& matrix, int64_t& batch_stride) {
+    if (matrix.layout() != at::kStrided || matrix.dim() < 2) {
+        return false;
+    }
+    const int64_t n = matrix.size(-1);
+    if (n <= 0 || matrix.size(-2) != n) {
+        return false;
+    }
+    const int64_t batch = matrix.numel() / (n * n);
+    if (batch <= 0) {
+        return false;
+    }
+    if (matrix.dim() == 2) {
+        batch_stride = 0;
+        return matrix.is_contiguous() || (matrix.stride(0) == 1 && matrix.stride(1) == n);
+    }
+    if (matrix.is_contiguous() || matrix.transpose(-1, -2).is_contiguous()) {
+        batch_stride = n * n;
+        return true;
+    }
+    if (matrix.dim() == 3) {
+        const bool row_major = matrix.stride(2) == 1 && matrix.stride(1) == n;
+        const bool column_major = matrix.stride(2) == n && matrix.stride(1) == 1;
+        if ((row_major || column_major) && matrix.stride(0) >= n * n) {
+            batch_stride = matrix.stride(0);
+            return true;
+        }
+    }
+    return false;
 }
 
 template <typename T>
@@ -501,7 +635,7 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
     auto* inverse_data = inverse.mutable_data_ptr<T>();
     const auto invert = compact ? invert_diagonal_tiles<false, true, T> : invert_diagonal_tiles<false, false, T>;
     invert<<<tile_count, 128, 0, stream>>>(
-        source, inverse_data, info.data_ptr<int>(), n, row_stride, col_stride);
+        source, inverse_data, info.data_ptr<int>(), n, row_stride, col_stride, 0, 0);
     int first_half = diagonal_tile;
     if (compact) {
         first_half *= 2;
@@ -585,59 +719,179 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
     return {product, compact ? info.select(0, 0) : info};
 }
 
-std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
+struct PinnedInt {
+    int* ptr = nullptr;
+    PinnedInt() {
+        C10_CUDA_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&ptr), sizeof(int), cudaHostAllocDefault));
+    }
+    ~PinnedInt() {
+        if (ptr != nullptr) cudaFreeHost(ptr);
+    }
+    PinnedInt(const PinnedInt&) = delete;
+    PinnedInt& operator=(const PinnedInt&) = delete;
+};
+
+int copy_status(const at::Tensor& status, cudaStream_t stream) {
+    static thread_local PinnedInt host;
+    C10_CUDA_CHECK(cudaMemcpyAsync(host.ptr, status.const_data_ptr<int>(), sizeof(int),
+                                   cudaMemcpyDeviceToHost, stream));
+    C10_CUDA_CHECK(cudaStreamSynchronize(stream));
+    return *host.ptr;
+}
+
+std::tuple<at::Tensor, int> cholesky_inverse(
     const at::Tensor& factor, bool upper, const std::optional<at::Tensor>& out) {
-    TORCH_CHECK(factor.is_cuda() && factor.dim() == 2 && !factor.is_neg() &&
+    TORCH_CHECK(factor.is_cuda() && factor.dim() >= 2 && !factor.is_neg() &&
                     (factor.scalar_type() == at::kFloat || factor.scalar_type() == at::kDouble),
-                "cholesky_inverse requires a square FP32 or FP64 CUDA or HIP factor");
-    TORCH_CHECK(factor.size(0) == factor.size(1) && factor.size(0) > 0 && factor.size(0) <= 8192,
+                "cholesky_inverse requires square FP32 or FP64 CUDA or HIP factors");
+    const int64_t n64 = factor.size(-1);
+    TORCH_CHECK(factor.size(-2) == n64 && n64 > 0 && n64 <= 8192,
                 "unsupported cholesky_inverse dimension");
-    TORCH_CHECK(dense_square_storage(factor),
-                "cholesky_inverse requires a contiguous or transposed contiguous factor");
+    const int64_t batch64 = factor.numel() / (n64 * n64);
+    TORCH_CHECK(batch64 > 0 && batch64 <= (1 << 20), "unsupported cholesky_inverse batch");
+    const bool batched = factor.dim() > 2;
+    TORCH_CHECK(!batched || n64 <= 64, "batched cholesky_inverse supports orders through 64");
+    int64_t input_batch_stride = 0;
+    TORCH_CHECK(dense_matrix_storage(factor, input_batch_stride),
+                "cholesky_inverse requires dense matrices or padded batches");
     const c10::cuda::CUDAGuard device_guard(factor.device());
     const auto stream = at::cuda::getCurrentCUDAStream(factor.get_device());
-    const int n = factor.size(0);
+    const int n = static_cast<int>(n64);
+    const int batch = static_cast<int>(batch64);
     TORCH_CHECK(n <= 4096 || factor.scalar_type() == at::kFloat,
                 "FP64 Cholesky inverse supports orders through 4096");
-    const int row_stride = factor.stride(upper ? 1 : 0);
-    const int col_stride = factor.stride(upper ? 0 : 1);
+    const int row_stride = factor.stride(upper ? -1 : -2);
+    const int col_stride = factor.stride(upper ? -2 : -1);
+    int64_t output_batch_stride = 0;
     if (out) {
         TORCH_CHECK(out->device() == factor.device() && out->scalar_type() == factor.scalar_type() &&
-                        out->sizes() == factor.sizes() &&
-                        dense_square_storage(*out) && !out->is_neg(),
+                        out->sizes() == factor.sizes() && !out->is_neg() &&
+                        dense_matrix_storage(*out, output_batch_stride),
                     "out must match the factor's dtype, size and device");
     }
     const auto options = factor.options();
-    auto product = out ? *out : at::empty_strided({n, n}, {1, n}, options);
+    at::Tensor product;
+    if (!out) {
+        const auto sizes = factor.sizes();
+        const auto ndim = factor.dim();
+        std::vector<int64_t> strides(ndim);
+        strides[ndim - 1] = n;
+        strides[ndim - 2] = 1;
+        if (ndim > 2) {
+            strides[ndim - 3] = static_cast<int64_t>(n) * n;
+            for (int64_t index = ndim - 4; index >= 0; --index) {
+                strides[index] = strides[index + 1] * sizes[index + 1];
+            }
+        }
+        product = at::empty_strided(sizes, strides, options);
+        output_batch_stride = batched ? static_cast<int64_t>(n) * n : 0;
+    } else {
+        product = *out;
+    }
     if (n <= 2 * diagonal_tile) {
         auto info = at::empty({}, options.dtype(at::kInt));
+        if (batched) {
+            C10_CUDA_CHECK(cudaMemsetAsync(info.data_ptr<int>(), 0x7f, sizeof(int), stream));
+        }
         AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "cholesky_inverse_small", [&] {
             const auto* src = factor.const_data_ptr<scalar_t>();
             auto* dst = product.mutable_data_ptr<scalar_t>();
             auto* status = info.data_ptr<int>();
 #ifdef USE_ROCM
-            constexpr bool parallel_columns = true;
-            const bool use_original_small_tile = n <= 16;
+            constexpr bool par = true;
+            bool diag = n <= 16;
 #else
-            constexpr bool parallel_columns = std::is_same_v<scalar_t, float>;
-            const bool use_original_small_tile = n <= diagonal_tile;
+            constexpr bool par = std::is_same_v<scalar_t, float>;
+            bool diag = n <= diagonal_tile;
 #endif
-            if (use_original_small_tile) {
-                invert_diagonal_tiles<true, false, scalar_t><<<1, 128, 0, stream>>>(
-                    src, dst, status, n, row_stride, col_stride);
+            int nt = diag ? 128 : (par ? 1024 : 256);
+            if (batched) {
+#ifdef USE_ROCM
+                if (n <= 16) {
+                    diag = true;
+                    nt = n <= 5 ? 32 : (n <= 8 ? 64 : (n <= 11 ? 128 : 256));
+                } else if (n <= 32) {
+                    if constexpr (std::is_same_v<scalar_t, float>) {
+                        if (batch <= 32) {
+                            diag = false;
+                            nt = 1024;
+                        } else if (batch <= 128) {
+                            diag = false;
+                            nt = 512;
+                        } else {
+                            diag = true;
+                            nt = 128;
+                        }
+                    } else {
+                        diag = false;
+                        nt = batch <= 64 ? 1024 : 512;
+                    }
+                } else {
+                    diag = false;
+                    nt = batch <= 64 ? 1024 : 512;
+                }
+#else
+                if (n <= 16) {
+                    diag = true;
+                    nt = n <= 5 ? 32 : (n <= 8 ? 64 : (n <= 11 ? 128 : 256));
+                } else if (n <= 32) {
+                    if (batch <= 64) {
+                        diag = false;
+                        nt = 1024;
+                    } else if (batch <= 256) {
+                        diag = false;
+                        nt = 512;
+                    } else if constexpr (std::is_same_v<scalar_t, float>) {
+                        diag = true;
+                        nt = 128;
+                    } else {
+                        diag = false;
+                        nt = 256;
+                    }
+                } else {
+                    diag = false;
+                    nt = batch <= 128 ? 1024 : 512;
+                }
+#endif
+            }
+            if (diag) {
+                if (batched) {
+                    invert_diagonal_tiles<true, false, scalar_t, true><<<batch, nt, 0, stream>>>(
+                        src, dst, status, n, row_stride, col_stride,
+                        input_batch_stride, output_batch_stride);
+                } else {
+                    invert_diagonal_tiles<true, false, scalar_t><<<1, nt, 0, stream>>>(
+                        src, dst, status, n, row_stride, col_stride, 0, 0);
+                }
             } else if (n <= 32) {
-                invert_small_factor<scalar_t, 32, parallel_columns><<<1, 1024, 0, stream>>>(
-                    src, dst, status, n, row_stride, col_stride);
+                if (batched) {
+                    invert_small_factor<scalar_t, 32, par, true><<<batch, nt, 0, stream>>>(
+                        src, dst, status, n, row_stride, col_stride,
+                        input_batch_stride, output_batch_stride);
+                } else {
+                    invert_small_factor<scalar_t, 32, par><<<1, nt, 0, stream>>>(
+                        src, dst, status, n, row_stride, col_stride, 0, 0);
+                }
             } else {
-                invert_small_factor<scalar_t, 64, parallel_columns><<<1, parallel_columns ? 1024 : 256, 0, stream>>>(
-                    src, dst, status, n, row_stride, col_stride);
+                if (batched) {
+                    invert_small_factor<scalar_t, 64, par, true>
+                        <<<batch, nt, 0, stream>>>(
+                            src, dst, status, n, row_stride, col_stride,
+                            input_batch_stride, output_batch_stride);
+                } else {
+                    invert_small_factor<scalar_t, 64, par>
+                        <<<1, nt, 0, stream>>>(
+                            src, dst, status, n, row_stride, col_stride, 0, 0);
+                }
             }
         });
         C10_CUDA_KERNEL_LAUNCH_CHECK();
-        return {product, info};
+        return {product, copy_status(info, stream)};
     }
     return AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "cholesky_inverse_blocked", [&] {
-        return invert_blocked_factor<scalar_t>(factor, product, n, row_stride, col_stride, stream);
+        auto [result, info] = invert_blocked_factor<scalar_t>(
+            factor, product, n, row_stride, col_stride, stream);
+        return std::make_tuple(result, copy_status(info, stream));
     });
 }
 
