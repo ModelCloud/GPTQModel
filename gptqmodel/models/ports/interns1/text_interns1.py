@@ -6,7 +6,7 @@
 import torch
 from torch import nn
 
-from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP, Qwen3MoeModel
+from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP, Qwen3MoeModel, Qwen3MoeSparseMoeBlock
 
 
 class InternS1Experts(nn.ModuleList):
@@ -26,6 +26,6 @@ class InternS1MoeModel(Qwen3MoeModel):
     def __init__(self, config):
         super().__init__(config)
         for layer in self.layers:
-            if hasattr(layer.mlp, "experts"):
+            if isinstance(layer.mlp, Qwen3MoeSparseMoeBlock):
                 layer.mlp.experts = InternS1Experts(config)
         self.post_init()

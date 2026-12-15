@@ -167,6 +167,11 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
         self.language = DeepseekV2ForCausalLM(language_config)
         self.post_init()
 
+    def _tile_parameters(self):
+        if self.tile_tag == "2D":
+            return (self.image_newline, self.view_seperator)
+        return (self.tile_indicators,)
+
     def prepare_inputs_embeds(
         self,
         input_ids: torch.LongTensor,
@@ -323,9 +328,8 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
         super()._init_weights(module)
         if isinstance(module, DeepseekVLV2ForCausalLM):
             std = self.config.projector_config.n_embed**-0.5
-            for name in ("image_newline", "view_seperator", "tile_indicators"):
-                if hasattr(module, name):
-                    nn.init.normal_(getattr(module, name), std=std)
+            for parameter in module._tile_parameters():
+                nn.init.normal_(parameter, std=std)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(

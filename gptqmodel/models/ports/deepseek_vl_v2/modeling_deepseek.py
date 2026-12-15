@@ -157,7 +157,8 @@ class MoEGate(nn.Module):
         self.topk_group = config.topk_group
         self.norm_topk_prob = config.norm_topk_prob
         self.weight = nn.Parameter(torch.empty((self.n_routed_experts, config.hidden_size)))
-        if self.topk_method == "noaux_tc":
+        self.has_e_score_correction_bias = self.topk_method == "noaux_tc"
+        if self.has_e_score_correction_bias:
             self.e_score_correction_bias = nn.Parameter(torch.empty((self.n_routed_experts)))
         nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
 
@@ -462,7 +463,7 @@ class DeepseekV2PreTrainedModel(TypedPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, MoEGate):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
-            if hasattr(module, "e_score_correction_bias"):
+            if module.has_e_score_correction_bias:
                 init.zeros_(module.e_score_correction_bias)
 
 
