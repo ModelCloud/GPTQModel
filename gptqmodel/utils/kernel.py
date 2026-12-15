@@ -66,6 +66,7 @@ _OPTIONAL_BOOL_FIELDS = (
     "gguf_cpp_native_matmul",
     "compiler_cache",
     "bitblas_enable_tuning",
+    "fp8_scaled_mm",
 )
 
 # A GGUF dequant target is a Torch execution device, not a hardware family:
@@ -167,6 +168,13 @@ class KernelConfig:
 
     # Triton GEMM accumulation. Replaces ``GPTQMODEL_FP32_ACCUM``.
     fp32_accum: bool = True
+
+    # FP8 W8A8 ``torch._scaled_mm`` row-scale contract. Replaces
+    # ``GPTQMODEL_FP8_SCALED_MM``: ``None`` measures the kernel contract once
+    # per device and output dtype, while ``True``/``False`` pin the answer
+    # without measuring. ``False`` keeps a device with a broken row-wise kernel
+    # on the dequantize + matmul path.
+    fp8_scaled_mm: Optional[bool] = None
 
     # oneDNN BF16x3 FP32 matmul on CPU. Replaces ``GPTQMODEL_CPU_BF16X3`` and
     # ``GPTQMODEL_EXL3_CPU_BF16X3``; both used to gate the same capability, so

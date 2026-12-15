@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 
 import gptqmodel.nn_modules.qlinear.fp8 as fp8_module
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 from tests.fp8_test_utils import pack_fp8_module
 
 
@@ -31,15 +32,18 @@ CUDA = torch.cuda.is_available()
 
 @pytest.fixture(autouse=True)
 def _fresh_scaled_mm_cache():
-    """Keep the process-wide contract cache from leaking between tests."""
+    """Keep the process-wide contract cache and kernel policy from leaking."""
 
     saved = dict(fp8_module._SCALED_MM_ROW_SCALE_SUPPORT)
+    saved_kernel = get_kernel_config()
     fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.clear()
+    configure_kernel(None)
     try:
         yield
     finally:
         fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.clear()
         fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.update(saved)
+        configure_kernel(saved_kernel)
 
 
 def _kernel(*, per_token: bool = True, bias: bool = False) -> fp8_module.TorchFP8Linear:
@@ -109,16 +113,13 @@ def _capture(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tensor
 # ---------------------------------------------------------------------------
 
 
-def test_scaled_mm_env_override_parsing():
-    parse = fp8_module._parse_scaled_mm_override
-    assert parse(None) is None
-    assert parse("auto") is None
-    assert parse(" ON ") is True
-    assert parse("1") is True
-    assert parse("off") is False
-    assert parse("0") is False
-    with pytest.raises(ValueError, match="GPTQMODEL_FP8_SCALED_MM"):
-        parse("sometimes")
+def test_scaled_mm_override_comes_from_kernel_config():
+    from gptqmodel import _RETIRED_KERNEL_ENV_VARS
+
+    assert "GPTQMODEL_FP8_SCALED_MM" in _RETIRED_KERNEL_ENV_VARS
+    assert KernelConfig().fp8_scaled_mm is None
+    with pytest.raises(TypeError):
+        KernelConfig(fp8_scaled_mm="on")
 
 
 def test_forced_override_skips_the_measurement(monkeypatch):
@@ -128,7 +129,7 @@ def test_forced_override_skips_the_measurement(monkeypatch):
         calls.append(args)
         return torch.tensor(True)
 
-    monkeypatch.setattr(fp8_module, "_SCALED_MM_OVERRIDE", False)
+    configure_kernel(KernelConfig(fp8_scaled_mm=False))
     monkeypatch.setattr(fp8_module, "_probe_scaled_mm_row_scale", probe)
     fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.clear()
 
@@ -139,7 +140,6 @@ def test_forced_override_skips_the_measurement(monkeypatch):
 
 
 def test_unmeasurable_context_is_unknown_and_not_cached(monkeypatch):
-    monkeypatch.setattr(fp8_module, "_SCALED_MM_OVERRIDE", None)
     monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: True)
     fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.clear()
 
@@ -154,7 +154,6 @@ def test_oom_probe_is_not_cached(monkeypatch):
     def oom(*_args, **_kwargs):
         raise torch.cuda.OutOfMemoryError("simulated")
 
-    monkeypatch.setattr(fp8_module, "_SCALED_MM_OVERRIDE", None)
     monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: False)
     monkeypatch.setattr(fp8_module, "_probe_scaled_mm_row_scale", oom)
     fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.clear()
@@ -173,7 +172,6 @@ def test_kernel_rejection_is_cached_and_not_reprobed(monkeypatch):
         calls.append(args)
         raise RuntimeError("HIPBLAS_STATUS_NOT_SUPPORTED (simulated)")
 
-    monkeypatch.setattr(fp8_module, "_SCALED_MM_OVERRIDE", None)
     monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: False)
     monkeypatch.setattr(fp8_module, "_probe_scaled_mm_row_scale", reject)
     fp8_module._SCALED_MM_ROW_SCALE_SUPPORT.clear()
@@ -188,7 +186,6 @@ def test_kernel_rejection_is_cached_and_not_reprobed(monkeypatch):
 
 
 def test_numeric_mismatch_is_cached(monkeypatch):
-    monkeypatch.setattr(fp8_module, "_SCALED_MM_OVERRIDE", None)
     monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: False)
     monkeypatch.setattr(
         fp8_module, "_probe_scaled_mm_row_scale", lambda *_a, **_k: torch.tensor(False)
