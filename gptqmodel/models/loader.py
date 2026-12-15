@@ -59,7 +59,6 @@ except ImportError:  # pragma: no cover - huggingface_hub < 2 has no such check
         """Placeholder for a Hub version that never raises this error."""
 
 from packaging.version import InvalidVersion, Version
-from transformers.utils import is_flash_attn_2_available
 
 from gptqmodel_torch import defusing as defuser
 
@@ -153,7 +152,7 @@ from ..utils.model import (
 )
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
-from .ports.runtime import PretrainedConfig
+from .ports.runtime import PretrainedConfig, is_flash_attn_2_available
 
 
 if TYPE_CHECKING:

@@ -17,14 +17,18 @@ from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/sup
     CONFIG_MAPPING,
     AutoConfig,
     AutoModelForCausalLM,
-    GenerationConfig,
-    PreTrainedConfig,
-    PreTrainedModel,
 )
 from transformers.initialization import no_init_weights
 
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
+from ..models.ports.runtime import (
+    GenerationConfig,
+    PreTrainedConfig,
+    PreTrainedModel,
+    PreTrainedTokenizerBase,
+    TokenizersBackend,
+)
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
 from ..weight_loader import init_empty_weights
@@ -848,8 +852,6 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     else:
         regex_fix = True
     load_kwargs.setdefault("fix_mistral_regex", regex_fix)
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
     from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 
     model_type = getattr(config, "model_type", None)
@@ -1179,8 +1181,6 @@ def load_explicit_tokenizer(
     into the config (#6361).
     """
 
-    from transformers import PreTrainedTokenizerBase
-
     from gptqmodel_torch.tokenization import Tokenicer
 
     if isinstance(tokenizer, Tokenicer):
@@ -1285,8 +1285,6 @@ def load_hf_tokenizer(
         kwargs["config"] = model_config
     config_snapshot = _snapshot_config_special_tokens(model_config)
     try:
-        from transformers import PreTrainedTokenizerBase
-
         if not checkpoint_path and isinstance(tokenizer_or_path, PreTrainedTokenizerBase):
             # An explicit tokenizer must repair the model's pad token from its
             # own metadata: the config may still carry the stale id an earlier
@@ -1328,8 +1326,6 @@ def load_hf_tokenizer(
 
         enable_owned_llama_decode(tokenicer.tokenizer, tokenizer_kwargs)
     elif checkpoint_path and getattr(tokenicer.tokenizer, "_tokenicer_native_ernie_vl", False):
-        from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
         enable_owned_serialized_decode(tokenicer.tokenizer, TokenizersBackend, tokenizer_kwargs)

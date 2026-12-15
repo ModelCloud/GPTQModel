@@ -204,6 +204,7 @@ from .image_utils import (
     validate_preprocess_arguments,
 )
 from .import_utils import (
+    is_flash_attn_2_available,
     is_mistral_common_available,
     is_num2words_available,
     is_soundfile_available,
@@ -508,6 +509,7 @@ __all__ = [
     "make_batched_videos",
     "reorder_videos",
     "force_module_hooks",
+    "is_flash_attn_2_available",
     "is_mistral_common_available",
     "is_num2words_available",
     "is_numpy_array",
