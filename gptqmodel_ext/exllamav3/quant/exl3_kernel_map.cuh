@@ -74,8 +74,8 @@ __host__ __device__ constexpr int exl3_gemm_smem_bytes(
     const int sh_a = tilesize_m * tilesize_k;
     const int sh_b = (tilesize_k / 16) * (tilesize_n / 16) * (16 * bits + 8 * half_k);
     const int fragments_per_warp = 2 * (tilesize_n / 16) / (EXL3_GEMM_BASE_THREADS / 32);
-    const int reduce = 4 * EXL3_GEMM_BASE_THREADS * fragments_per_warp * (tilesize_m / 16);
-    const int hadamard = output_hadamard ? tilesize_m * tilesize_n : 0;
+    const int reduce = EXL3_GEMM_BASE_THREADS * (4 * fragments_per_warp * (tilesize_m / 16) + 4);
+    const int hadamard = output_hadamard ? tilesize_m * (tilesize_n + 8) : 0;
     return stages * 2 * (sh_a + sh_b) + 4 * (reduce > hadamard ? reduce : hadamard);
 }
 

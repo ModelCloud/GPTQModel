@@ -53,10 +53,13 @@ void exl3_gemm_kernel_inner
     constexpr int TILE_U16 = 16 * bits + (half_k ? 8 : 0);                        // uint16 per 16x16 tile
     const int sh_a_stage_size = TILESIZE_M * TILESIZE_K;                         // in halfs
     const int sh_b_stage_size = TILEBLOCKS_K * TILEBLOCKS_N * TILE_U16;   // in uint16s
+    constexpr int HAD_STRIDE = TILESIZE_N + 8;                                    // padded output-tile row stride (floats)
+    const int sh_red_stride = FRAGS_N_PER_WARP * 4 * TILEBLOCKS_M + 4;            // per-thread reduce stride (floats)
+    const int sh_red_stride_small = FRAGS_N_PER_WARP * 2 * TILEBLOCKS_M + 2;      // size_m <= 8 variant (floats)
     const int sh_c_size = MAX  // in floats
     (
-        4 * EXL3_GEMM_BASE_THREADS * FRAGS_N_PER_WARP * TILEBLOCKS_M,
-        shmem_out_had ? TILESIZE_N * TILESIZE_M : 0
+        EXL3_GEMM_BASE_THREADS * sh_red_stride,
+        shmem_out_had ? HAD_STRIDE * TILESIZE_M : 0
     );
 
     // XOR-swizzle constants for bank-conflict-free A fragment loads
@@ -361,26 +364,26 @@ void exl3_gemm_kernel_inner
         {
             if (sub_k == i)
             {
+                float* sh_red = sh_c + sh_red_stride * t;
                 if constexpr (TILEBLOCKS_M == 1)
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4) * t;
                     #pragma unroll
                     for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                     {
-                        #pragma unroll
-                        for (int j = 0; j < 4; ++j) *sh_red++ = frag_c[0][n][j];
+                        reinterpret_cast<float4*>(sh_red)[n] = make_float4(
+                            frag_c[0][n][0], frag_c[0][n][1], frag_c[0][n][2], frag_c[0][n][3]);
                     }
                 }
                 else
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4 * TILEBLOCKS_M) * t;
+                    float4* sh_red4 = reinterpret_cast<float4*>(sh_red);
                     #pragma unroll
                     for (int m = 0; m < TILEBLOCKS_M; ++m)
                         #pragma unroll
                         for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                         {
-                            #pragma unroll
-                            for (int j = 0; j < 4; ++j) *sh_red++ = frag_c[m][n][j];
+                            sh_red4[m * FRAGS_N_PER_WARP + n] = make_float4(
+                                frag_c[m][n][0], frag_c[m][n][1], frag_c[m][n][2], frag_c[m][n][3]);
                         }
                 }
             }
@@ -391,26 +394,32 @@ void exl3_gemm_kernel_inner
         {
             if (sub_k == i)
             {
+                const float* sh_red = sh_c + sh_red_stride * t;
                 if constexpr (TILEBLOCKS_M == 1)
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4) * t;
                     #pragma unroll
                     for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                     {
-                        #pragma unroll
-                        for (int j = 0; j < 4; ++j) frag_c[0][n][j] += *sh_red++;
+                        float4 v = reinterpret_cast<const float4*>(sh_red)[n];
+                        frag_c[0][n][0] += v.x;
+                        frag_c[0][n][1] += v.y;
+                        frag_c[0][n][2] += v.z;
+                        frag_c[0][n][3] += v.w;
                     }
                 }
                 else
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4 * TILEBLOCKS_M) * t;
+                    const float4* sh_red4 = reinterpret_cast<const float4*>(sh_red);
                     #pragma unroll
                     for (int m = 0; m < TILEBLOCKS_M; ++m)
                         #pragma unroll
                         for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                         {
-                            #pragma unroll
-                            for (int j = 0; j < 4; ++j) frag_c[m][n][j] += *sh_red++;
+                            float4 v = sh_red4[m * FRAGS_N_PER_WARP + n];
+                            frag_c[m][n][0] += v.x;
+                            frag_c[m][n][1] += v.y;
+                            frag_c[m][n][2] += v.z;
+                            frag_c[m][n][3] += v.w;
                         }
                 }
             }
@@ -418,16 +427,15 @@ void exl3_gemm_kernel_inner
 
         auto store_small = [&] (int i)
         {
+            float2* sh_red = reinterpret_cast<float2*>(sh_c + sh_red_stride_small * t);
             if constexpr (TILEBLOCKS_M == 1)
             {
                 if (sub_k == i && lane_id / 4 < size_m)
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4) * t;
                     #pragma unroll
                     for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                     {
-                        *sh_red++ = frag_c[0][n][0];
-                        *sh_red++ = frag_c[0][n][1];
+                        sh_red[n] = make_float2(frag_c[0][n][0], frag_c[0][n][1]);
                     }
                 }
                 __syncthreads();
@@ -436,7 +444,6 @@ void exl3_gemm_kernel_inner
             {
                 if (sub_k == i)
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4 * TILEBLOCKS_M) * t;
                     #pragma unroll
                     for (int m = 0; m < TILEBLOCKS_M; ++m)
                     {
@@ -444,8 +451,9 @@ void exl3_gemm_kernel_inner
                         #pragma unroll
                         for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                         {
-                            if (row_ok) { *sh_red = frag_c[m][n][0]; *(sh_red + 1) = frag_c[m][n][1]; }
-                            sh_red += 2;
+                            if (row_ok)
+                                sh_red[m * FRAGS_N_PER_WARP + n] =
+                                    make_float2(frag_c[m][n][0], frag_c[m][n][1]);
                         }
                     }
                 }
@@ -455,16 +463,17 @@ void exl3_gemm_kernel_inner
 
         auto add_small = [&] (int i)
         {
+            const float2* sh_red = reinterpret_cast<const float2*>(sh_c + sh_red_stride_small * t);
             if constexpr (TILEBLOCKS_M == 1)
             {
                 if (sub_k == i && lane_id / 4 < size_m)
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4) * t;
                     #pragma unroll
                     for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                     {
-                        frag_c[0][n][0] += *sh_red++;
-                        frag_c[0][n][1] += *sh_red++;
+                        float2 v = sh_red[n];
+                        frag_c[0][n][0] += v.x;
+                        frag_c[0][n][1] += v.y;
                     }
                 }
             }
@@ -472,7 +481,6 @@ void exl3_gemm_kernel_inner
             {
                 if (sub_k == i)
                 {
-                    float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4 * TILEBLOCKS_M) * t;
                     #pragma unroll
                     for (int m = 0; m < TILEBLOCKS_M; ++m)
                     {
@@ -480,8 +488,12 @@ void exl3_gemm_kernel_inner
                         #pragma unroll
                         for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                         {
-                            if (row_ok) { frag_c[m][n][0] += *sh_red; frag_c[m][n][1] += *(sh_red + 1); }
-                            sh_red += 2;
+                            if (row_ok)
+                            {
+                                float2 v = sh_red[m * FRAGS_N_PER_WARP + n];
+                                frag_c[m][n][0] += v.x;
+                                frag_c[m][n][1] += v.y;
+                            }
                         }
                     }
                 }
@@ -552,9 +564,8 @@ void exl3_gemm_kernel_inner
                 #pragma unroll
                 for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                 {
-                    float* c_ptr = ((float*) sh_c) + r0 * TILESIZE_N + (n0 + n) * 8 + c;
-                    *c_ptr++ = frag_c[0][n][0];
-                    *c_ptr++ = frag_c[0][n][1];
+                    float* c_ptr = sh_c + r0 * HAD_STRIDE + (n0 + n) * 8 + c;
+                    *reinterpret_cast<float2*>(c_ptr) = make_float2(frag_c[0][n][0], frag_c[0][n][1]);
                 }
             }
             if (r1 < size_m)
@@ -563,9 +574,8 @@ void exl3_gemm_kernel_inner
                 #pragma unroll
                 for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                 {
-                    float* c_ptr = ((float*) sh_c) + r1 * TILESIZE_N + (n0 + n) * 8 + c;
-                    *c_ptr++ = frag_c[0][n][2];
-                    *c_ptr++ = frag_c[0][n][3];
+                    float* c_ptr = sh_c + r1 * HAD_STRIDE + (n0 + n) * 8 + c;
+                    *reinterpret_cast<float2*>(c_ptr) = make_float2(frag_c[0][n][2], frag_c[0][n][3]);
                 }
             }
         }
@@ -582,9 +592,8 @@ void exl3_gemm_kernel_inner
                     #pragma unroll
                     for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                     {
-                        float* c_ptr = ((float*) sh_c) + r0 * TILESIZE_N + (n0 + n) * 8 + c;
-                        *c_ptr++ = frag_c[m][n][0];
-                        *c_ptr++ = frag_c[m][n][1];
+                        float* c_ptr = sh_c + r0 * HAD_STRIDE + (n0 + n) * 8 + c;
+                        *reinterpret_cast<float2*>(c_ptr) = make_float2(frag_c[m][n][0], frag_c[m][n][1]);
                     }
                 }
                 if (r1 < size_m)
@@ -593,9 +602,8 @@ void exl3_gemm_kernel_inner
                     #pragma unroll
                     for (int n = 0; n < FRAGS_N_PER_WARP; ++n)
                     {
-                        float* c_ptr = ((float*) sh_c) + r1 * TILESIZE_N + (n0 + n) * 8 + c;
-                        *c_ptr++ = frag_c[m][n][2];
-                        *c_ptr++ = frag_c[m][n][3];
+                        float* c_ptr = sh_c + r1 * HAD_STRIDE + (n0 + n) * 8 + c;
+                        *reinterpret_cast<float2*>(c_ptr) = make_float2(frag_c[m][n][2], frag_c[m][n][3]);
                     }
                 }
             }
@@ -615,7 +623,7 @@ void exl3_gemm_kernel_inner
             int row = sh_warp / (TILESIZE_N / 128);
             if (row >= size_m) break;
 
-            const float* had_in = sh_c + row * TILESIZE_N + col * 128;
+            const float* had_in = sh_c + row * HAD_STRIDE + col * 128;
             const half* post_scale_c = post_scale + slice2_n * gl_c_stride_n + col * 128;
 
             if constexpr (c_fp32)
