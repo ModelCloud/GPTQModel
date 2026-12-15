@@ -15,6 +15,19 @@ _IDS = {"one": [1, 8, 9, 3, 5, 13], "two": [1, 8, 9, 3, 7, 2, 15]}
 _GROUP = 16
 
 
+def _released_key(name):
+    if ".mlp.router." in name:
+        return name.replace(".mlp.router.", ".block_sparse_moe.gate.")
+    if ".mlp.experts." in name:
+        name = name.replace(".mlp.experts.", ".block_sparse_moe.experts.")
+        return name.replace(".gate.", ".w1.").replace(".up.", ".w3.").replace(".down.", ".w2.")
+    if ".mlp.shared_experts." in name:
+        return name.replace(".mlp.shared_experts.", ".block_sparse_moe.shared_experts.")
+    if ".mlp.routed_expert_" in name:
+        return name.replace(".mlp.routed_expert_", ".block_sparse_moe.routed_expert_")
+    return name
+
+
 def _tiny_source():
     from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiLinearForCausalLM
     from tests.test_kimi_k3_local_port import tiny_config
@@ -44,15 +57,16 @@ def _tiny_source():
     source, reference = {}, {}
     table = torch.tensor([0., .5, 1., 1.5, 2., 3., 4., 6., 0., -.5, -1., -1.5, -2., -3., -4., -6.])
     for name, value in model.state_dict().items():
+        released_name = _released_key(name)
         if ".experts." in name:
             codes = torch.randint(16, value.shape)
             exponents = torch.randint(117, 120, (value.size(0), value.size(1) // 32), dtype=torch.uint8)
-            prefix = "language_model." + name.removesuffix(".weight")
+            prefix = "language_model." + released_name.removesuffix(".weight")
             source[prefix + ".weight_packed"] = (codes[:, ::2] | (codes[:, 1::2] << 4)).to(torch.uint8)
             source[prefix + ".weight_scale"] = exponents
             value = torch.ldexp(table[codes], (exponents.int() - 127).repeat_interleave(32, dim=1))
         else:
-            source["language_model." + name] = value
+            source["language_model." + released_name] = value
         reference[name] = value
     source["vision_tower.patch_embed.proj.weight"] = torch.ones(2, 3, 2, 2)
     return model, config, source, reference

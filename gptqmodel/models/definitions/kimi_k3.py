@@ -37,8 +37,8 @@ _ROUTED_MODULES = {
         "v_conv1d:!",
         "o_norm:!",
     ),
-    "mlp": ("gate:!", "up:!", "down:!"),
-    "block_sparse_moe:moe": {
+    "mlp:moe": {
+        "": ("gate:!", "up:!", "down:!"),
         "router": ("router:!",),
         "routed_expert_down_proj": ("routed_expert_down_proj:!",),
         "routed_expert_up_proj": ("routed_expert_up_proj:!",),
@@ -47,6 +47,40 @@ _ROUTED_MODULES = {
         "shared_experts": ("gate:!", "up:!", "down:!"),
     },
 }
+
+
+_MOE_KEY_MARKERS = (
+    ".mlp.router.",
+    ".mlp.experts.",
+    ".mlp.shared_experts.",
+    ".mlp.routed_expert_",
+)
+
+
+def kimi_key_for_load(name: str) -> str:
+    """Map released K3 MoE containers and expert leaves to canonical runtime names."""
+    if ".block_sparse_moe." not in name:
+        return name
+    name = name.replace(".block_sparse_moe.", ".mlp.")
+    name = name.replace(".mlp.gate.", ".mlp.router.")
+    return routed_expert_key(name, W1W3W2_TO_CANONICAL, container="mlp")
+
+
+def kimi_key_for_save(name: str) -> str:
+    """Restore the released K3 MoE container, router, and expert spellings."""
+    if not any(marker in name for marker in _MOE_KEY_MARKERS):
+        return name
+    name = routed_expert_key(name, CANONICAL_TO_W1W3W2, container="mlp")
+    name = name.replace(".mlp.router.", ".block_sparse_moe.gate.")
+    return name.replace(".mlp.", ".block_sparse_moe.")
+
+
+KIMI_CHECKPOINT_ALIASES = (
+    (r"\.mlp\.(?:router|gate)\.", ".block_sparse_moe.gate."),
+    (r"\.mlp\.experts\.", ".block_sparse_moe.experts."),
+    (r"\.mlp\.shared_experts\.", ".block_sparse_moe.shared_experts."),
+    (r"\.mlp\.routed_expert_", ".block_sparse_moe.routed_expert_"),
+)
 
 
 class KimiLinearQModel(BaseQModel):
@@ -61,20 +95,15 @@ class KimiLinearQModel(BaseQModel):
         config_class="gptqmodel.models.ports.kimi_k3.configuration_kimi_k3.KimiConfigFactory",
         model_class="gptqmodel.models.ports.kimi_k3.modeling_kimi_linear.KimiModelFactory",
         tokenizer_class="gptqmodel.models.ports.kimi_k3.tokenization_kimi.KimiTokenizerFactory",
+        checkpoint_key_for_load=kimi_key_for_load,
     )
     layer_modules_strict = False  # first decoder layer is dense
     dynamic_expert_index = "num_experts"
     pre_lm_head_norm_module = "model.norm"
     module_tree = ["model", "layers", "#", _ROUTED_MODULES]
-
-    @classmethod
-    def checkpoint_key_for_load(cls, name: str) -> str:
-        """Map the released routed-expert ``w1/w3/w2`` leaves to canonical roles."""
-        return routed_expert_key(name, W1W3W2_TO_CANONICAL)
-
-    @classmethod
-    def checkpoint_key_for_save(cls, name: str) -> str:
-        return routed_expert_key(name, CANONICAL_TO_W1W3W2)
+    checkpoint_key_for_load = staticmethod(kimi_key_for_load)
+    checkpoint_key_for_save = staticmethod(kimi_key_for_save)
+    lazy_checkpoint_aliases = KIMI_CHECKPOINT_ALIASES
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         raise NotImplementedError(
@@ -106,6 +135,7 @@ class KimiK3QModel(KimiLinearQModel):
         model_class="gptqmodel.models.ports.kimi_k3.modeling_kimi_linear.KimiModelFactory",
         processor_class="gptqmodel.models.ports.kimi_k3.kimi_k3_processor.KimiK3Processor",
         tokenizer_class="gptqmodel.models.ports.kimi_k3.tokenization_kimi.TikTokenTokenizer",
+        checkpoint_key_for_load=kimi_key_for_load,
     )
     require_load_processor = True
     module_tree = ["language_model", "model", "layers", "#", _ROUTED_MODULES]

@@ -19,7 +19,7 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 # sha256 of the canonical layers/blocks plan of both aliases; the live owner test below checks semantics.
-PLAN_SHA256 = "3e0be145983860a59389a291d1e016f8c5dbbda68cdef7005948757d4db1822a"
+PLAN_SHA256 = "58c3c3e91e10e0c6715831ad5b7b48fd3977294b158bb68a0fa0c58411fbc6a8"
 
 
 def test_port_registry_plan_is_pinned_for_both_aliases():
@@ -35,20 +35,41 @@ def test_port_registry_plan_is_pinned_for_both_aliases():
 
 def test_routed_expert_checkpoint_leaves_map_to_canonical_roles():
     prefix = "language_model.model.layers.1.block_sparse_moe.experts.7"
+    runtime_prefix = "language_model.model.layers.1.mlp.experts.7"
     for released, canonical in (("w1", "gate"), ("w3", "up"), ("w2", "down")):
         key = f"{prefix}.{released}.weight"
-        runtime = f"{prefix}.{canonical}.weight"
+        runtime = f"{runtime_prefix}.{canonical}.weight"
         assert KimiK3QModel.checkpoint_key_for_load(key) == runtime
         assert KimiK3QModel.checkpoint_key_for_save(runtime) == key
 
-    untouched = (
-        "language_model.model.layers.0.mlp.up.weight",
-        "language_model.model.layers.1.block_sparse_moe.shared_experts.up.weight",
-        "language_model.model.layers.1.block_sparse_moe.routed_expert_up_proj.weight",
-    )
-    for name in untouched:
-        assert KimiK3QModel.checkpoint_key_for_load(name) == name
-        assert KimiK3QModel.checkpoint_key_for_save(name) == name
+    for released, runtime in (
+        (
+            "language_model.model.layers.0.mlp.gate.weight",
+            "language_model.model.layers.0.mlp.gate.weight",
+        ),
+        (
+            "language_model.model.layers.0.mlp.up.weight",
+            "language_model.model.layers.0.mlp.up.weight",
+        ),
+        (
+            "language_model.model.layers.1.block_sparse_moe.gate.weight",
+            "language_model.model.layers.1.mlp.router.weight",
+        ),
+        (
+            "language_model.model.layers.1.block_sparse_moe.shared_experts.up.weight",
+            "language_model.model.layers.1.mlp.shared_experts.up.weight",
+        ),
+        (
+            "language_model.model.layers.3.block_sparse_moe.routed_expert_up_proj.weight",
+            "language_model.model.layers.3.mlp.routed_expert_up_proj.weight",
+        ),
+        (
+            "language_model.model.layers.3.block_sparse_moe.gate.weight",
+            "language_model.model.layers.3.mlp.router.weight",
+        ),
+    ):
+        assert KimiK3QModel.checkpoint_key_for_load(released) == runtime
+        assert KimiK3QModel.checkpoint_key_for_save(runtime) == released
 
 
 @pytest.mark.parametrize("mode", ["mla", "hybrid", "kda"])
@@ -61,10 +82,10 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
         model = (KimiK3ForConditionalGeneration if nested else KimiLinearForCausalLM)(config).eval()
     decoder = model.language_model.model if nested else model.model
     plan = ModulePlan.from_tree(definition.module_tree)
-    routed = {f"block_sparse_moe.experts.{i}.{projection}" for i in range(4) for projection in ("gate", "up", "down")}
+    routed = {f"mlp.experts.{i}.{projection}" for i in range(4) for projection in ("gate", "up", "down")}
     qnames = {name for group in definition.simple_layer_modules(config, QuantizeConfig()) for name in group}
     assert qnames == routed
-    assert plan.find("block_sparse_moe.experts.1.gate.undeclared") is None
+    assert plan.find("mlp.experts.1.gate.undeclared") is None
     for index, layer in enumerate(decoder.layers):
         expected = {
             f"{name}.weight"
@@ -110,7 +131,7 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
         else:
             expected |= {name + ".weight" for name in routed}
             expected |= {
-                f"block_sparse_moe.{name}.weight"
+                f"mlp.{name}.weight"
                 for name in (
                     "router",
                     "routed_expert_down_proj",
@@ -121,8 +142,8 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
                     "shared_experts.down",
                 )
             }
-            expected.add("block_sparse_moe.router.e_score_correction_bias")
-            expert = layer.block_sparse_moe.experts[0]
+            expected.add("mlp.router.e_score_correction_bias")
+            expert = layer.mlp.experts[0]
             assert expert.gate.weight.shape == (12, 8) and expert.down.weight.shape == (8, 12)
         assert set(layer.state_dict()) == expected
         for key in layer.state_dict():

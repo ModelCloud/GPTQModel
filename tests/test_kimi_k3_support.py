@@ -38,8 +38,8 @@ def test_only_native_routed_projections_are_quantizable(definition, nested):
     config = SimpleNamespace(text_config=text) if nested else text
     modules = {name for group in definition.simple_layer_modules(
         config, SimpleNamespace(dynamic=None)) for name in group}
-    expected = {f"block_sparse_moe.experts.{expert}.{projection}"
-                for expert in range(4) for projection in ("w1", "w3", "w2")}
+    expected = {f"mlp.experts.{expert}.{projection}"
+                for expert in range(4) for projection in ("gate", "up", "down")}
     assert modules == expected
     assert definition.extract_layers_node() == [
         "language_model.model.layers" if nested else "model.layers"
@@ -73,23 +73,23 @@ def _linear64(x, module, dtype):
 
 
 def _mlp_oracle(x, mlp, dtype):
-    gate = _linear64(x, mlp.w1 if hasattr(mlp, "w1") else mlp.gate_proj, dtype)
-    up = _linear64(x, mlp.w3 if hasattr(mlp, "w3") else mlp.up_proj, dtype)
+    gate = _linear64(x, mlp.gate, dtype)
+    up = _linear64(x, mlp.up, dtype)
     activated = (4.0 * torch.tanh(gate.double() / 4.0) * torch.sigmoid(gate.double())
                  * (25.0 * torch.tanh(up.double() / 25.0))).to(dtype)
-    return _linear64(activated, mlp.w2 if hasattr(mlp, "w2") else mlp.down_proj, dtype)
+    return _linear64(activated, mlp.down, dtype)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_latent_moe_router_weighting_and_output_normalization_match_oracle(reference, dtype):
     torch.manual_seed(1927)
     moe = reference.KimiSparseMoeBlock(_tiny_config(reference)).to(dtype).eval()
-    moe.gate.e_score_correction_bias.data.copy_(torch.tensor([.4, -.3, .2, -.1]))
+    moe.router.e_score_correction_bias.data.copy_(torch.tensor([.4, -.3, .2, -.1]))
     inputs = torch.randn(2, 3, 8).to(dtype)
-    native_ids, native_weights = moe.gate(inputs)
-    logits = F.linear(inputs.reshape(-1, 8).double(), moe.gate.weight.double()).float()
+    native_ids, native_weights = moe.router(inputs)
+    logits = F.linear(inputs.reshape(-1, 8).double(), moe.router.weight.double()).float()
     scores = torch.sigmoid(logits)
-    choices = scores + moe.gate.e_score_correction_bias.float()
+    choices = scores + moe.router.e_score_correction_bias.float()
     # K3's selected group uses the sum of its best two corrected scores.
     chosen_group = choices.reshape(-1, 2, 2).sum(-1).argmax(-1)
     mask = torch.arange(4).div(2, rounding_mode="floor")[None] == chosen_group[:, None]

@@ -17,7 +17,7 @@ from tests.test_standalone_kimi_k3_media import _media_requests, _tiny_media_sou
 _TARGETS = {
     (2, "self_attn.q"): "self_attn.q",
     (3, "self_attn.kv_b_proj"): "self_attn.kv_b_proj",
-    (3, "mlp.routed_expert_down_proj"): "block_sparse_moe.routed_expert_down_proj",
+    (3, "mlp.routed_expert_down_proj"): "mlp.routed_expert_down_proj",
 }
 
 

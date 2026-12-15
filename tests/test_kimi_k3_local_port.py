@@ -250,17 +250,90 @@ def test_released_routed_expert_names_load_into_canonical_modules(tmp_path):
     state = load_file(payload)
     released = {}
     for name, tensor in state.items():
-        if ".block_sparse_moe.experts." in name:
+        released_name = name
+        if ".mlp.router." in name:
+            released_name = name.replace(".mlp.router.", ".block_sparse_moe.gate.")
+        elif ".mlp.experts." in name:
+            released_name = name.replace(".mlp.experts.", ".block_sparse_moe.experts.")
             for runtime, source in ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")):
-                name = name.replace(runtime, source)
-        released[name] = tensor
+                released_name = released_name.replace(runtime, source)
+        elif ".mlp.shared_experts." in name:
+            released_name = name.replace(".mlp.shared_experts.", ".block_sparse_moe.shared_experts.")
+        elif ".mlp.routed_expert_" in name:
+            released_name = name.replace(".mlp.routed_expert_", ".block_sparse_moe.routed_expert_")
+        released[released_name] = tensor
     assert any(".w1." in name for name in released)
+    assert any(".block_sparse_moe.gate." in name for name in released)
     save_file(released, payload, metadata={"format": "pt"})
 
     restored = KimiLinearQModel.loader.from_pretrained(tmp_path, local_files_only=True).eval()
     canonical = restored.state_dict()
     for name, tensor in state.items():
         torch.testing.assert_close(canonical[name], tensor, rtol=0, atol=0)
+
+
+def test_lazy_checkpoint_aliases_map_released_moe_layout():
+    from types import SimpleNamespace
+
+    from gptqmodel.models.definitions.kimi_k3 import KIMI_CHECKPOINT_ALIASES
+    from gptqmodel.weight_loader.translate import CheckpointTranslator
+
+    checkpoint = {
+        "model.layers.1.block_sparse_moe.gate.weight": None,
+        "model.layers.1.block_sparse_moe.gate.e_score_correction_bias": None,
+        "model.layers.1.block_sparse_moe.experts.0.w1.weight": None,
+        "model.layers.1.block_sparse_moe.experts.0.w3.weight": None,
+        "model.layers.1.block_sparse_moe.experts.0.w2.weight": None,
+        "model.layers.1.block_sparse_moe.shared_experts.gate.weight": None,
+        "model.layers.1.block_sparse_moe.routed_expert_down_proj.weight": None,
+        "model.layers.0.mlp.gate.weight": None,
+    }
+    translator = CheckpointTranslator(
+        session=SimpleNamespace(weight_map=checkpoint),
+        config=None,
+        target_model=None,
+        hf_conversion_map_reversed={},
+        checkpoint_aliases=KIMI_CHECKPOINT_ALIASES,
+    )
+    for module, leaf, expected in (
+        ("model.layers.1.mlp.router", "weight", "model.layers.1.block_sparse_moe.gate.weight"),
+        (
+            "model.layers.1.mlp.router",
+            "e_score_correction_bias",
+            "model.layers.1.block_sparse_moe.gate.e_score_correction_bias",
+        ),
+        (
+            "model.layers.1.mlp.experts.0",
+            "gate.weight",
+            "model.layers.1.block_sparse_moe.experts.0.w1.weight",
+        ),
+        (
+            "model.layers.1.mlp.experts.0",
+            "up.weight",
+            "model.layers.1.block_sparse_moe.experts.0.w3.weight",
+        ),
+        (
+            "model.layers.1.mlp.experts.0",
+            "down.weight",
+            "model.layers.1.block_sparse_moe.experts.0.w2.weight",
+        ),
+        (
+            "model.layers.1.mlp.shared_experts",
+            "gate.weight",
+            "model.layers.1.block_sparse_moe.shared_experts.gate.weight",
+        ),
+        (
+            "model.layers.1.mlp.routed_expert_down_proj",
+            "weight",
+            "model.layers.1.block_sparse_moe.routed_expert_down_proj.weight",
+        ),
+        (
+            "model.layers.0.mlp",
+            "gate.weight",
+            "model.layers.0.mlp.gate.weight",
+        ),
+    ):
+        assert translator._resolve_checkpoint_tensor_source(module, leaf)[0] == expected
 
 
 @pytest.mark.parametrize("bad", ["short", "long", "rank", "nonzero", "negative-zero", "dtype", "wrong-heads"])
@@ -754,7 +827,7 @@ def test_mla_attention_against_float64_tensor_oracle(q_rank, gated):
         return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + m.variance_epsilon) * m.weight.double()
 
     q = (
-        linear(inputs, module.q_proj)
+        linear(inputs, module.q)
         if q_rank is None
         else linear(norm(linear(inputs, module.q_a_proj), module.q_a_layernorm), module.q_b_proj)
     )
@@ -766,7 +839,7 @@ def test_mla_attention_against_float64_tensor_oracle(q_rank, gated):
     output = ((q @ k.transpose(-2, -1) / 8**0.5 + mask).softmax(-1) @ v).transpose(1, 2).reshape(2, 5, 8)
     if gated:
         output *= linear(inputs, module.g_proj).sigmoid()
-    expected = linear(output, module.o_proj)
+    expected = linear(output, module.out)
     actual = module(inputs, attention_mask=mask)
     torch.testing.assert_close(actual.double(), expected, rtol=2e-5, atol=1e-6)
 
@@ -1131,8 +1204,8 @@ def test_missing_checkpoint_tensors_use_tf5_init_and_loaded_tensors_are_kept(tmp
         prefix + "0.self_attn.dt_bias": torch.zeros,
         prefix + "0.input_layernorm.weight": torch.ones,
         prefix + "0.self_attn.o_norm.weight": torch.ones,
-        prefix + "1.block_sparse_moe.gate.weight": None,
-        prefix + "1.block_sparse_moe.gate.e_score_correction_bias": torch.zeros,
+        prefix + "1.mlp.router.weight": None,
+        prefix + "1.mlp.router.e_score_correction_bias": torch.zeros,
     }
     for name in missing:
         state.pop(name)

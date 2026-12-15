@@ -842,7 +842,7 @@ class KimiDecoderLayer(nn.Module):
             and layer_idx % config.moe_layer_freq == 0
         )
         if self.is_moe:
-            self.block_sparse_moe = KimiSparseMoeBlock(config)
+            self.mlp = KimiSparseMoeBlock(config)
         else:
             self.mlp = KimiMLP(config)
         self.input_layernorm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -905,10 +905,7 @@ class KimiDecoderLayer(nn.Module):
         # Fully Connected
         residual = hidden_states
         hidden_states = self.post_attention_layernorm(hidden_states)
-        if self.is_moe:
-            hidden_states = self.block_sparse_moe(hidden_states)
-        else:
-            hidden_states = self.mlp(hidden_states)
+        hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
 
         return hidden_states
@@ -972,10 +969,7 @@ class KimiDecoderLayer(nn.Module):
         ).view(batch_size, seq_len, hidden_size)
 
         hidden_states = self.post_attention_layernorm(hidden_states)
-        if self.is_moe:
-            hidden_states = self.block_sparse_moe(hidden_states)
-        else:
-            hidden_states = self.mlp(hidden_states)
+        hidden_states = self.mlp(hidden_states)
 
         if prefix_sum is None:
             prefix_sum = hidden_states
