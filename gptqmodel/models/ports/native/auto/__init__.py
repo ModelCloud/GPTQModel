@@ -670,6 +670,11 @@ class NativeTokenizer:
 
                 return load_owned_qwen2_provider(tokenizer_class, model_id_or_path, **kwargs)
         tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
+        if type(tokenizer) is not tokenizer_class:
+            from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+            if type(tokenizer) is TokenizersBackend:
+                tokenizer_class = TokenizersBackend
         return enable_owned_serialized_decode(tokenizer, tokenizer_class, kwargs)
 
 

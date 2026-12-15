@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 import numpy as np
 import torch
-from transformers import TokenizersBackend
 from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import ProcessorMixin
 
 from ..native.parakeet.tokenization_parakeet import ParakeetTokenizer
 from .languages import LANGUAGE_HINTS
+from .tokenization_omniasr import TokenizersBackend
 
 
 class OmniASRFeatureExtractor(SequenceFeatureExtractor):

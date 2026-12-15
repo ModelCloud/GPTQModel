@@ -9,13 +9,14 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend as _Rus
 from transformers.utils.hub import cached_file
 
 from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _native_decoder_builder
+from .saved_graph_encode import SavedGraphEncodeMixin
 
 
 _DOWNLOAD_KEYS = {"cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder", "_commit_hash"}
 _RELEASE_POST_PROCESSOR = {"type": "ByteLevel", "add_prefix_space": True, "trim_offsets": False, "use_regex": True}
 
 
-class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
+class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokenizersBackend):
     pass
 
 

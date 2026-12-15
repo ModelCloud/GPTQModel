@@ -5,11 +5,12 @@
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
 from gptqmodel_torch.tokenization.owned_byte_fallback import owned_byte_fallback_decode
 from gptqmodel_torch.tokenization.owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode
+from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
 
 from .native.llama.tokenization_llama import LlamaTokenizer as _VendoredLlamaTokenizer
 
 
-class LlamaTokenizer(OwnedByteLevelDecode, _VendoredLlamaTokenizer):
+class LlamaTokenizer(SavedGraphEncodeMixin, OwnedByteLevelDecode, _VendoredLlamaTokenizer):
     __init__ = _VendoredLlamaTokenizer.__init__
 
 
@@ -28,3 +29,7 @@ def enable_owned_llama_decode(tokenizer, options):
         # The checkpoint provider and Tokenicer normalization are complete.
         object.__setattr__(tokenizer, "__class__", LlamaTokenizer)
         tokenizer._owned_decode = state
+        return
+    # The provider may still qualify for native saved-graph encoding even when
+    # its decoder is not a byte-fallback graph.
+    object.__setattr__(tokenizer, "__class__", LlamaTokenizer)
