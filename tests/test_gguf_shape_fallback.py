@@ -183,17 +183,17 @@ def test_strict_mode_refuses_before_packing_and_lists_every_module(tmp_path: Pat
     message = str(excinfo.value)
     assert "shape_fallback=False" in message
     for leaf in (
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
     ):
         assert f"model.layers.0.{leaf}" in message
     assert "ncols=896" in message
-    # `down_proj` reads the 1792-wide intermediate size, which divides 256.
-    assert "mlp.down_proj" not in message
+    # `mlp.down` reads the 1792-wide intermediate size, which divides 256.
+    assert "mlp.down" not in message
     assert model.quantized is False
 
 
@@ -209,9 +209,9 @@ def test_default_save_records_the_fallback_override(tmp_path: Path):
     dynamic = payload["dynamic"]
     # The serializer stores the width-less public token, so the payload
     # round-trips through `from_quant_config` unchanged.
-    assert dynamic["model.layers.0.self_attn.q_proj"] == {"bits": 5, "format": "q_0"}
-    assert dynamic["model.layers.0.mlp.gate_proj"] == {"bits": 5, "format": "q_0"}
-    assert "model.layers.0.mlp.down_proj" not in dynamic
+    assert dynamic["model.layers.0.self_attn.q"] == {"bits": 5, "format": "q_0"}
+    assert dynamic["model.layers.0.mlp.gate"] == {"bits": 5, "format": "q_0"}
+    assert "model.layers.0.mlp.down" not in dynamic
     assert payload["shape_fallback"] is True
 
     reloaded_config = QuantizeConfig.from_pretrained(str(save_dir))
@@ -219,7 +219,7 @@ def test_default_save_records_the_fallback_override(tmp_path: Path):
 
     reloaded = QuantizeConfig.from_quant_config(payload)
     clone = clone_weight_only_config_for_module(
-        reloaded, "model.layers.0.self_attn.q_proj"
+        reloaded, "model.layers.0.self_attn.q"
     )
     assert clone.runtime_bits.to_string() == "q5_0"
 
@@ -231,12 +231,12 @@ def test_default_save_records_the_fallback_override(tmp_path: Path):
         for name, module in loaded.model.named_modules()
         if isinstance(module, GGUFTorchLinear)
     }
-    q_proj = modules["model.layers.0.self_attn.q_proj"]
-    assert q_proj.gguf_tensor_qtype == "Q5_0"
-    assert q_proj.padded_in_features == 896
-    down_proj = modules["model.layers.0.mlp.down_proj"]
-    assert down_proj.gguf_tensor_qtype == "Q4_K"
-    assert down_proj.padded_in_features == 1792
+    q = modules["model.layers.0.self_attn.q"]
+    assert q.gguf_tensor_qtype == "Q5_0"
+    assert q.padded_in_features == 896
+    down = modules["model.layers.0.mlp.down"]
+    assert down.gguf_tensor_qtype == "Q4_K"
+    assert down.padded_in_features == 1792
 
 
 def test_packaged_file_uses_the_fallback_type_per_module(tmp_path: Path):
