@@ -18,9 +18,10 @@ from __future__ import annotations
 from typing import Optional
 
 import pcre
-from transformers.core_model_loading import ConversionOps, WeightConverter, WeightRenaming
 
 from gptqmodel_torch.inkling2_checkpoint_names import _ATTENTION_RENAMES, _GATE_AND_EXPERT_RENAMES, _VISION_RENAMES
+
+from ..runtime import ConversionOps, WeightConverter, WeightRenaming
 
 
 _INDEX_GROUP = r"(\d+)"

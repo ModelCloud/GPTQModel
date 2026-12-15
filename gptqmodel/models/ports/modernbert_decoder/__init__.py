@@ -2,10 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Autoregressive ModernBERT with interleaved full and sliding-window layers."""
 from torch import nn
-from transformers.conversion_mapping import (
-    get_checkpoint_conversion_mapping,
-    register_checkpoint_conversion_mapping,
-)
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -19,6 +15,8 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
     slice_logits_to_keep,
 )
 

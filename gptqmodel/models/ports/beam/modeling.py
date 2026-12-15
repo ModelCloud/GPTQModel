@@ -5,7 +5,6 @@ from dataclasses import replace
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter, WeightRenaming
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.beam import (
@@ -23,14 +22,18 @@ from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    Concatenate,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
+    MergeModulelist,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
     PreTrainedModel,
     TokenClassifierOutput,
+    WeightConverter,
+    WeightRenaming,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

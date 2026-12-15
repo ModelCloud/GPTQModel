@@ -6,7 +6,8 @@ from functools import cache
 from types import SimpleNamespace
 
 import pcre
-from transformers.core_model_loading import Chunk
+
+from ..runtime import Chunk
 
 
 _LEGACY_VISION_QKV = pcre.compile(r"model\.vision_model\.transformer\.layers\.(\d+)\.self_attn\.qkv_proj\.(weight|bias)")

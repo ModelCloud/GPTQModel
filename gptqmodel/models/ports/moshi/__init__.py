@@ -2,10 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The temporal causal decoder used by Moshi, accepting text or fused embeddings."""
 from torch import nn
-from transformers.conversion_mapping import (
-    get_checkpoint_conversion_mapping,
-    register_checkpoint_conversion_mapping,
-)
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.moshi import MoshiProjection
@@ -20,7 +16,11 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 from ..native.mistral.modeling_mistral import MistralAttention, MistralModel
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import (
+    GradientCheckpointingLayer,
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 
 
 _CHECKPOINT_CONVERSION_MAPPING = [

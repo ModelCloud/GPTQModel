@@ -11,10 +11,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.conversion_mapping import (
-    get_checkpoint_conversion_mapping,
-    register_checkpoint_conversion_mapping,
-)
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -29,6 +25,8 @@ from ..runtime import (
     DynamicLayer,
     GenerationMixin,
     deprecate_kwarg,
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
 )
 from ..runtime import initialization as init
 from .configuration_moss import MossConfig

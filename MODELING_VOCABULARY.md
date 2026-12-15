@@ -162,6 +162,7 @@ Modeling code imports framework primitives from
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers (seam for the JEV decision surface) |
 | `runtime.pytorch_utils` | `Conv1D` and `id_tensor_storage` (seam until the GPT-2 projection and storage-id helpers are package-owned) |
+| `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `ConversionOps`, `PrefixChange`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `apply_renamings`, `build_glob_alternation`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned) |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos` |
 | `runtime.audio_utils` | `AudioInput`, `load_audio`, `load_audio_as`, `make_list_of_audio`, `mel_filter_bank`, `window_function`, `spectrogram`, `power_to_db`, `amplitude_to_db` |

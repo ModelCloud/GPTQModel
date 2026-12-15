@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Names of the separate attention and MLP halves in NVIDIA's checkpoint."""
-from transformers.core_model_loading import WeightRenaming
-
 from gptqmodel_torch.dory import dory_release_names
+
+from ..runtime import WeightRenaming
 
 
 def release_names(config):

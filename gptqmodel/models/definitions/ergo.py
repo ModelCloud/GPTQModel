@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers.core_model_loading import Transpose, WeightConverter, WeightRenaming
-
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.ergo.checkpoint import release_weights
+from ..ports.runtime import Transpose, WeightConverter, WeightRenaming
 
 
 class ErgoQModel(BaseQModel):

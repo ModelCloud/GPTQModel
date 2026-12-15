@@ -52,6 +52,22 @@ from .cache import (
     StaticSlidingWindowLayer,
 )
 from .chat_templates import _get_template_variables
+from .checkpoint import (
+    Chunk,
+    Concatenate,
+    ConversionOps,
+    Interleave,
+    MergeModulelist,
+    PrefixChange,
+    Split,
+    Transpose,
+    WeightConverter,
+    WeightRenaming,
+    apply_renamings,
+    build_glob_alternation,
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
 from .configuration import (
     PreTrainedConfig,
@@ -345,6 +361,20 @@ __all__ = [
     "prepare_inputs",
     "read_marks",
     "load_checkpoint",
+    "Chunk",
+    "Concatenate",
+    "ConversionOps",
+    "Interleave",
+    "MergeModulelist",
+    "PrefixChange",
+    "Split",
+    "Transpose",
+    "WeightConverter",
+    "WeightRenaming",
+    "apply_renamings",
+    "build_glob_alternation",
+    "get_checkpoint_conversion_mapping",
+    "register_checkpoint_conversion_mapping",
     "FlashAttentionKwargs",
     "TransformersKwargs",
     "Unpack",
