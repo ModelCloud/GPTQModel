@@ -64,7 +64,22 @@ def main():
     print(f"{torch.cuda.get_device_name(device)} | torch {torch.__version__}")
     print("dtype  n  batch       input       torch(us)  native(us)  wall ratio  stream ratio")
     if args.sweep_rank_four:
-        batch_shapes = ((1, 1), (1, 8), (1, 16), (1, 48), (2, 8), (2, 32), (3, 13), (4, 32), (4, 64), (8, 32))
+        batch_shapes = (
+            (1, 1),
+            (1, 8),
+            (1, 16),
+            (1, 48),
+            (2, 8),
+            (2, 32),
+            (3, 13),
+            (4, 32),
+            (4, 64),
+            (8, 32),
+            (1, 512),
+            (1, 2048),
+            (1, 8192),
+            (1, 32768),
+        )
         dtypes = (torch.float32,)
         sizes = range(2, 33)
     else:
@@ -121,11 +136,14 @@ def main():
                         matrix = view
                     if try_gpu("eigh", matrix, UPLO=args.triangle) is None:
                         raise RuntimeError(f"native eigh could not load on {device}")
+                    elements = torch.Size(shape).numel()
+                    calls = max(1, min(args.calls, int(2_000_000 / elements)))
+                    samples = args.samples if elements <= 4_000_000 else min(args.samples, 3)
                     (native_wall, native_stream), (torch_wall, torch_stream) = _measure(
                         lambda: eigh(matrix),
                         lambda: torch.linalg.eigh(matrix, UPLO=args.triangle),
-                        args.calls,
-                        args.samples,
+                        calls,
+                        samples,
                         stream,
                     )
                     print(

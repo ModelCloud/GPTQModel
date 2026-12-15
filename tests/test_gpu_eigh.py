@@ -150,23 +150,69 @@ def test_eigh_wide_batches_match_fp64_oracle(gpu, dtype, rows, batch):
     assert ((reconstructed - symmetric.double()).norm(dim=(-1, -2)) <= atol * scale).all()
 
 
+def _rank_four_operand(gpu, batch, rows, dtype=torch.float32):
+    return torch.empty((rows, rows), dtype=dtype, device=gpu).expand(1, batch, rows, rows)
+
+
 def test_rank_four_eigh_envelope(gpu):
-    if torch.version.hip:
-        eligible = ((1, 8, 8, 8), (4, 64, 12, 12), (2, 32, 32, 32))
-        rejected = ((4, 65, 8, 8), (1, 65, 13, 13))
-    elif torch.cuda.get_device_capability() == (8, 9):
-        eligible = ((1, 8, 4, 4), (4, 64, 6, 6), (2, 32, 2, 2))
-        rejected = ((1, 8, 7, 7),)
-    else:
-        eligible = ((1, 8, 2, 2), (4, 64, 2, 2), (2, 32, 2, 2))
-        rejected = ((1, 8, 3, 3), (1, 8, 5, 5))
-    for shape in eligible:
-        assert eigh_supported(torch.empty(shape, device=gpu))
-    for shape in rejected + (
-        (1, 1, 1, 1), (1, 257, 4, 4), (1, 8, 33, 33), (0, 8, 8, 8), (1, 0, 8, 8)
-    ):
-        assert not eigh_supported(torch.empty(shape, device=gpu))
-    assert not eigh_supported(torch.empty((2, 4, 4, 4), device=gpu, dtype=torch.float64))
+    target = _eigh_target()
+    for low, high, batch_low, batch_high in native_eigh._RANK_FOUR_BANDS[target]:
+        for rows in (low, high):
+            for batch in (batch_low, batch_high):
+                assert eigh_supported(_rank_four_operand(gpu, batch, rows))
+    rejected = {
+        "sm_89": ((2, 32769), (3, 1025), (4, 1281), (5, 513), (6, 513), (7, 8)),
+        "sm_120": ((2, 897), (2, 1024), (2, 1152), (2, 1280), (2, 1407), (2, 32769), (3, 8)),
+        "gfx1201": (
+            (3, 3073),
+            (4, 16385),
+            (9, 513),
+            (13, 129),
+            (15, 129),
+            (17, 4097),
+            (23, 16384),
+            (25, 16384),
+            (26, 4097),
+            (29, 513),
+            (29, 16384),
+            (31, 513),
+            (32, 32769),
+            (33, 8),
+        ),
+    }[target]
+    for rows, batch in rejected:
+        assert not eigh_supported(_rank_four_operand(gpu, batch, rows))
+    assert not eigh_supported(torch.empty((1, 1, 1, 1), device=gpu))
+    assert not eigh_supported(torch.empty((0, 8, 8, 8), device=gpu))
+    assert not eigh_supported(torch.empty((1, 0, 8, 8), device=gpu))
+    assert not eigh_supported(_rank_four_operand(gpu, 8, 4, dtype=torch.float64))
+
+
+def test_rank_four_eigh_wide_batches_match_fp64_oracle(gpu):
+    target = _eigh_target()
+    cases = {
+        "sm_89": ((2, 4096), (3, 1024), (4, 1280), (6, 512)),
+        "sm_120": ((2, 896), (2, 2048), (2, 32768)),
+        "gfx1201": ((2, 4096), (9, 512), (13, 128), (17, 16384), (29, 512), (32, 1024)),
+    }[target]
+    for rows, total in cases:
+        generator = torch.Generator().manual_seed(rows * 1009 + total)
+        source = torch.randn((1, total, rows, rows), generator=generator, dtype=torch.float64)
+        symmetric = ((source + source.mT) * 0.5).float().to(gpu)
+        assert eigh_supported(symmetric)
+        result = eigh(symmetric)
+        values = result.eigenvalues.double()
+        vectors = result.eigenvectors.double()
+        matrix = symmetric.double()
+        scale = matrix.norm(dim=(-1, -2))
+        reconstructed = (vectors * values.unsqueeze(-2)) @ vectors.mT
+        assert ((reconstructed - matrix).norm(dim=(-1, -2)) <= 2e-6 * scale).all()
+        subset = slice(0, min(total, 32))
+        flat_values = values.reshape(-1, rows)
+        flat_matrix = matrix.reshape(-1, rows, rows)
+        flat_scale = scale.reshape(-1)
+        expected = torch.linalg.eigvalsh(flat_matrix[subset])
+        assert ((flat_values[subset] - expected).abs() <= 2e-5 * flat_scale[subset, None]).all()
 
 
 def test_rank_four_eigh_on_cuda_matches_torch(gpu):

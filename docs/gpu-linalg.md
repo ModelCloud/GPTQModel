@@ -1746,22 +1746,36 @@ PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches --triangle U --str
 LeapQuant fits its low-rank compensator from a covariance tensor shaped
 `[sequences, heads, order, order]`. The default rank of four and four
 oversampling columns produce order-eight covariance matrices.
-The native R9700 solver accepts these FP32 inputs through
-order 12 with at most 256 systems and through order 32 with at most 64
-systems. Each kernel block derives its sequence and head offsets from
-their independent input strides, including broadcast strides.
+The native solver accepts these FP32 inputs through order 32 with measured
+per-target order and batch bands. Each kernel block derives its sequence and
+head offsets from their independent input strides, including broadcast
+strides.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
 | Rank-four FP32 eligibility | PyTorch eigensolve | Measured per-GPU ranges use `eigh_supported` |
 | Batch addressing | One native batch dimension | Two independent input batch strides and column-major eigenvector matrices |
-| Status collection | Up to 64 native flags | One caller-local read of up to 256 flags on the input stream |
+| Status collection | Up to 64 native flags | One caller-local read of the batch flags on the input stream |
+| Wide rank-four batches | 256 systems below order 13, 64 above | Measured per-order bands through 32,768 systems |
 
-The rank-four envelope is measured per target: the R9700 accepts orders 2–32
-(through 256 systems below order 13), the RTX 4090 orders 2–6, and the RTX
-5090 order 2, all through 256 systems. Through public dispatch the newly
-enabled NVIDIA cases run 1.17–2.78× on the RTX 4090 and 1.35–1.39× on the RTX
-5090; higher orders stay on Torch.
+The rank-four bands are inclusive in order and batch:
+
+| Target | FP32 rank-four order: batch |
+| --- | --- |
+| RTX 4090 | 2: 1–32,768; 3: 1–1,024; 4: 1–1,280; 5–6: 1–512 |
+| RTX 5090 | 2: 1–896 and 1,408–32,768 |
+| Radeon AI PRO R9700 | 2: 1–32,768; 3: 1–3,072; 4: 1–16,384; 5: 1–2,048; 6: 1–4,096; 7: 1–2,048; 8: 1–32,768; 9–12: 1–512; 13: 1–128; 14: 1–256; 15: 1–128; 16: 1–256; 17: 1–2,048 and 16,384–32,768; 18: 1–32,768; 19: 1–2,048 and 16,384–32,768; 20: 1–32,768; 21: 1–2,048 and 16,384–32,768; 22: 1–32,768; 23: 1–2,048 and 24,576–32,768; 24: 1–32,768; 25: 1–2,048 and 24,576–32,768; 26: 1–2,048 and 8,192–32,768; 27–28: 1–2,048 and 16,384–32,768; 29: 1–512 and 24,576–32,768; 30: 1–2,048 and 16,384–32,768; 31: 1–512 and 16,384–32,768; 32: 1–32,768 |
+
+The qualification sweep timed warmed public `linalg_dispatch("eigh", ...)`
+against `torch.linalg.eigh` on resident operands, alternating call order and
+taking medians, over every band edge and midpoint plus small batches. Every
+case was checked against an FP64 reconstruction and eigenvalue oracle.
+
+| GPU | Qualified cases | Minimum vs Torch | Median vs Torch | Maximum vs Torch | Max FP32 values error | Max FP32 reconstruction error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 23 | 1.042× | 1.530× | 2.540× | 1.43e-6 | 2.28e-7 |
+| RTX 5090 | 8 | 1.061× | 1.280× | 2.927× | 4.77e-7 | 1.47e-7 |
+| Radeon AI PRO R9700 | 140 | 1.046× | 1.221× | 3.393× | 7.63e-6 | 4.10e-7 |
 
 ```mermaid
 flowchart TD
@@ -1788,8 +1802,8 @@ PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle U --s
 The native Jacobi solver now accepts 3-D batches above 64 systems through
 32,768 matrices. The C++ status read uses a thread-local host buffer sized to
 the batch instead of a fixed 256-entry stack array, so a wide batch shares one
-stream-ordered copy and one host check. Rank-four batches keep their previous
-batch caps.
+stream-ordered copy and one host check. Rank-four batches share the same
+32,768-system ceiling with the measured per-order bands above.
 
 Unbatched FP64 coverage also extends past the 32-row template gap: Ada accepts
 orders 1–30 and 32–44, Blackwell orders 1–45, and the R9700 orders 1–48.
