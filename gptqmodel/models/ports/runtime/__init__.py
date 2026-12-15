@@ -34,6 +34,7 @@ from .cache import (
     StaticLayer,
     StaticSlidingWindowLayer,
 )
+from .chat_templates import _get_template_variables
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
 from .constants import (
     IMAGE_PROCESSOR_NAME,
@@ -173,6 +174,7 @@ from .outputs import (
     SequenceClassifierOutputWithPast,
     TokenClassifierOutput,
 )
+from .type_validators import interval
 from .vision import (
     get_max_seqlen,
     get_vision_attention_seqlens,
@@ -215,6 +217,7 @@ __all__ = [
     "PROCESSOR_NAME",
     "TensorType",
     "VIDEO_PROCESSOR_NAME",
+    "_get_template_variables",
     "add_start_docstrings",
     "constants",
     "is_mistral_common_available",
@@ -239,6 +242,7 @@ __all__ = [
     "safe_load_json_file",
     "to_py_obj",
     "initialization",
+    "interval",
     "logging",
     "get_max_seqlen",
     "get_vision_attention_seqlens",

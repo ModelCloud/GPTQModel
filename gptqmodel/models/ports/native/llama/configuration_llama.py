@@ -22,7 +22,7 @@
 
 from huggingface_hub.dataclasses import strict
 from ...runtime import auto_docstring
-from transformers.utils.type_validators import interval
+from ...runtime import interval
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 from gptqmodel.models.ports.native.decoder_geometry import InferredHeadDim

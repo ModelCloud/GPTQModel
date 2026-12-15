@@ -20,7 +20,7 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import SubConfigSpec
 from ...runtime import auto_docstring
 from ...runtime import logging
-from transformers.utils.type_validators import interval
+from ...runtime import interval
 
 from gptqmodel_torch.gemma4_patch_config import VisionPatchConfig
 from gptqmodel_torch.gemma4_window_config import AudioWindowConfig

@@ -148,6 +148,8 @@ Modeling code imports framework primitives from
 | `runtime.import_utils` | optional-dependency availability checks (`is_torch_available`, `is_vision_available`, `is_torchvision_available`, ...), torch version comparisons, `requires`, `requires_backends` |
 | `runtime.constants` | image normalization constants and processor file names (`IMAGE_PROCESSOR_NAME`, `PROCESSOR_NAME`, `VIDEO_PROCESSOR_NAME`) |
 | `runtime.io` | `safe_load_json_file` |
+| `runtime.type_validators` | `interval` (validated dataclass field bounds) |
+| `runtime.chat_templates` | `_get_template_variables` (undeclared chat-template variables) |
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |
 | `runtime.kwargs` | `accepts_precomputed_kwargs` |
 | `runtime.initialization` | the guarded tensor initializers, imported as `init` |
