@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 import torch
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, decoders, normalizers
 from tokenizers.models import BPE, WordLevel
 from torch.nn import functional as F
@@ -153,7 +153,7 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
         normalized = norm(h, p + "post_attention_layernorm.weight")
         if c.num_experts:
             flat = normalized.reshape(-1, c.hidden_size)
-            probabilities = linear(flat, p + "mlp.gate").float().softmax(-1)
+            probabilities = linear(flat, p + "mlp.router").float().softmax(-1)
             probabilities, selected = probabilities.topk(c.num_experts_per_tok, dim=-1)
             probabilities = (probabilities / probabilities.sum(-1, keepdim=True)).to(flat.dtype)
             # Evaluate every expert then select per token, rather than scatter accumulating.
@@ -198,6 +198,27 @@ def test_public_loader_ignores_all_checkpoint_code(tmp_path, monkeypatch, trust,
         torch.testing.assert_close(tensor, source.state_dict()[key], atol=0, rtol=0)
     assert loaded.trust_remote_code is False
     assert not marker.exists()
+
+
+def test_released_moe_router_gate_key_loads_into_canonical_router(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    model, _ = _checkpoint(source, num_experts=3, num_experts_per_tok=2)
+    released = {
+        name.replace(".mlp.router.", ".mlp.gate."): tensor
+        for name, tensor in load_file(str(source / "model.safetensors")).items()
+    }
+    assert "model.layers.0.mlp.gate.weight" in released
+    assert not any(".mlp.router." in name for name in released)
+    save_file(released, str(source / "model.safetensors"))
+    loaded = GPTQModel.load(
+        str(source), quantize_config=None, device="cpu", dtype=torch.float32, attn_implementation="eager"
+    )
+    assert hasattr(loaded.model.model.layers[0].mlp, "router")
+    assert not hasattr(loaded.model.model.layers[0].mlp, "gate")
+    ids = torch.tensor([[2, 4, 7, 6]])
+    with torch.no_grad():
+        torch.testing.assert_close(loaded.model(ids).logits, model(ids).logits, atol=0, rtol=0)
 
 
 def test_batched_gptq_save_and_reload_ignores_checkpoint_python(tmp_path):
@@ -624,7 +645,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
         # The unquantized router stays dense and absorbs the inverse of the
         # post-attention norm fold, so the routed logits are unchanged.
         norm = "model.layers.0.post_attention_layernorm.weight"
-        router = "model.layers.0.mlp.gate.weight"
+        router = "model.layers.0.mlp.router.weight"
         torch.testing.assert_close((state[router] * state[norm]).float(), (dense[router] * dense[norm]).float(),
                                    atol=2e-3, rtol=2e-3)
     for name in ("model.norm.weight", "model.token_embedding.weight", "lm_head.weight"):
