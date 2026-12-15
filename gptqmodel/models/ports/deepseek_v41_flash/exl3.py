@@ -169,8 +169,8 @@ def routed_q4nx(layer, x, indices, weights):
     # A normalized route weight is at most abs(scale). The negative SiLU
     # lobe has magnitude below 0.279 and the up value is clamped symmetrically.
     # Allow headroom for BF16 rounding before the down input rotation.
-    activation_bound = max(limit, 0.279) * limit * abs(layer.gate.scale)
-    if (not layer.gate.normalize or topk <= 1 or topk > 16 or limit <= 0
+    activation_bound = max(limit, 0.279) * limit * abs(layer.router.scale)
+    if (not layer.router.normalize or topk <= 1 or topk > 16 or limit <= 0
             or not activation_bound <= FP16_SAFE_AMAX / 2):
         return None
     tables = layer._q4nx_tables

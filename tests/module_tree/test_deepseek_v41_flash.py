@@ -413,8 +413,8 @@ def test_v41_vision_uses_published_alignment_and_routing(model):
     torch.testing.assert_close(features[3], model.image_newline)
     torch.testing.assert_close(features[6], model.image_newline)
     torch.testing.assert_close(features[7], model.image_end)
-    gate = model.layers[0].mlp.gate
-    indices, _ = gate(torch.zeros(2, 32, dtype=torch.bfloat16), torch.tensor([[False, True]]))
+    router = model.layers[0].mlp.router
+    indices, _ = router(torch.zeros(2, 32, dtype=torch.bfloat16), torch.tensor([[False, True]]))
     assert indices.tolist() == [[0, 1], [2, 1]]
     logits = model(
         input_ids=torch.tensor([[4, *([31] * 8), 6]]),
@@ -905,7 +905,7 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
 
     def reference(hidden):
         x = hidden.flatten(0, 1)
-        sel, rw = layer.gate(x, None)
+        sel, rw = layer.router(x, None)
         result = torch.zeros_like(x, dtype=torch.float32)
         for expert, (gate, up, down) in enumerate(packed_weights):
             rows, slots = torch.where(sel == expert)
@@ -953,13 +953,13 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
 
             layer.experts[1].limit = 0.25
             values = x.flatten(0, 1)
-            ids, rw = layer.gate(values, None)
+            ids, rw = layer.router(values, None)
             assert routed_q4nx(layer, values, ids, rw) is None
             torch.testing.assert_close(layer(x, None), reference(x), rtol=2e-3, atol=2e-3)
             for expert in layer.experts:
                 expert.limit = 1e-4
-            layer.gate.scale = 2**36
-            ids, rw = layer.gate(values, None)
+            layer.router.scale = 2**36
+            ids, rw = layer.router(values, None)
             assert routed_q4nx(layer, values, ids, rw) is None
             assert torch.isfinite(layer(x, None)).all()
 

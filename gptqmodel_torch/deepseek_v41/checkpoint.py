@@ -48,7 +48,9 @@ def runtime_key(name):
                 return f"{layer}.{index}.{branch}_hc.{leaf[len(prefix):]}"
         if leaf.startswith("ffn."):
             leaf = "mlp." + leaf[len("ffn."):]
-            if leaf.startswith(("mlp.experts.", "mlp.shared_experts.")):
+            if leaf.startswith("mlp.gate."):
+                leaf = "mlp.router." + leaf[len("mlp.gate."):]
+            elif leaf.startswith(("mlp.experts.", "mlp.shared_experts.")):
                 for published, canonical in ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")):
                     if published in leaf:
                         leaf = leaf.replace(published, canonical)
