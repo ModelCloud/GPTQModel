@@ -1294,6 +1294,43 @@ def test_batched_decode_keeps_reserved_tail_after_a_seal():
     torch.testing.assert_close(result.float(), expected, rtol=0.01, atol=0.002)
 
 
+@pytest.mark.cuda
+@pytest.mark.parametrize("batch", [1, 2])
+@torch.inference_mode()
+def test_full_tail_seal_does_not_materialize_a_shifted_tail(batch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(47)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    query = torch.randn(batch, 16, 1, 128, **options) * 0.125
+    if not sealkv_cuda.supported(query):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    initial = torch.randn(batch, 4, 640, 128, **options) * 0.125
+    layer.update(initial, -initial)
+    key, value = (torch.randn(batch, 4, 1, 128, **options) * 0.125 for _ in range(2))
+
+    # Prime the arena and fill the tail without sealing the next block yet.
+    for _ in range(16):
+        layer._decode_attention(query, key, value, None, 128**-0.5)
+    assert layer._arena is not None
+    assert layer._chunks[-1]["k"].shape[-2] == layer.window
+
+    # A full tail seals its first block and writes the shifted remainder while
+    # attending instead of running separate cat/copy kernels.
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+    assert not any(event.key in {"aten::cat", "aten::copy_"} for event in profile.key_averages())
+    assert layer._chunks[-1]["k"].shape[-2] == layer.window - layer.block_size + 1
+
+    keys, values = layer.materialize()
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        query.float(), keys.float(), values.float(), enable_gqa=True,
+    )
+    torch.testing.assert_close(result.float(), expected, rtol=0.01, atol=0.002)
+
+
 def test_sealkv_dynamic_feature_scope_and_precedence():
     policy = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", two_direction_fit=True, dynamic={
         r"-:model\.layers\.1\.self_attn$": {},
