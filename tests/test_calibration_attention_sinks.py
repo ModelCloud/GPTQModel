@@ -31,7 +31,9 @@ from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
+from gptqmodel.looper.fitq_processor import FITQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
+from gptqmodel.looper.llvq_processor import LLVQ, LLVQProcessor
 from gptqmodel.looper.loop_processor import LoopProcessor, active_padding_mask
 from gptqmodel.looper.macaq_processor import MacaqProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -39,23 +41,31 @@ from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.looper.qqq_processor import QQQProcessor
+from gptqmodel.looper.tetra_processor import TetraProcessor
 from gptqmodel.looper.vptq_processor import VPTQProcessor
 from gptqmodel.quantization.config import (
     META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
     CalibrationConfig,
+    FITQConfig,
     FOEMConfig,
     GPTAQConfig,
     GPTQConfig,
+    LLVQConfig,
     MacaqConfig,
+    ParoConfig,
     QQQConfig,
     QuantizeConfig,
+    TetraConfig,
     VPTQConfig,
 )
+from gptqmodel.quantization.fitq import FITQ
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.macaq import Macaq
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.quantization.tetra import Tetra
+from gptqmodel.quantization.vptq import VPTQ
 from gptqmodel.utils.attn_mask import bos_token_positions, exclude_attention_sinks
 
 
@@ -459,6 +469,92 @@ def test_flattened_grid_accumulates_the_same_hessian_as_the_grid(processor_cls, 
     _assert_proportional_to_oracle(hessian(grid_task), rows)
     _assert_proportional_to_oracle(hessian(flat_task), rows)
     torch.testing.assert_close(hessian(grid_task), hessian(flat_task), rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "processor_cls,make_task,hessian",
+    [
+        (TetraProcessor, lambda layer: Tetra(layer, TetraConfig()), lambda t: t.materialize_hessian()),
+        (
+            VPTQProcessor,
+            lambda layer: VPTQ(
+                layer,
+                VPTQConfig(num_centroids=[-1, 16], num_res_centroids=[-1, -1], vector_lens=[-1, 4]),
+            ),
+            lambda t: t.materialize_hessian(),
+        ),
+        (
+            FITQProcessor,
+            lambda layer: FITQ(layer, FITQConfig(bits=4), bits=4),
+            lambda t: t.materialize_hessian(),
+        ),
+    ],
+    ids=["tetra", "vptq", "fitq"],
+)
+def test_flattened_grid_drops_padding_for_hessian_quantizers(processor_cls, make_task, hessian):
+    """A flattened `[B*S, H]` capture must not retain padded rows."""
+
+    layer = _linear()
+    x = _inputs()
+    flat = x.reshape(-1, HIDDEN)
+
+    grid_task = make_task(layer)
+    grid_processor = _flagged_processor(processor_cls, tasks={"proj": grid_task}, exclude=False)
+    _bind_masks(grid_processor, x)
+    _wrapped_hook(grid_processor, "proj")(layer, (x,), layer(x))
+
+    flat_task = make_task(layer)
+    flat_processor = _flagged_processor(processor_cls, tasks={"proj": flat_task}, exclude=False)
+    _bind_masks(flat_processor, x)
+    _wrapped_hook(flat_processor, "proj")(layer, (flat,), layer(flat))
+
+    rows = x[_batch()[1].bool()]
+    assert grid_task.nsamples == flat_task.nsamples == rows.shape[0]
+    _assert_proportional_to_oracle(hessian(grid_task), rows)
+    _assert_proportional_to_oracle(hessian(flat_task), rows)
+    torch.testing.assert_close(hessian(grid_task), hessian(flat_task), rtol=1e-6, atol=1e-6)
+
+
+def test_flattened_grid_drops_padding_and_sinks_for_llvq():
+    """LLVQ supports sink exclusion, so its flattened capture must drop both."""
+
+    layer = _linear()
+    x = _inputs()
+    flat = x.reshape(-1, HIDDEN)
+
+    grid_task = LLVQ(layer, LLVQConfig())
+    grid_processor = _flagged_processor(LLVQProcessor, tasks={"proj": grid_task})
+    _bind_masks(grid_processor, x)
+    _wrapped_hook(grid_processor, "proj")(layer, (x,), layer(x))
+
+    flat_task = LLVQ(layer, LLVQConfig())
+    flat_processor = _flagged_processor(LLVQProcessor, tasks={"proj": flat_task})
+    _bind_masks(flat_processor, x)
+    _wrapped_hook(flat_processor, "proj")(layer, (flat,), layer(flat))
+
+    rows = _retained_rows(x)
+    assert grid_task.nsamples == flat_task.nsamples == rows.shape[0]
+    _assert_proportional_to_oracle(grid_task.materialize_hessian(torch.device("cpu")), rows)
+    _assert_proportional_to_oracle(flat_task.materialize_hessian(torch.device("cpu")), rows)
+    torch.testing.assert_close(
+        grid_task.materialize_hessian(torch.device("cpu")),
+        flat_task.materialize_hessian(torch.device("cpu")),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+
+def test_paro_flattened_capture_drops_padding_rows():
+    x = _inputs()
+    flat = x.reshape(-1, HIDDEN)
+    processor = _flagged_processor(ParoProcessor, tasks={}, qcfg=ParoConfig(), exclude=False)
+    _, padding = _bind_masks(processor, x)
+    _wrapped_hook(processor, "proj")(None, (flat,), flat)
+
+    entry = processor.tasks["proj"]
+    rows = flat[padding.reshape(-1)]
+    assert entry["raw_tokens"] == rows.shape[0]
+    torch.testing.assert_close(entry["inputs"][0].reshape(-1, HIDDEN), rows)
 
 
 def test_exl3_capture_accumulates_the_same_rows_from_the_flattened_grid():
