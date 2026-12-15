@@ -631,6 +631,11 @@ class QQQLinear(GroupedQuantLinear):
             # the tiling below addresses the logical ``[out, in]`` layout.
             weight = weight.t()
         perm = self._perm.to(device=weight.device)
+        zero_scale_violation = (
+            torch.zeros((), dtype=torch.bool, device=weight.device)
+            if self.group_size != self.in_features and has_zero_scale
+            else None
+        )
         for input_start in range(0, self.in_features, input_chunk_size):
             input_end = min(input_start + input_chunk_size, self.in_features)
             input_size = input_end - input_start
@@ -657,10 +662,9 @@ class QQQLinear(GroupedQuantLinear):
 
                 weight_chunk = weight[output_start:output_end, input_start:input_end].transpose(0, 1)
                 scale_chunk_view = scale_chunk[:, output_start:output_end]
-                if self.group_size != self.in_features and has_zero_scale:
+                if zero_scale_violation is not None:
                     zero_scale = scale_chunk_view == 0
-                    if bool((zero_scale & (weight_chunk != 0)).any()):
-                        raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
+                    zero_scale_violation |= (zero_scale & (weight_chunk != 0)).any()
                     # A zero-weight group has centered code 0 (stored nibble 8).
                     scale_chunk_view = scale_chunk_view.masked_fill(zero_scale, 1)
                 codes = torch.round(weight_chunk.float() / scale_chunk_view.float())
@@ -685,20 +689,28 @@ class QQQLinear(GroupedQuantLinear):
                     input_size // self.tile,
                     output_size * self.tile,
                 )
-                packed_chunk = torch.zeros(
-                    (input_size // self.tile, output_size * 2),
-                    dtype=torch.int32,
-                    device=weight.device,
-                )
-                for lane in range(8):
-                    packed_chunk.bitwise_or_(
-                        (transformed[:, lane::8] & 0xF) << (4 * lane)
+                # Each INT32 word holds eight 4-bit lanes. Shifting the lanes
+                # into disjoint bit fields and summing produces the same word
+                # as eight bitwise_or_ updates, in one broadcasted reduction.
+                packed_chunk = (
+                    (
+                        transformed.reshape(
+                            input_size // self.tile,
+                            output_size * 2,
+                            8,
+                        )
+                        & 0xF
                     )
+                    << torch.arange(0, 32, 4, dtype=torch.int32, device=weight.device)
+                ).sum(dim=-1, dtype=torch.int32)
 
                 packed_weight[
                     input_start // self.tile:input_end // self.tile,
                     output_start * 2:output_end * 2,
                 ].copy_(packed_chunk.to(device=CPU))
+
+        if zero_scale_violation is not None and bool(zero_scale_violation):
+            raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
 
         self.register_buffer("B", packed_weight)
         if self.group_size != self.in_features:
