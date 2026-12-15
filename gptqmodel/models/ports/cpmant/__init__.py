@@ -25,7 +25,11 @@ from ..runtime import (
 
 _CHECKPOINT_CONVERSION_MAPPING = [
     CheckpointRename(source_patterns=r"\.self_att\.self_attention\.", target_patterns=r".self_attn.attention."),
-    CheckpointRename(source_patterns=r"\.self_att\.", target_patterns=r".self_attn."),
+    CheckpointRename(source_patterns=r"\.self_att\.layernorm_before_attention\.", target_patterns=r".self_attn.layernorm_before_attention."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attention\.project_q\.", target_patterns=r".self_attn.attention.q."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attention\.project_k\.", target_patterns=r".self_attn.attention.k."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attention\.project_v\.", target_patterns=r".self_attn.attention.v."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attention\.attention_out\.", target_patterns=r".self_attn.attention.out."),
     CheckpointRename(source_patterns=r"\.ffn\.ffn\.", target_patterns=r".mlp.ffn."),
     CheckpointRename(source_patterns=r"\.ffn\.layernorm_before_ffn\.", target_patterns=r".mlp.layernorm_before_ffn."),
 ]

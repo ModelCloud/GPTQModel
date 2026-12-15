@@ -18,7 +18,7 @@ class CpmAntQModel(BaseQModel):
     module_tree = ["cpmant", "encoder", "layers", "#", {
         "self_attn": {
             "layernorm_before_attention": ("layernorm_before_attention:!:norm",),
-            "attention": ("project_q:0", "project_k:0", "project_v:0", "attention_out:1"),
+            "attention": ("q:0", "k:0", "v:0", "out:1"),
         },
         "mlp": {
             "layernorm_before_ffn": ("layernorm_before_ffn:!:norm",),
@@ -31,6 +31,10 @@ class CpmAntQModel(BaseQModel):
         return (
             name.replace(".self_att.self_attention.", ".self_attn.attention.")
             .replace(".self_att.", ".self_attn.")
+            .replace(".self_attn.attention.project_q.", ".self_attn.attention.q.")
+            .replace(".self_attn.attention.project_k.", ".self_attn.attention.k.")
+            .replace(".self_attn.attention.project_v.", ".self_attn.attention.v.")
+            .replace(".self_attn.attention.attention_out.", ".self_attn.attention.out.")
             .replace(".ffn.layernorm_before_ffn.", ".mlp.layernorm_before_ffn.")
             .replace(".ffn.ffn.", ".mlp.ffn.")
         )
@@ -38,7 +42,11 @@ class CpmAntQModel(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         return (
-            name.replace(".self_attn.attention.", ".self_att.self_attention.")
+            name.replace(".self_attn.attention.q.", ".self_att.self_attention.project_q.")
+            .replace(".self_attn.attention.k.", ".self_att.self_attention.project_k.")
+            .replace(".self_attn.attention.v.", ".self_att.self_attention.project_v.")
+            .replace(".self_attn.attention.out.", ".self_att.self_attention.attention_out.")
+            .replace(".self_attn.attention.", ".self_att.self_attention.")
             .replace(".self_attn.", ".self_att.")
             .replace(".mlp.layernorm_before_ffn.", ".ffn.layernorm_before_ffn.")
             .replace(".mlp.ffn.", ".ffn.ffn.")
