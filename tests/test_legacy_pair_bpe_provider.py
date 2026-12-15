@@ -137,6 +137,6 @@ def test_blenderbot_native_decode_falls_back_without_encoder(tmp_path, monkeypat
     from gptqmodel_torch.tokenization import legacy_bpe
 
     _checkpoint(tmp_path)
-    monkeypatch.setattr(legacy_bpe, "_native_bpe_decoder", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(legacy_bpe, "native_bpe_decoder", lambda *_args, **_kwargs: None)
     provider = _load(tmp_path).tokenizer
     assert provider.decode([5, 6] * 16) == " ".join(["ab"] * 16)

@@ -55,7 +55,12 @@ def _track_native_table(monkeypatch, calls):
             mask[token_id // 8] |= 1 << (token_id % 8)
         return bytes(mask)
 
-    monkeypatch.setattr(tokenization_omniasr, "_native_decoder_builders", lambda: (build, mask_for))
+    original = tokenization_omniasr.owned_fuse_decode
+
+    def with_builders(backend):
+        return original(backend, builders=(build, mask_for))
+
+    monkeypatch.setattr(tokenization_omniasr, "owned_fuse_decode", with_builders)
 
 
 def test_omniasr_fuse_dispatch_and_backend_escape(tmp_path, monkeypatch):
@@ -125,7 +130,7 @@ def test_omniasr_uses_existing_provider_for_explicit_or_unavailable_native_decod
     assert incompatible.decode(ids) == baseline.decode(ids)
     assert calls == []
 
-    monkeypatch.setattr(tokenization_omniasr, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(tokenization_omniasr, "owned_fuse_decode", lambda _backend: None)
     saved = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(saved) is tokenization_omniasr.TokenizersBackend
     assert saved.decode(ids) == baseline.decode(ids)
@@ -140,7 +145,7 @@ def test_native_tokenizer_selects_owned_omniasr_provider(tmp_path, monkeypatch):
     from gptqmodel.models.ports.native.auto import NativeTokenizer
 
     config = _checkpoint(tmp_path)
-    monkeypatch.setattr(tokenization_omniasr, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(tokenization_omniasr, "owned_fuse_decode", lambda _backend: None)
     monkeypatch.setattr(tokenization_omniasr, "saved_graph_supported", lambda: True)
     tokenizer = NativeTokenizer.from_pretrained(tmp_path, config=config)
     assert type(tokenizer) is tokenization_omniasr.TokenizersBackend

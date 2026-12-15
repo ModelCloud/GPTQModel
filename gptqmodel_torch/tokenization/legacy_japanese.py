@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 
 import pcre
+from tokenicer.legacy_bpe import native_bpe_decoder
 from transformers.tokenization_python import PythonBackend
 
-from .legacy_bpe import _native_bpe_decoder, copy_assets
+from .legacy_bpe import copy_assets
 
 
 # ABEJA's released tokenizer identifies these content classes, including bare
@@ -148,7 +149,7 @@ class GPTNeoXJapaneseTokenizer(PythonBackend):
             ]
         except (TypeError, ValueError):
             return None, None
-        decoder = _native_bpe_decoder(dict(enumerate(rendered)))
+        decoder = native_bpe_decoder(dict(enumerate(rendered)))
         if decoder is None:
             return None, None
         return decoder, rendered

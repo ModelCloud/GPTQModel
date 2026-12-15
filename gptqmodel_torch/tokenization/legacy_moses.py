@@ -8,9 +8,10 @@ import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
+from tokenicer.legacy_bpe import NativeWordBPE, native_bpe_decoder
 from transformers.tokenization_python import PythonBackend
 
-from .legacy_bpe import _native_bpe_decoder, _NativeWordBPE, copy_assets
+from .legacy_bpe import copy_assets
 
 
 @lru_cache(maxsize=64)
@@ -37,10 +38,10 @@ class _MosesBPE(PythonBackend):
         self.files = {"vocab.json": vocab_file, "merges.txt": merges_file}
         self.encoder = json.loads(Path(vocab_file).read_text(encoding="utf-8"))
         self.decoder = {value: word for word, value in self.encoder.items()}
-        self._bpe = _NativeWordBPE(merges_file, self.encoder)
+        self._bpe = NativeWordBPE(merges_file, self.encoder)
         super().__init__(**kwargs)
         self._native_decoder = (
-            _native_bpe_decoder(self._decoder)
+            native_bpe_decoder(self._decoder)
             if type(self) in (BioGptTokenizer, XLMTokenizer)
             else None
         )
