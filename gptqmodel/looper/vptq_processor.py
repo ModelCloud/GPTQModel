@@ -123,7 +123,7 @@ class VPTQProcessor(SharedInputCaptureProcessor):
             """Records one activation batch for the module Hessian."""
 
             q = self.tasks[name]
-            q.add_batch(inp[0].data, out.data)
+            q.add_batch(self.calibration_rows(inp[0].data), out.data)
         return tmp
 
     @staticmethod

@@ -359,6 +359,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
 
     def _record_input_feature(self, module_name: str, feature: torch.Tensor) -> None:
         """Store one batch of calibration activations for a named module."""
+        feature = self.calibration_rows(feature)
         if feature.dim() <= 2:
             feature = feature.unsqueeze(0)
 

@@ -99,7 +99,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
 
         def hook(_, inp: Tuple[torch.Tensor, ...], out: torch.Tensor):
             task = self.tasks[name]
-            task.add_batch(inp[0].data, out.data)
+            task.add_batch(self.calibration_rows(inp[0].data), out.data)
         return hook
 
     @staticmethod
