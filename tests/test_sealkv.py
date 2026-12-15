@@ -217,6 +217,34 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (3, 2), (4, 4)])
+@torch.inference_mode()
+def test_packed_attention_mask_free_kernel_matches_all_true_mask(key_bits, value_bits):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(0)
+    dim, qheads, heads, batch, blocks = 128, 8, 2, 2, 8
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    tail = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
+    source = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    records = [layer._seal({n: t[..., i : i + 16, :] for n, t in source.items()}) for i in (0, 16)]
+    arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
+    kwargs = (q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, key_bits, value_bits)
+    unmasked = sealkv_cuda._packed_attention(*kwargs, None, dim**-0.5)
+    mask = torch.ones(1, 1, 1, 128 + blocks * 16 + 32, device=q.device, dtype=torch.bool)
+    masked = sealkv_cuda._packed_attention(*kwargs, mask, dim**-0.5)
+    torch.testing.assert_close(unmasked.float(), masked.float(), rtol=1e-2, atol=1e-3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
 @torch.inference_mode()
 def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):

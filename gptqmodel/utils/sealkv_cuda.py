@@ -1356,8 +1356,8 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit(do_not_specialize=["tail_stride", "blocks"])
-    def _attention_split(
+    @jit
+    def _attention_split_body(
         Q,
         QR,
         SK,
@@ -1536,6 +1536,105 @@ if tl is not None:
             tl.store(PART + out_row * D + col, accum)
             tl.store(LSE + 2 * out_row, m)
             tl.store(LSE + 2 * out_row + 1, total)
+
+    @jit(do_not_specialize=["tail_stride", "blocks"])
+    def _attention_split(
+        Q,
+        QR,
+        SK,
+        SV,
+        TK,
+        TV,
+        KC,
+        KM,
+        KS,
+        KT,
+        VC,
+        VM,
+        VS,
+        VT,
+        BOOK,
+        SIGNS,
+        MASK,
+        PART,
+        LSE,
+        blocks,
+        tail,
+        tail_stride,
+        BH: tl.constexpr,
+        QH: tl.constexpr,
+        GROUP: tl.constexpr,
+        D: tl.constexpr,
+        LOG_D: tl.constexpr,
+        KB: tl.constexpr,
+        VB: tl.constexpr,
+        SM_B,
+        SM_H,
+        SM_T,
+        MASK_KIND: tl.constexpr,
+        SCALE: tl.constexpr,
+        T: tl.constexpr,
+        G: tl.constexpr,
+        QUERY_ROTATED: tl.constexpr,
+        ROTATED_OUTPUT: tl.constexpr,
+        WIDE_DOT: tl.constexpr,
+        STRIP: tl.constexpr,
+        APPEND,
+    ):
+        _attention_split_body(
+            Q, QR, SK, SV, TK, TV, KC, KM, KS, KT, VC, VM, VS, VT, BOOK, SIGNS,
+            MASK, PART, LSE, blocks, tail, tail_stride,
+            BH, QH, GROUP, D, LOG_D, KB, VB, SM_B, SM_H, SM_T,
+            MASK_KIND, SCALE, T, G, QUERY_ROTATED, ROTATED_OUTPUT,
+            WIDE_DOT, STRIP, APPEND,
+        )
+
+    @jit(do_not_specialize=["tail_stride", "blocks"])
+    def _attention_split_nomask(
+        Q,
+        QR,
+        SK,
+        SV,
+        TK,
+        TV,
+        KC,
+        KM,
+        KS,
+        KT,
+        VC,
+        VM,
+        VS,
+        VT,
+        BOOK,
+        SIGNS,
+        PART,
+        LSE,
+        blocks,
+        tail,
+        tail_stride,
+        BH: tl.constexpr,
+        QH: tl.constexpr,
+        GROUP: tl.constexpr,
+        D: tl.constexpr,
+        LOG_D: tl.constexpr,
+        KB: tl.constexpr,
+        VB: tl.constexpr,
+        SCALE: tl.constexpr,
+        T: tl.constexpr,
+        G: tl.constexpr,
+        QUERY_ROTATED: tl.constexpr,
+        ROTATED_OUTPUT: tl.constexpr,
+        WIDE_DOT: tl.constexpr,
+        STRIP: tl.constexpr,
+        APPEND,
+    ):
+        _attention_split_body(
+            Q, QR, SK, SV, TK, TV, KC, KM, KS, KT, VC, VM, VS, VT, BOOK, SIGNS,
+            Q, PART, LSE, blocks, tail, tail_stride,
+            BH, QH, GROUP, D, LOG_D, KB, VB, 0, 0, 0,
+            0, SCALE, T, G, QUERY_ROTATED, ROTATED_OUTPUT,
+            WIDE_DOT, STRIP, APPEND,
+        )
 
     @jit(do_not_specialize=["splits"])
     def _attention_merge(
@@ -1859,11 +1958,16 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **opt
     # A compiled kernel belongs to one Triton function and one device. Hash a
     # stable integer token instead of the JIT function, whose hash recomputes
     # the cache key on every launch.
-    token = _KERNEL_TOKENS.get(id(kernel))
+    token = getattr(kernel, "_sealkv_token", None)
     if token is None:
-        token = len(_KERNEL_REFS)
-        _KERNEL_REFS[token] = kernel
-        _KERNEL_TOKENS[id(kernel)] = token
+        token = _KERNEL_TOKENS.get(id(kernel))
+        if token is None:
+            token = len(_KERNEL_REFS)
+            _KERNEL_REFS[token] = kernel
+            try:
+                kernel._sealkv_token = token
+            except AttributeError:
+                _KERNEL_TOKENS[id(kernel)] = token
     cache_key = (token, device, tuple(sorted(options.items())), key) if options else (token, device, key)
     entry = _LAUNCH_CACHE.get(cache_key)
     if entry is None:
@@ -2078,13 +2182,6 @@ def _packed_attention(
         else:
             tail_len = tail_rows
         tail_stride = tail_k.stride(1)
-        mask_tensor = mask if mask is not None else query
-        if mask is not None:
-            mask_sig = _tensor_sig(mask)
-        elif q is query:
-            mask_sig = q_sig
-        else:
-            mask_sig = _tensor_sig(query)
         if append:
             if len(append) == 2:
                 append_sig = (_tensor_sig(append[0]), _tensor_sig(append[1]))
@@ -2120,67 +2217,141 @@ def _packed_attention(
         else:
             append_sig = ()
             append_spec = ()
-        split_signature = (
-            q_sig,
-            qr_sig,
-            sink_k_sig,
-            sink_v_sig,
-            tail_k_sig,
-            tail_v_sig,
-            _ARENA_SIGNATURE,
-            book_sig,
-            signs_sig,
-            mask_sig,
-            _FLOAT32_ALIGNED,
-            _FLOAT32_ALIGNED,
-            *append_sig,
-        )
-        split_args = (
-            q,
-            qr,
-            sink_k,
-            sink_v,
-            tail_k,
-            tail_v,
-            arena["k_codes"],
-            arena["k_mean"],
-            arena["k_scale"],
-            arena["k_step"],
-            arena["v_codes"],
-            arena["v_mean"],
-            arena["v_scale"],
-            arena["v_step"],
-            book,
-            signs,
-            mask_tensor,
-            partials,
-            lse,
-            blocks,
-            tail_len,
-            tail_stride,
-            batch * heads,
-            qheads,
-            group,
-            dim,
-            log_dim,
-            kb,
-            vb,
-            *strides,
-            mask_kind,
-            scale,
-            64,
-            16 if grouped else 1,
-            rotated,
-            rotated or merge_rotates,
-            wide_dot,
-            strip,
-            append,
-        )
-        _launch(
-            _attention_split,
-            (splits, batch * (heads if grouped else qheads)),
-            split_args,
-            (
+        group_arg = 16 if grouped else 1
+        if mask is None:
+            split_signature = (
+                q_sig,
+                qr_sig,
+                sink_k_sig,
+                sink_v_sig,
+                tail_k_sig,
+                tail_v_sig,
+                _ARENA_SIGNATURE,
+                book_sig,
+                signs_sig,
+                _FLOAT32_ALIGNED,
+                _FLOAT32_ALIGNED,
+                *append_sig,
+            )
+            split_args = (
+                q,
+                qr,
+                sink_k,
+                sink_v,
+                tail_k,
+                tail_v,
+                arena["k_codes"],
+                arena["k_mean"],
+                arena["k_scale"],
+                arena["k_step"],
+                arena["v_codes"],
+                arena["v_mean"],
+                arena["v_scale"],
+                arena["v_step"],
+                book,
+                signs,
+                partials,
+                lse,
+                blocks,
+                tail_len,
+                tail_stride,
+                batch * heads,
+                qheads,
+                group,
+                dim,
+                log_dim,
+                kb,
+                vb,
+                scale,
+                64,
+                group_arg,
+                rotated,
+                rotated or merge_rotates,
+                wide_dot,
+                strip,
+                append,
+            )
+            split_kernel = _attention_split_nomask
+            split_key = (
+                "split",
+                split_signature,
+                batch * heads,
+                qheads,
+                group,
+                dim,
+                log_dim,
+                kb,
+                vb,
+                scale,
+                64,
+                group_arg,
+                rotated,
+                rotated or merge_rotates,
+                wide_dot,
+                strip,
+                _specialization(tail_len),
+                append_spec,
+            )
+        else:
+            mask_sig = _tensor_sig(mask)
+            split_signature = (
+                q_sig,
+                qr_sig,
+                sink_k_sig,
+                sink_v_sig,
+                tail_k_sig,
+                tail_v_sig,
+                _ARENA_SIGNATURE,
+                book_sig,
+                signs_sig,
+                mask_sig,
+                _FLOAT32_ALIGNED,
+                _FLOAT32_ALIGNED,
+                *append_sig,
+            )
+            split_args = (
+                q,
+                qr,
+                sink_k,
+                sink_v,
+                tail_k,
+                tail_v,
+                arena["k_codes"],
+                arena["k_mean"],
+                arena["k_scale"],
+                arena["k_step"],
+                arena["v_codes"],
+                arena["v_mean"],
+                arena["v_scale"],
+                arena["v_step"],
+                book,
+                signs,
+                mask,
+                partials,
+                lse,
+                blocks,
+                tail_len,
+                tail_stride,
+                batch * heads,
+                qheads,
+                group,
+                dim,
+                log_dim,
+                kb,
+                vb,
+                *strides,
+                mask_kind,
+                scale,
+                64,
+                group_arg,
+                rotated,
+                rotated or merge_rotates,
+                wide_dot,
+                strip,
+                append,
+            )
+            split_kernel = _attention_split
+            split_key = (
                 "split",
                 split_signature,
                 batch * heads,
@@ -2193,7 +2364,7 @@ def _packed_attention(
                 mask_kind,
                 scale,
                 64,
-                16 if grouped else 1,
+                group_arg,
                 rotated,
                 rotated or merge_rotates,
                 wide_dot,
@@ -2203,7 +2374,12 @@ def _packed_attention(
                 stride_specs[1],
                 stride_specs[2],
                 append_spec,
-            ),
+            )
+        _launch(
+            split_kernel,
+            (splits, batch * (heads if grouped else qheads)),
+            split_args,
+            split_key,
             stream,
             device,
             direct_ready=direct_ready,
