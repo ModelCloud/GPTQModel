@@ -405,31 +405,54 @@ class _BatchCache(CompressedCacheMixin):
         lengths = [req.position + query_length for req in self.requests]
 
         offsets = self.key_offsets_for_layer(layer_idx)
+        page_size = self.page_size
 
         def gather(tensor, slot):
             batch, heads, _, width = tensor.shape
             visible = max(end - start for end, start in zip(lengths, offsets))
             output = tensor.new_zeros(batch, heads, visible, width)
+            name = (layer_idx, slot)
             for row, req in enumerate(self.requests):
-                name = (layer_idx, slot)
                 first_key = offsets[row]
                 end = lengths[row] if write else req.position
+                parts = []
+                part_start = cursor = 0
                 for page_index, stored in self._layer_pages(req, layer_idx, allocate_through=end if write else None):
-                    start = page_index * self.page_size
-                    stop = min(end, start + self.page_size)
-                    if stop > req.position:
+                    start = page_index * page_size
+                    stop = min(end, start + page_size)
+                    if write and start < end and stop > req.position:
                         begin = max(start, req.position)
                         if name not in stored.layers:
-                            stored.layers[name] = tensor.new_empty(heads, self.page_size, width)
+                            stored.layers[name] = tensor.new_empty(heads, page_size, width)
                         stored.layers[name][:, begin - start : stop - start].copy_(
                             tensor[row, :, begin - req.position : stop - req.position]
                         )
                     lo = max(first_key, start)
                     if lo < stop:
-                        output[row, :, lo - first_key : stop - first_key].copy_(stored.layers[name][:, lo - start : stop - start])
+                        destination = lo - first_key
+                        if parts and destination != cursor:
+                            output[row, :, part_start:cursor].copy_(torch.cat(parts, dim=1))
+                            parts = []
+                        if not parts:
+                            part_start = destination
+                        page = stored.layers[name]
+                        if lo == start and stop == start + page_size:
+                            parts.append(page)
+                        else:
+                            parts.append(page[:, lo - start : stop - start])
+                        cursor = destination + stop - lo
                 if not write:
                     begin = req.position - first_key
-                    output[row, :, begin : begin + query_length].copy_(tensor[row])
+                    if parts and begin != cursor:
+                        output[row, :, part_start:cursor].copy_(torch.cat(parts, dim=1))
+                        parts = []
+                    if not parts:
+                        part_start = begin
+                    parts.append(tensor[row])
+                    cursor = begin + query_length
+                if parts:
+                    values = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
+                    output[row, :, part_start:cursor].copy_(values)
             return output
 
         return gather(key, 0), gather(value, 1)
