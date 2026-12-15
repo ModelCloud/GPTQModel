@@ -251,6 +251,66 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
     torch.testing.assert_close(lookup, exact, rtol=0, atol=0)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(0)
+    dim, qheads, heads, batch, blocks = 128, 32, 8, 2, 48
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    arena = {}
+    for name in ("k", "v"):
+        shape = (blocks, batch, heads)
+        arena[name + "_codes"] = torch.randint(256, (*shape, 16, dim * 2 // 8), device="cuda", dtype=torch.uint8)
+        arena[name + "_mean"] = torch.randint(256, (*shape, 1, dim // 2), device="cuda", dtype=torch.uint8)
+        arena[name + "_step"] = torch.full((*shape, 1, 1), 0.125, **opts)
+        arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
+
+    def build_mask(blocks, tail_len, stride):
+        length = 128 + blocks * 16 + tail_len
+        base = torch.randn(batch, 1, 1, length * stride, device="cuda") > 0
+        return base[..., ::stride]
+
+    cases = [
+        (16, 256, dim**-0.5, None),
+        (17, 255, 0.07, build_mask(17, 255, 2)),
+        (24, 256, dim**-0.5, None),
+        (25, 17, dim**-0.5, build_mask(25, 17, 1)),
+    ]
+
+    def run(blocks, tail_len, scale, mask):
+        return sealkv_cuda._packed_attention(
+            q,
+            sink,
+            {n: tail[n][..., :tail_len, :] for n in ("k", "v")},
+            arena,
+            blocks,
+            layer.book_lookup,
+            layer.signs,
+            2,
+            2,
+            mask,
+            scale,
+        )
+
+    monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+    cached = [run(*case) for case in cases]
+    for case, expected in zip(cases, cached):
+        monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+        actual = run(*case)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize(
     "batch,context,output_only,key_bits,value_bits,expected",
     [
