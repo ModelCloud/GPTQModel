@@ -5,6 +5,8 @@ import os
 
 from model_test import ModelTest
 
+from gptqmodel import BACKEND
+
 
 class TestRaon1Mini(ModelTest):
     NATIVE_MODEL_ID = os.environ.get(
@@ -19,6 +21,10 @@ class TestRaon1Mini(ModelTest):
     }
     EVAL_TASKS_FAST = ModelTest.derive_fast_eval_tasks(EVAL_TASKS_SLOW)
     MODEL_COMPAT_FAST_LAYER_POSITION = "first"
+    # Routed expert down projections read 1088 features, which no single
+    # packed kernel covers at the default 128-column group; let the loader
+    # choose the kernel per module instead of forcing one backend everywhere.
+    LOAD_BACKEND = BACKEND.AUTO
 
     def test_raon1_mini(self):
         self.quantize_and_evaluate()

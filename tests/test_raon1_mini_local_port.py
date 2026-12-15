@@ -536,9 +536,8 @@ def test_mxfp8_byte_exponents_independent_oracle_mutation_and_no_retained_dense_
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_compressed_model_two_exact_safetensors_cycles_and_source_quantize_rejection(tmp_path, dtype):
+def test_compressed_model_two_exact_safetensors_cycles(tmp_path, dtype):
     from gptqmodel import GPTQModel
-    from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 
     model = _model(dtype=dtype, quantization_config=MX)
     state = {k: v.clone() for k, v in model.state_dict().items()}
@@ -553,18 +552,39 @@ def test_compressed_model_two_exact_safetensors_cycles_and_source_quantize_rejec
             model = loaded.model
             _assert_tensors(model.state_dict(), state)
             torch.testing.assert_close(model(ids).logits, expected)
-            loaded.quantize_config = AWQConfig(device="cpu", fallback=None)
-            before = {k: v.clone() for k, v in model.state_dict().items()}
-            with pytest.raises(NotImplementedError, match="source re-quantization is not qualified"):
-                loaded.quantize(CalibrationConfig(dataset=[{"input_ids": ids}]))
-            _assert_tensors(model.state_dict(), before)
-            assert loaded.quantize_config.fallback is None
-            candidate = GPTQModel.load(
-                str(path), dtype=dtype, quantize_config=AWQConfig(device="cpu", fallback=None, offload_to_disk=False)
-            )
-            with pytest.raises(NotImplementedError, match="source re-quantization is not qualified"):
-                candidate.quantize(CalibrationConfig(dataset=[{"input_ids": ids}]))
-            _assert_tensors(candidate.model.state_dict(), state)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_compressed_source_quantize_materializes_dense_experts(tmp_path, dtype):
+    from gptqmodel import GPTQModel
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+    from gptqmodel.utils.backend import BACKEND
+
+    model = _model(dtype=dtype, quantization_config=MX)
+    path = tmp_path / "source"
+    model.save_pretrained(path)
+    _write_tokenizer(path)
+    loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn_implementation="eager")
+    ids = torch.tensor([[1, 3, 7, 9]])
+    loaded.quantize_config = AWQConfig(bits=4, group_size=-1, sym=False, device="cpu", fallback=None)
+    calibration = torch.tensor([[1, 3, 7, 9, 11, 13, 17, 19, 21, 23, 25, 27]])
+    # A compressed source is a valid quantization source: the looper expands
+    # one layer's MXFP8 experts to dense weights before the W4 pass, so the
+    # routed projections pack like any other Linear.
+    loaded.quantize(
+        CalibrationConfig(
+            dataset=[{"input_ids": calibration, "attention_mask": torch.ones_like(calibration)}],
+            min_length=1,
+            batch_size=1,
+        ),
+        backend=BACKEND.AWQ_TORCH,
+    )
+    packed = {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)}
+    assert any(".moe.experts." in name for name in packed)
+    assert loaded.quantize_config.fallback is None
+    with torch.no_grad():
+        assert torch.isfinite(loaded.model(ids).logits).all()
 
 
 def test_presence_penalty_excludes_prompt_and_is_not_frequency_penalty():

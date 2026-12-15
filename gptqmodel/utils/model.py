@@ -901,7 +901,14 @@ def create_quant_module(
     # mismatch and other reasons.
     # In this case, need to call list_buffer() to get the device.
     if not isinstance(submodule, BaseQuantLinear):
-        ori_layer_device = next(submodule.parameters()).device
+        parameter = next(submodule.parameters(), None)
+        if parameter is not None:
+            ori_layer_device = parameter.device
+        else:
+            # Compressed checkpoints (for example MXFP8 routed experts) keep
+            # their storage in buffers instead of parameters. The buffers sit
+            # on the device the replacement layer must keep.
+            ori_layer_device = next(submodule.buffers()).device
     else:
         ori_layer_device = submodule.list_buffers()[0].device
 
