@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import repeat_kv, split_heads
+from .attention import split_heads
 from .attention_keys import SPLIT_PROJECTION_ALIASES
 from .awq import awq_decode_dtype, awq_linear
 from .dimensions import StandaloneConfigBoundary, embedding_rows
@@ -253,10 +253,9 @@ class _Attention(nn.Module):
         return cache.update(k, v, self.index)
 
     def attend(self, q, k, v, mask):
-        k = repeat_kv(k, self.repeats)
-        v = repeat_kv(v, self.repeats)
         return F.scaled_dot_product_attention(
-            q, k, v, attn_mask=mask, is_causal=self.is_causal and mask is None and q.shape[2] > 1, scale=self.scale
+            q, k, v, attn_mask=mask, is_causal=self.is_causal and mask is None and q.shape[2] > 1,
+            scale=self.scale, enable_gqa=self.repeats != 1,
         )
 
 
