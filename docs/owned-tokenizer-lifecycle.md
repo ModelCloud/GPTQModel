@@ -224,6 +224,13 @@ available. The published bounded batch decoder can also decode a single row
 using the same vocabulary bytes. The provider's existing Rust decoder handles
 other ID containers and rows outside the native decoder's budget.
 
+CPython 3.13 and 3.14 use the compact and bounded-batch entry points. CPython
+3.12 builds expose only the generic `decode_str` entry point, so the same
+table is decoded through an adapter that validates the row container and IDs
+before calling it. `batch_decode` decodes eligible list-of-list rows directly
+and avoids Transformers' per-ID `to_py_obj` walk; numpy/torch inputs, cleanup
+that must run, and flat inputs keep the framework path.
+
 The same route accepts a serialized decoder sequence containing one ByteLevel
 stage, as found in the released LFM2 and LFM2-VL tokenizer graphs. Sequences
 with additional decoder stages use their existing provider.

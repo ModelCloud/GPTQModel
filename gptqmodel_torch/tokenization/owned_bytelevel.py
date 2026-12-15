@@ -33,21 +33,71 @@ def _supports_compact_decode():
 
 
 def _native_decoder_builder():
-    if not _supports_compact_decode():
+    if sys.implementation.name != "cpython" or sys.byteorder != "little":
+        return None
+    if _supports_compact_decode():
+        try:
+            from tokenicer.engines._saved_graph import _native_bytelevel_decoder as build
+        except ImportError:
+            build = _released_bytelevel_decoder
+
+        def build_compact(pieces):
+            decoder = build(pieces)
+            batch = getattr(decoder, "decode_small_batch", None)
+            if batch is None:
+                return decoder
+            return _CompactDecode(getattr(decoder, "_try_decode_compact", None), batch)
+
+        return build_compact
+    if sys.version_info[:2] != (3, 12):
         return None
     try:
         from tokenicer.engines._saved_graph import _native_bytelevel_decoder as build
     except ImportError:
-        build = _released_bytelevel_decoder
+        return None
 
-    def build_compact(pieces):
+    def build_scalar(pieces):
         decoder = build(pieces)
-        batch = getattr(decoder, "decode_small_batch", None)
-        if batch is None:
+        if decoder is None or hasattr(decoder, "_try_decode_compact"):
             return decoder
-        return _CompactDecode(getattr(decoder, "_try_decode_compact", None), batch)
+        decode = getattr(decoder, "decode_str", None)
+        if decode is None:
+            return None
+        limit = getattr(pieces, "size", None)
+        if limit is None:
+            limit = max(pieces) + 1 if pieces else 0
+        return _ScalarDecode(decode, limit)
 
-    return build_compact
+    return build_scalar
+
+
+class _ScalarDecode:
+    """Adapt tokenicer's ``Encoder.decode_str`` to the compact decoder protocol.
+
+    CPython 3.12 builds of tokenicer expose the UTF-8 decode entry point but
+    not the inline compact/small-batch methods (those need the 3.13 vectorcall
+    API). ``decode_str`` returns the same text for the IDs in the decode table
+    and raises for an ID outside it, so the adapter validates the container and
+    bounds first and reports an unknown ID as "not compact-decodable".
+    """
+
+    __slots__ = ("_decode", "_limit")
+
+    def __init__(self, decode, limit):
+        self._decode = decode
+        self._limit = limit
+
+    def _try_decode_compact(self, ids):
+        if type(ids) not in (list, tuple):
+            return None
+        limit = self._limit
+        for token_id in ids:
+            if type(token_id) is not int or not 0 <= token_id < limit:
+                return None
+        try:
+            return self._decode(ids)
+        except (KeyError, OverflowError, TypeError, ValueError):
+            return None
 
 
 class _CompactDecode:
@@ -255,6 +305,44 @@ class OwnedByteLevelDecode:
                         self._warn_bpe_cleanup()
                     return text
         return super().decode(token_ids, skip_special_tokens=skip_special_tokens, **kwargs)
+
+    def batch_decode(self, sequences, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
+        """Decode a list of sequences without Transformers' per-ID Python walk."""
+        state = self._owned_decode
+        if (
+            state is not None
+            and not state.released
+            and self._tokenizer is state.backend
+            and type(sequences) in (list, tuple)
+            and sequences
+            and type(sequences[0]) in (list, tuple)
+            and type(skip_special_tokens) is bool
+            and not kwargs
+            and type(self).__getattribute__ is object.__getattribute__
+            and type(self)._decode is OwnedByteLevelDecode._decode
+            and "_decode" not in self.__dict__
+        ):
+            cleanup = (
+                self.clean_up_tokenization_spaces
+                if clean_up_tokenization_spaces is None
+                else clean_up_tokenization_spaces
+            )
+            ignore_cleanup = cleanup is True and self._ignores_bpe_cleanup(state.is_bpe)
+            if cleanup is False or ignore_cleanup:
+                return [
+                    self._decode(
+                        row,
+                        skip_special_tokens=skip_special_tokens,
+                        clean_up_tokenization_spaces=cleanup,
+                    )
+                    for row in sequences
+                ]
+        return super().batch_decode(
+            sequences,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
 
     def _add_tokens(self, new_tokens, special_tokens=False):
         self._release_decode_snapshot()
