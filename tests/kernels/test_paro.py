@@ -1608,6 +1608,149 @@ def test_paro_rotation_addresses_rows_above_int32_element_count():
     torch.testing.assert_close(out[-tail:], expected, rtol=0, atol=1e-2)
 
 
+def _native_rotation_fixture(
+    *,
+    rows: int,
+    in_features: int,
+    krot: int,
+    dtype: torch.dtype,
+    group_size: int,
+    seed: int,
+):
+    """Build disjoint per-rotation pairs, angles, channel scales and activations."""
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(seed)
+    num_groups = in_features // group_size
+    pairs = torch.empty((krot, num_groups, group_size // 2, 2), dtype=torch.int16)
+    for rot_idx in range(krot):
+        for group_idx in range(num_groups):
+            perm = torch.randperm(group_size, generator=generator, dtype=torch.int16)
+            pairs[rot_idx, group_idx] = perm.reshape(-1, 2)
+    pairs = pairs.reshape(krot, in_features).contiguous().cuda()
+    theta = (torch.rand((krot, in_features // 2), generator=generator) * 2.4 - 1.2).to(
+        device="cuda", dtype=dtype
+    )
+    scales = (torch.rand((1, in_features), generator=generator) * 0.5 + 0.75).to(
+        device="cuda", dtype=dtype
+    )
+    x = torch.randn((rows, in_features), generator=generator).to(device="cuda", dtype=dtype)
+    return x, pairs, theta, scales
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="native CUDA Paro kernel required (unavailable on ROCm)",
+)
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("dtype", "atol", "rtol"),
+    [
+        (torch.float32, 1e-5, 1e-5),
+        (torch.float16, 4e-3, 2e-3),
+        (torch.bfloat16, 2e-2, 1e-2),
+    ],
+)
+@pytest.mark.parametrize("cta_m", [4, 8, 16])
+@pytest.mark.parametrize("row_pad", [0, 2])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_native_rotation_layouts_match_reference(dtype, atol, rtol, cta_m, row_pad, reverse):
+    """Every shared-memory layout variant must produce the reference rotation.
+
+    The FP32 workspace takes an odd padded stride while the 16-bit float
+    workspace permutes physical columns to reduce bank conflicts. Both layouts
+    are internal, so callers must observe the same rotation as the reference
+    for each launch shape, scale mode and sweep direction.
+    """
+    from gptqmodel.utils.paro import _load_rotation_extension, _paro_rotation_op
+
+    if not _load_rotation_extension():
+        pytest.skip("the fused Paro rotation extension is not available")
+
+    rotate = _paro_rotation_op("rotate")
+    group_size = 128
+    rows, in_features, krot = 37, 256, 8
+    x, pairs, theta, scales = _native_rotation_fixture(
+        rows=rows,
+        in_features=in_features,
+        krot=krot,
+        dtype=dtype,
+        group_size=group_size,
+        seed=17 + cta_m + row_pad + int(reverse),
+    )
+    reference_pairs = pairs.flip(0) if reverse else pairs
+    reference_theta = -theta.flip(0) if reverse else theta
+    for use_scales in (False, True):
+        scale_tensor = scales if use_scales else None
+        actual = rotate(
+            x,
+            pairs,
+            theta,
+            scale_tensor,
+            group_size,
+            cta_m,
+            row_pad,
+            int(reverse),
+        )
+        expected = apply_paro_rotation_reference(
+            x,
+            reference_pairs,
+            reference_theta,
+            scales=scale_tensor,
+            group_size=group_size,
+        )
+        torch.testing.assert_close(
+            actual,
+            expected,
+            atol=atol,
+            rtol=rtol,
+            msg=(
+                f"cta_m={cta_m} row_pad={row_pad} reverse={reverse} scales={use_scales} "
+                f"dtype={dtype}"
+            ),
+        )
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="native CUDA Paro kernel required (unavailable on ROCm)",
+)
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("dtype", "atol", "rtol"),
+    [
+        (torch.float32, 1e-5, 1e-5),
+        (torch.float16, 4e-3, 2e-3),
+    ],
+)
+@pytest.mark.parametrize("cta_m", [4, 8, 16])
+@pytest.mark.parametrize("row_pad", [0, 2])
+def test_native_rotate_pair_layouts_match_reference(dtype, atol, rtol, cta_m, row_pad):
+    """The fused two-tensor rotation must match per-operand rotation for every layout."""
+    from gptqmodel.utils.paro import _load_rotation_extension, _paro_rotation_op
+
+    if not _load_rotation_extension():
+        pytest.skip("the fused Paro rotation extension is not available")
+
+    rotate_pair = _paro_rotation_op("rotate_pair")
+    group_size = 128
+    rows, in_features, krot = 37, 256, 8
+    x, pairs, theta, _scales = _native_rotation_fixture(
+        rows=rows,
+        in_features=in_features,
+        krot=krot,
+        dtype=dtype,
+        group_size=group_size,
+        seed=23 + cta_m + row_pad,
+    )
+    x2 = torch.randn_like(x)
+    out, out2 = rotate_pair(x, x2, pairs, theta, group_size, cta_m, row_pad)
+    for actual, source in ((out, x), (out2, x2)):
+        expected = apply_paro_rotation_reference(
+            source, pairs, theta, scales=None, group_size=group_size
+        )
+        torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+
+
 def _paro_module(in_features: int, out_features: int, group_size: int, dtype: torch.dtype) -> ParoLinear:
     """A Paro layer holding real packed codes, zero points, scales and a bias."""
     module = ParoLinear(
