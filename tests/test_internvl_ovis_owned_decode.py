@@ -62,6 +62,8 @@ def test_vendored_internvl_ovis_provider_uses_owned_decode(tmp_path, monkeypatch
     explicit = load_hf_tokenizer(path, model_config=config, tokenizer_file=checkpoint / "tokenizer.json")
     assert type(explicit) is VendoredQwen2Tokenizer
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
+    # Without either capability the vendored provider keeps the path.
+    monkeypatch.setattr(tokenization_qwen2, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(path, model_config=config)
     assert type(fallback) is VendoredQwen2Tokenizer
     assert fallback.decode(ids) == reference.decode(ids)

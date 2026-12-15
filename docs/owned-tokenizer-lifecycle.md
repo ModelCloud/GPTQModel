@@ -398,6 +398,15 @@ characters through the loaded provider, against 779.6 ms for the Rust
 provider (`523x`). Its graph build took 1.09 s. Persimmon crosses the single-row
 build budget on its first qualifying row, so later rows take the native path.
 
+Qwen2, Qwen3, Qwen3.5 and Qwen4 select their owned tokenizer class when the
+saved graph is available even on interpreters without the compact native
+decoder, so plain `encode()` takes the same path. On the released
+`Qwen/Qwen3-0.6B` and `Qwen/Qwen2.5-0.5B-Instruct` tokenizers with TokeNicer
+0.1.7 on Python 3.12, a 1,600-character row measured 0.224 ms and 0.218 ms
+through the Rust provider against 0.008 ms through the verified graph
+(`28x`). The native decoder was unavailable on that interpreter, so the
+saved-graph encoder is the only owned path there.
+
 ### Short calibration rows
 
 `calibration_encode_ids` uses the saved graph for every plain row once one is

@@ -8,6 +8,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     _native_decoder_builder,
 )
 from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
+from gptqmodel_torch.tokenization.saved_graph_encode import saved_graph_supported
 
 from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as _VendoredQwen2Tokenizer
 
@@ -23,6 +24,10 @@ def select_owned_provider(provider, options):
     if provider is _VendoredQwen2Tokenizer and not _EXPLICIT_PIPELINE.intersection(options):
         if (builder := _native_decoder_builder()) is not None:
             return Qwen2Tokenizer, builder
+        # The saved-graph encoder does not depend on the native decoder, so
+        # the owned class still wins on interpreters without one.
+        if saved_graph_supported():
+            return Qwen2Tokenizer, None
     return provider, None
 
 

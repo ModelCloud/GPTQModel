@@ -140,3 +140,37 @@ def test_qwen_plain_encode_uses_the_saved_graph(tmp_path, monkeypatch, model_typ
     assert tokenizer.encode(text) == list(
         tokenizer._tokenizer.encode(text, add_special_tokens=True).ids
     )
+
+
+@pytest.mark.parametrize("model_type, tokenizer_class, builder_owner", [
+    ("qwen2", "Qwen2Tokenizer", tokenization_qwen2),
+    ("qwen3_5", "Qwen3_5Tokenizer", owned_bytelevel),
+    ("qwen4_moe", "Qwen4Tokenizer", tokenization_qwen4),
+])
+def test_qwen_saved_graph_is_selected_without_the_native_decoder(
+    tmp_path, monkeypatch, model_type, tokenizer_class, builder_owner,
+):
+    path = _write_qwen_bpe(tmp_path / "checkpoint", model_type, tokenizer_class)
+    if model_type == "qwen4_moe":
+        checkpoint = Path(path)
+        compat = checkpoint / "tokenizer-compat"
+        compat.mkdir()
+        shutil.copyfile(checkpoint / "tokenizer.json", compat / "tokenizer.json")
+        settings = (checkpoint / "tokenizer_config.json").read_text(encoding="utf-8")
+        (compat / "tokenizer_config.json").write_text(
+            settings.replace("Qwen4Tokenizer", "TokenizersBackend"), encoding="utf-8",
+        )
+    # Interpreters without TokeNicer's compact decoder still get the owned
+    # class, so plain encode can use the saved graph.
+    monkeypatch.setattr(builder_owner, "_native_decoder_builder", lambda: None)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
+    monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_TOTAL_SECONDS", 0.0)
+
+    config = load_model_config(path)
+    tokenizer = load_hf_tokenizer(path, model_config=config)
+
+    assert tokenizer._owned_decode is None
+    text = "ab a" * 300
+    expected = list(tokenizer._tokenizer.encode(text, add_special_tokens=False).ids)
+    assert tokenizer.encode(text, add_special_tokens=False) == expected
+    assert saved_graph_encode._cache[tokenizer].graph is not None
