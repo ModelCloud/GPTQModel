@@ -414,6 +414,38 @@ class SealKVLayer(TurboQuantLayer):
             record[name + "_step"] = step
         return record
 
+    def _seal_arena_prefix(self, tail, arena, slot):
+        """Seal the first block of a full tail directly into an arena slot."""
+        keys, values = tail["k"], tail["v"]
+        if (
+            self.cuda_backend is None
+            or keys.shape != values.shape
+            or keys.dtype != values.dtype
+            or keys.device != values.device
+            or keys.stride() != values.stride()
+            or keys.shape[-2] < self.block_size
+        ):
+            return False
+        rows = keys.shape[0] * keys.shape[1] * self.block_size
+        stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(
+            keys, values, self.signs, tokens=self.block_size,
+        )
+        combined = stacked.mean(-2, keepdim=True)
+        if self._key_bits == self._value_bits and rows <= 512:
+            self.cuda_backend.center_encode_pair(
+                stacked[0], stacked[1], combined[0], combined[1],
+                self._key_bits, self._value_bits, self.book,
+                arena=arena, slot=slot, fit_scale=self.value_scale_fit,
+            )
+        else:
+            for index, (name, bits) in enumerate((("k", self._key_bits), ("v", self._value_bits))):
+                self.cuda_backend.center_encode(
+                    stacked[index], combined[index], bits, self.book,
+                    arena=arena, slot=slot, name=name,
+                    fit_scale=self.value_scale_fit and name == "v",
+                )
+        return True
+
     def _read(self, chunk, name, bits):
         if name in chunk:
             return chunk[name]
@@ -799,17 +831,18 @@ class SealKVLayer(TurboQuantLayer):
         ):
             # A full tail seals its first block. Write that block directly
             # into the free arena slot instead of copying it afterwards.
-            slot = {
-                name + suffix: arena[name + suffix][used]
-                for name in ("k", "v")
-                for suffix in ("_codes", "_mean", "_step", "_scale")
-            }
             self._validate_update(key, value)
-            block = {
-                "k": tail_k[..., :self.block_size, :],
-                "v": tail["v"][..., :self.block_size, :],
-            }
-            self._seal(block, out=slot)
+            if not self._seal_arena_prefix(tail, arena, used):
+                slot = {
+                    name + suffix: arena[name + suffix][used]
+                    for name in ("k", "v")
+                    for suffix in ("_codes", "_mean", "_step", "_scale")
+                }
+                block = {
+                    "k": tail_k[..., :self.block_size, :],
+                    "v": tail["v"][..., :self.block_size, :],
+                }
+                self._seal(block, out=slot)
             batch, heads, _, dim = tail_shape
             length = window - self.block_size + 1
             if self.batch_size > 1:

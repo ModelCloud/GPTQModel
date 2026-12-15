@@ -65,7 +65,7 @@ if tl is not None:
         )
 
     @jit
-    def _encode_row(X, BOOK, BACK, OUT, row, D: tl.constexpr, B: tl.constexpr):
+    def _encode_row(X, BOOK, BACK, OUT, row, out_row, D: tl.constexpr, B: tl.constexpr):
         states: tl.constexpr = 1 << (10 - B)
         branches: tl.constexpr = 1 << B
         choice_bits: tl.constexpr = 2 if B == 2 else 4
@@ -101,7 +101,7 @@ if tl is not None:
                 choice = (packed >> ((state % choices_per_byte) * choice_bits)) & (branches - 1)
                 state = (choice.to(tl.int32) * states + state) >> B
             # Eight symbols form one aligned word at two or four bits.
-            output_group = row * (D // 8) + group
+            output_group = out_row * (D // 8) + group
             if B == 2:
                 tl.store(OUT.to(tl.pointer_type(tl.uint16)) + output_group, word.to(tl.uint16))
             elif B == 4:
@@ -112,7 +112,8 @@ if tl is not None:
 
     @jit
     def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
-        _encode_row(X, BOOK, BACK, OUT, tl.program_id(0), D, B)
+        row = tl.program_id(0)
+        _encode_row(X, BOOK, BACK, OUT, row, row, D, B)
 
     @jit
     def _replay_values(
@@ -322,7 +323,9 @@ def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired):
     return entry
 
 
-def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
+def center_encode(
+    rotated, mean, bits, book, *, out=None, fit_scale=False, arena=None, slot=0, name="k",
+):
     """Center, normalize and trellis-encode 16-token blocks in one launch per batch.
 
     ``out`` optionally supplies the four `(payload, packed_mean, step, scale)`
@@ -344,8 +347,24 @@ def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
     rotated = rotated.contiguous()
     mean = mean.contiguous()
     payload_bytes = width * bits // 8
+    arena_mode = arena is not None
+    row_base = head_base = 0
     targets = None
-    if out is None:
+    if arena_mode:
+        if out is not None:
+            raise ValueError("SealKV CUDA center-encode accepts one output target")
+        if name not in ("k", "v"):
+            raise ValueError("SealKV CUDA arena field name must be 'k' or 'v'")
+        capacity = arena[name + "_codes"].shape[0]
+        if slot < 0 or slot >= capacity:
+            raise ValueError("SealKV CUDA arena slot is out of range")
+        row_base = slot * rows
+        head_base = slot * mean_rows
+        payload = arena[name + "_codes"]
+        packed_mean = arena[name + "_mean"]
+        step = arena[name + "_step"]
+        scale = arena[name + "_scale"]
+    elif out is None:
         payload = rotated.new_empty((rows, payload_bytes), dtype=torch.uint8)
         packed_mean = mean.new_empty((mean_rows, width // 2), dtype=torch.uint8)
         step = mean.new_empty((mean_rows, 1), dtype=torch.bfloat16)
@@ -357,6 +376,8 @@ def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
         step = _check_encode_out(targets[2], mean_rows)
         scale = _check_encode_out(targets[3], rows)
     if not rotated.numel():
+        if arena_mode:
+            return None
         if targets is not None:
             return targets
         return (
@@ -380,15 +401,20 @@ def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
         if rows <= batch:
             # A single-chunk seal owns the whole tensors; pass them directly
             # instead of materializing short row views.
+            offset_output = arena_mode
             args = (
                 rotated, mean, normalized, packed_mean, step, scale,
-                book, back, payload, width, tokens, bits,
+                book, back, payload, row_base, head_base, offset_output,
+                width, tokens, bits,
             )
             _launch(
                 _center_encode_block,
                 (rows,),
                 args,
-                ("center_encode", _tensor_signature(args[:9]), width, tokens, bits),
+                (
+                    "center_encode", _tensor_signature(args[:9]),
+                    width, tokens, bits, offset_output,
+                ),
                 stream,
                 device,
                 num_warps=warps,
@@ -398,8 +424,11 @@ def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
                 _launch(
                     _fit_scale_block,
                     (rows,),
-                    (normalized, payload, book, scale, width, bits),
-                    ("fit_scale", _tensor_signature((normalized, payload, book, scale)), width, bits),
+                    (normalized, payload, book, scale, row_base, width, bits, offset_output),
+                    (
+                        "fit_scale", _tensor_signature((normalized, payload, book, scale)),
+                        width, bits, offset_output,
+                    ),
                     stream,
                     device,
                 )
@@ -414,37 +443,69 @@ def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
             for start in range(0, rows, batch):
                 count = min(batch, rows - start)
                 last_head = (start + count) // tokens
+                offset_output = arena_mode
+                if arena_mode:
+                    out_mean = packed_mean
+                    out_step = step
+                    out_scale = scale
+                    out_payload = payload
+                    chunk_row_base = row_base + start
+                    chunk_head_base = head_base + start // tokens
+                else:
+                    out_mean = packed_mean[start // tokens:last_head]
+                    out_step = step[start // tokens:last_head]
+                    out_scale = scale[start:]
+                    out_payload = payload[start:]
+                    chunk_row_base = 0
+                    chunk_head_base = 0
                 args = (
                     flat[start:], flat_mean[start // tokens:last_head], normalized,
-                    packed_mean[start // tokens:last_head], step[start // tokens:last_head],
-                    scale[start:], book, back, payload[start:], width, tokens, bits,
+                    out_mean, out_step, out_scale, book, back, out_payload,
+                    chunk_row_base, chunk_head_base, offset_output, width, tokens, bits,
                 )
                 _launch(
                     _center_encode_block,
                     (count,),
                     args,
-                    ("center_encode", _tensor_signature(args[:9]), width, tokens, bits),
+                    (
+                        "center_encode", _tensor_signature(args[:9]),
+                        width, tokens, bits, offset_output,
+                    ),
                     stream,
                     device,
                     num_warps=warps,
                     enable_fp_fusion=False,
                 )
                 if fit_scale:
+                    if arena_mode:
+                        fit_payload = payload
+                        fit_scale_tensor = scale
+                        fit_row_base = row_base + start
+                    else:
+                        fit_payload = payload[start:]
+                        fit_scale_tensor = scale[start:]
+                        fit_row_base = 0
                     _launch(
                         _fit_scale_block,
                         (count,),
-                        (normalized, payload[start:], book, scale[start:], width, bits),
+                        (
+                            normalized, fit_payload, book, fit_scale_tensor,
+                            fit_row_base, width, bits, offset_output,
+                        ),
                         (
                             "fit_scale",
-                            _tensor_signature((normalized, payload[start:], book, scale[start:])),
+                            _tensor_signature((normalized, fit_payload, book, fit_scale_tensor)),
                             width,
                             bits,
+                            offset_output,
                         ),
                         stream,
                         device,
                     )
     if targets is not None:
         return targets
+    if arena_mode:
+        return None
     return (
         payload.view(*rotated.shape[:-1], -1),
         packed_mean.view(*mean.shape[:-1], width // 2),
@@ -453,7 +514,10 @@ def center_encode(rotated, mean, bits, book, *, out=None, fit_scale=False):
     )
 
 
-def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *, out=None, fit_scale=False):
+def center_encode_pair(
+    rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *,
+    out=None, fit_scale=False, arena=None, slot=0,
+):
     """Center and encode key and value blocks in one paired launch.
 
     Both operands must use the same width. The row reductions are ordered by
@@ -486,8 +550,26 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
     mean_k = mean_k.contiguous()
     mean_v = mean_v.contiguous()
     bytes_k, bytes_v = width * key_bits // 8, width * value_bits // 8
+    arena_mode = arena is not None
+    row_base = head_base = 0
     targets = None
-    if out is None:
+    if arena_mode:
+        if out is not None:
+            raise ValueError("SealKV CUDA paired center-encode accepts one output target")
+        capacity = arena["k_codes"].shape[0]
+        if slot < 0 or slot >= capacity:
+            raise ValueError("SealKV CUDA arena slot is out of range")
+        row_base = slot * rows
+        head_base = slot * mean_rows
+        payload_k = arena["k_codes"]
+        packed_mean_k = arena["k_mean"]
+        step_k = arena["k_step"]
+        scale_k = arena["k_scale"]
+        payload_v = arena["v_codes"]
+        packed_mean_v = arena["v_mean"]
+        step_v = arena["v_step"]
+        scale_v = arena["v_scale"]
+    elif out is None:
         payload_k = rotated_k.new_empty((rows, bytes_k), dtype=torch.uint8)
         payload_v = rotated_v.new_empty((rows, bytes_v), dtype=torch.uint8)
         packed_mean_k = mean_k.new_empty((mean_rows, width // 2), dtype=torch.uint8)
@@ -507,6 +589,8 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
         step_v = _check_encode_out(targets[1][2], mean_rows)
         scale_v = _check_encode_out(targets[1][3], rows)
     if not rotated_k.numel():
+        if arena_mode:
+            return None
         if targets is not None:
             return targets
         return (
@@ -532,6 +616,8 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
         (16 << 20) // (width * (trace_k + trace_v)),
     )
     batch -= batch % tokens
+    if arena_mode and rows > batch:
+        raise ValueError("SealKV CUDA arena output requires a single encode chunk")
     # Match the per-name schedule: the 256-state two-bit trellis needs a second
     # warp, and the warp count fixes the reduction order the payload depends on.
     warps = 2 if key_bits == 2 else 1
@@ -544,17 +630,22 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
         if rows <= batch:
             # The common single-chunk seal already holds whole tensors.
             # Passing them directly skips a dozen two-microsecond slices.
+            offset_output = arena_mode
             args = (
                 rotated_k, rotated_v, mean_k, mean_v, normalized_k, normalized_v,
                 packed_mean_k, packed_mean_v, step_k, step_v,
                 scale_k, scale_v, book, back_k, back_v,
-                payload_k, payload_v, width, tokens, key_bits, value_bits,
+                payload_k, payload_v, row_base, head_base, offset_output,
+                width, tokens, key_bits, value_bits,
             )
             _launch(
                 _center_encode_pair_block,
                 (rows, 2),
                 args,
-                ("center_encode_pair", _tensor_signature(args[:17]), width, tokens, key_bits, value_bits),
+                (
+                    "center_encode_pair", _tensor_signature(args[:17]),
+                    width, tokens, key_bits, value_bits, offset_output,
+                ),
                 stream,
                 device,
                 num_warps=warps,
@@ -564,8 +655,11 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
                 _launch(
                     _fit_scale_block,
                     (rows,),
-                    (normalized_v, payload_v, book, scale_v, width, value_bits),
-                    ("fit_scale", _tensor_signature((normalized_v, payload_v, book, scale_v)), width, value_bits),
+                    (normalized_v, payload_v, book, scale_v, row_base, width, value_bits, offset_output),
+                    (
+                        "fit_scale", _tensor_signature((normalized_v, payload_v, book, scale_v)),
+                        width, value_bits, offset_output,
+                    ),
                     stream,
                     device,
                 )
@@ -592,13 +686,16 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
                     packed_mean_k[start // tokens:last_head], packed_mean_v[start // tokens:last_head],
                     step_k[start // tokens:last_head], step_v[start // tokens:last_head],
                     scale_k[start:], scale_v[start:], book, back_k, back_v,
-                    payload_k[start:], payload_v[start:], width, tokens, key_bits, value_bits,
+                    payload_k[start:], payload_v[start:], 0, 0, False, width, tokens, key_bits, value_bits,
                 )
                 _launch(
                     _center_encode_pair_block,
                     (count, 2),
                     args,
-                    ("center_encode_pair", _tensor_signature(args[:17]), width, tokens, key_bits, value_bits),
+                    (
+                        "center_encode_pair", _tensor_signature(args[:17]),
+                        width, tokens, key_bits, value_bits, False,
+                    ),
                     stream,
                     device,
                     num_warps=warps,
@@ -608,18 +705,21 @@ def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bit
                     _launch(
                         _fit_scale_block,
                         (count,),
-                        (normalized_v, payload_v[start:], book, scale_v[start:], width, value_bits),
+                        (normalized_v, payload_v[start:], book, scale_v[start:], 0, width, value_bits, False),
                         (
                             "fit_scale",
                             _tensor_signature((normalized_v, payload_v[start:], book, scale_v[start:])),
                             width,
                             value_bits,
+                            False,
                         ),
                         stream,
                         device,
                     )
     if targets is not None:
         return targets
+    if arena_mode:
+        return None
     return (
         (
             payload_k.view(*rotated_k.shape[:-1], -1),
@@ -786,16 +886,20 @@ if tl is not None:
         tl.store(NORMALIZED + offset, normalized)
         tl.store(SCALE + head * T + tl.arange(0, T), scale)
 
-    @jit
-    def _fit_scale_block(NORMALIZED, CODES, BOOK, SCALE, D: tl.constexpr, B: tl.constexpr):
+    @jit(do_not_specialize=["ROW_BASE"])
+    def _fit_scale_block(
+        NORMALIZED, CODES, BOOK, SCALE, ROW_BASE,
+        D: tl.constexpr, B: tl.constexpr, OFFSET_SCALE: tl.constexpr,
+    ):
         # Least-squares value scale for one 16-token block row:
         # s = scale * (n . c) / (c . c) with r = scale * n and c = book[code].
         row = tl.program_id(0)
+        out_row = row + ROW_BASE if OFFSET_SCALE else row
         col = tl.arange(0, D)
         nbytes: tl.constexpr = D * B // 8
         byte = col * B // 8
         shift = col * B % 8
-        base = CODES + row.to(tl.int64) * nbytes
+        base = CODES + out_row.to(tl.int64) * nbytes
         window = tl.load(base + byte).to(tl.int32)
         window |= tl.load(base + (byte + 1) % nbytes).to(tl.int32) << 8
         if B == 3:
@@ -806,17 +910,20 @@ if tl is not None:
         normalized = tl.load(NORMALIZED + row.to(tl.int64) * D + col)
         numerator = tl.sum(normalized * value, 0)
         denominator = tl.sum(value * value, 0)
-        scale = tl.load(SCALE + row)
+        scale = tl.load(SCALE + out_row)
         fitted = tl.where(denominator > 0, scale * numerator / tl.maximum(denominator, 1e-30), scale)
-        tl.store(SCALE + row, tl.maximum(fitted, 0.0))
+        tl.store(SCALE + out_row, tl.maximum(fitted, 0.0))
 
-    @jit
+    @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE"])
     def _center_encode_block(
         X, MEAN, NORMALIZED, PACKED_MEAN, STEP, SCALE, BOOK, BACK, OUT,
+        OUT_ROW_BASE, OUT_HEAD_BASE, OFFSET_OUTPUT: tl.constexpr,
         D: tl.constexpr, T: tl.constexpr, B: tl.constexpr,
     ):
         row = tl.program_id(0)
         head = row // T
+        out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
+        out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
         col = tl.arange(0, D)
         mean = tl.load(MEAN + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
@@ -830,8 +937,8 @@ if tl is not None:
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         if row % T == 0:
             lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
-            tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
-            tl.store(STEP + head, step)
+            tl.store(PACKED_MEAN + out_head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
+            tl.store(STEP + out_head, step)
         offset = row.to(tl.int64) * D + col
         residual = tl.load(X + offset) - level * step_float
         centered = residual - tl.sum(residual, 0) * (1.0 / D)
@@ -850,20 +957,23 @@ if tl is not None:
         normalized = tl.where(overflow, bounded_normalized, regular)
         scale = tl.where(overflow, bounded_scale, regular_scale)
         tl.store(NORMALIZED + offset, normalized)
-        tl.store(SCALE + row, scale)
+        tl.store(SCALE + out_row, scale)
         tl.debug_barrier()
-        _encode_row(NORMALIZED, BOOK, BACK, OUT, row, D, B)
+        _encode_row(NORMALIZED, BOOK, BACK, OUT, row, out_row, D, B)
 
-    @jit
+    @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE"])
     def _center_encode_pair_block(
         XK, XV, MEANK, MEANV, NORMALIZEDK, NORMALIZEDV,
         PACKED_MEANK, PACKED_MEANV, STEPK, STEPV, SCALEK, SCALEV,
-        BOOK, BACKK, BACKV, OUTK, OUTV,
+        BOOK, BACKK, BACKV, OUTK, OUTV, OUT_ROW_BASE, OUT_HEAD_BASE,
+        OFFSET_OUTPUT: tl.constexpr,
         D: tl.constexpr, T: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr,
     ):
         row = tl.program_id(0)
         which = tl.program_id(1)
         head = row // T
+        out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
+        out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
         col = tl.arange(0, D)
         if which == 0:
             mean = tl.load(MEANK + head * D + col)
@@ -882,11 +992,11 @@ if tl is not None:
             lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
             packed = lo | (hi << 4)
             if which == 0:
-                tl.store(PACKED_MEANK + head * (D // 2) + tl.arange(0, D // 2), packed)
-                tl.store(STEPK + head, step)
+                tl.store(PACKED_MEANK + out_head * (D // 2) + tl.arange(0, D // 2), packed)
+                tl.store(STEPK + out_head, step)
             else:
-                tl.store(PACKED_MEANV + head * (D // 2) + tl.arange(0, D // 2), packed)
-                tl.store(STEPV + head, step)
+                tl.store(PACKED_MEANV + out_head * (D // 2) + tl.arange(0, D // 2), packed)
+                tl.store(STEPV + out_head, step)
         offset = row.to(tl.int64) * D + col
         if which == 0:
             residual = tl.load(XK + offset) - level * step_float
@@ -909,14 +1019,14 @@ if tl is not None:
         scale = tl.where(overflow, bounded_scale, regular_scale)
         if which == 0:
             tl.store(NORMALIZEDK + offset, normalized)
-            tl.store(SCALEK + row, scale)
+            tl.store(SCALEK + out_row, scale)
             tl.debug_barrier()
-            _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, D, BK)
+            _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, out_row, D, BK)
         else:
             tl.store(NORMALIZEDV + offset, normalized)
-            tl.store(SCALEV + row, scale)
+            tl.store(SCALEV + out_row, scale)
             tl.debug_barrier()
-            _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, D, BV)
+            _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, out_row, D, BV)
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
@@ -1429,10 +1539,10 @@ def center_for_sealing(rotated, mean):
     return normalized, residual, packed_mean, step, scale, rho
 
 
-def _rotation_input(rows):
+def _rotation_input(rows, tokens=None):
     layout = ()
-    if rows.ndim == 4 and not rows.is_contiguous():
-        layout = (rows.stride(), rows.shape[1], rows.shape[2])
+    if rows.ndim == 4 and (not rows.is_contiguous() or (tokens is not None and tokens != rows.shape[2])):
+        layout = (rows.stride(), rows.shape[1], rows.shape[2] if tokens is None else tokens)
     else:
         rows = rows.contiguous()
     return rows, layout
@@ -1471,25 +1581,28 @@ def rotate_pair_for_sealing(rows_k, rows_v, signs):
     return out[0], out[1]
 
 
-def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs):
+def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None):
     """Rotate keys and values into one buffer so a single mean covers both."""
     if rows_v.shape != rows_k.shape or rows_v.dtype != rows_k.dtype or rows_v.device != rows_k.device:
         raise ValueError("SealKV CUDA paired rotation requires matching key and value rows")
+    if tokens is not None and (rows_k.ndim != 4 or not 0 < tokens <= rows_k.shape[-2]):
+        raise ValueError("SealKV CUDA paired rotation tokens must fit the 4D row tensor")
     width = rows_k.shape[-1]
-    out = rows_k.new_empty((2, *rows_k.shape), dtype=torch.float32)
-    rows_k, layout_k = _rotation_input(rows_k)
-    rows_v, layout_v = _rotation_input(rows_v)
+    out_shape = rows_k.shape if tokens is None else (*rows_k.shape[:-2], tokens, width)
+    out = rows_k.new_empty((2, *out_shape), dtype=torch.float32)
+    rows_k, layout_k = _rotation_input(rows_k, tokens)
+    rows_v, layout_v = _rotation_input(rows_v, tokens)
     if layout_k != layout_v:
         raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
-    strides, heads, tokens = layout_k if layout_k else ((), 0, 0)
+    strides, heads, token_count = layout_k if layout_k else ((), 0, 0)
     device = rows_k.device.index
     with _device_context(device):
         _launch(
             _rotate_pair_rows,
-            (rows_k.numel() // width, 2),
+            (out.numel() // (2 * width), 2),
             (
                 rows_k, rows_v, signs, out[0], out[1],
-                width, width.bit_length() - 1, strides, heads, tokens,
+                width, width.bit_length() - 1, strides, heads, token_count,
             ),
             (
                 "rotate_pair",
@@ -1498,7 +1611,7 @@ def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs):
                 width.bit_length() - 1,
                 strides,
                 heads,
-                tokens,
+                token_count,
             ),
             _current_stream(device),
             device,
