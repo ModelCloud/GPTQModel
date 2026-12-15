@@ -45,7 +45,7 @@ _LAUNCH_LOCK = threading.Lock()
 
 @triton.jit
 def _forward_kernel(L, B, X, D, C: tl.constexpr, BD: tl.constexpr):
-    n = tl.program_id(0)
+    n = tl.program_id(0).to(tl.int64)
     rows = tl.arange(0, C)
     cols = tl.program_id(1) * BD + tl.arange(0, BD)
     column_mask = cols < D
@@ -63,7 +63,8 @@ def _forward_kernel(L, B, X, D, C: tl.constexpr, BD: tl.constexpr):
 
 @triton.jit
 def _backward_kernel(L, X, G, GB, GL, D, N, C: tl.constexpr, BD: tl.constexpr):
-    n = tl.program_id(0)
+    n = tl.program_id(0).to(tl.int64)
+    block_col = tl.program_id(1).to(tl.int64)
     rows = tl.arange(0, C)
     cols = tl.program_id(1) * BD + tl.arange(0, BD)
     column_mask = cols < D
@@ -81,7 +82,7 @@ def _backward_kernel(L, X, G, GB, GL, D, N, C: tl.constexpr, BD: tl.constexpr):
     # This column block's share of dL = -strict_lower(dB X^T); blocks are summed by the caller.
     gl = -tl.dot(g, tl.trans(x), input_precision="ieee")
     square = rows[:, None] * C + rows[None, :]
-    tl.store(GL + (tl.program_id(1) * N + n) * C * C + square, tl.where(rows[:, None] > rows[None, :], gl, 0.0))
+    tl.store(GL + (block_col * N + n) * C * C + square, tl.where(rows[:, None] > rows[None, :], gl, 0.0))
 
 
 def unit_lower_solve_supported(system: torch.Tensor, rhs: torch.Tensor) -> bool:

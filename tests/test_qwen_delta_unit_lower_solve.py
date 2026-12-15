@@ -428,3 +428,80 @@ def test_chunk_gated_delta_rule_cuda_matches_torch(length, chunk_size):
     torch.testing.assert_close(auto_state, cuda_state, rtol=0, atol=0)
     for got, want in zip(auto_grads, cuda_grads):
         torch.testing.assert_close(got, want, rtol=0, atol=0)
+
+
+@needs_triton_cuda
+def test_triton_unit_lower_solve_int64_offsets():
+    """Verify _forward_kernel and _backward_kernel use 64-bit offsets past 2^31 elements (#9730)."""
+
+    free_bytes, _ = torch.cuda.mem_get_info()
+    if free_bytes < 13 * (1 << 30):
+        pytest.skip("Requires at least 13 GiB of free GPU memory")
+
+    from gptqmodel_torch.unit_lower_solve_triton import _backward_kernel, _forward_kernel
+
+    torch.manual_seed(9730)
+
+    # 1. Forward and backward n * C * D > 2^31 (in-place B/X and G/GB/X keeps peak VRAM ~12 GiB).
+    n_sys, chunk, width, block = 2_097_154, 16, 64, 64
+    assert (n_sys - 1) * chunk * width > (1 << 31)
+
+    lower_small = torch.tril(torch.randn(chunk, chunk, device="cuda") * 0.1, diagonal=-1)
+    rhs_small = torch.randn(chunk, width, device="cuda")
+    expected_fwd = torch.linalg.solve_triangular(lower_small, rhs_small, upper=False, unitriangular=True)
+
+    lower = buf = grad_lower = None
+    try:
+        lower = torch.zeros((n_sys, chunk, chunk), dtype=torch.float32, device="cuda")
+        buf = torch.zeros((n_sys, chunk, width), dtype=torch.float32, device="cuda")
+        lower[-1].copy_(lower_small)
+        buf[-1].copy_(rhs_small)
+
+        _forward_kernel[(n_sys, 1)](lower, buf, buf, width, C=chunk, BD=block, num_warps=2)
+        torch.cuda.synchronize()
+        torch.testing.assert_close(buf[-1], expected_fwd, rtol=1e-5, atol=1e-6)
+
+        # Reuse lower and buf for backward (n * C * D > 2^31): GB and X alias buf so
+        # _backward_kernel computes dB = L^-T G and dL = -strict_lower(dB @ dB^T).
+        grad_in = torch.randn(chunk, width, device="cuda")
+        expected_gb = torch.linalg.solve_triangular(lower_small.T, grad_in, upper=True, unitriangular=True)
+        expected_gl = -torch.tril(expected_gb @ expected_gb.T, diagonal=-1)
+        buf[-1].copy_(grad_in)
+        grad_lower = torch.empty((1, n_sys, chunk, chunk), dtype=torch.float32, device="cuda")
+
+        _backward_kernel[(n_sys, 1)](lower, buf, buf, buf, grad_lower, width, n_sys, C=chunk, BD=block, num_warps=2)
+        torch.cuda.synchronize()
+        torch.testing.assert_close(buf[-1], expected_gb, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(grad_lower[0, -1], expected_gl, rtol=1e-5, atol=1e-6)
+    finally:
+        del lower, buf, grad_lower
+        torch.cuda.empty_cache()
+
+    # 2. Backward GL offset (block_col * N + n) * C * C > 2^31 (~12 GiB VRAM).
+    n_gl, chunk_gl, width_gl, block_gl = 131_074, 64, 64, 16
+    parts = width_gl // block_gl
+    assert ((parts - 1) * n_gl + (n_gl - 1)) * chunk_gl * chunk_gl > (1 << 31)
+
+    lower_gl_small = torch.tril(torch.randn(chunk_gl, chunk_gl, device="cuda") * 0.05, diagonal=-1)
+    grad_gl_in = torch.randn(chunk_gl, width_gl, device="cuda")
+    expected_gl_gb = torch.linalg.solve_triangular(lower_gl_small.T, grad_gl_in, upper=True, unitriangular=True)
+    last_slice = expected_gl_gb[:, (parts - 1) * block_gl :]
+    expected_gl_part = -torch.tril(last_slice @ last_slice.T, diagonal=-1)
+
+    lower = buf = grad_lower = None
+    try:
+        lower = torch.zeros((n_gl, chunk_gl, chunk_gl), dtype=torch.float32, device="cuda")
+        buf = torch.zeros((n_gl, chunk_gl, width_gl), dtype=torch.float32, device="cuda")
+        grad_lower = torch.empty((parts, n_gl, chunk_gl, chunk_gl), dtype=torch.float32, device="cuda")
+        lower[-1].copy_(lower_gl_small)
+        buf[-1].copy_(grad_gl_in)
+
+        _backward_kernel[(n_gl, parts)](
+            lower, buf, buf, buf, grad_lower, width_gl, n_gl, C=chunk_gl, BD=block_gl, num_warps=2
+        )
+        torch.cuda.synchronize()
+        torch.testing.assert_close(buf[-1], expected_gl_gb, rtol=1e-5, atol=1e-5)
+        torch.testing.assert_close(grad_lower[parts - 1, -1], expected_gl_part, rtol=1e-5, atol=1e-5)
+    finally:
+        del lower, buf, grad_lower
+        torch.cuda.empty_cache()
