@@ -27,6 +27,7 @@ from gptqmodel.quantization.ost.state import (
 from gptqmodel.quantization.quantizer import FitLimits, Quantizer
 from gptqmodel.utils.tied_weights import (
     lm_head_is_tied,
+    lm_head_runtime_is_tied,
     retie_tied_weights,
     snapshot_materialized_tied_weights,
     tied_weights_keys,
@@ -220,6 +221,43 @@ def test_fuse_state_untie_updates_snapshot_and_restores_it_on_rollback():
     assert tied_weights_keys(model) == original_snapshot
     assert model.all_tied_weights_keys == original_snapshot
     assert torch.equal(model.model.embed_tokens.weight, original_embedding)
+
+
+@pytest.mark.parametrize(
+    ("entry", "device"),
+    [
+        ("fuse", "cpu"),
+        ("apply", "cpu"),
+        pytest.param(
+            "apply", "cuda:0",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator"),
+        ),
+    ],
+)
+def test_ostquant_separates_distinct_parameters_sharing_storage(entry, device):
+    model = _qwen2_model()
+    embedding = model.get_input_embeddings()
+    head = model.get_output_embeddings()
+    head.weight = torch.nn.Parameter(embedding.weight.detach())
+    assert head.weight is not embedding.weight
+    assert lm_head_runtime_is_tied(model) is True
+    batch = {"input_ids": torch.arange(1, 17).unsqueeze(0), "use_cache": False}
+    with torch.no_grad():
+        expected = model(**batch).logits
+
+    if entry == "apply":
+        owner = _Owner(model)
+        owner._pre_quantize_device = lambda: torch.device(device)
+        owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=0, ost_womi=False)
+        ost_apply.apply_ostquant(owner, [batch])
+    else:
+        fuse_state(_state(model), model)
+
+    assert model.config.tie_word_embeddings is False
+    assert lm_head_runtime_is_tied(model) is False
+    with torch.no_grad():
+        actual = model(**{**batch, "input_ids": batch["input_ids"].to(device)}).logits.cpu()
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
 
 
 def test_bf16_residual_is_the_storage_cast_not_the_transform():

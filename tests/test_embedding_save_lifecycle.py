@@ -237,9 +237,9 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     ],
     ids=["both", "input-only", "output-only"],
 )
-@pytest.mark.parametrize("lazy", [False, True], ids=["session", "checkpoint-source"])
+@pytest.mark.parametrize("source_kind", ["session", "checkpoint-source", "config-default"])
 def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
-    tmp_path, prefixes, expected_removed, expected_weight_map, expected_keys, lazy
+    tmp_path, prefixes, expected_removed, expected_weight_map, expected_keys, source_kind
 ):
     source = tmp_path / "source"
     saved = tmp_path / "saved"
@@ -248,7 +248,10 @@ def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
     shard_name = "model.safetensors"
     shared_weight = torch.arange(12, dtype=torch.float32).reshape(4, 3)
     save_file({"embed_tokens.weight": shared_weight}, source / shard_name)
-    (source / "config.json").write_text('{"tie_word_embeddings": true}\n', encoding="utf-8")
+    source_config = (
+        {"model_type": "gemma2"} if source_kind == "config-default" else {"tie_word_embeddings": True}
+    )
+    (source / "config.json").write_text(json.dumps(source_config), encoding="utf-8")
 
     class TiedModel(nn.Module):
         def __init__(self):
@@ -269,7 +272,7 @@ def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
     session = CheckpointSession(str(source))
     turtle = (
         CheckpointSource(session=session, config=model.config, target_model=model)
-        if lazy else session
+        if source_kind == "checkpoint-source" else session
     )
     untie_output_head(model)
     if "embed_tokens" in prefixes:

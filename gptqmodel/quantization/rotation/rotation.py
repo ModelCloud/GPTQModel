@@ -13,6 +13,7 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 from ...models.module_plan import ModulePlan
 from ...utils.logger import setup_logger
 from ...utils.model import get_module_by_name_prefix
+from ...utils.tied_weights import lm_head_runtime_is_tied
 from ...utils.tied_weights import untie_output_head as untie_output_head_weight
 from ...utils.torch import torch_empty_cache
 from .hadamard_utils import (
@@ -214,7 +215,7 @@ def fuse_layer_norms(model: torch.nn.Module, pre_lm_head_norm_module_name: str, 
     # A failure in a later layer must leave earlier layers and tied endpoints intact.
     for norm, linears, name in folds:
         _validate_norm_fold(norm, linears, name)
-    if untie_output_head and model.config.tie_word_embeddings:
+    if untie_output_head and (model.config.tie_word_embeddings or lm_head_runtime_is_tied(model)):
         log.info("Rotation requires word embeddings to be untied. Untying.")
         untie_output_head_weight(model, lm_head_name, head=lm_head)
     for norm, linears, _ in folds:

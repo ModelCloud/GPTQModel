@@ -27,7 +27,7 @@ from torch.utils.checkpoint import checkpoint
 from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
 from ...utils.metal_linalg import eigh as _metal_eigh
-from ...utils.tied_weights import untie_output_head
+from ...utils.tied_weights import untie_output_head, weights_share_storage
 from ..rotation.hadamard_utils import hadamard_supported, random_hadamard_matrix
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
@@ -961,11 +961,9 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
     """Fuse the transforms into ``model`` and return a rollback callable."""
 
     backups: List[Tuple[torch.nn.Parameter, torch.Tensor]] = []
-    tied = bool(getattr(model.config, "tie_word_embeddings", False))
     embedding = model.get_submodule(state.embedding_name)
     head = model.get_submodule(state.head_name)
-    original_head_weight = head.weight
-    tied_parameter = tied and original_head_weight is embedding.weight
+    tied = weights_share_storage(embedding.weight, head.weight)
     untie_rollback = None
 
     def backup(parameter: torch.nn.Parameter) -> None:
@@ -999,7 +997,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
         if untie_rollback is not None:
             untie_rollback()
 
-    if tied_parameter:
+    if tied:
         # Folding the final norm into the head requires an independent head
         # weight; a tied head would otherwise corrupt the embedding.
         untie_rollback = untie_output_head(model, state.head_name, head=head)

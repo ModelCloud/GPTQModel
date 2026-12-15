@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import types
 
+import pytest
 import torch
 import torch.nn as nn
 
@@ -164,9 +165,11 @@ def test_untie_word_embeddings_clears_snapshot_so_retie_keeps_head_independent()
     assert model.lm_head.weight is not model.model.embed_tokens.weight
 
 
-def test_rotation_untie_clears_snapshot_so_retie_keeps_head_independent():
+@pytest.mark.parametrize("configured_tie", [True, False])
+def test_rotation_untie_clears_snapshot_so_retie_keeps_head_independent(configured_tie):
     model = _tied_llama()
     snapshot_materialized_tied_weights(model)
+    model.config.tie_word_embeddings = configured_tie
 
     fuse_layer_norms(
         model,

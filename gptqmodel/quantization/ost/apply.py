@@ -10,7 +10,7 @@ from typing import Dict, Sequence
 import torch
 
 from ...utils.logger import setup_logger
-from ...utils.tied_weights import untie_output_head
+from ...utils.tied_weights import lm_head_is_tied, lm_head_runtime_is_tied, untie_output_head
 from ..config import METHOD
 from .common import extract_logits as _extract_logits
 from .state import build_ost_state, fuse_state
@@ -114,6 +114,8 @@ def apply_ostquant(
     target = owner._pre_quantize_device()
     current = _model_device(model)
     original_device = current
+    # Moving modules can separate distinct Parameters that shared storage.
+    tied_before_move = lm_head_runtime_is_tied(model)
     training_modes = [(module, module.training) for module in model.modules()]
     fused_on_device = False
     if target.type == "cpu" and current.type != "cpu":
@@ -146,14 +148,8 @@ def apply_ostquant(
         # The student replaces the embedding and head weights independently, so
         # a tied pair must be separated before `functional_call` sees it. The
         # fused checkpoint keeps them separate, matching the rotation stage.
-        embedding = model.get_submodule(state.embedding_name)
-        head = model.get_submodule(state.head_name)
-        tied = bool(getattr(model.config, "tie_word_embeddings", False)) and (
-            head.weight is embedding.weight
-        )
-        untie_rollback = (
-            untie_output_head(model, state.head_name, head=head) if tied else None
-        )
+        tied = tied_before_move or lm_head_is_tied(model, state.head_name)
+        untie_rollback = untie_output_head(model, state.head_name) if tied else None
 
         rollback = None
         try:

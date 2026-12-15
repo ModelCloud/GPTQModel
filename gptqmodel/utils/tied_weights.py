@@ -382,6 +382,27 @@ def tied_weights_keys(model) -> Optional[Dict[str, str]]:
     return None
 
 
+def weights_share_storage(left: torch.Tensor, right: torch.Tensor) -> Optional[bool]:
+    """Compare materialized views, returning None when storage is unavailable."""
+
+    if left.is_meta or right.is_meta:
+        return None
+    if left is right:
+        return True
+    if (
+        left.device != right.device
+        or left.dtype != right.dtype
+        or left.shape != right.shape
+        or left.stride() != right.stride()
+        or left.numel() == 0
+    ):
+        return False
+    try:
+        return left.data_ptr() == right.data_ptr()
+    except Exception:  # pragma: no cover - backend without a storage pointer
+        return None
+
+
 def lm_head_runtime_is_tied(model) -> Optional[bool]:
     """Return whether the live output head shares storage with the input embedding.
 
@@ -398,18 +419,7 @@ def lm_head_runtime_is_tied(model) -> Optional[bool]:
     output_weight = getattr(output_embeddings, "weight", None)
     if not (torch.is_tensor(input_weight) and torch.is_tensor(output_weight)):
         return None
-    if getattr(input_weight, "is_meta", False) or getattr(output_weight, "is_meta", False):
-        return None
-    if output_weight is input_weight:
-        return True
-    try:
-        return (
-            input_weight.untyped_storage().data_ptr()
-            == output_weight.untyped_storage().data_ptr()
-            and input_weight.data_ptr() == output_weight.data_ptr()
-        )
-    except Exception:  # pragma: no cover - backend without untyped_storage
-        return None
+    return weights_share_storage(input_weight, output_weight)
 
 
 def lm_head_is_tied(
@@ -598,22 +608,8 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
     if torch.is_tensor(input_weight) and torch.is_tensor(output_weight):
         if output_weight is input_weight:
             return True
-        # Meta tensors all report data_ptr() == 0, so only compare storage for
-        # materialized parameters.
-        if not (
-            getattr(input_weight, "is_meta", False)
-            or getattr(output_weight, "is_meta", False)
-        ):
-            try:
-                same_storage = (
-                    input_weight.untyped_storage().data_ptr()
-                    == output_weight.untyped_storage().data_ptr()
-                    and input_weight.data_ptr() == output_weight.data_ptr()
-                )
-            except Exception:  # pragma: no cover - backend without untyped_storage
-                same_storage = False
-            if same_storage:
-                return True
+        if weights_share_storage(input_weight, output_weight):
+            return True
 
     # 2. ``find_tied_parameters`` (materialized parameters only).
     if any(

@@ -1246,7 +1246,10 @@ def _save_module_replacement_safetensors(
             source_tied = source_ties.get(f"{output_prefix}.weight") == f"{input_prefix}.weight"
         else:
             source_config = _read_source_config(checkpoint_source.root) or {}
-            source_tied = source_config.get("tie_word_embeddings") is True
+            source_tied = source_config.get("tie_word_embeddings")
+            if source_tied is None and source_config.get("model_type"):
+                # A checkpoint may rely on its model family's config default.
+                source_tied = getattr(load_model_config(checkpoint_source.root), "tie_word_embeddings", False)
         if source_tied:
             partners = {input_prefix: output_prefix, output_prefix: input_prefix}
 
