@@ -111,3 +111,33 @@ def test_sealkv_mps_cache_uses_mlx_backend():
     reference_k, reference_v = reference.materialize()
     torch.testing.assert_close(fused_k, reference_k, rtol=0, atol=2e-6)
     torch.testing.assert_close(fused_v, reference_v, rtol=0, atol=2e-6)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_sealkv_torch_wrappers_stay_on_metal(monkeypatch):
+    """The MPS-facing codec wrappers return Metal tensors through DLPack."""
+
+    from gptqmodel.utils import sealkv_mlx
+    from gptqmodel.utils.sealkv import _codec_tables
+    from gptqmodel_torch.linalg import _bridge
+
+    def fail(*args, **kwargs):
+        raise AssertionError("MPS codec outputs must not be copied through the host")
+
+    monkeypatch.setattr(_bridge, "array_to_torch", fail)
+    width, bits = 128, 2
+    signs, book = _codec_tables(width, 0, "cptc")
+    rows = torch.randn(1, 2, 16, width, device="mps", dtype=torch.float16)
+    book_mps = book.float().to("mps")
+    codes = sealkv_mlx.encode_torch(rows, bits, book_mps)
+    assert codes.device.type == "mps"
+    chunk = {
+        "k_codes": codes,
+        "k_mean": torch.zeros(1, 2, 1, width // 2, dtype=torch.uint8, device="mps"),
+        "k_scale": torch.ones(1, 2, 16, 1, dtype=torch.float16, device="mps"),
+        "k_step": torch.ones(1, 2, 1, 1, dtype=torch.float16, device="mps"),
+    }
+    decoded = sealkv_mlx.replay_torch(
+        chunk, "k", bits, book_mps, signs.float().to("mps"), torch.float16
+    )
+    assert decoded.device.type == "mps"

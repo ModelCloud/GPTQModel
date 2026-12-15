@@ -655,9 +655,9 @@ def encode_torch(rows, bits, book):
         _to_mx(book.detach().float()),
     )
     mx.eval(result)
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(result, device=rows.device)
+    return move_to_torch(result, device=rows.device)
 
 
 def replay_torch(chunk, name, bits, book, signs, dtype):
@@ -675,9 +675,9 @@ def replay_torch(chunk, name, bits, book, signs, dtype):
         dtype=_TORCH_TO_MLX[str(dtype).removeprefix("torch.")],
     )
     mx.eval(result)
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(result, device=codes.device)
+    return move_to_torch(result, device=codes.device)
 
 
 __all__ = ["encode", "encode_torch", "replay", "replay_torch"]
