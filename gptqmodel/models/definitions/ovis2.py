@@ -25,6 +25,19 @@ if TYPE_CHECKING:
 class Ovis2QModel(BaseQModel):
     fusable = FusableConfig("ovis2").merge(Qwen2QModel.fusable)
 
+    _VISION_PREFIX = "model.vision_tower.transformer.encoder.layers."
+    _VISION_KEY_MAP = (
+        (".attention.q_proj.", ".self_attn.q."),
+        (".attention.k_proj.", ".self_attn.k."),
+        (".attention.v_proj.", ".self_attn.v."),
+        (".attention.out_proj.", ".self_attn.out."),
+        (".ffn.gate_proj.", ".mlp.gate."),
+        (".ffn.up_proj.", ".mlp.up."),
+        (".ffn.down_proj.", ".mlp.down."),
+        (".rms_norm1.", ".input_layernorm."),
+        (".rms_norm2.", ".post_attention_layernorm."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
@@ -61,6 +74,22 @@ class Ovis2QModel(BaseQModel):
 
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
+
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        if name.startswith(cls._VISION_PREFIX):
+            for source, target in cls._VISION_KEY_MAP:
+                if source in name:
+                    return name.replace(source, target)
+        return name
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        if name.startswith(cls._VISION_PREFIX):
+            for target, source in cls._VISION_KEY_MAP:
+                if source in name:
+                    return name.replace(source, target)
+        return name
 
     @staticmethod
     def process_vision_info(

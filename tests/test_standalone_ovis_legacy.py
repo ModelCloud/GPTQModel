@@ -29,6 +29,8 @@ _AIM_COMPONENTS = {
     "ffn.up_proj": "mlp.fc3", "attn.out_proj": "attn.proj",
     # Canonical port spellings.
     "ffn.gate": "mlp.fc1", "ffn.up": "mlp.fc3", "ffn.down": "mlp.fc2",
+    "mlp.gate": "mlp.fc1", "mlp.up": "mlp.fc3", "mlp.down": "mlp.fc2",
+    "input_layernorm": "norm_1", "post_attention_layernorm": "norm_2",
     "self_attn.out": "attn.proj",
 }
 
@@ -38,19 +40,19 @@ _AIM_RELEASES = {
     # text width, intermediate width, vocabulary, layers, attention heads, key/value heads, tied
     # vision width, intermediate width, attention heads, physical tensor count, header hash
     "1B": ((896, 4864, 151936, 24, 14, 2, True), (1024, 2816, 8), 468,
-           "84719ffc8cca0d2ad0d3dd37730aff54b040f37b4dd55e97f0cb8c8c6a8c2113"),
+           "49b0a679f12019846f28d35970704dbe7f14ac4e618671cb9d8d5ddc2d1f2d4e"),
     "2B": ((1536, 8960, 151936, 28, 12, 2, True), (1024, 2816, 8), 516,
-           "75110b69523abfe358bf1c50747524ae5ec58c52d148b4bb3e8441a0046c7144"),
+           "d2d18f467061adfc2786d3979fc4f46e0c06a24d089a582aa438743e6afa901f"),
     "4B": ((2048, 11008, 151936, 36, 16, 2, True), (1536, 4096, 12), 612,
-           "1a008ceb9d391ac8f78d638699dd856cc3d0ed30346821592c2150f9c3c8d64e"),
+           "c41d53a50ef0c692b744892b87193e3523c95db34601e939911c4a1d89ec12bf"),
     "8B": ((3584, 18944, 152064, 28, 28, 4, False), (1536, 4096, 12), 516,
-           "8540840bdd02489bd91ffd9b94a814f5474bdcd1bf5f67d4f104c2df549a69ba"),
+           "ef058fe06af47343d176c0d738929601f8e08be82f509a4cd3dbcb44b01d5343"),
     "16B": ((5120, 13824, 152064, 48, 40, 8, False), (1536, 4096, 12), 756,
-            "cccae1330ad6493944ef109871cd55d93956f902c0d38c02dfa1605df29c9c1f"),
+            "6cdf16e3fbc33eaebcdd777a77d3082dfa3bd72ddfa8b3f4f39fa92123a4150e"),
     "34B": ((5120, 27648, 152064, 64, 40, 8, False), (2048, 5632, 16), 948,
-            "652ea344d1e3318ae24ce174181ce826c2a59f149c6f86e0c8fa57051145de8a"),
+            "23b0eca4455b7e9ad7906ad981cc8b86438aaf4ce625a85078d2903c9f238ed1"),
     "community": ((896, 4864, 151936, 24, 14, 2, True), (1024, 2816, 8), 515,
-                  "26dbe0b4a07b7a5b39771de04f7e306cc2ae35a4b80109a4242ea8380eb4d7bd"),
+                  "5da236229dcaca31dae01ba6f2f8561cfd75bced33f13ac30ad8efca8124282a"),
 }
 _QUANT_META = {"bits": 4, "group_size": 128, "quant_method": "gptq", "checkpoint_format": "gptq_v2"}
 
@@ -104,15 +106,8 @@ def test_ovis2_pinned_archive_inventory(name):
     shapes, projections = _source_shapes(model)
     if name == "community":
         del shapes[checkpoint_tied_keys(model)[1]]
-    # The AIMv2 tower registers canonical gate/up/down; the pinned archives
-    # publish the released ``fc1``/``fc3``/``fc2`` spellings.
-    shapes = {
-        key.replace(".mlp.gate.", ".mlp.fc1.")
-        .replace(".mlp.up.", ".mlp.fc3.")
-        .replace(".mlp.down.", ".mlp.fc2.")
-        if key.startswith("visual_tokenizer.backbone.trunk.") else key: shape
-        for key, shape in shapes.items()
-    }
+    # Hash the released checkpoint spellings published by the writer.
+    shapes = {model.checkpoint_export_key(key): shape for key, shape in shapes.items()}
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert (len(shapes), len(projections), digest) == (count, 7 * text_shape[3], expected)
 
@@ -197,7 +192,7 @@ def _tensor_layout(tensors, *, to_publisher):
         )):
             marker = f".{container}.{part}."
             if marker in name and name.startswith("visual_tokenizer.backbone."):
-                fused = name.replace(marker, ".attn.qkv." if to_publisher else ".attn.fused_qkv.")
+                fused = name.replace(marker, ".attn.qkv.")
                 slot = index % 3
                 if to_publisher:
                     qkv.setdefault(fused, {})[slot] = original
@@ -357,9 +352,17 @@ def test_packed_prompt_expansion_and_interleaved_generation(tmp_path, variant, f
                     .replace(".head.attention.", ".head.self_attn.")
                 )
             elif key.startswith("model.vision_tower."):
-                # Ovis2's AIMv2 tower names its block attention ``attention``;
-                # the vendored port registers the canonical ``self_attn``.
-                key = key.replace(".attention.", ".self_attn.")
+                key = (
+                    key.replace(".attention.q_proj.", ".self_attn.q.")
+                    .replace(".attention.k_proj.", ".self_attn.k.")
+                    .replace(".attention.v_proj.", ".self_attn.v.")
+                    .replace(".attention.out_proj.", ".self_attn.out.")
+                    .replace(".ffn.gate_proj.", ".mlp.gate.")
+                    .replace(".ffn.up_proj.", ".mlp.up.")
+                    .replace(".ffn.down_proj.", ".mlp.down.")
+                    .replace(".rms_norm1.", ".input_layernorm.")
+                    .replace(".rms_norm2.", ".post_attention_layernorm.")
+                )
             mapped[key] = value
         dense = mapped
     if "llm.lm_head.weight" in model.state_dict() and "llm.lm_head.weight" not in dense:

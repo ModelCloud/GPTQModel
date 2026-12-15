@@ -66,6 +66,8 @@ NORM_PROJECTION_ALIASES = {
     "post_layernorm": "final_layernorm",
     "norm2": "post_attention_layernorm",
     "layer_norm2": "post_attention_layernorm",
+    "rms_norm1": "input_layernorm",
+    "rms_norm2": "post_attention_layernorm",
     "ln_f": "final_layernorm",
     "norm_f": "final_layernorm",
     "final_layer_norm": "final_layernorm",
