@@ -90,16 +90,42 @@ def test_batch_decode_falls_back_for_foreign_containers(tmp_path, monkeypatch):
     rows = _rows(reference)
     uniform = [rows[0], rows[0]]
     np_rows = np.asarray(uniform, dtype=np.int64)
-    tensor_rows = torch.tensor(uniform, dtype=torch.long)
     expected_np = reference.batch_decode(np_rows, skip_special_tokens=True)
-    expected_tensor = reference.batch_decode(tensor_rows, skip_special_tokens=False)
     expected_flat = reference.decode(rows[2])
     calls = _track_py_obj(monkeypatch)
 
     assert tokenizer.batch_decode(np_rows, skip_special_tokens=True) == expected_np
-    assert tokenizer.batch_decode(tensor_rows, skip_special_tokens=False) == expected_tensor
     assert tokenizer.batch_decode([]) == []
     assert tokenizer.batch_decode(rows[2]) == [expected_flat]
+    assert calls
+
+
+def test_batch_decode_decodes_torch_tensor_rows_directly(tmp_path, monkeypatch):
+    tokenizer, reference = _load(tmp_path / "checkpoint", monkeypatch)
+    rows = _rows(reference)
+    tensor_rows = torch.tensor([rows[0], rows[0]], dtype=torch.long)
+    expected = reference.batch_decode(tensor_rows, skip_special_tokens=True)
+    expected_keep = reference.batch_decode(tensor_rows, skip_special_tokens=False)
+    calls = _track_py_obj(monkeypatch)
+
+    assert tokenizer.batch_decode(tensor_rows, skip_special_tokens=True) == expected
+    assert tokenizer.batch_decode(tensor_rows, skip_special_tokens=False) == expected_keep
+    assert calls == []
+
+
+def test_batch_decode_tensor_cleanup_falls_back(tmp_path, monkeypatch):
+    tokenizer, reference = _load(tmp_path / "checkpoint", monkeypatch)
+    rows = _rows(reference)
+    tensor_rows = torch.tensor([rows[0], rows[0]], dtype=torch.long)
+    for target in (tokenizer, reference):
+        target.clean_up_tokenization_spaces = True
+        target.clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output = True
+    expected = reference.batch_decode(tensor_rows, clean_up_tokenization_spaces=True)
+    calls = _track_py_obj(monkeypatch)
+
+    assert tokenizer.batch_decode(
+        tensor_rows, clean_up_tokenization_spaces=True
+    ) == expected
     assert calls
 
 

@@ -246,6 +246,23 @@ class _OwnedDecode:
                 return built
 
 
+def _batch_rows(sequences):
+    """Return row sequences for the fast batch decode, or ``None`` to delegate.
+
+    Plain lists of rows are decoded directly. A 2-D torch tensor (the result
+    of ``generate``) is converted once with ``tolist`` so Transformers does not
+    repeat its nested ``to_py_obj`` walk over every row.
+    """
+
+    if type(sequences) in (list, tuple):
+        if sequences and type(sequences[0]) in (list, tuple):
+            return sequences
+        return None
+    if type(sequences).__module__.partition(".")[0] == "torch" and getattr(sequences, "ndim", None) == 2:
+        return sequences.tolist()
+    return None
+
+
 class OwnedByteLevelDecode:
     """Own a decode snapshot until the live Rust backend can be mutated."""
 
@@ -313,9 +330,6 @@ class OwnedByteLevelDecode:
             state is not None
             and not state.released
             and self._tokenizer is state.backend
-            and type(sequences) in (list, tuple)
-            and sequences
-            and type(sequences[0]) in (list, tuple)
             and type(skip_special_tokens) is bool
             and not kwargs
             and type(self).__getattribute__ is object.__getattribute__
@@ -329,14 +343,16 @@ class OwnedByteLevelDecode:
             )
             ignore_cleanup = cleanup is True and self._ignores_bpe_cleanup(state.is_bpe)
             if cleanup is False or ignore_cleanup:
-                return [
-                    self._decode(
-                        row,
-                        skip_special_tokens=skip_special_tokens,
-                        clean_up_tokenization_spaces=cleanup,
-                    )
-                    for row in sequences
-                ]
+                rows = _batch_rows(sequences)
+                if rows is not None:
+                    return [
+                        self._decode(
+                            row,
+                            skip_special_tokens=skip_special_tokens,
+                            clean_up_tokenization_spaces=cleanup,
+                        )
+                        for row in rows
+                    ]
         return super().batch_decode(
             sequences,
             skip_special_tokens=skip_special_tokens,
