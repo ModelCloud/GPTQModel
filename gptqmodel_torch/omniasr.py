@@ -141,11 +141,11 @@ class _EncoderLayer(nn.Module):
         self.layer_norm = nn.LayerNorm(width, eps=eps)
         self.self_attn = _AudioAttention(width, config["attention_heads"], key_bias=True)
         self.final_layernorm = nn.LayerNorm(width, eps=eps)
-        self.feed_forward = _AudioFeedForward(config)
+        self.mlp = _AudioFeedForward(config)
 
     def forward(self, x, mask):
         x = x + self.self_attn(self.layer_norm(x), mask)
-        return x + self.feed_forward(self.final_layernorm(x))
+        return x + self.mlp(self.final_layernorm(x))
 
 
 class _OmniAsrEncoder(nn.Module):

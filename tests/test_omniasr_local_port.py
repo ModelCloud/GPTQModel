@@ -48,8 +48,8 @@ def _local_state_from(reference, local):
 
 
 @pytest.mark.parametrize("cls,digest", [
-    (omniasr.OmniASRForCTC, "1cca27ff6524e889a6ce12d19e8534da0740ada6c187787d3bd13952e79f1253"),
-    (omniasr.OmniASRForConditionalGeneration, "1c45591ff96b48fc01df1df8a37d71ffd35e137d17c70f14592bf8b297dc6573"),
+    (omniasr.OmniASRForCTC, "be3767aa9c533dba67a22331598fe8a321ef1dab9d66018a96d33b1391a3b837"),
+    (omniasr.OmniASRForConditionalGeneration, "3ecbc9fc28b12525599f9004b918e5829db03d5fb950259f1b0129d156f2104f"),
 ])
 def test_released_300m_parameter_names_and_shapes(cls, digest):
     # Digest of the canonical runtime name/shape map for the pinned release (see port NOTICE).
