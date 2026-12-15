@@ -1364,16 +1364,16 @@ def _specialization(value):
 
 
 def _tensor_signature(tensors):
-    return tuple((tensor.dtype, tensor.data_ptr() & 15 == 0) for tensor in tensors)
+    return tuple([(tensor.dtype, tensor.data_ptr() & 15 == 0) for tensor in tensors])
 
 
-def _launch(kernel, grid, args, key, stream):
+def _launch(kernel, grid, args, key, stream, device):
     # Short-context decode is launch-bound, and Triton's per-call argument
     # binder costs more than the launch itself. Reuse the compiled runner for
     # the same specializations; ``key`` must cover every constexpr value and
     # runtime specialization class in ``args``.
     # A compiled kernel belongs to one Triton function and one device.
-    cache_key = (kernel, torch.cuda.current_device(), key)
+    cache_key = (kernel, device, key)
     entry = _LAUNCH_CACHE.get(cache_key)
     if entry is None:
         try:
@@ -1421,7 +1421,13 @@ def _packed_attention(
         else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
     )
     with torch.cuda.device(query.device):
-        stream = torch.cuda.current_stream()
+        device = query.device.index
+        raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+        stream = (
+            raw_stream(device)
+            if raw_stream is not None
+            else torch.cuda.current_stream(query.device).cuda_stream
+        )
         # Scratch is shared only by ordered launches on the owning stream.
         # During graph capture the graph allocator owns its scratch instead.
         reusable = batch == 1 and workspace is not None and not torch.cuda.is_current_stream_capturing()
@@ -1453,19 +1459,29 @@ def _packed_attention(
         qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
         merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
         log_dim = dim.bit_length() - 1
-        cuda_stream = stream.cuda_stream
         if rotated:
             _launch(
                 _rotate_rows,
                 (batch * qheads,),
                 (q, signs, qr, dim, log_dim, False, (), 0, 0),
                 ("rotate", _tensor_signature((q, signs, qr)), dim, log_dim, False, (), 0, 0),
-                cuda_stream,
+                stream,
+                device,
             )
         tail_len = tail["k"].shape[-2] + bool(append)
         tail_stride = tail["k"].stride(1)
         group = qheads // heads
         mask_tensor = mask if mask is not None else query
+        arena_tensors = (
+            arena["k_codes"],
+            arena["k_mean"],
+            arena["k_scale"],
+            arena["k_step"],
+            arena["v_codes"],
+            arena["v_mean"],
+            arena["v_scale"],
+            arena["v_step"],
+        )
         split_tensors = (
             q,
             qr,
@@ -1473,7 +1489,7 @@ def _packed_attention(
             sink["v"],
             tail["k"],
             tail["v"],
-            *(arena[n + suffix] for n in ("k", "v") for suffix in ("_codes", "_mean", "_scale", "_step")),
+            *arena_tensors,
             book,
             signs,
             mask_tensor,
@@ -1536,7 +1552,8 @@ def _packed_attention(
                 _specialization(strides[2]),
                 tuple(append[4:]) if append else (),
             ),
-            cuda_stream,
+            stream,
+            device,
         )
         split_width = 1 << (splits - 1).bit_length()
         columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
@@ -1555,7 +1572,8 @@ def _packed_attention(
                 merge_rotates,
                 _specialization(splits),
             ),
-            cuda_stream,
+            stream,
+            device,
         )
         if rotated and not merge_rotates:
             _launch(
@@ -1563,6 +1581,7 @@ def _packed_attention(
                 (batch * qheads,),
                 (merged, signs, out, dim, log_dim, True, (), 0, 0),
                 ("rotate", _tensor_signature((merged, signs, out)), dim, log_dim, True, (), 0, 0),
-                cuda_stream,
+                stream,
+                device,
             )
     return out
