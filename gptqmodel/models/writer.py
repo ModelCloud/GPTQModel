@@ -18,7 +18,6 @@ from typing import Any, Dict, List, Optional, Union
 
 import pcre
 import torch
-from transformers import PreTrainedTokenizerFast, ProcessorMixin
 from transformers.dynamic_module_utils import custom_object_save
 
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
@@ -118,7 +117,7 @@ from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whol
 from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
 from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE
 from .ports.native.auto import get_tokenizer_config
-from .ports.runtime import DecisionConfig
+from .ports.runtime import DecisionConfig, PreTrainedTokenizerFast, ProcessorMixin
 
 
 log = setup_logger()

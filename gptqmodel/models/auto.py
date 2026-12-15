@@ -53,8 +53,10 @@ from os.path import isdir, join  # noqa: E402
 from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
-from transformers import PreTrainedConfig, PreTrainedTokenizerBase  # noqa: E402
-from transformers import __version__ as TRANSFORMERS_VERSION  # noqa: F401 - banner
+from .ports.runtime import PreTrainedConfig, PreTrainedTokenizerBase  # noqa: E402
+from .ports.runtime import transformers_version  # noqa: E402
+
+TRANSFORMERS_VERSION = transformers_version()
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
 from ..nn_modules.qlinear.torch import TorchLinear  # noqa: E402

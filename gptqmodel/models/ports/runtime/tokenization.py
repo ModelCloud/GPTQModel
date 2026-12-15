@@ -11,7 +11,7 @@ from transformers.tokenization_utils_base import (
     PreTrainedTokenizerBase,
     _get_prepend_scheme,
 )
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from transformers.tokenization_utils_tokenizers import PreTrainedTokenizerFast, TokenizersBackend
 
 
 TextInput = str
@@ -33,6 +33,7 @@ __all__ = [
     "PreTokenizedInputPair",
     "PreTrainedTokenizer",
     "PreTrainedTokenizerBase",
+    "PreTrainedTokenizerFast",
     "PythonBackend",
     "TOKENIZER_CONFIG_FILE",
     "TextInput",
