@@ -290,7 +290,7 @@ def test_cuda_wide_backward_matches_fp64_oracle_with_broadcast_bias(dtype, opera
 
 
 def test_hip_bias_fusion_scope():
-    """Only ROCm low-precision calls without autocast take the fused epilogue."""
+    """ROCm low-precision calls take the fused epilogue; CPU is covered separately."""
     from gptqmodel.utils.rocm import IS_ROCM
 
     x16 = torch.zeros((4, 32), device="cuda", dtype=torch.float16)
@@ -301,8 +301,10 @@ def test_hip_bias_fusion_scope():
     assert _can_fuse_cpu_hip_bias(x16.float(), weight16.float(), bias16.float()) is False
     assert _can_fuse_cpu_hip_bias(x16, weight16, bias16) is IS_ROCM
     assert _can_fuse_cpu_hip_bias(x16, weight16, None) is False
+    # Ambient autocast is disabled around the fused addmm epilogue by the
+    # caller, so the helper itself stays enabled.
     with torch.autocast("cuda"):
-        assert _can_fuse_cpu_hip_bias(x16, weight16, bias16) is False
+        assert _can_fuse_cpu_hip_bias(x16, weight16, bias16) is IS_ROCM
 
     # Broadcasting that the flattened 2D `addmm` input cannot express.
     x3 = torch.zeros((2, 3, 32), device="cuda", dtype=torch.float16)
