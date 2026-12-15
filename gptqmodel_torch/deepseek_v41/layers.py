@@ -184,7 +184,7 @@ class V41MoE(nn.Module):
         super().__init__()
         if config.n_shared_experts != 1 or config.scoring_func != "sqrtsoftplus":
             raise ValueError("DeepSeek V4.1 Flash requires one shared expert and sqrtsoftplus routing")
-        self.gate = V41Router(config, dtype, vision=vision)
+        self.router = V41Router(config, dtype, vision=vision)
         self.experts = nn.ModuleList(V41Expert(config, routed=True) for _ in range(config.n_routed_experts))
         self.shared_experts = V41Expert(config, routed=False)
         self._q4nx_routing = False
@@ -201,7 +201,7 @@ class V41MoE(nn.Module):
 
     def forward(self, hidden, image_mask):
         x = hidden.flatten(0, 1)
-        indices, weights = self.gate(x, image_mask)
+        indices, weights = self.router(x, image_mask)
         if self._q4nx_routing:
             result = self._q4nx_forward(self, x, indices, weights)
             if result is not None:

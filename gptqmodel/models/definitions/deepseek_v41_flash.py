@@ -42,7 +42,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         "ffn_hc:!": (),
         "ffn_norm:!": (),
         "mlp:moe": {
-            "gate:!": (),
+            "router:!": (),
             "experts": {"#": ("gate", "up", "down")},
             "shared_experts": ("gate", "up", "down"),
         },
