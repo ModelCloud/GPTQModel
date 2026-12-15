@@ -5,10 +5,9 @@ import pcre
 import torch
 from torch.nn import functional as F
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import make_flat_list_of_images
 from transformers.processing_utils import ProcessorMixin
 
-from ..runtime import make_batched_videos
+from ..runtime import make_batched_videos, make_flat_list_of_images
 
 
 class Molmo3Processor(ProcessorMixin):

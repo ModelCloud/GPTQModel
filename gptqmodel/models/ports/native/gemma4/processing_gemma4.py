@@ -19,7 +19,7 @@ import math
 import numpy as np
 
 from ...runtime import AudioInput
-from transformers.image_utils import ImageInput, make_nested_list_of_images
+from ...runtime import ImageInput, make_nested_list_of_images
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

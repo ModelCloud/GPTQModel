@@ -17,7 +17,7 @@
 Processor class for Llava.
 """
 
-from transformers.image_utils import get_image_size, to_numpy_array
+from ...runtime import get_image_size, to_numpy_array
 from transformers.processing_utils import (
     MultiModalData,
     ProcessingKwargs,

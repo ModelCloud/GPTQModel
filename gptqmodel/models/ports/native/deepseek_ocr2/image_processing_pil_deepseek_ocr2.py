@@ -22,13 +22,9 @@ import numpy as np
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import to_channel_dimension_format
-from transformers.image_utils import (
-    ChannelDimension,
-    PILImageResampling,
-    SizeDict,
-    get_image_size,
-    infer_channel_dimension_format,
-)
+from transformers.image_utils import SizeDict
+from ...runtime import ChannelDimension, infer_channel_dimension_format
+from ...runtime import PILImageResampling, get_image_size
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import ImagesKwargs
 from ...runtime import Unpack

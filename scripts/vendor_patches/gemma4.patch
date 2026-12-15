@@ -160,7 +160,7 @@
 --- a/gemma4/image_processing_gemma4.py
 +++ b/gemma4/image_processing_gemma4.py
 @@ -23,7 +23,9 @@
- from transformers.image_utils import ImageInput, PILImageResampling
+ from ...runtime import ImageInput, PILImageResampling
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
@@ -173,7 +173,7 @@
 --- a/gemma4/image_processing_pil_gemma4.py
 +++ b/gemma4/image_processing_pil_gemma4.py
 @@ -24,7 +24,10 @@
- from transformers.image_utils import ImageInput
+ from ...runtime import ImageInput
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, is_vision_available, logging

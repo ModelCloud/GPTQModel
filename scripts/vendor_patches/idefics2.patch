@@ -40,8 +40,19 @@
          Custom perceiver config or dict
 --- a/idefics2/image_processing_idefics2.py
 +++ b/idefics2/image_processing_idefics2.py
-@@ -26,7 +26,8 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -23,16 +23,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    make_nested_list_of_images,
+-)
++from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -52,8 +63,19 @@
  def get_resize_output_image_size(image, size: SizeDict) -> tuple[int, int]:
 --- a/idefics2/image_processing_pil_idefics2.py
 +++ b/idefics2/image_processing_pil_idefics2.py
-@@ -26,7 +26,8 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -23,16 +23,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import PaddingMode, pad
+ from transformers.image_utils import SizeDict
+-from ...runtime import (
+-    IMAGENET_STANDARD_MEAN,
+-    IMAGENET_STANDARD_STD,
+-    ImageInput,
+-    PILImageResampling,
+-    make_nested_list_of_images,
+-)
++from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring

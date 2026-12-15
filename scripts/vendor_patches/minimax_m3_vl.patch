@@ -66,8 +66,13 @@
          "text_config": MiniMaxM3VLTextConfig,
 --- a/minimax_m3_vl/image_processing_minimax_m3_vl.py
 +++ b/minimax_m3_vl/image_processing_minimax_m3_vl.py
-@@ -28,7 +28,8 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -25,10 +25,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -78,8 +83,8 @@
  class MiniMaxM3VLImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/minimax_m3_vl/video_processing_minimax_m3_vl.py
 +++ b/minimax_m3_vl/video_processing_minimax_m3_vl.py
-@@ -17,7 +17,8 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -18,7 +18,8 @@
+ from ...runtime import PILImageResampling
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring

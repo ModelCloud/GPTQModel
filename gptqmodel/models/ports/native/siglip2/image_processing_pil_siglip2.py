@@ -19,7 +19,8 @@ import numpy as np
 
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+from transformers.image_utils import SizeDict
+from ...runtime import ImageInput, PILImageResampling
 from transformers.processing_utils import ImagesKwargs
 from ...runtime import Unpack
 from ...runtime import auto_docstring

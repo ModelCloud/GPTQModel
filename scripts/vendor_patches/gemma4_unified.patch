@@ -114,7 +114,7 @@
 --- a/gemma4_unified/image_processing_gemma4_unified.py
 +++ b/gemma4_unified/image_processing_gemma4_unified.py
 @@ -23,7 +23,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling
+ from ...runtime import ImageInput, PILImageResampling
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -138,7 +138,7 @@
 --- a/gemma4_unified/video_processing_gemma4_unified.py
 +++ b/gemma4_unified/video_processing_gemma4_unified.py
 @@ -22,7 +22,8 @@
- from transformers.image_utils import PILImageResampling
+ from ...runtime import PILImageResampling
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring

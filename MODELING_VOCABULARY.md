@@ -154,7 +154,7 @@ Modeling code imports framework primitives from
 | `runtime.io` | `safe_load_json_file` |
 | `runtime.type_validators` | `interval` (validated dataclass field bounds) |
 | `runtime.chat_templates` | `_get_template_variables` (undeclared chat-template variables) |
-| `runtime.image_utils` | `ChannelDimension`, `infer_channel_dimension_format`, image type predicates |
+| `runtime.image_utils` | `ChannelDimension`, `PILImageResampling`, `ImageInput`, `ImageType`, image type predicates, batching and resize helpers, `get_image_size`, `load_image`, preprocessing validation |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos` |
 | `runtime.audio_utils` | `AudioInput`, `load_audio`, `load_audio_as`, `make_list_of_audio`, `mel_filter_bank`, `window_function`, `spectrogram`, `power_to_db`, `amplitude_to_db` |
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |

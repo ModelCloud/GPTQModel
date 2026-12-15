@@ -9,9 +9,8 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import torch
-from transformers.image_utils import is_pil_image
 
-from gptqmodel.models.ports.runtime import GenerationConfig
+from gptqmodel.models.ports.runtime import GenerationConfig, is_pil_image
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image

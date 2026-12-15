@@ -27,13 +27,9 @@ from PIL import ImageDraw, ImageFont
 from torchvision.transforms.functional import pil_to_tensor, to_pil_image
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import (
-    ChannelDimension,
-    PILImageResampling,
-    SizeDict,
-    get_image_size,
-    validate_kwargs,
-)
+from transformers.image_utils import SizeDict
+from ...runtime import ChannelDimension
+from ...runtime import PILImageResampling, get_image_size, validate_kwargs
 from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from transformers.processing_utils import VideosKwargs
 from ...runtime import Unpack

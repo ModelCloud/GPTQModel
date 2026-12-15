@@ -15,7 +15,7 @@
 # limitations under the License.
 import math
 
-from transformers.image_utils import ImageInput, make_flat_list_of_images, make_nested_list_of_images
+from ...runtime import ImageInput, make_flat_list_of_images, make_nested_list_of_images
 from transformers.processing_utils import (
     BatchFeature,
     MultiModalData,

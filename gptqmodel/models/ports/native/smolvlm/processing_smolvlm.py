@@ -19,7 +19,7 @@ Processor class for SmolVLM.
 
 from datetime import timedelta
 
-from transformers.image_utils import make_nested_list_of_images
+from ...runtime import make_nested_list_of_images
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from ...runtime import is_num2words_available
 from ...runtime import auto_docstring

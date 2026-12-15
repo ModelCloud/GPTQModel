@@ -19,9 +19,8 @@ import torchvision.transforms as T
 from PIL import Image
 from transformers.image_processing_base import BatchFeature
 from transformers.image_processing_utils import BaseImageProcessor
-from transformers.image_utils import ImageInput, ImageType, get_image_type, make_list_of_images
 
-from ..runtime import TensorType
+from ..runtime import ImageInput, ImageType, TensorType, get_image_type, make_list_of_images
 
 
 class ZDTaichu5_0_ImageProcessor(BaseImageProcessor):

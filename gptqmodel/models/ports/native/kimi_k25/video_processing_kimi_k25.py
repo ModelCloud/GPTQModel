@@ -21,7 +21,9 @@ import torch
 import torchvision.transforms.v2.functional as tvF
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import ChannelDimension, PILImageResampling, SizeDict, get_image_size
+from transformers.image_utils import SizeDict
+from ...runtime import ChannelDimension
+from ...runtime import PILImageResampling, get_image_size
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import VideosKwargs
 from ...runtime import Unpack

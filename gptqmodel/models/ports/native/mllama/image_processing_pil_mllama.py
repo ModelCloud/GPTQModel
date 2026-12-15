@@ -24,13 +24,9 @@ from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import PaddingMode, get_image_size
 from transformers.image_transforms import pad as np_pad
-from transformers.image_utils import (
-    ChannelDimension,
-    ImageInput,
-    PILImageResampling,
-    SizeDict,
-    make_nested_list_of_images,
-)
+from transformers.image_utils import SizeDict
+from ...runtime import ChannelDimension
+from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import ImagesKwargs
 from ...runtime import Unpack

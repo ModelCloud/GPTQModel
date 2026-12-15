@@ -98,8 +98,13 @@
          The image token index to encode the start of image.
 --- a/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
-@@ -26,7 +26,9 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -23,10 +23,13 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
@@ -111,8 +116,13 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
-@@ -23,7 +23,9 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -20,10 +20,13 @@
+ from transformers.image_processing_backends import PilBackend
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
@@ -149,8 +159,21 @@
          processor_dict, kwargs = cls._resolve_subprocessors(
 --- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
-@@ -37,17 +37,13 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -28,27 +28,18 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import (
+-    OPENAI_CLIP_MEAN,
+-    OPENAI_CLIP_STD,
+-    ChannelDimension,
+-    PILImageResampling,
+-    get_image_size,
+-    validate_kwargs,
+-)
++from ...runtime import ChannelDimension
++from ...runtime import PILImageResampling, get_image_size, validate_kwargs
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import (

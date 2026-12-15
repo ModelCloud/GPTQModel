@@ -14,15 +14,18 @@ import torch
 from PIL import Image
 from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
 from transformers.image_transforms import to_channel_dimension_format
-from transformers.image_utils import (
+
+from ..runtime import (
     ChannelDimension,
+    TensorType,
     infer_channel_dimension_format,
+    is_torch_device,
+    is_torch_dtype,
     is_torch_tensor,
+    requires_backends,
     to_numpy_array,
     valid_images,
 )
-
-from ..runtime import TensorType, is_torch_device, is_torch_dtype, requires_backends
 
 
 def recursive_converter(converter, value):

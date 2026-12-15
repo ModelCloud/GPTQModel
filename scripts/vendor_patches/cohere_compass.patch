@@ -88,8 +88,13 @@
  
 --- a/cohere_compass/image_processing_cohere_compass.py
 +++ b/cohere_compass/image_processing_cohere_compass.py
-@@ -28,7 +28,8 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -25,10 +25,12 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -100,8 +105,13 @@
  class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/cohere_compass/image_processing_pil_cohere_compass.py
 +++ b/cohere_compass/image_processing_pil_cohere_compass.py
-@@ -25,7 +25,8 @@
- from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+@@ -22,10 +22,12 @@
+ from transformers.image_processing_backends import PilBackend
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
++from ...runtime import ImageInput, PILImageResampling
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -124,8 +134,13 @@
  
 --- a/cohere_compass/video_processing_cohere_compass.py
 +++ b/cohere_compass/video_processing_cohere_compass.py
-@@ -25,7 +25,9 @@
- from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+@@ -22,10 +22,13 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
++from ...runtime import PILImageResampling
++from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import VideosKwargs
  from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
