@@ -739,6 +739,7 @@ __global__ void Marlin(
     int d_sh_wr = (4 * d_sh_stride) * ((threadIdx.x % 32) / 4) + (threadIdx.x % 32) % 4;
     d_sh_wr += 32 * (threadIdx.x / 32);
     int d_sh_rd = d_sh_stride * (threadIdx.x / (2 * thread_n_blocks)) + (threadIdx.x % (2 * thread_n_blocks));
+    int d_bias_rd = 2 * d_sh_rd - (threadIdx.x % (2 * thread_n_blocks));
 
     int d_gl_wr_end = d_gl_stride * prob_m;
 
@@ -751,12 +752,17 @@ __global__ void Marlin(
     const bool with_bias = bias != nullptr;
 
     // We first reorder in shared memory to guarantee the most efficient final global write patterns
-    auto write = [&] (int idx, int c0, int c1, float a_s, FragS_CHANNEL& w_s) {
+    auto write = [&] (int idx, int bias_idx, int c0, int c1, float a_s, FragS_CHANNEL& w_s) {
       float2 deq_res;
       deq_res.x = scale_accumulator(c0, w_s[0], a_s);
       deq_res.y = scale_accumulator(c1, w_s[1], a_s);
       if (with_bias) {
-        ((float2*) sh)[idx] = deq_res;
+        // Each 8-column output group is staged as fp32 in two 16-byte halves
+        // split by d_sh_stride slots: low half at row * 2 * d_sh_stride + col,
+        // high half one d_sh_stride later. Consecutive threads then read
+        // consecutive 16-byte slots and write distinct 8-byte pairs, keeping
+        // both the float2 stores and float4 loads free of bank conflicts.
+        ((float2*) sh)[bias_idx] = deq_res;
       } else if (out_bf16) {
         ((uint32_t*) sh)[idx] = float2_to_bf16x2(deq_res);
       } else {
@@ -765,17 +771,24 @@ __global__ void Marlin(
     };
 
     if (threadIdx.x / 32 < thread_n_blocks / 4) {
+      const int bias_lane = threadIdx.x % 32;
+      const int bias_p = bias_lane % 4;
+      const int bias_lane_off = (bias_p & 1) + (bias_p & 2) * d_sh_stride;
+      int bias_base = 4 * d_sh_stride * (bias_lane / 4) + 16 * (threadIdx.x / 32) + bias_lane_off;
       #pragma unroll
       for (int i = 0; i < thread_m_blocks; i++) {
         #pragma unroll
         for (int j = 0; j < 4; j++) {
           int wr = d_sh_wr + 8 * j;
-          write(wr + (4 * d_sh_stride) * 0 + 0, frag_c[i][j][0][0], frag_c[i][j][0][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 0]);
-          write(wr + (4 * d_sh_stride) * 8 + 0, frag_c[i][j][0][2], frag_c[i][j][0][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 0]);
-          write(wr + (4 * d_sh_stride) * 0 + 4, frag_c[i][j][1][0], frag_c[i][j][1][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 1]);
-          write(wr + (4 * d_sh_stride) * 8 + 4, frag_c[i][j][1][2], frag_c[i][j][1][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 1]);
+          int bias_a = bias_base + 4 * j;
+          int bias_b = bias_a + 32 * d_sh_stride;
+          write(wr + (4 * d_sh_stride) * 0 + 0, bias_a, frag_c[i][j][0][0], frag_c[i][j][0][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 0]);
+          write(wr + (4 * d_sh_stride) * 8 + 0, bias_b, frag_c[i][j][0][2], frag_c[i][j][0][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 0]);
+          write(wr + (4 * d_sh_stride) * 0 + 4, bias_a + 2, frag_c[i][j][1][0], frag_c[i][j][1][1], frag_s1[i][0], frag_s2[j / 2][2 * (j % 2) + 1]);
+          write(wr + (4 * d_sh_stride) * 8 + 4, bias_b + 2, frag_c[i][j][1][2], frag_c[i][j][1][3], frag_s1[i][1], frag_s2[j / 2][2 * (j % 2) + 1]);
         }
         d_sh_wr += 16 * (4 * d_sh_stride);
+        bias_base += 64 * d_sh_stride;
       }
     }
     __syncthreads();
@@ -790,20 +803,40 @@ __global__ void Marlin(
         if (with_bias) {
           // Eight adjacent output columns were staged as fp32 by `write`; add
           // the bias here, where the column index is known, and round once.
-          const float* reordered = reinterpret_cast<const float*>(sh) + 8 * d_sh_rd;
+          const float4* staged = reinterpret_cast<const float4*>(sh);
+          float4 lo = staged[d_bias_rd];
           int4 out;
-          #pragma unroll
-          for (int v = 0; v < 4; v++) {
-            float2 pair;
-            pair.x = reordered[2 * v] + bias[d_bias_col + 2 * v];
-            pair.y = reordered[2 * v + 1] + bias[d_bias_col + 2 * v + 1];
-            if (out_bf16) {
-              reinterpret_cast<uint32_t*>(&out)[v] = float2_to_bf16x2(pair);
-            } else {
-              reinterpret_cast<half2*>(&out)[v] = float2_to_half2(pair);
-            }
+          float2 pair = make_float2(lo.x + bias[d_bias_col + 0], lo.y + bias[d_bias_col + 1]);
+          if (out_bf16) {
+            out.x = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.x = *reinterpret_cast<uint32_t*>(&h);
+          }
+          pair = make_float2(lo.z + bias[d_bias_col + 2], lo.w + bias[d_bias_col + 3]);
+          if (out_bf16) {
+            out.y = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.y = *reinterpret_cast<uint32_t*>(&h);
+          }
+          float4 hi = staged[d_bias_rd + d_sh_stride];
+          pair = make_float2(hi.x + bias[d_bias_col + 4], hi.y + bias[d_bias_col + 5]);
+          if (out_bf16) {
+            out.z = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.z = *reinterpret_cast<uint32_t*>(&h);
+          }
+          pair = make_float2(hi.z + bias[d_bias_col + 6], hi.w + bias[d_bias_col + 7]);
+          if (out_bf16) {
+            out.w = float2_to_bf16x2(pair);
+          } else {
+            half2 h = float2_to_half2(pair);
+            out.w = *reinterpret_cast<uint32_t*>(&h);
           }
           D[d_gl_wr] = out;
+          d_bias_rd += 2 * d_sh_rd_delta;
         } else {
           D[d_gl_wr] = sh[d_sh_rd];
         }
