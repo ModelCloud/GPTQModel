@@ -22,7 +22,7 @@ from ...runtime import BatchFeature
 from ...runtime import ProcessorMixin
 from ...runtime import ProcessingKwargs
 from ...runtime import Unpack
-from transformers.tokenization_utils_base import TextInput
+from ...runtime import TextInput
 from ...runtime import is_torch_available
 from ...runtime import auto_docstring
 from ...runtime import logging

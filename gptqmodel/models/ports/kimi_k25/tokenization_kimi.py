@@ -10,12 +10,12 @@ from shutil import copyfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from tokenizers import AddedToken
-from transformers.tokenization_python import PythonBackend as PreTrainedTokenizer
 
 from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode
 from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
+from ..runtime import PythonBackend as PreTrainedTokenizer
 from .tool_declaration_ts import encode_tools_to_typescript_style
 
 

@@ -19,9 +19,8 @@ from typing import List, Optional, Union
 import numpy as np
 import pcre
 import torch
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
-from ..runtime import ImageInput, TensorType
+from ..runtime import ImageInput, PreTokenizedInput, TensorType, TextInput
 from .processing_minicpmo import MiniCPMOBatchFeature, MiniCPMOProcessor
 
 

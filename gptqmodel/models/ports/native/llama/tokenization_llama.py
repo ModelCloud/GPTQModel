@@ -17,8 +17,8 @@
 from tokenizers import Tokenizer, decoders, pre_tokenizers
 from tokenizers.models import BPE
 
-from transformers.tokenization_utils_base import _get_prepend_scheme
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from ...runtime import _get_prepend_scheme
+from ...runtime import TokenizersBackend
 from ...runtime import logging
 
 

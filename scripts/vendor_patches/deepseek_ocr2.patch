@@ -204,7 +204,7 @@
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 +from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
- from transformers.tokenization_utils_base import TextInput
+ from ...runtime import TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging

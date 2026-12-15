@@ -26,14 +26,14 @@ from ...runtime import ImageInput, is_valid_image, load_image
 from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import Unpack
-from transformers.tokenization_utils_base import AddedToken, TextInput
+from ...runtime import AddedToken, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr
 
 
 if TYPE_CHECKING:
-    from transformers.tokenization_utils_base import PreTokenizedInput
+    from ...runtime import PreTokenizedInput
 
 
 logger = logging.get_logger(__name__)

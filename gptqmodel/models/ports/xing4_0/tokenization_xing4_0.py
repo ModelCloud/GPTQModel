@@ -6,12 +6,9 @@ import json
 import os
 from typing import Any, Dict, Optional, Tuple
 
-from transformers.tokenization_python import PreTrainedTokenizer
-from transformers.tokenization_utils_base import AddedToken
-
 from gptqmodel_torch.tokenization.special_tokens import SentencePieceSpecialTokensMixin
 
-from ..runtime import logging
+from ..runtime import AddedToken, PreTrainedTokenizer, logging
 
 
 logger = logging.get_logger(__name__)

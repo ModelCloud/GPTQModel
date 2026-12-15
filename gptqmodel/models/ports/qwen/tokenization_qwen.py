@@ -6,9 +6,9 @@ import base64
 import unicodedata
 from pathlib import Path
 
-from transformers.tokenization_python import PythonBackend
-
 from gptqmodel_torch.tokenization import Encoding
+
+from ..runtime import PythonBackend
 
 
 PAT_STR = r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""

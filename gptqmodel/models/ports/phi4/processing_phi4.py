@@ -12,15 +12,17 @@ import pcre
 import torch
 import torchvision
 from torch.nn.utils.rnn import pad_sequence
-from transformers.tokenization_utils_base import PaddingStrategy, TextInput, TruncationStrategy
 
 from ..runtime import (
     BaseImageProcessor,
     BatchFeature,
     ImageInput,
+    PaddingStrategy,
     ProcessorMixin,
     SequenceFeatureExtractor,
     TensorType,
+    TextInput,
+    TruncationStrategy,
     logging,
     make_list_of_images,
     valid_images,

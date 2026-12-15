@@ -7,12 +7,10 @@ import os
 from typing import Dict, List, Optional, Union
 
 import pcre
-from transformers import PreTrainedTokenizer
-from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 
-from ..runtime import PaddingStrategy, logging
+from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PreTrainedTokenizer, logging
 
 
 logger = logging.get_logger(__name__)

@@ -22,13 +22,13 @@ import warnings
 from shutil import copyfile
 from typing import TYPE_CHECKING, Any
 
-from transformers.tokenization_utils_base import AddedToken
+from ...runtime import AddedToken
 
 from gptqmodel_torch.tokenization import SentencePieceBackend, SentencePieceProcessor
 
 
 if TYPE_CHECKING:
-    from transformers.tokenization_utils_base import TextInput
+    from ...runtime import TextInput
 from ...runtime import logging
 
 

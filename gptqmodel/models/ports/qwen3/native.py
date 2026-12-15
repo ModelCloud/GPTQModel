@@ -4,13 +4,12 @@
 
 import json
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
 from ....utils.hub import cached_file
 from ..configuration import read_pretrained_config_dict
 from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+from ..runtime import TokenizersBackend
 
 
 def _tokenizer_config(model_id_or_path, **kwargs):

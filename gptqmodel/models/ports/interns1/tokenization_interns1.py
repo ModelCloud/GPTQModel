@@ -22,13 +22,11 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple, Union
 
 import pcre
-from transformers.tokenization_python import PreTrainedTokenizer
-from transformers.tokenization_utils_base import AddedToken, TextInput
 
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
 
-from ..runtime import logging
+from ..runtime import AddedToken, PreTrainedTokenizer, TextInput, logging
 
 
 logger = logging.get_logger(__name__)

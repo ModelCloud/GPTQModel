@@ -5,12 +5,13 @@
 import json
 
 from tokenizers import decoders, models
-from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizersBackend
 
 from gptqmodel_torch.tokenization.owned_byte_fallback import _OwnedByteFallbackDecode
 from gptqmodel_torch.tokenization.owned_bytelevel import _EXPLICIT_PIPELINE, _supports_compact_decode
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
 from gptqmodel_torch.tokenization.saved_graph_encode import saved_graph_supported
+
+from ..runtime import TokenizersBackend as RustTokenizersBackend
 
 
 _MAX_XVERSE_NATIVE_VOCAB_SIZE = 131_072

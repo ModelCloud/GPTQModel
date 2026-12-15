@@ -2,11 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch.nn import functional as F
-from transformers import AddedToken
 
 from ....utils.hub import cached_file
 from ..native.auto import NativeTokenizer, _checkpoint_json
-from ..runtime import BatchFeature, PILImageResampling, ProcessorMixin, TorchvisionBackend, make_nested_list_of_images
+from ..runtime import (
+    AddedToken,
+    BatchFeature,
+    PILImageResampling,
+    ProcessorMixin,
+    TorchvisionBackend,
+    make_nested_list_of_images,
+)
 
 
 _PALIGEMMA_TOKENIZER = "google/paligemma-3b-pt-224"

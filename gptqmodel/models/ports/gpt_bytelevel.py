@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owned native ByteLevel decode for vendored tokenizer providers."""
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
@@ -16,6 +14,7 @@ from .native.codegen.tokenization_codegen import CodeGenTokenizer as _VendoredCo
 from .native.gpt2.tokenization_gpt2 import GPT2Tokenizer as _VendoredGPT2Tokenizer
 from .native.gpt_neox.tokenization_gpt_neox import GPTNeoXTokenizer as _VendoredGPTNeoXTokenizer
 from .native.whisper.tokenization_whisper import WhisperTokenizer as _VendoredWhisperTokenizer
+from .runtime import TokenizersBackend
 
 
 class CodeGenTokenizer(SavedGraphEncodeMixin, _VendoredCodeGenTokenizer, OwnedByteLevelDecode, TokenizersBackend):

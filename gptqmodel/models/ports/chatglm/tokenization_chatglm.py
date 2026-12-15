@@ -4,9 +4,8 @@
 
 import json
 
-from transformers.tokenization_utils_base import TOKENIZER_CONFIG_FILE
-
 from ....utils.hub import cached_file, resolve_revision
+from ..runtime import TOKENIZER_CONFIG_FILE
 
 
 _HUB_KWARGS = ("cache_dir", "force_download", "proxies", "token", "local_files_only", "subfolder")

@@ -22,7 +22,6 @@ import numpy as np
 import pcre
 import torch
 from PIL import Image
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
 from ..runtime import (
@@ -30,8 +29,10 @@ from ..runtime import (
     BatchFeature,
     ChannelDimension,
     ImageInput,
+    PreTokenizedInput,
     ProcessorMixin,
     TensorType,
+    TextInput,
     infer_channel_dimension_format,
     is_torch_device,
     is_torch_dtype,

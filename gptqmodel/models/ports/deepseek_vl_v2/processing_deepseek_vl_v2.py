@@ -24,9 +24,8 @@ from typing import Dict, List, Literal, Optional, Tuple
 import torch
 from PIL import Image, ImageOps
 from torch.nn.utils.rnn import pad_sequence
-from transformers import PreTrainedTokenizerBase
 
-from ..runtime import ProcessorMixin
+from ..runtime import PreTrainedTokenizerBase, ProcessorMixin
 from .conversation import get_conv_template
 
 

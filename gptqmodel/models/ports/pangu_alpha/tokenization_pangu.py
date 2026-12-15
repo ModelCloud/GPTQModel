@@ -5,7 +5,7 @@
 
 from pathlib import Path
 
-from transformers.tokenization_python import PreTrainedTokenizer
+from ..runtime import PreTrainedTokenizer
 
 
 class GPTPanguTokenizer(PreTrainedTokenizer):

@@ -6,12 +6,10 @@ import json
 from pathlib import Path
 from typing import cast
 
-from transformers import AddedToken
-from transformers.tokenization_python import PythonBackend
-
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
 
 from ....utils.hub import cached_file
+from ..runtime import AddedToken, PythonBackend
 
 
 class TelechatTokenizerFactory:

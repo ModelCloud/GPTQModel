@@ -22,7 +22,7 @@ import numpy as np
 from tokenizers import Tokenizer, decoders, pre_tokenizers, processors
 from tokenizers.models import BPE
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from ...runtime import TokenizersBackend
 from ...runtime import is_torch_available
 from ...runtime import logging
 
