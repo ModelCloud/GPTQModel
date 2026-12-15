@@ -6317,6 +6317,26 @@ def test_paro_kernel_rejects_sym_false():
     assert "actual sym = `False`" in str(err)
 
 
+def test_paro_config_rejects_asymmetric_quantization():
+    with pytest.raises(ValueError, match="sym=False"):
+        ParoConfig(
+            bits=4,
+            group_size=128,
+            sym=False,
+            offload_to_disk=False,
+        )
+
+
+def test_paro_config_rejects_dynamic_asymmetric_override():
+    with pytest.raises(ValueError, match="model.layers.0.self_attn.q_proj"):
+        ParoConfig(
+            bits=4,
+            group_size=128,
+            dynamic={"model.layers.0.self_attn.q_proj": {"sym": False}},
+            offload_to_disk=False,
+        )
+
+
 def test_paro_kernel_accepts_bf16():
     """Guard that saved Paro checkpoints can be reloaded for bf16 inference."""
     ok, err = ParoLinear.validate(
