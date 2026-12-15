@@ -263,12 +263,12 @@ def test_v41_module_plan_accounts_for_loaded_decoder_weights(model):
         assert "!" in plan.find(path).flags
     assert all(not value.is_meta for value in model.model.mtp.state_dict().values())
 
-    assert plan.expert_root("ffn.experts.2.gate") == "ffn.experts.2"
+    assert plan.expert_root("mlp.experts.2.gate") == "mlp.experts.2"
     assert "!" not in plan.find("self_attn.wq_a").flags
-    assert plan.shared_expert_containers() == ("ffn.shared_experts",)
-    assert plan.find("ffn.experts.2.gate.undeclared") is None
+    assert plan.shared_expert_containers() == ("mlp.shared_experts",)
+    assert plan.find("mlp.experts.2.gate.undeclared") is None
     assert plan.find("self_attn.compressor_extra.wkv") is None
-    assert model.model.layers[0].ffn.experts[0].gate.weight.dtype == torch.int8
+    assert model.model.layers[0].mlp.experts[0].gate.weight.dtype == torch.int8
     assert model.model.layers[0].self_attn.wq_a.weight.dtype == torch.float8_e4m3fn
 
 
@@ -413,7 +413,7 @@ def test_v41_vision_uses_published_alignment_and_routing(model):
     torch.testing.assert_close(features[3], model.image_newline)
     torch.testing.assert_close(features[6], model.image_newline)
     torch.testing.assert_close(features[7], model.image_end)
-    gate = model.layers[0].ffn.gate
+    gate = model.layers[0].mlp.gate
     indices, _ = gate(torch.zeros(2, 32, dtype=torch.bfloat16), torch.tensor([[False, True]]))
     assert indices.tolist() == [[0, 1], [2, 1]]
     logits = model(
@@ -470,7 +470,7 @@ def test_v41_generation_uses_its_cache(model):
 def test_v41_packed_projection_matches_independent_weights_and_retains_packed_storage(model):
     layer = model.model.layers[0]
     x = torch.tensor([-2.0, -1.0, 0.0, 0.5] * 8, dtype=torch.bfloat16).unsqueeze(0)
-    for projection in (layer.ffn.experts[0].gate, layer.self_attn.wq_a):
+    for projection in (layer.mlp.experts[0].gate, layer.self_attn.wq_a):
         raw = projection.weight
         if raw.dtype == torch.int8:
             levels = [0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6]
@@ -518,7 +518,7 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
     from gptqmodel_torch.deepseek_v41 import layers as torch_layers
 
     monkeypatch.setattr(torch_layers, "decode_weight", dense_decode)
-    names = ("self_attn.wq_a", "self_attn.wo_a", "self_attn.indexer.wq_b", "ffn.experts.0.gate")
+    names = ("self_attn.wq_a", "self_attn.wo_a", "self_attn.indexer.wq_b", "mlp.experts.0.gate")
     generator = torch.Generator().manual_seed(13)
     fp4_levels = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6]).double()
     for name in names:
@@ -635,7 +635,7 @@ def test_v41_q4nx_rejects_shared_expert_projection(v41_checkpoint):
 
     config = EXL3Config(bits=3, codebook="q4nx", offload_to_disk=False)
     wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quantize_config=config)
-    path = "layers.0.ffn.shared_experts.gate"
+    path = "layers.0.mlp.shared_experts.gate"
     source = wrapped.model.get_submodule(path)
     calibration = CalibrationConfig(dataset=[[4, 7, 8]], min_length=0)
     with pytest.raises(ValueError, match=r"Q4NX supports routed expert projections"):
@@ -656,7 +656,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         pytest.skip("Q4NX encoding requires NVIDIA CUDA")
 
     paths = {
-        f"layers.1.ffn.experts.0.{name}": bits
+        f"layers.1.mlp.experts.0.{name}": bits
         for name, bits in (("gate", 2.5), ("down", 3), ("up", 3.5))
     }
     config = EXL3Config(
@@ -666,7 +666,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
     wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quantize_config=config)
     tokens = torch.tensor([[4, 11, 9]])
     assert torch.isfinite(wrapped(tokens).logits).all()
-    untouched = wrapped.model.layers[1].ffn.experts[1].gate
+    untouched = wrapped.model.layers[1].mlp.experts[1].gate
     original = {path: wrapped.model.get_submodule(path) for path in paths}
     observed = {path: [] for path in paths}
 
@@ -694,7 +694,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
             handle.remove()
 
     assert wrapped.quantized and len(report["exl3"]) == len(paths)
-    assert wrapped.model.layers[1].ffn.experts[1].gate is untouched
+    assert wrapped.model.layers[1].mlp.experts[1].gate is untouched
     assert wrapped.model.config.gptqmodel_v41_projections == {
         path: {"bits": bits, "codebook": "q4nx"} for path, bits in paths.items()
     }
@@ -821,7 +821,7 @@ def _replace_v41_experts(checkpoint, *, bits, all_experts=False):
     if all_experts:
         published = [f"layers.0.ffn.experts.{i}.w{j}" for i in range(3) for j in (1, 2, 3)]
     names = [
-        name.replace(".w1", ".gate").replace(".w3", ".up").replace(".w2", ".down")
+        name.replace(".ffn.", ".mlp.").replace(".w1", ".gate").replace(".w3", ".up").replace(".w2", ".down")
         for name in published
     ]
     config["gptqmodel_v41_source_quantization"] = config["quantization_config"]
@@ -855,15 +855,15 @@ def test_v41_q4nx_indexed_projection_load_save(v41_checkpoint, tmp_path):
     tensors = _replace_v41_experts(v41_checkpoint, bits=3.0)
     model = GPTQModel.load(v41_checkpoint, device="cpu", backend="exl3_torch")
     assert model.quantized and model.quantize_config.codebook == "q4nx"
-    ffn = model.model.layers[0].ffn
-    assert isinstance(ffn.experts[0].gate, ExllamaV3TorchLinear)
-    assert ffn.experts[0].up.fp4
+    mlp = model.model.layers[0].mlp
+    assert isinstance(mlp.experts[0].gate, ExllamaV3TorchLinear)
+    assert mlp.experts[0].up.fp4
     output = tmp_path / "q4nx"
     model.save(output, max_shard_size=11000)
     restored = GPTQModel.load(output, device="cpu", backend="exl3_torch")
     for name, source in tensors.items():
         module, _, leaf = name.rpartition(".")
-        module = module.replace(".w1", ".gate").replace(".w3", ".up").replace(".w2", ".down")
+        module = module.replace(".ffn.", ".mlp.").replace(".w1", ".gate").replace(".w3", ".up").replace(".w2", ".down")
         torch.testing.assert_close(getattr(restored.model.get_submodule(module), leaf), source, atol=0, rtol=0)
     tokens = torch.tensor([[4, 11, 9]])
     torch.testing.assert_close(restored(tokens).logits, model(tokens).logits, atol=0, rtol=0)
@@ -873,7 +873,7 @@ def test_v41_q4nx_indexed_projection_load_save(v41_checkpoint, tmp_path):
 def test_v41_q4nx_index_requires_marker_in_payload(v41_checkpoint):
     tensors = _replace_v41_experts(v41_checkpoint, bits=3.0)
     tensors.pop("layers.0.ffn.experts.0.w1.q4nx")
-    missing = "layers.0.ffn.experts.0.gate.q4nx"
+    missing = "layers.0.mlp.experts.0.gate.q4nx"
     save_file(tensors, v41_checkpoint / "experts-q4nx.safetensors")
     with pytest.raises(ValueError, match=missing):
         GPTQModel.load(v41_checkpoint, device="cpu")
@@ -889,7 +889,7 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
 
     tensors = _replace_v41_experts(v41_checkpoint, bits=bits, all_experts=True)
     model = GPTQModel.load(v41_checkpoint, device="cuda", backend="exl3_exllama_v3")
-    layer = model.model.layers[0].ffn
+    layer = model.model.layers[0].mlp
     generator = torch.Generator(device="cuda").manual_seed(1)
     packed_weights = [
         [
