@@ -7,12 +7,12 @@ from contextvars import ContextVar
 from pathlib import Path
 
 import pcre
+from tokenicer.local_asset import copy_assets
 
 from ._framework import PythonBackend
 from .engines import SentencePieceProcessor
 from .engines.sentencepiece import _literal_decode_model
 from .engines.sentencepiece_model_pb2 import NORMAL
-from .legacy_bpe import copy_assets
 
 
 _LANG = pcre.compile(r"^>>[^<>]+<<")

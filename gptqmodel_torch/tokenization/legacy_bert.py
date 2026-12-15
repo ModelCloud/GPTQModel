@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 
 import pcre
+from tokenicer.local_asset import copy_assets
 from tokenizers import (
     Tokenizer,
     decoders,
@@ -20,7 +21,6 @@ from ._framework import TokenizersBackend
 from .engines.sentencepiece import ModelProto, SentencePieceProcessor, _literal_decode_model
 from .engines.sentencepiece_backend import SentencePieceBackend
 from .engines.sentencepiece_model_pb2 import NORMAL
-from .legacy_bpe import copy_assets
 from .saved_graph_encode import SavedGraphEncodeMixin
 
 

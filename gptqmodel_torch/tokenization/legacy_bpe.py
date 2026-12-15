@@ -3,12 +3,12 @@
 """Word-level BPE for the original CTRL and BlenderBot Small vocabularies."""
 
 import json
-import shutil
 from pathlib import Path
 from threading import Lock
 
 import pcre
 from tokenicer.legacy_bpe import EndOfWordBPE, NativeWordBPE, native_bpe_decoder
+from tokenicer.local_asset import copy_assets
 
 from ._framework import PythonBackend
 
@@ -17,19 +17,6 @@ _WORDS = pcre.compile(r"\S+\n?")
 _BEFORE_PUNCT = str.maketrans(
     {char: " " + char for char in ".,!?()"} | {"'": " ' ", "\n": " __newln__ "}
 )
-
-
-def copy_assets(assets, directory, prefix=None):
-    target = Path(directory)
-    saved = []
-    for name, source in assets.items():
-        if source is None:
-            continue
-        filename = target / (f"{prefix}-{name}" if prefix else name)
-        if Path(source).resolve() != filename.resolve():
-            shutil.copyfile(source, filename)
-        saved.append(str(filename))
-    return tuple(saved)
 
 
 def _load_native_ctrl(vocab_file, merges_file):

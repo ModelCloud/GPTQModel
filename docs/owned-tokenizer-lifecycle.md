@@ -12,11 +12,13 @@ package-owned class. Checkpoint `auto_map`, `trust_remote_code` and
 owned class retain the selected model config and disable checkpoint Python
 when the model has a local loader.
 
-Reusable tokenization machinery lives upstream in TokeNicer 0.1.10.
+Reusable tokenization machinery lives upstream in TokeNicer 0.1.11.
 `tokenicer.runtime` owns the verified saved-graph encoder and the native
 ByteLevel, ByteFallback, Fuse, delimiter and Qwen decode state.
 `tokenicer.legacy_bpe` owns end-of-word pair-ranked BPE and native decode
-tables for legacy assets. `tokenicer.local_asset`
+tables for legacy assets. `tokenicer.legacy_japanese` and
+`tokenicer.legacy_moses` own the GPT-NeoX-Japanese and Moses legacy tokenizer
+helpers. `tokenicer.local_asset`
 owns saved-graph profile qualification, versioned graph selection, legacy
 Metaspace cache preparation and ByteLevel BPE binding. `tokenicer.metadata`
 owns special-token override precedence, `tokenicer.chat` owns raw chat-result

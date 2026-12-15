@@ -10,14 +10,13 @@ from pathlib import Path
 from tokenicer.local_asset import (
     _QWEN_PRETOKENIZE,
     _has_simple_added_tokens,
+    named_special_tokens,
     normalize_legacy_metaspace,
     serialized_graph_profile,
 )
 
 
 __all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
-
-_SPECIAL_TOKEN_FIELDS = ("bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token")
 
 
 def load_chat_template(*args, **kwargs):
@@ -89,12 +88,6 @@ def _local_file(filename):
     return path
 
 
-def _named_special_tokens(config):
-    tokens = [config.get(label) for label in _SPECIAL_TOKEN_FIELDS]
-    tokens.extend(config.get("additional_special_tokens") or [])
-    return {token["content"] if isinstance(token, dict) else token for token in tokens if token is not None}
-
-
 def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
     vocab = _local_file(vocab_file)
@@ -153,7 +146,7 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     ])
     backend.decoder = decoders.ByteLevel()
 
-    named_specials = _named_special_tokens(config)
+    named_specials = named_special_tokens(config)
     # The Dream reference omits only named specials during decode. Its other
     # marked tokens still round trip literally while remaining single tokens.
     for token_id, fields in sorted(config["added_tokens_decoder"].items(), key=lambda entry: int(entry[0])):

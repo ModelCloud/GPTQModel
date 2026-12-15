@@ -3,31 +3,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Moses word tokenization and end-of-word BPE for the released XLM and BioGPT assets."""
 
-import json
 import unicodedata
-from functools import lru_cache
 from pathlib import Path
 
-from tokenicer.legacy_bpe import NativeWordBPE, native_bpe_decoder
+from tokenicer.legacy_bpe import native_bpe_decoder
+from tokenicer.legacy_moses import (
+    ROMANIAN_TRANSLATION,
+    MosesBPE,
+    moses_detokenize,
+    moses_tokenize,
+    moses_tools,
+)
+from tokenicer.local_asset import copy_assets
 
 from ._framework import PythonBackend
-from .legacy_bpe import copy_assets
-
-
-@lru_cache(maxsize=64)
-def _moses(language):
-    try:
-        from sacremoses import MosesDetokenizer, MosesPunctNormalizer, MosesTokenizer
-    except ImportError as error:
-        raise ImportError("BioGPT and XLM tokenization require 'sacremoses'.") from error
-    return (
-        MosesPunctNormalizer(lang=language, pre_replace_unicode_punct=True, post_remove_control_chars=True),
-        MosesTokenizer(lang=language),
-        MosesDetokenizer(lang=language),
-    )
-
-
-_ROMANIAN = str.maketrans("ȘșŞşȚțŢţĂăÎîÂâ", "SsSsTtTtAaIiAa")
 
 
 class _MosesBPE(PythonBackend):
@@ -36,48 +25,45 @@ class _MosesBPE(PythonBackend):
 
     def __init__(self, vocab_file, merges_file, **kwargs):
         self.files = {"vocab.json": vocab_file, "merges.txt": merges_file}
-        self.encoder = json.loads(Path(vocab_file).read_text(encoding="utf-8"))
-        self.decoder = {value: word for word, value in self.encoder.items()}
-        self._bpe = NativeWordBPE(merges_file, self.encoder)
+        self._codec = MosesBPE(vocab_file, merges_file)
+        self._bpe = self._codec.bpe
         super().__init__(**kwargs)
         self._native_decoder = (
-            native_bpe_decoder(self._decoder)
+            native_bpe_decoder(self._codec.decoder)
             if type(self) in (BioGptTokenizer, XLMTokenizer)
             else None
         )
 
-    def _pieces(self, words):
-        result = []
-        for word in words:
-            split = self._bpe.split(word)
-            if split:
-                result.extend(split[:-1])
-                result.append(split[-1] + "</w>")
-        return result
-
     @property
-    def vocab_size(self):
-        return len(self.encoder)
-
-    def get_vocab(self):
-        return self.encoder | self.added_tokens_encoder
-
-    def _convert_token_to_id(self, token):
-        return self.encoder.get(token, self.encoder[self.unk_token])
+    def encoder(self):
+        return self._codec.encoder
 
     @property
     def decoder(self):
         # Callers may mutate the returned mapping in place.
         self._native_decoder = None
-        return self._decoder
+        return self._codec.decoder
 
     @decoder.setter
     def decoder(self, value):
         self._native_decoder = None
-        self._decoder = value
+        self._codec.decoder = value
+
+    def _pieces(self, words):
+        return self._codec.pieces(words)
+
+    @property
+    def vocab_size(self):
+        return self._codec.vocab_size
+
+    def get_vocab(self):
+        return self._codec.get_vocab() | self.added_tokens_encoder
+
+    def _convert_token_to_id(self, token):
+        return self._codec.encoder.get(token, self._codec.encoder[self.unk_token])
 
     def _convert_id_to_token(self, index):
-        return self._decoder.get(index, self.unk_token)
+        return self._codec.decoder.get(index, self.unk_token)
 
     def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
         native = self._native_decoder
@@ -89,7 +75,7 @@ class _MosesBPE(PythonBackend):
             and len(token_ids) >= 8
             and "convert_tokens_to_string" not in self.__dict__
             and all(
-                self._decoder.get(token_id) == token.content
+                self._codec.decoder.get(token_id) == token.content
                 for token_id, token in self._added_tokens_decoder.copy().items()
             )
         ):
@@ -119,7 +105,7 @@ class _MosesBPE(PythonBackend):
         )
 
     def convert_tokens_to_string(self, tokens):
-        return "".join(tokens).replace("</w>", " ").strip()
+        return self._codec.convert_tokens_to_string(tokens)
 
     def get_special_tokens_mask(self, token_ids_0, token_ids_1=None, already_has_special_tokens=False):
         if already_has_special_tokens:
@@ -134,20 +120,36 @@ class _MosesBPE(PythonBackend):
         return copy_assets(self.files, save_directory, filename_prefix)
 
 
-
 class BioGptTokenizer(_MosesBPE):
-    def __init__(self, vocab_file, merges_file, unk_token="<unk>", bos_token="<s>", eos_token="</s>",
-                 sep_token="</s>", pad_token="<pad>", **kwargs):
-        super().__init__(vocab_file, merges_file, unk_token=unk_token, bos_token=bos_token, eos_token=eos_token,
-                         sep_token=sep_token, pad_token=pad_token, **kwargs)
+    def __init__(
+        self,
+        vocab_file,
+        merges_file,
+        unk_token="<unk>",
+        bos_token="<s>",
+        eos_token="</s>",
+        sep_token="</s>",
+        pad_token="<pad>",
+        **kwargs,
+    ):
+        super().__init__(
+            vocab_file,
+            merges_file,
+            unk_token=unk_token,
+            bos_token=bos_token,
+            eos_token=eos_token,
+            sep_token=sep_token,
+            pad_token=pad_token,
+            **kwargs,
+        )
 
     def _tokenize(self, text, bypass_tokenizer=False, **kwargs):
-        words = text.split() if bypass_tokenizer else _moses("en")[1].tokenize(text, aggressive_dash_splits=True)
+        words = text.split() if bypass_tokenizer else moses_tokenize(text, "en", aggressive_dash_splits=True)
         return self._pieces(words)
 
     def convert_tokens_to_string(self, tokens):
         words = super().convert_tokens_to_string(tokens).split()
-        return _moses("en")[2].detokenize(words)
+        return moses_detokenize(words, "en")
 
     def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1=None):
         sequence = [self.sep_token_id, *token_ids_0]
@@ -158,9 +160,22 @@ class BioGptTokenizer(_MosesBPE):
 
 
 class XLMTokenizer(_MosesBPE):
-    def __init__(self, vocab_file, merges_file, unk_token="<unk>", bos_token="<s>", sep_token="</s>",
-                 pad_token="<pad>", cls_token="</s>", mask_token="<special1>", lang2id=None, id2lang=None,
-                 do_lowercase_and_remove_accent=True, extra_special_tokens=None, **kwargs):
+    def __init__(
+        self,
+        vocab_file,
+        merges_file,
+        unk_token="<unk>",
+        bos_token="<s>",
+        sep_token="</s>",
+        pad_token="<pad>",
+        cls_token="</s>",
+        mask_token="<special1>",
+        lang2id=None,
+        id2lang=None,
+        do_lowercase_and_remove_accent=True,
+        extra_special_tokens=None,
+        **kwargs,
+    ):
         additional = kwargs.pop("additional_special_tokens", None)
         if extra_special_tokens is None:
             extra_special_tokens = additional if additional is not None else [f"<special{i}>" for i in range(10)]
@@ -168,15 +183,26 @@ class XLMTokenizer(_MosesBPE):
         self.id2lang = id2lang
         self.do_lowercase_and_remove_accent = do_lowercase_and_remove_accent
         self.ja_word_tokenizer = None
-        super().__init__(vocab_file, merges_file, unk_token=unk_token, bos_token=bos_token, sep_token=sep_token,
-                         pad_token=pad_token, cls_token=cls_token, mask_token=mask_token, lang2id=lang2id,
-                         id2lang=id2lang, do_lowercase_and_remove_accent=do_lowercase_and_remove_accent,
-                         extra_special_tokens=extra_special_tokens, **kwargs)
+        super().__init__(
+            vocab_file,
+            merges_file,
+            unk_token=unk_token,
+            bos_token=bos_token,
+            sep_token=sep_token,
+            pad_token=pad_token,
+            cls_token=cls_token,
+            mask_token=mask_token,
+            lang2id=lang2id,
+            id2lang=id2lang,
+            do_lowercase_and_remove_accent=do_lowercase_and_remove_accent,
+            extra_special_tokens=extra_special_tokens,
+            **kwargs,
+        )
 
     def _tokenize(self, text, lang="en", bypass_tokenizer=False, **kwargs):
         if bypass_tokenizer:
             return self._pieces(text.split())
-        normalizer, tokenizer, _ = _moses(lang)
+        normalizer, tokenizer, _ = moses_tools(lang)
         if lang == "zh":
             import rjieba
 
@@ -195,7 +221,7 @@ class XLMTokenizer(_MosesBPE):
                 words = self.ja_word_tokenizer.getWS(text)
             else:
                 if lang == "ro":
-                    text = text.translate(_ROMANIAN)
+                    text = text.translate(ROMANIAN_TRANSLATION)
                 words = tokenizer.tokenize(text, escape=False)
         if self.do_lowercase_and_remove_accent:
             normalized = unicodedata.normalize("NFD", " ".join(words).lower())
