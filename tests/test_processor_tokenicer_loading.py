@@ -142,3 +142,37 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
         )
     ]
     assert captured["tokenizer"] is tokenizer
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "gptqmodel.models.definitions.cohere_compass.CohereCompassQModel",
+        "gptqmodel.models.definitions.exaone4.Exaone4_5QModel",
+        "gptqmodel.models.definitions.internvl.InternVLQModel",
+        "gptqmodel.models.definitions.ovis2.Ovis2QModel",
+        "gptqmodel.models.definitions.qwen2_audio.Qwen2AudioGPTQ",
+        "gptqmodel.models.definitions.qwen3_omni_moe.Qwen3OmniMoeGPTQ",
+    ],
+)
+def test_definition_load_processor_reuses_normalized_tokenizer(definition, monkeypatch):
+    import importlib
+
+    from gptqmodel.models.local import LocalModelLoader
+
+    module_name, _, class_name = definition.rpartition(".")
+    model_cls = getattr(importlib.import_module(module_name), class_name)
+    calls = []
+
+    def load_processor(self, path, **kwargs):
+        calls.append((path, kwargs))
+        return "processor"
+
+    monkeypatch.setattr(LocalModelLoader, "load_processor", load_processor)
+    model = object.__new__(model_cls)
+    model.model = SimpleNamespace(config="config")
+    model.tokenizer = SimpleNamespace(tokenizer="normalized")
+    model.model_local_path = "checkpoint"
+
+    assert model.load_processor() == "processor"
+    assert calls == [("checkpoint", {"config": "config", "tokenizer": "normalized"})]
