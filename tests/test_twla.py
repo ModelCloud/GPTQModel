@@ -803,6 +803,31 @@ def test_activation_quantizer_saturates_infinite_endpoints(device):
 
 
 @pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("value", [1e20, 1e300, float(torch.finfo(torch.float64).max)])
+def test_activation_quantizer_accepts_float64_inputs(device, value):
+    """FP64 inputs use the FP32 working range without overflowing clamp bounds."""
+
+    x = torch.tensor([[value, -value, 0.0, 1.0]], dtype=torch.float64, device=device)
+    out = quantize_activation(x, 4, group_size=4)
+    assert out.dtype == torch.float64
+    assert out.shape == x.shape
+    assert torch.isfinite(out).all()
+    assert not torch.isnan(out).any()
+    assert float(out.abs().max()) <= torch.finfo(torch.float32).max
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+def test_activation_quantizer_float64_nonfinite_boundaries(device):
+    x = torch.zeros((2, 16), dtype=torch.float64, device=device)
+    x[0, 0] = float("-inf")
+    x[0, 1] = float("inf")
+    x[1, 0] = float("nan")
+    out = quantize_activation(x, 4, group_size=16)
+    assert torch.isfinite(out[0]).all()
+    assert torch.isnan(out[1]).any()
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 def test_activation_saturation_uses_owned_buffers(dtype, device):
     x = torch.linspace(-2.0, 2.0, 32, device=device, dtype=dtype).reshape(2, 16)

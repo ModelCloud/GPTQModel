@@ -720,7 +720,9 @@ def quantize_activation(
 
     Infinities are saturated to the source dtype's finite range before the
     range fit, because an upstream rotation can overflow the activation dtype
-    even when every source value is finite.  NaN is left to propagate.
+    even when every source value is finite.  FP64 inputs are accepted but
+    computed in FP32, so they saturate to the FP32 finite range.  NaN is left
+    to propagate.
     """
 
     if bits >= 16:
@@ -731,11 +733,14 @@ def quantize_activation(
         raise ValueError("activation clip must be in (0, 1]")
     if eps <= 0.0:
         raise ValueError("activation eps must be positive")
+    wide = x.float()
     if x.is_floating_point():
         limit = torch.finfo(x.dtype).max
     else:
         limit = torch.finfo(torch.float32).max
-    wide = x.float()
+    # ``wide`` is FP32, so a wider source dtype (FP64) must use the working
+    # dtype's finite bound; passing an FP64 bound to clamp raises on conversion.
+    limit = min(limit, torch.finfo(wide.dtype).max)
     # An upstream rotation can overflow the activation dtype even when every
     # source value is finite.  Saturate those infinities before the range fit;
     # NaN is left untouched so non-finite inputs still surface.
