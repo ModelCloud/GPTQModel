@@ -577,6 +577,17 @@ __global__ void Marlin(
   b_gl_rd += b_gl_rd_delta_o * slice_row;
   auto b_sh_wr = threadIdx.x * b_thread_vecs;
   auto b_sh_rd = threadIdx.x * b_thread_vecs;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+  // 8-bit weights fetch two 16-byte vectors per thread, so consecutive lanes
+  // land on every other int4 slot and serialize two-way in shared memory.
+  // Swap the two vectors of an alternate lane in each 8-lane group and
+  // precompute both slot offsets so the hot loop does not repeat the XOR.
+  // Four-bit weights fetch a single vector and keep their original layout.
+  // Restricted to SM120+: SM89 keeps its original layout and codegen.
+  const int b_sh_swz = (b_thread_vecs == 2) ? (((int)threadIdx.x >> 2) & 1) : 0;
+  const int b_sh_off0 = threadIdx.x * b_thread_vecs + b_sh_swz;
+  const int b_sh_off1 = threadIdx.x * b_thread_vecs + (1 - b_sh_swz);
+#endif
 
   // For act_order
   constexpr int k_iter_size = tb_k / b_sh_wr_iters;
@@ -810,7 +821,12 @@ __global__ void Marlin(
       for (int i = 0; i < b_sh_wr_iters; i++) {
   #pragma unroll
         for (int j = 0; j < b_thread_vecs; j++) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+          const int b_sh_wr_j = (j == 0) ? b_sh_off0 : b_sh_off1;
+          cp_async4(&sh_b_stage[b_sh_wr_delta * i + b_sh_wr_j], B_ptr[i] + j);
+#else
           cp_async4(&sh_b_stage[b_sh_wr_delta * i + b_sh_wr + j], B_ptr[i] + j);
+#endif
         }
 
         B_ptr[i] += b_gl_rd_delta_o;
@@ -916,8 +932,14 @@ __global__ void Marlin(
 
   #pragma unroll
     for (int i = 0; i < b_thread_vecs; i++) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+      const int b_sh_rd_i = (i == 0) ? b_sh_off0 : b_sh_off1;
+      frag_b_quant[k % 2][i] = *reinterpret_cast<I4*>(
+          &sh_b_stage[b_sh_rd_delta * (k % b_sh_wr_iters) + b_sh_rd_i]);
+#else
       frag_b_quant[k % 2][i] = *reinterpret_cast<I4*>(
           &sh_b_stage[b_sh_rd_delta * (k % b_sh_wr_iters) + b_sh_rd + i]);
+#endif
     }
   };
 
