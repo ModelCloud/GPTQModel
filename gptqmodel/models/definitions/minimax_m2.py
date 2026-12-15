@@ -117,7 +117,7 @@ class MiniMaxQModel(BaseQModel):
                 "norm:!:nosrc",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
-            "shared_mlp": ("gate:0", "up:0", "down:1"),
+            "shared_experts": ("gate:0", "up:0", "down:1"),
             "coefficient": ("coefficient:!",),
             "mlp:moe": {  # MoE module
                 "router": ("router:!",),
@@ -127,3 +127,11 @@ class MiniMaxQModel(BaseQModel):
             },
         },
     ]
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return name.replace(".shared_mlp.", ".shared_experts.")
+
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        return name.replace(".shared_experts.", ".shared_mlp.")

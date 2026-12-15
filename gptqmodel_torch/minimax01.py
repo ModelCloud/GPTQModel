@@ -72,10 +72,10 @@ class _MiniMax01Layer(_Layer):
         self.mlp_alpha = config.get("mlp_alpha_factor", 1.0)
         self.mlp_beta = config.get("mlp_beta_factor", 1.0)
         if config["shared_intermediate_size"]:
-            self.shared_mlp = _MLP(config, group)
+            self.shared_experts = _MLP(config, group)
             self.coefficient = nn.Linear(config["hidden_size"], 1, bias=False)
         else:
-            self.shared_mlp = None
+            self.shared_experts = None
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)
@@ -87,9 +87,9 @@ class _MiniMax01Layer(_Layer):
         x = (h if self.postnorm else x) * self.attn_alpha + update * self.attn_beta
         h = self.post_attention_layernorm(x)
         update = self.mlp(h)
-        if self.shared_mlp is not None:
+        if self.shared_experts is not None:
             coefficient = F.linear(h.float(), self.coefficient.weight.float()).sigmoid().to(h.dtype)
-            update = update * (1 - coefficient) + self.shared_mlp(h) * coefficient
+            update = update * (1 - coefficient) + self.shared_experts(h) * coefficient
         return (h if self.postnorm else x) * self.mlp_alpha + update * self.mlp_beta
 
 
@@ -99,6 +99,10 @@ class StandaloneMiniMax01(HybridDecoder, StandaloneMixtral):
     expert_checkpoint_family = "MiniMax-Text-01"
     final_norm_name = "norm"
     mask_single_recurrent_token = True
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".shared_experts.", ".shared_mlp.")
 
     def __init__(self, config):
         settings = {"block_size": 256, "postnorm": True, "shared_intermediate_size": 0, **config}

@@ -22,11 +22,11 @@
         "post_attention_layernorm:!"
       ],
       [
-        "shared_mlp.gate",
-        "shared_mlp.up"
+        "shared_experts.gate",
+        "shared_experts.up"
       ],
       [
-        "shared_mlp.down"
+        "shared_experts.down"
       ],
       [
         "coefficient:!"

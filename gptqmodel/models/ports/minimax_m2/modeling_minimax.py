@@ -129,7 +129,7 @@ class MiniMaxText01Attention(MiniMaxAttention):
         return self.out(output.reshape(*input_shape, -1).contiguous()), weights
 
 
-class MiniMaxText01SharedMLP(nn.Module):
+class MiniMaxText01SharedExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
@@ -147,7 +147,7 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
         self.postnorm = config.postnorm
         self.shared_moe = config.shared_intermediate_size > 0
         if self.shared_moe:
-            self.shared_mlp = MiniMaxText01SharedMLP(config)
+            self.shared_experts = MiniMaxText01SharedExperts(config)
             self.coefficient = nn.Linear(config.hidden_size, 1, bias=False)
         attention_cls = (
             MiniMaxText01Attention if self.block_type == "full_attention" else MiniMaxText01LightningAttention
@@ -187,7 +187,7 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
             coefficient = (
                 F.linear(hidden_states.float(), self.coefficient.weight.float()).sigmoid().to(hidden_states.dtype)
             )
-            routed = routed * (1 - coefficient) + self.shared_mlp(hidden_states) * coefficient
+            routed = routed * (1 - coefficient) + self.shared_experts(hidden_states) * coefficient
         return residual * self.mlp_alpha_factor + routed * self.mlp_beta_factor
 
 
