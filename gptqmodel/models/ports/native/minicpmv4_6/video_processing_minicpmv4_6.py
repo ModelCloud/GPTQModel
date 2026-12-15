@@ -25,9 +25,9 @@ from functools import partial
 import numpy as np
 from huggingface_hub.dataclasses import validate_typed_dict
 
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import divide_to_patches
-from transformers.image_utils import SizeDict
+from ...runtime import SizeDict
 from ...runtime import PILImageResampling, validate_kwargs
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from ...runtime import VideosKwargs
@@ -36,7 +36,7 @@ from ...runtime import is_torch_available
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
-from transformers.video_processing_utils import BaseVideoProcessor
+from ...runtime import BaseVideoProcessor
 from ...runtime import VideoInput, VideoMetadata, group_videos_by_shape, reorder_videos
 
 

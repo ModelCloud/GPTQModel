@@ -98,13 +98,14 @@
          The image token index to encode the start of image.
 --- a/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
-@@ -23,9 +23,13 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -22,9 +22,14 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -117,13 +118,14 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
-@@ -20,9 +20,13 @@
- from transformers.image_processing_backends import PilBackend
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+@@ -19,9 +19,14 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -136,11 +138,12 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
-@@ -21,13 +21,14 @@
+@@ -20,13 +20,15 @@
+ import numpy as np
  
  from ...runtime import ImageInput
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import MultiModalData, ProcessingKwargs, Unpack
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import TextInput
@@ -154,7 +157,7 @@
  
  
  @auto_docstring
-@@ -204,7 +205,7 @@
+@@ -203,7 +205,7 @@
          if "video_processor" not in original_kwargs:
              # `VideoProcessor.from_dict()`` doesn't work for this model
              # so load it `from_pretrained` unless user passes their own video-processor
@@ -165,15 +168,16 @@
          processor_dict, kwargs = cls._resolve_subprocessors(
 --- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
-@@ -28,26 +28,18 @@
+@@ -27,27 +27,19 @@
+ from torchvision.transforms.functional import pil_to_tensor, to_pil_image
  
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
+ from ...runtime import BatchFeature
 -from ...runtime import (
 -    OPENAI_CLIP_MEAN,
 -    OPENAI_CLIP_STD,
 -    ChannelDimension,
 -    PILImageResampling,
+-    SizeDict,
 -    get_image_size,
 -    validate_kwargs,
 -)
@@ -189,6 +193,7 @@
 -)
 -from transformers.utils.hub import cached_file, resolve_revision
 -from ...runtime import is_torchvision_available, is_tracing
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension
 +from ...runtime import PILImageResampling, get_image_size, validate_kwargs
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
@@ -201,6 +206,6 @@
 +from .....utils.hub import cached_file, resolve_revision
 +from ...runtime import is_torchvision_available
 +from ...runtime import is_tracing
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import (
      VideoInput,

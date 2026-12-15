@@ -17,8 +17,8 @@
 
 import numpy as np
 
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import SequenceFeatureExtractor
+from ...runtime import BatchFeature
 from ...runtime import is_torch_available
 from ...runtime import TensorType
 

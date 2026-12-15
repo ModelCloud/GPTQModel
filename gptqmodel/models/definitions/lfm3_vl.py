@@ -5,7 +5,7 @@
 
 from collections.abc import Mapping
 
-from transformers import BatchFeature, ProcessorMixin
+from gptqmodel.models.ports.runtime import BatchFeature, ProcessorMixin
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel, generate_node_for_awq_scaling

@@ -20,7 +20,7 @@ Processor class for DeepSeek-OCR-2.
 import math
 
 from ...runtime import make_flat_list_of_images
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from transformers.tokenization_utils_base import TextInput
 from ...runtime import auto_docstring

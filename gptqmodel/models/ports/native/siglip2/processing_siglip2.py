@@ -17,7 +17,7 @@
 Image/Text processor class for SigLIP2.
 """
 
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import ProcessingKwargs
 from ...runtime import auto_docstring
 from ...runtime import deprecate_attr

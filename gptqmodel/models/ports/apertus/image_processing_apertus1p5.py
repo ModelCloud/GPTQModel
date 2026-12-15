@@ -16,17 +16,17 @@ import math
 
 import torch
 from torchvision.transforms.v2 import functional as tvF
-from transformers.image_processing_backends import TorchvisionBackend
-from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import SizeDict
 
 from ..runtime import (
     IMAGENET_STANDARD_MEAN,
     IMAGENET_STANDARD_STD,
+    BatchFeature,
     ImageInput,
     ImagesKwargs,
     PILImageResampling,
+    SizeDict,
     TensorType,
+    TorchvisionBackend,
     Unpack,
     auto_docstring,
     group_images_by_shape,

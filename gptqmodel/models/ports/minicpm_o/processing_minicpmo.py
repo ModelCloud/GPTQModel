@@ -22,14 +22,15 @@ import numpy as np
 import pcre
 import torch
 from PIL import Image
-from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
-from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
 from ..runtime import (
+    BaseImageProcessor,
+    BatchFeature,
     ChannelDimension,
     ImageInput,
+    ProcessorMixin,
     TensorType,
     infer_channel_dimension_format,
     is_torch_device,

@@ -12,9 +12,10 @@ import PIL.Image
 import PIL.ImageSequence
 import torch
 from PIL import Image
-from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
 
 from ..runtime import (
+    BaseImageProcessor,
+    BatchFeature,
     ChannelDimension,
     TensorType,
     infer_channel_dimension_format,

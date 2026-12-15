@@ -114,8 +114,8 @@
 +++ b/gemma3n/feature_extraction_gemma3n.py
 @@ -21,7 +21,8 @@
  
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import PaddingStrategy, TensorType, logging
 +from ...runtime import logging
 +from ...runtime import PaddingStrategy, TensorType
@@ -124,11 +124,12 @@
  logger = logging.get_logger(__name__)
 --- a/gemma3n/processing_gemma3n.py
 +++ b/gemma3n/processing_gemma3n.py
-@@ -20,7 +20,8 @@
- from transformers.feature_extraction_utils import BatchFeature
+@@ -19,7 +19,9 @@
+ 
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import MultiModalData, ProcessingKwargs, Unpack
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

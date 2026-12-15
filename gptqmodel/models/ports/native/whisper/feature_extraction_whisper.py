@@ -21,8 +21,8 @@ import numpy as np
 
 from transformers import is_torch_available
 from ...runtime import mel_filter_bank, spectrogram, window_function
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.feature_extraction_utils import BatchFeature
+from ...runtime import SequenceFeatureExtractor
+from ...runtime import BatchFeature
 from ...runtime import logging
 from ...runtime import TensorType
 

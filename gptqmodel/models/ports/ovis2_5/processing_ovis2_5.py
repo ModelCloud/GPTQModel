@@ -7,10 +7,11 @@ import os
 from typing import Dict, List, Union
 
 import torch
-from transformers import ProcessorMixin
-from transformers.feature_extraction_utils import BatchFeature
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
+from ..runtime import BatchFeature
 from .configuration_ovis2_5 import Ovis2_5_Config
 from .vision_ovis2_5 import (
     IMAGE_PLACEHOLDER,

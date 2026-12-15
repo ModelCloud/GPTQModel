@@ -1,13 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch.nn import functional as F
-from transformers.image_processing_backends import TorchvisionBackend
-from transformers.image_processing_utils import BatchFeature, get_patch_output_size, select_best_resolution
-from transformers.image_utils import SizeDict
-from transformers.processing_utils import ProcessorMixin
 
 from ..native.auto import NativeTokenizer
-from ..runtime import ChannelDimension, ImagesKwargs, PILImageResampling, divide_to_patches
+from ..runtime import (
+    BatchFeature,
+    ChannelDimension,
+    ImagesKwargs,
+    PILImageResampling,
+    ProcessorMixin,
+    SizeDict,
+    TorchvisionBackend,
+    divide_to_patches,
+    get_patch_output_size,
+    select_best_resolution,
+)
 
 
 class _ImageKwargs(ImagesKwargs, total=False):

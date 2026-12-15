@@ -54,13 +54,14 @@
          The number of tokens per image embedding.
 --- a/gemma3/image_processing_gemma3.py
 +++ b/gemma3/image_processing_gemma3.py
-@@ -25,9 +25,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -24,9 +24,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -72,19 +73,21 @@
  class Gemma3ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma3/image_processing_pil_gemma3.py
 +++ b/gemma3/image_processing_pil_gemma3.py
-@@ -23,15 +23,12 @@
- from transformers.image_processing_backends import PilBackend
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
+@@ -22,16 +22,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
 -from ...runtime import (
 -    IMAGENET_STANDARD_MEAN,
 -    IMAGENET_STANDARD_STD,
 -    ImageInput,
 -    PILImageResampling,
+-    SizeDict,
 -    get_image_size,
 -)
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling, get_image_size
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -96,11 +99,12 @@
  # Adapted from gptqmodel.models.ports.native.gemma3.image_processing_gemma3.Gemma3ImageProcessorKwargs
 --- a/gemma3/processing_gemma3.py
 +++ b/gemma3/processing_gemma3.py
-@@ -18,7 +18,8 @@
- from transformers.feature_extraction_utils import BatchFeature
+@@ -17,7 +17,9 @@
+ 
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import MultiModalData, ProcessingKwargs, Unpack
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

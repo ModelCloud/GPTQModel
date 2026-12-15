@@ -25,8 +25,8 @@ import torch
 from PIL import Image, ImageOps
 from torch.nn.utils.rnn import pad_sequence
 from transformers import PreTrainedTokenizerBase
-from transformers.processing_utils import ProcessorMixin
 
+from ..runtime import ProcessorMixin
 from .conversation import get_conv_template
 
 

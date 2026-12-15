@@ -21,9 +21,9 @@ from typing import Union
 import numpy as np
 
 from ...runtime import load_audio
-from transformers.feature_extraction_utils import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import ImageInput
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

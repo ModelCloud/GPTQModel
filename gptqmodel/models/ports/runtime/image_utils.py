@@ -11,6 +11,11 @@ from typing import TYPE_CHECKING, Union
 
 import numpy as np
 
+# Seam: framework image-processing bases check ``isinstance(size, SizeDict)``,
+# so the runtime must keep the exact framework class until those bases are
+# package-owned.
+from transformers.image_utils import SizeDict
+
 from . import logging
 from .generic import ExplicitEnum, is_numpy_array, is_torch_tensor
 from .import_utils import is_vision_available, requires_backends
@@ -298,6 +303,7 @@ __all__ = [
     "ImageInput",
     "ImageType",
     "PILImageResampling",
+    "SizeDict",
     "concatenate_list",
     "get_channel_dimension_axis",
     "get_image_size",

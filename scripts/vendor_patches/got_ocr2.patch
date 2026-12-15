@@ -27,13 +27,14 @@
  
 --- a/got_ocr2/image_processing_got_ocr2.py
 +++ b/got_ocr2/image_processing_got_ocr2.py
-@@ -24,9 +24,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -45,20 +46,22 @@
  class GotOcr2ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/got_ocr2/image_processing_pil_got_ocr2.py
 +++ b/got_ocr2/image_processing_pil_got_ocr2.py
-@@ -23,16 +23,13 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -22,17 +22,14 @@
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
  from ...runtime import to_channel_dimension_format
- from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    OPENAI_CLIP_MEAN,
 -    OPENAI_CLIP_STD,
 -    ChannelDimension,
 -    PILImageResampling,
+-    SizeDict,
 -    get_image_size,
 -    infer_channel_dimension_format,
 -)
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension, infer_channel_dimension_format
 +from ...runtime import PILImageResampling, get_image_size
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
@@ -71,11 +74,12 @@
  # Adapted from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2.GotOcr2ImageProcessorKwargs
 --- a/got_ocr2/processing_got_ocr2.py
 +++ b/got_ocr2/processing_got_ocr2.py
-@@ -21,9 +21,11 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -20,9 +20,12 @@
+ 
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput, get_image_size, is_valid_image
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, TextKwargs, Unpack
+-from ...runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin, TextKwargs, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, TextKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

@@ -6,9 +6,8 @@ from typing import Any, Dict, Optional, Union
 import numpy as np
 import torch
 from PIL import Image
-from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
 
-from ..runtime import TensorType
+from ..runtime import BaseImageProcessor, BatchFeature, TensorType
 from .media_utils import (
     MediaInput,
     TransparentBgConfig,

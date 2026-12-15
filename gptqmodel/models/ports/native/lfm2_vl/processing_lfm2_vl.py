@@ -16,7 +16,7 @@
 import math
 
 from ...runtime import ImageInput, make_flat_list_of_images, make_nested_list_of_images
-from transformers.processing_utils import BatchFeature, ProcessorMixin
+from ...runtime import BatchFeature, ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs, TextKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

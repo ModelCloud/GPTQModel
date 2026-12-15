@@ -75,13 +75,14 @@
  
 --- a/qwen2_vl/image_processing_pil_qwen2_vl.py
 +++ b/qwen2_vl/image_processing_pil_qwen2_vl.py
-@@ -24,9 +24,12 @@
- from transformers.image_processing_backends import PilBackend
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+@@ -23,9 +23,13 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -93,13 +94,14 @@
  # Adapted from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl.Qwen2VLImageProcessorKwargs
 --- a/qwen2_vl/image_processing_qwen2_vl.py
 +++ b/qwen2_vl/image_processing_qwen2_vl.py
-@@ -31,9 +31,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -30,9 +30,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -111,11 +113,14 @@
  class Qwen2VLImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/qwen2_vl/processing_qwen2_vl.py
 +++ b/qwen2_vl/processing_qwen2_vl.py
-@@ -24,7 +24,8 @@
+@@ -22,8 +22,10 @@
+ Processor class for Qwen2-VL.
+ """
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import MultiModalData, ProcessingKwargs
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
@@ -123,13 +128,14 @@
  
 --- a/qwen2_vl/video_processing_qwen2_vl.py
 +++ b/qwen2_vl/video_processing_qwen2_vl.py
-@@ -28,9 +28,13 @@
+@@ -27,9 +27,14 @@
+ import torchvision.transforms.v2.functional as tvF
  
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+ from ...runtime import BatchFeature
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import VideosKwargs
@@ -137,6 +143,6 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
  

@@ -5,8 +5,10 @@
 
 import torch
 from PIL import Image
-from transformers import BaseImageProcessor, ProcessorMixin
-from transformers.feature_extraction_utils import BatchFeature
+
+from gptqmodel.models.ports.runtime import BaseImageProcessor, ProcessorMixin
+
+from ..runtime import BatchFeature
 
 
 class PrismaticImageProcessor(BaseImageProcessor):

@@ -1,9 +1,8 @@
 # Copyright 2026 the HuggingFace Team. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers.processing_utils import ProcessorMixin
-
 from ..native.auto import NativeTokenizer
+from ..runtime import ProcessorMixin
 
 
 class Inkling2Processor(ProcessorMixin):

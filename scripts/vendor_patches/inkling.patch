@@ -98,8 +98,8 @@
 +++ b/inkling/feature_extraction_inkling.py
 @@ -22,7 +22,8 @@
  from ...runtime import mel_filter_bank
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import PaddingStrategy, TensorType, logging
 +from ...runtime import logging
 +from ...runtime import PaddingStrategy, TensorType
@@ -108,12 +108,15 @@
  
 --- a/inkling/image_processing_inkling.py
 +++ b/inkling/image_processing_inkling.py
-@@ -24,8 +24,10 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
- from ...runtime import ImageInput, PILImageResampling, validate_preprocess_arguments
+@@ -22,9 +22,12 @@
+ 
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+-from ...runtime import ImageInput, PILImageResampling, SizeDict, validate_preprocess_arguments
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling, validate_preprocess_arguments
 +from ...runtime import ImagesKwargs
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
@@ -123,11 +126,14 @@
  
 --- a/inkling/processing_inkling.py
 +++ b/inkling/processing_inkling.py
-@@ -17,7 +17,9 @@
+@@ -15,8 +15,11 @@
+ # limitations under the License.
  
- from transformers.processing_utils import ProcessorMixin
- from ...runtime import MultiModalData, ProcessingKwargs
+ 
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, is_torch_available, logging
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import is_torch_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging

@@ -19,7 +19,7 @@ from typing import Any
 
 import torch
 
-from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
+from ...runtime import BaseImageProcessor, BatchFeature
 from ...runtime import to_pil_image
 from ...runtime import ImageInput, make_flat_list_of_images
 from ...runtime import logging

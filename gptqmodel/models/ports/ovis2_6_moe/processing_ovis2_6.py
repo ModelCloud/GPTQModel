@@ -6,7 +6,8 @@
 from types import SimpleNamespace
 
 import torch
-from transformers import ProcessorMixin
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from .vision import (

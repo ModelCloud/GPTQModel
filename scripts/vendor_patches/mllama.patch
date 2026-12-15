@@ -50,19 +50,21 @@
  
 --- a/mllama/image_processing_mllama.py
 +++ b/mllama/image_processing_mllama.py
-@@ -26,15 +26,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -25,16 +25,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images, split_to_tiles
- from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    IMAGENET_STANDARD_MEAN,
 -    IMAGENET_STANDARD_STD,
 -    ImageInput,
 -    PILImageResampling,
+-    SizeDict,
 -    make_nested_list_of_images,
 -)
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -74,20 +76,22 @@
  class MllamaImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/mllama/image_processing_pil_mllama.py
 +++ b/mllama/image_processing_pil_mllama.py
-@@ -25,16 +25,13 @@
+@@ -24,17 +24,14 @@
+ from ...runtime import BatchFeature
  from ...runtime import PaddingMode, get_image_size
  from ...runtime import pad as np_pad
- from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    IMAGENET_STANDARD_MEAN,
 -    IMAGENET_STANDARD_STD,
 -    ChannelDimension,
 -    ImageInput,
 -    PILImageResampling,
+-    SizeDict,
 -    make_nested_list_of_images,
 -)
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import ChannelDimension
 +from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
@@ -100,11 +104,12 @@
  def split_to_tiles_np(image: np.ndarray, num_tiles_height: int, num_tiles_width: int) -> np.ndarray:
 --- a/mllama/processing_mllama.py
 +++ b/mllama/processing_mllama.py
-@@ -21,7 +21,8 @@
- from transformers.feature_extraction_utils import BatchFeature
+@@ -20,7 +20,9 @@
+ 
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import ProcessingKwargs, Unpack
+-from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

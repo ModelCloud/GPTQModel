@@ -1,16 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 import torch
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.image_utils import SizeDict
-from transformers.processing_utils import ProcessorMixin
 
 from ..native.got_ocr2.image_processing_got_ocr2 import (
     GotOcr2ImageProcessor,
     GotOcr2ImageProcessorKwargs,
     get_all_supported_aspect_ratios,
 )
-from ..runtime import make_nested_list_of_images
+from ..runtime import BatchFeature, ProcessorMixin, SizeDict, make_nested_list_of_images
 
 
 class DoclingImageKwargs(GotOcr2ImageProcessorKwargs, total=False):

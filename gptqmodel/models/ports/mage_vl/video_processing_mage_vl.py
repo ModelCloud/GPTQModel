@@ -668,7 +668,7 @@ class MageVLVideoProcessor:
         out_patch_positions = torch.cat(per_video_patch_positions, dim=0)
 
         try:
-            from transformers.feature_extraction_utils import BatchFeature
+            from ..runtime import BatchFeature
 
             return BatchFeature(
                 data={

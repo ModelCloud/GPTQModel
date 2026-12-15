@@ -110,13 +110,14 @@
          Configuration for the vision encoders. Defaults to `UnlimitedOcrVisionConfig()`.
 --- a/unlimited_ocr/image_processing_unlimited_ocr.py
 +++ b/unlimited_ocr/image_processing_unlimited_ocr.py
-@@ -23,9 +23,12 @@
- from transformers.image_processing_backends import TorchvisionBackend
+@@ -22,9 +22,13 @@
+ from ...runtime import BatchFeature
+ from ...runtime import TorchvisionBackend
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
+-from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 +from ...runtime import ImagesKwargs
@@ -126,3 +127,15 @@
  
  
  class UnlimitedOcrImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/unlimited_ocr/processing_unlimited_ocr.py
++++ b/unlimited_ocr/processing_unlimited_ocr.py
+@@ -18,7 +18,8 @@
+ from functools import lru_cache
+ 
+ from ...runtime import make_flat_list_of_images
+-from ...runtime import MultiModalData, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import MultiModalData
+ from transformers.tokenization_utils_base import TextInput
+ from ...runtime import auto_docstring
+ 

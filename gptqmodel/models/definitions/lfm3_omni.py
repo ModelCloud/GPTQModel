@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from transformers import ProcessorMixin
-
+from gptqmodel.models.ports.runtime import ProcessorMixin
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
 from ...utils.model import MODALITY

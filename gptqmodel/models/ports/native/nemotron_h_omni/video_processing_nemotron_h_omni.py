@@ -17,12 +17,12 @@
 
 import math
 
-from transformers.image_processing_base import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import VideosKwargs
 from ...runtime import Unpack
 from ...runtime import is_torch_available
 from ...runtime import auto_docstring
-from transformers.video_processing_utils import BaseVideoProcessor
+from ...runtime import BaseVideoProcessor
 from ...runtime import group_videos_by_shape, reorder_videos
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
-from transformers import ProcessorMixin
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY

@@ -38,8 +38,8 @@ if is_mistral_common_available():
     from mistral_common.tokens.tokenizers.base import SpecialTokenPolicy
 
 from ...runtime import AudioInput, load_audio_as, make_list_of_audio
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessorMixin
+from ...runtime import BatchFeature
+from ...runtime import ProcessorMixin
 from ...runtime import AudioKwargs, ProcessingKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

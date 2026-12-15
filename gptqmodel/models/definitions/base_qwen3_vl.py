@@ -10,7 +10,8 @@ from collections.abc import Mapping, Sized
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch
-from transformers import ProcessorMixin
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import _frame_columns, batched_conversations
 from ...utils.image import extract_vision_info, fetch_image

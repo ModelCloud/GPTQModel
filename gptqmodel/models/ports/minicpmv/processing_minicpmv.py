@@ -12,7 +12,8 @@ import json
 from pathlib import Path
 
 import torch
-from transformers import ProcessorMixin
+
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ....utils.hub import cached_file
 from .configuration_minicpm import MiniCPMVConfig

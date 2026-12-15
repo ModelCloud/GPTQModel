@@ -18,13 +18,13 @@ import math
 import torch
 from torchvision.transforms.v2 import functional as tvF
 
-from transformers.image_processing_utils import BatchFeature
+from ...runtime import BatchFeature
 from ...runtime import PILImageResampling
 from ...runtime import VideosKwargs
 from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
-from transformers.video_processing_utils import BaseVideoProcessor
+from ...runtime import BaseVideoProcessor
 from ...runtime import VideoInput
 
 

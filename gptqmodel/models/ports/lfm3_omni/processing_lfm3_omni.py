@@ -21,12 +21,12 @@ import os
 import numpy as np
 import pcre
 import torch
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessorMixin
 
 from ..runtime import (
     AudioInput,
+    BatchFeature,
     ProcessingKwargs,
+    ProcessorMixin,
     VideosKwargs,
     auto_docstring,
     is_numpy_array,

@@ -149,8 +149,8 @@
 +++ b/gemma4/feature_extraction_gemma4.py
 @@ -23,7 +23,8 @@
  from ...runtime import mel_filter_bank, window_function
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import PaddingStrategy, TensorType, logging
 +from ...runtime import logging
 +from ...runtime import PaddingStrategy, TensorType
@@ -160,8 +160,8 @@
 --- a/gemma4/image_processing_gemma4.py
 +++ b/gemma4/image_processing_gemma4.py
 @@ -21,8 +21,11 @@
- from transformers.image_processing_backends import TorchvisionBackend
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput, PILImageResampling
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
@@ -176,7 +176,7 @@
 --- a/gemma4/image_processing_pil_gemma4.py
 +++ b/gemma4/image_processing_pil_gemma4.py
 @@ -22,8 +22,12 @@
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import BatchFeature
  from ...runtime import resize
  from ...runtime import ImageInput
 -from ...runtime import ImagesKwargs, Unpack
@@ -192,11 +192,12 @@
  if is_vision_available():
 --- a/gemma4/processing_gemma4.py
 +++ b/gemma4/processing_gemma4.py
-@@ -21,9 +21,11 @@
+@@ -20,9 +20,12 @@
+ 
  from ...runtime import AudioInput
  from ...runtime import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import MultiModalData, ProcessingKwargs, Unpack
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
@@ -211,7 +212,7 @@
 @@ -18,16 +18,17 @@
  import torch
  
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import BatchFeature
 -from ...runtime import Unpack, VideosKwargs
 +from ...runtime import VideosKwargs
 +from ...runtime import Unpack
@@ -227,6 +228,6 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoInput
  

@@ -34,12 +34,15 @@
  
 --- a/siglip2/image_processing_pil_siglip2.py
 +++ b/siglip2/image_processing_pil_siglip2.py
-@@ -21,8 +21,10 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
- from ...runtime import ImageInput, PILImageResampling
+@@ -19,9 +19,12 @@
+ 
+ from ...runtime import PilBackend
+ from ...runtime import BatchFeature
+-from ...runtime import ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import ImagesKwargs
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
@@ -49,12 +52,15 @@
  def convert_image_to_patches(image: np.ndarray, patch_size: int) -> np.ndarray:
 --- a/siglip2/image_processing_siglip2.py
 +++ b/siglip2/image_processing_siglip2.py
-@@ -22,8 +22,10 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import SizeDict
- from ...runtime import ImageInput, PILImageResampling
+@@ -20,9 +20,12 @@
+ 
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
+-from ...runtime import ImageInput, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
++from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import ImagesKwargs
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
@@ -62,3 +68,15 @@
  
  
  class Siglip2ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/siglip2/processing_siglip2.py
++++ b/siglip2/processing_siglip2.py
+@@ -17,7 +17,8 @@
+ Image/Text processor class for SigLIP2.
+ """
+ 
+-from ...runtime import ProcessingKwargs, ProcessorMixin
++from ...runtime import ProcessorMixin
++from ...runtime import ProcessingKwargs
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ 

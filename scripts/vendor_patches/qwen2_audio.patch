@@ -35,11 +35,12 @@
  __all__ = ["Qwen2AudioConfig", "Qwen2AudioEncoderConfig"]
 --- a/qwen2_audio/processing_qwen2_audio.py
 +++ b/qwen2_audio/processing_qwen2_audio.py
-@@ -21,7 +21,8 @@
+@@ -20,7 +20,9 @@
+ import numpy as np
  
  from ...runtime import AudioInput
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import ProcessingKwargs, Unpack
+-from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

@@ -103,8 +103,8 @@
 +++ b/gemma4_unified/feature_extraction_gemma4_unified.py
 @@ -19,7 +19,8 @@
  
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import TensorType, is_torch_available
 +from ...runtime import is_torch_available
 +from ...runtime import TensorType
@@ -114,8 +114,8 @@
 --- a/gemma4_unified/image_processing_gemma4_unified.py
 +++ b/gemma4_unified/image_processing_gemma4_unified.py
 @@ -21,8 +21,10 @@
- from transformers.image_processing_backends import TorchvisionBackend
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput, PILImageResampling
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
@@ -128,11 +128,12 @@
  class Gemma4UnifiedImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma4_unified/processing_gemma4_unified.py
 +++ b/gemma4_unified/processing_gemma4_unified.py
-@@ -20,9 +20,11 @@
+@@ -19,9 +19,12 @@
+ 
  from ...runtime import AudioInput
  from ...runtime import ImageInput, make_nested_list_of_images
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import MultiModalData, ProcessingKwargs, Unpack
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
@@ -146,7 +147,7 @@
 +++ b/gemma4_unified/video_processing_gemma4_unified.py
 @@ -20,8 +20,10 @@
  
- from transformers.image_processing_utils import BatchFeature
+ from ...runtime import BatchFeature
  from ...runtime import PILImageResampling
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring
@@ -154,6 +155,6 @@
 +from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import VideoInput
  

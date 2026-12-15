@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from transformers import ProcessorMixin
+from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.image import load_image_from_url
 from ...utils.model import MODALITY

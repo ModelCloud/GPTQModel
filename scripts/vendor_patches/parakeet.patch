@@ -56,8 +56,8 @@
 +++ b/parakeet/feature_extraction_parakeet.py
 @@ -19,7 +19,9 @@
  from ...runtime import mel_filter_bank
- from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
- from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import SequenceFeatureExtractor
+ from ...runtime import BatchFeature
 -from ...runtime import TensorType, is_torch_available, logging
 +from ...runtime import is_torch_available
 +from ...runtime import logging
@@ -80,11 +80,12 @@
          blank_mask = tokens == self.config.blank_token_id
 --- a/parakeet/processing_parakeet.py
 +++ b/parakeet/processing_parakeet.py
-@@ -19,9 +19,11 @@
+@@ -18,9 +18,12 @@
+ from tokenizers.decoders import DecodeStream
  
  from ...runtime import AudioInput, make_list_of_audio
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import ProcessingKwargs, Unpack
+-from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput

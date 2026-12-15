@@ -22,13 +22,14 @@
          Configuration for the RADIO vision encoder. Defaults to a default [`RadioConfig`].
 --- a/nemotron_h_omni/image_processing_nemotron_h_omni.py
 +++ b/nemotron_h_omni/image_processing_nemotron_h_omni.py
-@@ -24,9 +24,12 @@
- from transformers.image_processing_utils import BatchFeature
+@@ -23,9 +23,13 @@
+ from ...runtime import TorchvisionBackend
+ from ...runtime import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
- from transformers.image_utils import SizeDict
--from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import SizeDict
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 +from ...runtime import ImagesKwargs
@@ -40,11 +41,12 @@
  class NemotronH_Omni_Reasoning_V3ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/nemotron_h_omni/processing_nemotron_h_omni.py
 +++ b/nemotron_h_omni/processing_nemotron_h_omni.py
-@@ -24,9 +24,11 @@
- from transformers.feature_extraction_utils import BatchFeature
+@@ -23,9 +23,12 @@
+ from ...runtime import load_audio
+ from ...runtime import BatchFeature
  from ...runtime import ImageInput
- from transformers.processing_utils import ProcessorMixin
--from ...runtime import MultiModalData, ProcessingKwargs, Unpack
+-from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
++from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData, ProcessingKwargs
 +from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
@@ -59,13 +61,13 @@
 @@ -18,8 +18,10 @@
  import math
  
- from transformers.image_processing_base import BatchFeature
+ from ...runtime import BatchFeature
 -from ...runtime import Unpack, VideosKwargs
 -from ...runtime import auto_docstring, is_torch_available
 +from ...runtime import VideosKwargs
 +from ...runtime import Unpack
 +from ...runtime import is_torch_available
 +from ...runtime import auto_docstring
- from transformers.video_processing_utils import BaseVideoProcessor
+ from ...runtime import BaseVideoProcessor
  from ...runtime import group_videos_by_shape, reorder_videos
  

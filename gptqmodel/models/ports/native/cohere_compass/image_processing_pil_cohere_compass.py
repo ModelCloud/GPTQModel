@@ -19,9 +19,9 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from transformers.image_processing_backends import PilBackend
-from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import SizeDict
+from ...runtime import PilBackend
+from ...runtime import BatchFeature
+from ...runtime import SizeDict
 from ...runtime import ImageInput, PILImageResampling
 from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from ...runtime import ImagesKwargs
