@@ -624,3 +624,44 @@ def scaled_accumulation(
     alternate = accum * s_channel
     alternate = alternate * s1
     return torch.where(torch.isfinite(scaled), scaled, alternate)
+
+
+def repair_nonfinite_linear_output(
+    output: torch.Tensor,
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Recompute non-finite entries of a linear output from FP64 operands.
+
+    A finite dot product can exceed the FP32 range and only return to range
+    after the stored bias cancels it (for example BF16 activations near
+    ``2**120`` with a matching negative bias). Only rows containing a
+    non-finite entry are recomputed, and only when the operands themselves are
+    finite, so a genuinely non-finite input keeps the original result.
+
+    ``x`` is ``[..., K]``, ``weight`` is ``[K, N]`` and ``bias`` is optional.
+    The repaired entries are rounded once from FP64 to ``output.dtype``.
+    """
+
+    finite = torch.isfinite(output)
+    if bool(finite.all()):
+        return output
+    if not bool(torch.isfinite(x).all()) or not bool(torch.isfinite(weight).all()):
+        return output
+    if bias is not None and not bool(torch.isfinite(bias).all()):
+        return output
+    flat_output = output.reshape(-1, output.shape[-1])
+    flat_x = x.reshape(-1, x.shape[-1])
+    bad = ~torch.isfinite(flat_output)
+    rows = bad.any(dim=1)
+    if not bool(rows.any()):
+        return output
+    reference = flat_x[rows].double() @ weight.double()
+    if bias is not None:
+        reference = reference + bias.to(device=reference.device, dtype=torch.float64)
+    repaired = flat_output.clone()
+    repaired[rows] = torch.where(
+        bad[rows], reference.to(flat_output.dtype), flat_output[rows]
+    )
+    return repaired.reshape(output.shape)

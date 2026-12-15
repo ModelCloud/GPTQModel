@@ -35,7 +35,7 @@ from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import _torch_left_shift, _torch_right_shift
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_wide_bias, matmul_fp32_reduce
+from ._numerics import linear_wide_bias, matmul_fp32_reduce, repair_nonfinite_linear_output
 from ._runtime_cache import tensor_cache_key
 
 
@@ -2530,12 +2530,16 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                     output = torch.mm(x_flat.float(), weight)
             else:
                 output = torch.mm(x_flat.float(), weight)
-            return (output + bias.float()).to(x_flat.dtype)
+            output = (output + bias.float()).to(x_flat.dtype)
+            return repair_nonfinite_linear_output(output, x_flat, weight, bias)
         if self._use_fp32_gguf_weight(x_flat.dtype, device=x_flat.device):
             # Keep the temporary dense fallback wide until the output
             # (including bias) is rounded once, even under an ambient autocast.
             weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
-            return linear_wide_bias(x_flat, weight.t(), bias)
+            output = linear_wide_bias(x_flat, weight.t(), bias)
+            if bias is not None and x_flat.device.type == "cpu":
+                output = repair_nonfinite_linear_output(output, x_flat, weight, bias)
+            return output
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
         return matmul_fp32_reduce(x_flat, weight, bias=bias)
 
