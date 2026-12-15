@@ -10134,6 +10134,19 @@ class QQQConfig(GPTQConfig):
     def __post_init__(self):
         super().__post_init__()
 
+        if not self.sym:
+            raise ValueError(
+                "QQQConfig: `sym=False` is not supported by the QQQ runtime; "
+                "use `sym=True`."
+            )
+
+        for layer, override in (self.dynamic or {}).items():
+            if isinstance(override, dict) and override.get("sym") is False:
+                raise ValueError(
+                    "QQQConfig: `sym=False` is not supported by the QQQ runtime; "
+                    f"layer `{layer}` must use `sym=True`."
+                )
+
         if self.desc_act:
             if self.group_size == -1:
                 # v7.6.0 and earlier defaulted `desc_act` to True and wrote it

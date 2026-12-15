@@ -130,6 +130,26 @@ def test_qqq_config_rejects_activation_order():
         )
 
 
+def test_qqq_config_rejects_asymmetric_quantization():
+    with pytest.raises(ValueError, match="sym=False"):
+        QQQConfig(
+            bits=4,
+            group_size=128,
+            sym=False,
+            offload_to_disk=False,
+        )
+
+
+def test_qqq_config_rejects_dynamic_asymmetric_override():
+    with pytest.raises(ValueError, match="model.layers.0.self_attn.q_proj"):
+        QQQConfig(
+            bits=4,
+            group_size=128,
+            dynamic={"model.layers.0.self_attn.q_proj": {"sym": False}},
+            offload_to_disk=False,
+        )
+
+
 def test_qqq_per_channel_config_normalizes_activation_order():
     """v7.6.0 wrote ``desc_act=True`` for per-channel QQQ checkpoints (#6179).
 
