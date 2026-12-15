@@ -1258,7 +1258,14 @@ if tl is not None:
             pos = 128 + blocks * 16 + t
             offset = (kvrow.to(tl.int64) * tail_stride + t * D)[:, None] + col[None, :]
             if len(APPEND):
-                if len(APPEND) == 7:
+                if len(APPEND) == 2:
+                    new_k, new_v = APPEND
+                    out_k = TK
+                    out_v = TV
+                    IN_PLACE = True
+                    SHIFT = 0
+                    OUT_STRIDE = tail_stride
+                elif len(APPEND) == 7:
                     new_k, new_v, out_k, out_v, IN_PLACE, SHIFT, OUT_STRIDE = APPEND
                 else:
                     new_k, new_v, out_k, out_v, IN_PLACE, SHIFT, OUT_STRIDE, kb, kh, kd, vb, vh, vd = APPEND
@@ -1267,7 +1274,7 @@ if tl is not None:
                 k = tl.load(TK + offset + SHIFT * D, old[:, None], 0)
                 v = tl.load(TV + offset + SHIFT * D, old[:, None], 0)
                 if (split - 128 // T) == (tail - 1) // T:
-                    if len(APPEND) == 7:
+                    if len(APPEND) != 13:
                         key = tl.load(new_k + kvrow.to(tl.int64) * D + col)
                         value = tl.load(new_v + kvrow.to(tl.int64) * D + col)
                     else:
@@ -1349,7 +1356,7 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit(do_not_specialize=["tail_stride", "blocks", "splits"])
+    @jit(do_not_specialize=["tail_stride", "blocks"])
     def _attention_split(
         Q,
         QR,
@@ -1373,7 +1380,6 @@ if tl is not None:
         blocks,
         tail,
         tail_stride,
-        splits,
         BH: tl.constexpr,
         QH: tl.constexpr,
         GROUP: tl.constexpr,
@@ -1521,7 +1527,7 @@ if tl is not None:
                 accum = _hadamard_vector(accum, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
         elif split >= 384 // T:
             accum = _hadamard_vector(accum * tl.load(SIGNS + col), col, LOG_D) * (D**-0.5)
-        out_row = qrow.to(tl.int64) * splits + split
+        out_row = qrow.to(tl.int64) * tl.num_programs(0) + split
         if G > 1:
             tl.store(PART + out_row[:, None] * D + col[None, :], accum, g[:, None] < GROUP)
             tl.store(LSE + 2 * out_row, m, g < GROUP)
@@ -2065,7 +2071,12 @@ def _packed_attention(
                 direct_ready=direct_ready,
             )
         tail_rows = tail_length if tail_length is not None else tail_k.shape[-2]
-        tail_len = tail_rows + 1 - append[5] if append else tail_rows
+        if append and len(append) > 2:
+            tail_len = tail_rows + 1 - append[5]
+        elif append:
+            tail_len = tail_rows + 1
+        else:
+            tail_len = tail_rows
         tail_stride = tail_k.stride(1)
         mask_tensor = mask if mask is not None else query
         if mask is not None:
@@ -2075,7 +2086,10 @@ def _packed_attention(
         else:
             mask_sig = _tensor_sig(query)
         if append:
-            if internal_aligned:
+            if len(append) == 2:
+                append_sig = (_tensor_sig(append[0]), _tensor_sig(append[1]))
+                append_spec = ()
+            elif internal_aligned:
                 append_sig = (
                     _tensor_sig(append[0]),
                     _tensor_sig(append[1]),
@@ -2089,19 +2103,20 @@ def _packed_attention(
                     _tensor_sig(append[2]),
                     _tensor_sig(append[3]),
                 )
-            append_rest = append[4:]
-            if len(append_rest) == 3:
-                a0, a1, a2 = append_rest
-                append_spec = (
-                    _specialization(a0) if type(a0) is int else a0,
-                    _specialization(a1) if type(a1) is int else a1,
-                    _specialization(a2) if type(a2) is int else a2,
-                )
-            else:
-                append_spec = tuple(
-                    _specialization(value) if type(value) is int else value
-                    for value in append_rest
-                )
+            if len(append) > 2:
+                append_rest = append[4:]
+                if len(append_rest) == 3:
+                    a0, a1, a2 = append_rest
+                    append_spec = (
+                        _specialization(a0) if type(a0) is int else a0,
+                        _specialization(a1) if type(a1) is int else a1,
+                        _specialization(a2) if type(a2) is int else a2,
+                    )
+                else:
+                    append_spec = tuple(
+                        _specialization(value) if type(value) is int else value
+                        for value in append_rest
+                    )
         else:
             append_sig = ()
             append_spec = ()
@@ -2143,7 +2158,6 @@ def _packed_attention(
             blocks,
             tail_len,
             tail_stride,
-            splits,
             batch * heads,
             qheads,
             group,
