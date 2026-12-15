@@ -3,6 +3,7 @@
 
 import json
 
+from tokenicer.runtime import owned_byte_fallback_decode as tokenicer_owned_byte_fallback_decode
 from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizersBackend
 
@@ -52,14 +53,16 @@ def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeyp
 
         return NativeDecoder(), False
 
-    def decoder_strip(descriptor):
-        return False if descriptor["decoders"][0]["prepend_scheme"] == "never" else None
+    def with_builders(backend, **kwargs):
+        return tokenicer_owned_byte_fallback_decode(
+            backend,
+            builders=(build_decoder, lambda ids, _: ids),
+            **kwargs,
+        )
 
-    monkeypatch.setattr(
-        tokenization_xverse, "_native_metaspace_builders", lambda: (decoder_strip, build_decoder, lambda ids, _: ids),
-    )
+    monkeypatch.setattr(tokenization_xverse, "owned_byte_fallback_decode", with_builders)
     actual = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
-    assert _byte_fallback_descriptor(actual._tokenizer) is None
+    assert _byte_fallback_descriptor(actual._tokenizer) is not None
     assert actual._owned_decode.get_warm(False) is _UNSET
     pairs = [" a", "a"]
     options = {"padding": True, "return_offsets_mapping": True, "return_special_tokens_mask": True}
@@ -89,7 +92,7 @@ def test_xverse_owned_metaspace_decode_preserves_release_rules(tmp_path, monkeyp
         patch.setattr(tokenization_xverse, "_MAX_XVERSE_NATIVE_VOCAB_SIZE", 4)
         over_limit = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
         assert type(over_limit) is RustTokenizersBackend
-    monkeypatch.setattr(tokenization_xverse, "_native_metaspace_builders", lambda: None)
+    monkeypatch.setattr(tokenization_xverse, "owned_byte_fallback_decode", lambda _backend, **_kwargs: None)
     saved_graph = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(saved_graph) is tokenization_xverse.TokenizersBackend
     assert saved_graph.decode(row) == reference.decode(row)
