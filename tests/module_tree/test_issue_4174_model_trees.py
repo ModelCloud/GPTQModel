@@ -397,7 +397,7 @@ class _GrinMoeBlock(nn.Module):
 
 def test_grin_moe_declares_the_block_sparse_gate():
     plan = ModulePlan.from_tree(GrinMoeQModel.module_tree)
-    spec = plan.find("block_sparse_moe.router")
+    spec = plan.find("mlp.router")
     assert spec is not None
     assert not spec.quantize
     assert isinstance(_GrinMoeBlock().gate, nn.Linear)

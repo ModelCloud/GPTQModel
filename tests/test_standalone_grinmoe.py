@@ -84,9 +84,9 @@ def test_grin_moe_release_tensor_shapes():
     assert model.layer_windows == (2048,) * 32
     assert len(shapes) == 1957
     assert len(packed) == 32 * (4 + 16 * 3)
-    assert "model.layers.0.block_sparse_moe.experts.0.gate.weight" in shapes
-    assert "model.layers.0.block_sparse_moe.experts.0.up.weight" in shapes
-    assert "model.layers.0.block_sparse_moe.experts.0.down.weight" in shapes
+    assert "model.layers.0.mlp.experts.0.gate.weight" in shapes
+    assert "model.layers.0.mlp.experts.0.up.weight" in shapes
+    assert "model.layers.0.mlp.experts.0.down.weight" in shapes
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
-        "ca1979ddf62cfd2206fedd4b9664fbec429615e39dc3dc1989f6d7fb3ac199f4"
+        "ae08ccb9ea020385c801abceb16bff85ca207287731beb522d0ddba58c8bc672"
     )

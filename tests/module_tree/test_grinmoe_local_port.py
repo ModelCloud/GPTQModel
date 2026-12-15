@@ -31,9 +31,9 @@ def test_actual_checkpoint_owners_plan_roles_lifecycle_and_looper(device, bias, 
     assert {k for k, v in MODEL_MAP.items() if v is GrinMoeQModel} == {"grinmoe"}
     plan = wrapper.module_plan()
     expected_quantized = {f"self_attn.{name}" for name in ("q", "k", "v", "out")}
-    expected_quantized |= {f"block_sparse_moe.experts.{i}.{name}" for i in range(experts)
+    expected_quantized |= {f"mlp.experts.{i}.{name}" for i in range(experts)
                            for name in ("gate", "up", "down")}
-    expected_nonquantized = {"input_layernorm", "post_attention_layernorm", "block_sparse_moe.router"}
+    expected_nonquantized = {"input_layernorm", "post_attention_layernorm", "mlp.router"}
     declared = {name for block in wrapper.simple_layer_modules(config, qcfg) for name in block}
     assert declared == expected_quantized
     awq_declared = {name for block in wrapper.simple_layer_modules(config, qcfg, is_awq_quantize=True)
@@ -50,23 +50,23 @@ def test_actual_checkpoint_owners_plan_roles_lifecycle_and_looper(device, bias, 
                 assert "!" in spec.flags
         hooks = wrapper.moe_lifecycle_hooks
         block = hooks.get_moe_block(layer, wrapper)
-        assert block is layer.block_sparse_moe
+        assert block is layer.mlp
         assert hooks.get_experts_module(block, wrapper) is block.experts
         assert hooks.gate_proj_name == "gate" and hooks.up_proj_name == "up" and hooks.down_proj_name == "down"
     for path, role in (("self_attn.q", "q"), ("self_attn.k", "k"),
                        ("self_attn.v", "v"), ("self_attn.out", "o"),
-                       ("block_sparse_moe.experts.0.gate", "gate"),
-                       ("block_sparse_moe.experts.0.up", "up"),
-                       (f"block_sparse_moe.experts.{experts - 1}.down", "down")):
+                       ("mlp.experts.0.gate", "gate"),
+                       ("mlp.experts.0.up", "up"),
+                       (f"mlp.experts.{experts - 1}.down", "down")):
         assert plan.find(path).roles == (role,)
-    assert plan.find("block_sparse_moe.router").quantize is False
-    assert plan.find("block_sparse_moe.gate") is None
-    assert plan.find("block_sparse_moe.experts.0.gate.undeclared") is None
+    assert plan.find("mlp.router").quantize is False
+    assert plan.find("mlp.gate") is None
+    assert plan.find("mlp.experts.0.gate.undeclared") is None
     assert plan.find("pretend_self_attn.q") is None
-    assert plan.find("block_sparse_moe.experts_extra.0.gate") is None
+    assert plan.find("mlp.experts_extra.0.gate") is None
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = wrapper
-    assert looper._extract_moe_group_key("block_sparse_moe.experts.0.gate") == "block_sparse_moe.experts.0"
+    assert looper._extract_moe_group_key("mlp.experts.0.gate") == "mlp.experts.0"
     assert looper._extract_moe_group_key("self_attn.q") is None
 
 
@@ -86,11 +86,11 @@ def test_awq_scale_folds_preserve_real_layer_output(kv_heads):
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
         assert groups["input_layernorm"][0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
         assert groups["post_attention_layernorm"] == (
-            [f"block_sparse_moe.experts.{i}.{name}" for i in range(experts) for name in ("gate", "up")],
-            ["block_sparse_moe.router"],
+            [f"mlp.experts.{i}.{name}" for i in range(experts) for name in ("gate", "up")],
+            ["mlp.router"],
         )
         for i in range(experts):
-            assert groups[f"block_sparse_moe.experts.{i}.up"][0] == [f"block_sparse_moe.experts.{i}.down"]
+            assert groups[f"mlp.experts.{i}.up"][0] == [f"mlp.experts.{i}.down"]
         # GQA makes v_proj narrower than o_proj's input, so that fold only exists for MHA.
         assert ("self_attn.v" in groups) == (kv_heads == model.config.num_attention_heads)
         if kv_heads == model.config.num_attention_heads:
@@ -128,7 +128,7 @@ CHECKPOINT_KEYS_SHA256 = "63dd0becb39817edce0816c2eda1b0700d48b7d6ff1b5283392f80
 
 def test_checkpoint_router_spelling_maps_both_ways():
     released = "model.layers.0.block_sparse_moe.gate.weight"
-    canonical = "model.layers.0.block_sparse_moe.router.weight"
+    canonical = "model.layers.0.mlp.router.weight"
     assert GrinMoeQModel.checkpoint_key_for_load(released) == canonical
     assert GrinMoeQModel.checkpoint_key_for_save(canonical) == released
     # GPT-QModel-written checkpoints already use the canonical spelling.
@@ -137,4 +137,4 @@ def test_checkpoint_router_spelling_maps_both_ways():
     # Routed experts keep their existing w1/w3/w2 conversion.
     assert GrinMoeQModel.checkpoint_key_for_load(
         "model.layers.0.block_sparse_moe.experts.0.w1.weight"
-    ) == "model.layers.0.block_sparse_moe.experts.0.gate.weight"
+    ) == "model.layers.0.mlp.experts.0.gate.weight"

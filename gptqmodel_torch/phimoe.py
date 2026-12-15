@@ -96,20 +96,20 @@ class StandalonePhimoe(_StandaloneDecoder):
 
 
 def _grinmoe_checkpoint_name(name):
+    name = name.replace(".block_sparse_moe.", ".mlp.")
+    name = name.replace(".mlp.gate.", ".mlp.router.")
     return pcre.sub(
-        r"(\.block_sparse_moe\.experts\.\d+)\.w([123])\.",
+        r"(\.mlp\.experts\.\d+)\.w([123])\.",
         lambda match: f"{match[1]}.{('gate', 'down', 'up')[int(match[2]) - 1]}.",
         name,
     )
 
 
 class _GrinMoeExperts(_SparseMixerExperts):
-    router_name = "gate"
     expert_class = _MLP
 
 
 class _GrinMoeLayer(_SparseMixerLayer):
-    mlp_name = "block_sparse_moe"
     mlp_class = _GrinMoeExperts
 
 

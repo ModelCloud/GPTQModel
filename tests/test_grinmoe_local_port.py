@@ -45,6 +45,7 @@ def poisoned_checkpoint(path, **kwargs):
     state = load_file(payload_path)
     released = {}
     for name, tensor in state.items():
+        name = name.replace(".mlp.", ".block_sparse_moe.")
         name = name.replace(".block_sparse_moe.router.", ".block_sparse_moe.gate.")
         if ".block_sparse_moe.experts." in name:
             for runtime, source in ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")):
@@ -99,7 +100,7 @@ def test_public_dense_load_and_generation(tmp_path, monkeypatch, trust, bypass):
     wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert type(wrapper) is GrinMoeQModel
     assert type(wrapper.model) is GRINMoEForCausalLM
-    assert wrapper.module_plan().find("block_sparse_moe.experts.2.gate").quantize
+    assert wrapper.module_plan().find("mlp.experts.2.gate").quantize
     ids = torch.tensor([[1, 5, 7]])
     torch.testing.assert_close(wrapper.model(ids).logits, model(ids).logits, atol=0, rtol=0)
     assert torch.equal(wrapper.model.generate(ids, max_new_tokens=3, do_sample=False),
@@ -167,12 +168,12 @@ def reference_forward(model, ids, mask, positions, *, window=None):
         attention = (probabilities @ v).transpose(1, 2).reshape(batch, seq, width)
         hidden = hidden + linear(attention, "self_attn.out")
         x = norm(hidden, "post_attention_layernorm").reshape(-1, width)
-        router = linear(x, "block_sparse_moe.router")
+        router = linear(x, "mlp.router")
         weights, experts = reference_routing(router, config.router_jitter_noise)
         result = torch.zeros_like(x)
         for token in range(x.shape[0]):
             for slot in range(2):
-                name = f"block_sparse_moe.experts.{experts[token, slot].item()}."
+                name = f"mlp.experts.{experts[token, slot].item()}."
                 expert = linear(
                     F.silu(linear(x[token], name + "gate")) * linear(x[token], name + "up"),
                     name + "down",
@@ -338,7 +339,7 @@ def test_training_sparsemixer_gradients_and_tuple_outputs():
     ids = torch.tensor([[1, 3, 7, 9], [1, 4, 8, 2]])
     result = model(ids, labels=ids, output_router_logits=True, use_cache=False)
     result.loss.backward()
-    gradients = [layer.block_sparse_moe.router.weight.grad for layer in model.model.layers]
+    gradients = [layer.mlp.router.weight.grad for layer in model.model.layers]
     assert all(g is not None and torch.isfinite(g).all() and g.abs().sum() > 0 for g in gradients)
     model.eval()
     result = model(ids, output_attentions=True, use_cache=False, return_dict=False)
@@ -378,7 +379,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     norm = wrapper.model.model.layers[0].post_attention_layernorm
     norm_weight, norm_bias = norm.weight.detach().float().clone(), norm.bias.detach().float().clone()
     attn_norm_weight = wrapper.model.model.layers[0].input_layernorm.weight.detach().clone()
-    router = wrapper.model.model.layers[0].block_sparse_moe.router.weight.detach().float().clone()
+    router = wrapper.model.model.layers[0].mlp.router.weight.detach().float().clone()
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 7, 8, 9, 5, 3, 6]]),
          "attention_mask": torch.ones(1, 8, dtype=torch.long)},
@@ -390,7 +391,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
         backend=BACKEND.TORCH,
     )
     expected = {"self_attn." + name for name in ("q", "k", "v", "out")}
-    expected |= {f"block_sparse_moe.experts.{i}.{name}" for i in range(3) for name in ("gate", "up", "down")}
+    expected |= {f"mlp.experts.{i}.{name}" for i in range(3) for name in ("gate", "up", "down")}
     layer = wrapper.model.model.layers[0]
     packed = {name for name, module in layer.named_modules() if isinstance(module, AwqTorchLinear)}
     assert packed == expected
@@ -402,7 +403,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     scale = norm_weight / layer.post_attention_layernorm.weight.detach().float()
     assert not torch.allclose(scale, torch.ones_like(scale))
     torch.testing.assert_close(layer.post_attention_layernorm.bias.float() * scale, norm_bias, atol=2e-3, rtol=2e-3)
-    torch.testing.assert_close(layer.block_sparse_moe.router.weight.float(), router * scale, atol=2e-3, rtol=2e-3)
+    torch.testing.assert_close(layer.mlp.router.weight.float(), router * scale, atol=2e-3, rtol=2e-3)
     with torch.inference_mode():
         logits = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -435,15 +436,16 @@ def test_released_gate_router_loads_into_canonical_router(tmp_path):
     source = tiny_model()
     with torch.no_grad():
         for index, layer in enumerate(source.model.layers):
-            layer.block_sparse_moe.router.weight.copy_(
-                torch.linspace(-0.5, 0.5, layer.block_sparse_moe.router.weight.numel())
-                .reshape_as(layer.block_sparse_moe.router.weight) + index
+            layer.mlp.router.weight.copy_(
+                torch.linspace(-0.5, 0.5, layer.mlp.router.weight.numel())
+                .reshape_as(layer.mlp.router.weight) + index
             )
     source.save_pretrained(tmp_path)
     payload = tmp_path / "model.safetensors"
     released = {}
     for name, tensor in load_file(payload).items():
-        name = name.replace(".block_sparse_moe.router.", ".block_sparse_moe.gate.")
+        name = name.replace(".mlp.router.", ".block_sparse_moe.gate.")
+        name = name.replace(".mlp.experts.", ".block_sparse_moe.experts.")
         if ".block_sparse_moe.experts." in name:
             for runtime, checkpoint in ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")):
                 name = name.replace(runtime, checkpoint)
@@ -455,8 +457,8 @@ def test_released_gate_router_loads_into_canonical_router(tmp_path):
     loaded = GrinMoeQModel.loader.from_pretrained(tmp_path).eval()
     for original, restored in zip(source.model.layers, loaded.model.layers, strict=True):
         torch.testing.assert_close(
-            restored.block_sparse_moe.router.weight,
-            original.block_sparse_moe.router.weight,
+            restored.mlp.router.weight,
+            original.mlp.router.weight,
             atol=0, rtol=0,
         )
     ids = torch.tensor([[1, 4, 9, 7]])
