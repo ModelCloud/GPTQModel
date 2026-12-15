@@ -30,7 +30,11 @@ class NemotronOmniProcessor(NativeProcessor):
             kwargs.pop(name, None)
         config = config or NemotronOmniConfig.from_pretrained(path, **kwargs)
         if tokenizer is None:
-            tokenizer = TokenizersBackend.from_pretrained(path, **kwargs)
+            from ....utils.hf import load_hf_tokenizer
+
+            tokenizer = load_hf_tokenizer(
+                path, model_config=config, trust_remote_code=False, **kwargs
+            )
         image = NemotronH_Omni_Reasoning_V3ImageProcessor.from_pretrained(path, **kwargs)
         video = NemotronH_Omni_Reasoning_V3VideoProcessor.from_pretrained(
             path, norm_mean=image.image_mean, norm_std=image.image_std,

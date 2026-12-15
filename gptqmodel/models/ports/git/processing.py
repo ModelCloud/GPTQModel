@@ -12,10 +12,16 @@ class GitProcessor(ProcessorMixin):
 
     @classmethod
     def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+        from gptqmodel_torch.tokenization import Tokenicer
+
         tokenizer = kwargs.pop("tokenizer", None)
+        config = kwargs.get("config")
+        if tokenizer is None:
+            tokenizer = NativeTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         processor_dict.update(
             image_processor=CLIPImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
-            tokenizer=tokenizer or NativeTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            tokenizer=tokenizer,
         )
         return processor_dict, kwargs
 

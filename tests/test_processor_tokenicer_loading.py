@@ -1,0 +1,143 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Standalone processor tokenizer loads normalize through Tokenicer."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from gptqmodel_torch.tokenization import Tokenicer
+
+
+class _Wrapped:
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+
+
+def _record_tokenicer(monkeypatch):
+    calls = []
+
+    def load(tokenizer, **kwargs):
+        calls.append((tokenizer, kwargs))
+        return _Wrapped(tokenizer)
+
+    monkeypatch.setattr(Tokenicer, "load", staticmethod(load))
+    return calls
+
+
+def test_git_processor_tokenizer_uses_tokenicer(monkeypatch):
+    pytest.importorskip("PIL")
+    from gptqmodel.models.ports.git import processing as mod
+
+    tokenizer = object()
+    config = object()
+    calls = _record_tokenicer(monkeypatch)
+    monkeypatch.setattr(mod.NativeTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(mod.CLIPImageProcessor, "from_pretrained", staticmethod(lambda *a, **k: object()))
+
+    processor_dict, _ = mod.GitProcessor._resolve_subprocessors("checkpoint", {}, config=config)
+
+    assert processor_dict["tokenizer"] is tokenizer
+    assert calls == [(tokenizer, {"model_config": config, "trust_remote_code": False})]
+
+
+def test_inkling2_processor_tokenizer_uses_tokenicer(monkeypatch):
+    pytest.importorskip("PIL")
+    from gptqmodel.models.ports.inkling2_loop import image_processing
+    from gptqmodel.models.ports.inkling2_loop import processing as mod
+
+    tokenizer = object()
+    config = object()
+    calls = _record_tokenicer(monkeypatch)
+    monkeypatch.setattr(mod.NativeTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(image_processing.Inkling2ImageProcessor, "from_pretrained", staticmethod(lambda *a, **k: object()))
+
+    processor_dict, _ = mod.Inkling2Processor._resolve_subprocessors("checkpoint", {}, config=config)
+
+    assert processor_dict["tokenizer"] is tokenizer
+    assert calls == [(tokenizer, {"model_config": config, "trust_remote_code": False})]
+
+
+def test_moss_transcribe_processor_tokenizer_uses_tokenicer(monkeypatch):
+    pytest.importorskip("PIL")
+    from gptqmodel.models.ports.moss_transcribe_diarize import processing as mod
+
+    tokenizer = object()
+    config = object()
+    calls = _record_tokenicer(monkeypatch)
+    monkeypatch.setattr(mod.NativeTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(
+        mod.MossTranscribeDiarizeFeatureExtractor, "from_pretrained", staticmethod(lambda *a, **k: object())
+    )
+
+    processor_dict, _ = mod.MossTranscribeDiarizeProcessor._resolve_subprocessors(
+        "checkpoint", {}, config=config
+    )
+
+    assert processor_dict["tokenizer"] is tokenizer
+    assert calls == [(tokenizer, {"model_config": config, "trust_remote_code": False})]
+
+
+def test_fuyu_processor_tokenizer_uses_tokenicer(monkeypatch):
+    pytest.importorskip("PIL")
+    from gptqmodel.models.ports.fuyu import processing as mod
+
+    tokenizer = object()
+    config = object()
+    calls = _record_tokenicer(monkeypatch)
+    monkeypatch.setattr(mod.FuyuTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(mod.FuyuImageProcessor, "from_pretrained", classmethod(lambda cls, *a, **k: object()))
+
+    processor_dict, _ = mod.FuyuProcessor._resolve_subprocessors("checkpoint", {}, config=config)
+
+    assert processor_dict["tokenizer"] is tokenizer
+    assert calls == [(tokenizer, {"model_config": config, "trust_remote_code": False})]
+
+
+def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
+    pytest.importorskip("PIL")
+    pytest.importorskip("torchvision")
+    from gptqmodel.models.nemotron_omni import processing as mod
+    from gptqmodel.models.ports.native.nemotron_h_omni import image_processing_nemotron_h_omni as image_mod
+    from gptqmodel.models.ports.native.nemotron_h_omni import video_processing_nemotron_h_omni as video_mod
+    from gptqmodel.utils import hf
+
+    config = SimpleNamespace(
+        vision_config=SimpleNamespace(video_target_num_patches=1024),
+        downsample_ratio=2,
+        video_temporal_patch_size=2,
+        audio_config=None,
+    )
+    tokenizer = SimpleNamespace(chat_template=None)
+    calls = []
+
+    def load(path, **kwargs):
+        calls.append((path, kwargs))
+        return tokenizer
+
+    monkeypatch.setattr(mod.NemotronOmniConfig, "from_pretrained", classmethod(lambda cls, *a, **k: config))
+    monkeypatch.setattr(hf, "load_hf_tokenizer", load)
+    monkeypatch.setattr(
+        image_mod.NemotronH_Omni_Reasoning_V3ImageProcessor,
+        "from_pretrained",
+        classmethod(lambda cls, *a, **k: SimpleNamespace(image_mean=[0], image_std=[1], patch_size=2)),
+    )
+    monkeypatch.setattr(
+        video_mod.NemotronH_Omni_Reasoning_V3VideoProcessor,
+        "from_pretrained",
+        classmethod(lambda cls, *a, **k: object()),
+    )
+    captured = {}
+    monkeypatch.setattr(
+        mod.NemotronOmniProcessor, "__init__", lambda self, **kwargs: captured.update(kwargs)
+    )
+
+    mod.NemotronOmniProcessor.from_pretrained("checkpoint")
+
+    assert calls == [
+        (
+            "checkpoint",
+            {"model_config": config, "trust_remote_code": False},
+        )
+    ]
+    assert captured["tokenizer"] is tokenizer

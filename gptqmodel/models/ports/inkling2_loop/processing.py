@@ -19,14 +19,19 @@ class Inkling2Processor(ProcessorMixin):
 
     @classmethod
     def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+        from gptqmodel_torch.tokenization import Tokenicer
+
         from .image_processing import Inkling2ImageProcessor
 
-        kwargs.pop("config", None)
+        config = kwargs.pop("config", None)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
-            tokenizer = NativeTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            tokenizer = NativeTokenizer.from_pretrained(
+                pretrained_model_name_or_path, config=config, **kwargs
+            )
+            tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         image_processor = Inkling2ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
         processor_dict.update(image_processor=image_processor, tokenizer=tokenizer)
         return processor_dict, kwargs
