@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -287,13 +288,36 @@ def test_sparse_input_column_survives_rotation_pack_and_reload():
     assert (new_output - reference).square().sum() < 0.5 * (old_output - reference).square().sum()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="NVIDIA CUDA required")
-def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
+@pytest.mark.parametrize(
+    ("cuda_version", "hip_version", "expected"),
+    [
+        ("12.6", None, True),
+        (None, "6.3", True),
+        (None, None, False),
+    ],
+)
+def test_kernel_gate_supports_cuda_and_hip(monkeypatch, cuda_version, hip_version, expected):
+    from gptqmodel.quantization import llvq_codec as codec
+
+    sentinel = object()
+    monkeypatch.setattr(codec.torch.version, "cuda", cuda_version)
+    monkeypatch.setattr(codec.torch.version, "hip", hip_version)
+    monkeypatch.setattr(codec, "_cuda_kernels", lambda: sentinel)
+    assert codec._kernels(SimpleNamespace(is_cuda=True)) is (sentinel if expected else None)
+    assert codec._kernels(SimpleNamespace(is_cuda=False)) is None
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not (torch.version.cuda or torch.version.hip),
+    reason="CUDA or ROCm required",
+)
+def test_triton_indexing_and_shortlist_match_reference(monkeypatch):
     pytest.importorskip("triton")
     from gptqmodel.quantization import llvq_codec as codec
 
     tables = llvq_tables(torch.device("cuda"))
     kernels = codec._kernels(tables.offsets)
+    assert kernels is not None
     # Cover every coset and directory-bucket boundary, plus a partial final warp.
     bucket_size = 1 << codec.COSET_BUCKET_SHIFT
     bucket_starts = torch.arange(bucket_size, codec.SHAPE_COUNT, bucket_size, device="cuda")
