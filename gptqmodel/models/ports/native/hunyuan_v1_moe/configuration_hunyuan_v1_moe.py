@@ -43,9 +43,9 @@ class HunYuanMoEV1Config(ModelingConfig):
         "layers.*.self_attn.key_layernorm": "replicated_with_grad_allreduce",
         "layers.*.self_attn.v": "colwise",
         "layers.*.self_attn.out": "rowwise",
-        "layers.*.mlp.shared_mlp.gate": "colwise",
-        "layers.*.mlp.shared_mlp.up": "colwise",
-        "layers.*.mlp.shared_mlp.down": "rowwise",
+        "layers.*.mlp.shared_experts.gate": "colwise",
+        "layers.*.mlp.shared_experts.up": "colwise",
+        "layers.*.mlp.shared_experts.down": "rowwise",
     }
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",

@@ -79,9 +79,9 @@ def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
 
     assert "query_layernorm:!" in attn_modules
     assert "key_layernorm:!" in attn_modules
-    assert "shared_mlp" in mlp_tree
+    assert "shared_experts" in mlp_tree
     assert "experts:0" in mlp_tree
-    assert ["mlp.shared_mlp.gate", "mlp.shared_mlp.up"] in layer_modules
-    assert ["mlp.shared_mlp.down"] in layer_modules
+    assert ["mlp.shared_experts.gate", "mlp.shared_experts.up"] in layer_modules
+    assert ["mlp.shared_experts.down"] in layer_modules
     assert any("mlp.experts.0.gate" in block for block in layer_modules)
     assert any("mlp.experts.0.down" in block for block in layer_modules)

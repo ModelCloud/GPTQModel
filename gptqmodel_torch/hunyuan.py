@@ -49,13 +49,13 @@ class _HunyuanMoe(nn.Module):
         self.router = nn.Module()
         self.router.wg = nn.Linear(config["hidden_size"], config["experts"], bias=False)
         self.experts = nn.ModuleList(_HunyuanMLP(config, group) for _ in range(config["experts"]))
-        self.shared_mlp = _HunyuanMLP(config, group)
+        self.shared_experts = _HunyuanMLP(config, group)
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, -2)
         _, weights, indices = hunyuan_route(self.router.wg, tokens, self.top_k)
         routed = apply_experts(tokens, self.experts, indices, weights)
-        return self.shared_mlp(hidden) + routed.reshape_as(hidden)
+        return self.shared_experts(hidden) + routed.reshape_as(hidden)
 
 
 class _HunyuanMoeLayer(_HunyuanLayer):
@@ -75,6 +75,10 @@ class StandaloneHunyuan(_ScaledRotaryDecoder):
 class StandaloneHunyuanMoe(StandaloneHunyuan):
     family = "hunyuan_v1_moe"
     layer_class = _HunyuanMoeLayer
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".shared_experts.", ".shared_mlp.")
 
     def __init__(self, config):
         config = hunyuan_moe_config(config)
