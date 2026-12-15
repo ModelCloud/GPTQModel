@@ -786,7 +786,7 @@ _CALIBRATION_PLANS["interns1"] = replace(
 _CALIBRATION_PLANS["qwen3_omni_moe"] = _QwenOmniPlan(
     layers="model.language_model.layers", extra_embeddings=("model.visual", "model.audio_tower"), prepared_media=True,
 )
-_CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
+_CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_experts")
 _CALIBRATION_PLANS["minimax_m3_vl"] = _MiniMaxM3Plan(
     layers="model.language_model.layers", shared_path="mlp.shared_experts", prepared_media=True,
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector", "model.patch_merge_mlp"),

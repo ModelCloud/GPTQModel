@@ -103,7 +103,7 @@ def _shrink_lfm2_moe(cfg):
 
 def _shared_minimax_mlp(cfg):
     """MiniMax-Text-01 checkpoints with ``shared_intermediate_size`` own a
-    ``shared_mlp`` beside the routed experts; the default config has none."""
+    ``shared_experts`` beside the routed experts; the default config has none."""
 
     cfg.num_hidden_layers = 2
     cfg.shared_intermediate_size = cfg.intermediate_size

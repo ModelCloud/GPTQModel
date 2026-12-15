@@ -216,9 +216,9 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
             mlp = moe_oracle(layer.mlp, normed, config, m2=m2)
             if shared and not m2:
                 shared_out = F.linear(
-                    F.silu(F.linear(normed, layer.shared_mlp.gate_proj.weight.double()))
-                    * F.linear(normed, layer.shared_mlp.up_proj.weight.double()),
-                    layer.shared_mlp.down_proj.weight.double(),
+                    F.silu(F.linear(normed, layer.shared_experts.gate.weight.double()))
+                    * F.linear(normed, layer.shared_experts.up.weight.double()),
+                    layer.shared_experts.down.weight.double(),
                 )
                 coefficient = F.linear(normed, layer.coefficient.weight.double()).sigmoid()
                 mlp = mlp * (1 - coefficient) + shared_out * coefficient
@@ -510,7 +510,7 @@ def test_minimax_text01_awq_folds_are_neutral(layout, shared, postnorm):
         groups = {(source, tuple(targets)) for source, targets, _consumers in checked}
         expected = {(f"mlp.experts.{i}.up_proj", (f"mlp.experts.{i}.down_proj",)) for i in experts}
         if shared:
-            expected.add(("shared_mlp.up_proj", ("shared_mlp.down_proj",)))
+            expected.add(("shared_experts.up", ("shared_experts.down",)))
         # The postnorm residual is the normed value, and the lightning output
         # is sigmoid-gated after a scale-free norm, so neither norm nor any
         # attention projection may absorb a scale. Only the MLP folds remain.
@@ -535,7 +535,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
     packed = {name for name, m in wrapper.model.named_modules() if isinstance(m, BaseQuantLinear)}
     assert packed
     searched = {(int(row["layer"]), str(row["module"])) for row in wrapper.quant_log if row["loss"] != "not applicable"}
-    expected_search = "self_attn.q_proj" if model_type == "minimax_m2" else "shared_mlp.down_proj" if shared else None
+    expected_search = "self_attn.q_proj" if model_type == "minimax_m2" else "shared_experts.down" if shared else None
     if expected_search is not None:
         assert {(0, expected_search), (1, expected_search)} <= searched, sorted(searched)
     assert any(".self_attn." in name for name in packed)

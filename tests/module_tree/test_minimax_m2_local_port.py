@@ -54,7 +54,7 @@ def test_original_optional_shared_expert_is_a_real_bound_owner(postnorm, device)
     plan = ModulePlan.from_tree(definition.module_tree)
     for layer in model.model.layers:
         for projection in ("gate", "up", "down"):
-            owner = f"shared_mlp.{projection}"
+            owner = f"shared_experts.{projection}"
             assert isinstance(layer.get_submodule(owner), torch.nn.Linear)
             assert plan.find(owner).quantize
         assert not plan.find("coefficient").quantize
