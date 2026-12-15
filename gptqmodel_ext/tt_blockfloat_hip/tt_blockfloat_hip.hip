@@ -678,6 +678,16 @@ constexpr int kGemmThreads = 256;
 constexpr int kGemmTileM = 2;
 constexpr int kGemmTileN = 4;
 
+// Shared-memory layout for the fp32/fp16 prefill path.  A plain row-major
+// ``s_w[n][k]`` gives every output column the same bank for a given k, so the
+// 16 columns read by one warp all collide on four banks (16-way).  Store the
+// weight tile transposed as ``s_w[k][n]`` so a thread's four columns are one
+// contiguous 16-byte chunk, and XOR the 16-byte chunk index by the k-tile
+// group (``kk >> 3``).  That keeps both the scalar column stores and the
+// 128-bit k-loads bank-conflict free.
+constexpr int kGemmLdW = kGemmN;
+constexpr int kGemmChunkShift = 2;  // 4 floats (16 bytes) per chunk
+
 template <typename T, int BITS>
 __global__ __launch_bounds__(kGemmThreads)
 void gemm_kernel(const T* __restrict__ x,
@@ -688,7 +698,7 @@ void gemm_kernel(const T* __restrict__ x,
                  int64_t m, int64_t n, int64_t k) {
     using G = Grid<BITS>;
     __shared__ float s_a[kGemmM * kGemmK];
-    __shared__ float s_w[kGemmN * kGemmK];
+    __shared__ __align__(16) float s_w[kGemmK * kGemmLdW];
 
     const int tid = threadIdx.x;
     const int tx = tid & 15;
@@ -726,6 +736,11 @@ void gemm_kernel(const T* __restrict__ x,
             const int wrow = tid >> 2;
             const int chunk = tid & 3;
             const int kk = chunk * 8;
+            // ``wrow`` is the output column; split it into its 16-byte chunk
+            // and lane.  The chunk XOR matches the read side for this k tile.
+            const int w_chunk = (wrow >> kGemmChunkShift) ^ (2 * chunk);
+            const int w_col =
+                (w_chunk << kGemmChunkShift) | (wrow & ((1 << kGemmChunkShift) - 1));
             const int64_t gn = base_n + wrow;
             const int64_t gk = k0 + kk;
             float value[8];
@@ -762,10 +777,10 @@ void gemm_kernel(const T* __restrict__ x,
                     value[i] = 0.0f;
                 }
             }
-            float* dst = s_w + wrow * kGemmK + kk;
+            float* dst = s_w + kk * kGemmLdW + w_col;
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                dst[i] = value[i];
+                dst[i * kGemmLdW] = value[i];
             }
         }
         __syncthreads();
@@ -775,18 +790,17 @@ void gemm_kernel(const T* __restrict__ x,
         for (int kk = 0; kk < kGemmK; ++kk) {
             const float a0 = s_a[(ty * kGemmTileM + 0) * kGemmK + kk];
             const float a1 = s_a[(ty * kGemmTileM + 1) * kGemmK + kk];
-            const float w0 = s_w[(tx * kGemmTileN + 0) * kGemmK + kk];
-            const float w1 = s_w[(tx * kGemmTileN + 1) * kGemmK + kk];
-            const float w2 = s_w[(tx * kGemmTileN + 2) * kGemmK + kk];
-            const float w3 = s_w[(tx * kGemmTileN + 3) * kGemmK + kk];
-            acc[0][0] += a0 * w0;
-            acc[0][1] += a0 * w1;
-            acc[0][2] += a0 * w2;
-            acc[0][3] += a0 * w3;
-            acc[1][0] += a1 * w0;
-            acc[1][1] += a1 * w1;
-            acc[1][2] += a1 * w2;
-            acc[1][3] += a1 * w3;
+            const int w_chunk = tx ^ (2 * ((kk >> 3) & 3));
+            const float4 w = *reinterpret_cast<const float4*>(
+                s_w + kk * kGemmLdW + (w_chunk << kGemmChunkShift));
+            acc[0][0] += a0 * w.x;
+            acc[0][1] += a0 * w.y;
+            acc[0][2] += a0 * w.z;
+            acc[0][3] += a0 * w.w;
+            acc[1][0] += a1 * w.x;
+            acc[1][1] += a1 * w.y;
+            acc[1][2] += a1 * w.z;
+            acc[1][3] += a1 * w.w;
         }
         __syncthreads();
     }
