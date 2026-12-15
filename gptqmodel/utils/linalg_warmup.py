@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Dict, Optional, Set, Tuple, Union
 
 import torch
 
-from .env import env_flag
+from .kernel import get_kernel_config
 from .logger import setup_logger
 from .rocm import quantize_tuning
 from .torch import TORCH_GTE_210, as_torch_device
@@ -360,7 +360,7 @@ def _linear_prewarm_device(device: Optional[Union[str, torch.device]]) -> Option
 def _kick_prewarm(
     payload: str,
     runner,
-    env_name: str,
+    enabled: bool,
     device: Optional[Union[str, torch.device]] = None,
     dtype: torch.dtype = torch.float16,
 ) -> Optional[threading.Thread]:
@@ -372,7 +372,7 @@ def _kick_prewarm(
     process. Best-effort by design: unsupported devices/dtypes and runtime
     failures are ignored (debug-logged) so callers can invoke unconditionally.
     """
-    if not env_flag(env_name, default=True):
+    if not enabled:
         return None
 
     if dtype not in _LINEAR_PREWARM_DTYPES:
@@ -472,9 +472,15 @@ def kick_torch_linear_prewarm(
     while the caller still has CPU-bound work to do (e.g. loading model weights)
     hides that init instead of stalling the first real forward pass.
 
-    Set `GPTQMODEL_LINEAR_PREWARM=0` to disable.
+    Set `KernelConfig(linear_prewarm=False)` to disable.
     """
-    return _kick_prewarm(_PREWARM_LINEAR, _run_linear_prewarm, "GPTQMODEL_LINEAR_PREWARM", device, dtype)
+    return _kick_prewarm(
+        _PREWARM_LINEAR,
+        _run_linear_prewarm,
+        get_kernel_config().linear_prewarm,
+        device,
+        dtype,
+    )
 
 
 def kick_torch_quantize_prewarm(
@@ -490,9 +496,15 @@ def kick_torch_quantize_prewarm(
     work to do (loading model weights) keeps that load off the quantization
     critical path.
 
-    Set `GPTQMODEL_QUANTIZE_PREWARM=0` to disable.
+    Set `KernelConfig(quantize_prewarm=False)` to disable.
     """
-    return _kick_prewarm(_PREWARM_QUANTIZE, _run_quantize_prewarm, "GPTQMODEL_QUANTIZE_PREWARM", device, dtype)
+    return _kick_prewarm(
+        _PREWARM_QUANTIZE,
+        _run_quantize_prewarm,
+        get_kernel_config().quantize_prewarm,
+        device,
+        dtype,
+    )
 
 
 def await_torch_linear_prewarm(

@@ -13,6 +13,7 @@ import torch.utils._python_dispatch  # noqa: F401
 
 import gptqmodel as gptqmodel_module
 from gptqmodel.utils import linalg_warmup
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel.utils.threadx import WarmUpCtx
 
 
@@ -166,11 +167,13 @@ def test_kick_torch_linear_prewarm_respects_kill_switch(monkeypatch):
     prewarm = _BlockingPrewarm()
     monkeypatch.setattr(linalg_warmup, "_run_linear_prewarm", prewarm)
     _isolate_linear_prewarm(monkeypatch)
-    monkeypatch.setenv("GPTQMODEL_LINEAR_PREWARM", "0")
-
-    assert linalg_warmup.kick_torch_linear_prewarm("cuda", torch.float16) is None
-    linalg_warmup.await_torch_linear_prewarm("cuda", torch.float16, timeout=0.1)
-    assert prewarm.calls == []
+    configure_kernel(KernelConfig(linear_prewarm=False))
+    try:
+        assert linalg_warmup.kick_torch_linear_prewarm("cuda", torch.float16) is None
+        linalg_warmup.await_torch_linear_prewarm("cuda", torch.float16, timeout=0.1)
+        assert prewarm.calls == []
+    finally:
+        configure_kernel(None)
 
 
 def test_await_torch_linear_prewarm_joins_only_the_matching_prewarm(monkeypatch):
@@ -282,11 +285,13 @@ def test_kick_torch_quantize_prewarm_respects_kill_switch(monkeypatch):
     prewarm = _BlockingPrewarm()
     monkeypatch.setattr(linalg_warmup, "_run_quantize_prewarm", prewarm)
     _isolate_linear_prewarm(monkeypatch)
-    monkeypatch.setenv("GPTQMODEL_QUANTIZE_PREWARM", "0")
-
-    assert linalg_warmup.kick_torch_quantize_prewarm("cuda", torch.float16) is None
-    linalg_warmup.await_torch_linear_prewarm("cuda", torch.float16, timeout=0.1)
-    assert prewarm.calls == []
+    configure_kernel(KernelConfig(quantize_prewarm=False))
+    try:
+        assert linalg_warmup.kick_torch_quantize_prewarm("cuda", torch.float16) is None
+        linalg_warmup.await_torch_linear_prewarm("cuda", torch.float16, timeout=0.1)
+        assert prewarm.calls == []
+    finally:
+        configure_kernel(None)
 
 
 def test_await_torch_linear_prewarm_joins_every_payload_and_can_filter_one(monkeypatch):
@@ -546,6 +551,7 @@ _EXIT_SCRIPT = """
 
     from gptqmodel import GPTQConfig, GPTQModel
     from gptqmodel.utils import linalg_warmup as lw
+    from gptqmodel.utils.kernel import KernelConfig
 
     mode = os.environ["PREWARM_TEST_MODE"]
 
@@ -563,6 +569,8 @@ _EXIT_SCRIPT = """
         lw._run_quantize_prewarm = _slow_prewarm
 
     kwargs = {"module_tree": "typo"} if mode == "caught" else {}
+    if os.environ.get("PREWARM_TEST_DISABLED") == "1":
+        kwargs["kernel"] = KernelConfig(quantize_prewarm=False)
     try:
         GPTQModel.load(
             os.environ["PREWARM_TEST_MODEL"],
@@ -606,7 +614,7 @@ def test_load_exit_status_is_clean(
         "PREWARM_TEST_MODE": mode,
     }
     if prewarm_env is not None:
-        extra_env["GPTQMODEL_QUANTIZE_PREWARM"] = prewarm_env
+        extra_env["PREWARM_TEST_DISABLED"] = prewarm_env
 
     result = _run_exit_script(_EXIT_SCRIPT, extra_env=extra_env, timeout=300)
     assert result.returncode == 0, _failure_detail(result)

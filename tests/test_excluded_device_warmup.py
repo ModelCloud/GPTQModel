@@ -128,7 +128,6 @@ def _patch_pool_rebuild(monkeypatch, auto):
         pool.warmup_devices = warmup_devices
         return pool
 
-    monkeypatch.setattr(auto, "env_flag", lambda *args, **kwargs: True)
     monkeypatch.setattr(gptqmodel, "resize_device_thread_pool", fake_resize)
     return captured, pool
 

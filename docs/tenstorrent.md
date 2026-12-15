@@ -605,15 +605,15 @@ Read the temperature with PCI telemetry only (`pyluwen`,
 does not open a TT-Metal device. A missing driver, a missing `pyluwen`, or a
 failed read disables the guard instead of failing the load.
 
-| Variable | Default | Meaning |
+| `KernelConfig` field | Default | Meaning |
 | --- | --- | --- |
-| `GPTQMODEL_TT_COOLDOWN_SECS` | `5` | teardown settle delay between ownership transitions; `0` disables |
-| `GPTQMODEL_TT_GDDR_SOFT_LIMIT_C` | `80` | peak GDDR above which a load waits; `0` disables the guard |
-| `GPTQMODEL_TT_GDDR_MAX_WAIT_SECS` | `900` | upper bound on a thermal wait, after which the load proceeds and logs the temperature |
+| `tt_cooldown_secs` | `5` | teardown settle delay between ownership transitions; `0` disables |
+| `tt_gddr_soft_limit_c` | `80` | peak GDDR above which a load waits; `0` disables the guard |
+| `tt_gddr_max_wait_secs` | `900` | upper bound on a thermal wait, after which the load proceeds and logs the temperature |
 
 Because cooling is measured in minutes, the wait budget has to be minutes too:
 cooling 98 C to 80 C legitimately takes about 9 min. Set
-`GPTQMODEL_TT_GDDR_SOFT_LIMIT_C=0` to bypass the gate during a deliberate hot
+`KernelConfig(tt_gddr_soft_limit_c=0)` to bypass the gate during a deliberate hot
 run, and prefer one long session over many reloads -- each load spends 20-34 C
 of thermal budget, and the budget refills at only 2 C/min.
 

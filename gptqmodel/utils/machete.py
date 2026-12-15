@@ -33,7 +33,7 @@ from .cpp import (
     loaded_op,
     resolved_cuda_arch_flags,
 )
-from .env import env_flag
+from .kernel import get_kernel_config
 from .logger import setup_logger
 from .marlin_scalar_type import ScalarType, scalar_types
 from .rocm import IS_ROCM
@@ -118,7 +118,7 @@ def _machete_cache_lock_path(name: str) -> Path:
 
 
 def _offline_mode() -> bool:
-    return env_flag("GPTQMODEL_OFFLINE", default=False)
+    return get_kernel_config().machete_offline
 
 
 def _sha256(path: Path) -> str:
@@ -397,7 +397,7 @@ def _ensure_cutlass_source() -> Path:
                     else "is missing"
                 )
                 raise RuntimeError(
-                    "Machete: GPTQMODEL_OFFLINE=1 and no verified CUTLASS v%s source cache is available; "
+                    "Machete: KernelConfig(machete_offline=True) and no verified CUTLASS v%s source cache is available; "
                     "archive `%s` %s. Set GPTQMODEL_CUTLASS_DIR to a compatible checkout, or run "
                     "`python -c \"from gptqmodel import extension; extension.load('machete')\"` once "
                     "while online to populate the cache. To skip JIT entirely, set "

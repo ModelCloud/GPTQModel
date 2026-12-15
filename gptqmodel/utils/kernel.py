@@ -57,6 +57,11 @@ _BOOL_FIELDS = (
     "metal_linalg",
     "mlx_grid_fit",
     "mlx_gptq_block",
+    "linear_prewarm",
+    "quantize_prewarm",
+    "pool_prewarm",
+    "machete_offline",
+    "nf12_hip_force_dot_fallback",
     "exl3_fp16_gemv",
     "exl3_fused_gemm",
     "gguf_native_quantized_loader",
@@ -104,6 +109,8 @@ _OPTIONAL_MIN_INT_FIELDS = {
     "cpu_workers": 1,
     "cuda_workers": 1,
     "cpu_pack_workers": 0,
+    "image_fetch_max_bytes": 1,
+    "image_fetch_max_pixels": 1,
     "exl3_tile_batch": 1,
     "max_packers": 1,
     "pool_intraop_threads": 0,
@@ -111,6 +118,12 @@ _OPTIONAL_MIN_INT_FIELDS = {
 
 _MIN_FLOAT_FIELDS = {
     "paro_triton_autotune_margin": 0.0,
+}
+
+_OPTIONAL_MIN_FLOAT_FIELDS = {
+    "tt_cooldown_secs": 0.0,
+    "tt_gddr_soft_limit_c": 0.0,
+    "tt_gddr_max_wait_secs": 0.0,
 }
 
 _OPTIONAL_CHOICE_FIELDS = {
@@ -315,6 +328,30 @@ class KernelConfig:
     # process pool across the pool's workers; ``0`` keeps the inherited pool.
     pool_intraop_threads: Optional[int] = None
 
+    # Background accelerator prewarms. Replace ``GPTQMODEL_LINEAR_PREWARM``,
+    # ``GPTQMODEL_QUANTIZE_PREWARM`` and ``GPTQMODEL_POOL_PREWARM``.
+    linear_prewarm: bool = True
+    quantize_prewarm: bool = True
+    pool_prewarm: bool = True
+
+    # Machete CUTLASS source download. Replaces ``GPTQMODEL_OFFLINE``.
+    machete_offline: bool = False
+
+    # NF12 HIP build flag. Replaces ``GPTQMODEL_NF12_HIP_FORCE_DOT_FALLBACK``.
+    nf12_hip_force_dot_fallback: bool = False
+
+    # Tenstorrent GDDR thermal pacing. Replace ``GPTQMODEL_TT_COOLDOWN_SECS``,
+    # ``GPTQMODEL_TT_GDDR_SOFT_LIMIT_C`` and ``GPTQMODEL_TT_GDDR_MAX_WAIT_SECS``.
+    # ``None`` keeps the module defaults.
+    tt_cooldown_secs: Optional[float] = None
+    tt_gddr_soft_limit_c: Optional[float] = None
+    tt_gddr_max_wait_secs: Optional[float] = None
+
+    # Remote image fetch bounds. Replace ``GPTQMODEL_IMAGE_FETCH_MAX_BYTES`` and
+    # ``GPTQMODEL_IMAGE_FETCH_MAX_PIXELS``; ``None`` keeps the built-in bounds.
+    image_fetch_max_bytes: Optional[int] = None
+    image_fetch_max_pixels: Optional[int] = None
+
     def __post_init__(self) -> None:
         for name in _BOOL_FIELDS:
             value = getattr(self, name)
@@ -377,6 +414,19 @@ class KernelConfig:
                 )
             if value < minimum:
                 raise ValueError(f"KernelConfig.{name} must be >= {minimum}; got {value}")
+
+        for name, minimum in _OPTIONAL_MIN_FLOAT_FIELDS.items():
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(
+                    f"KernelConfig.{name} must be a number or None; got {type(value).__name__}"
+                )
+            value = float(value)
+            if value < minimum:
+                raise ValueError(f"KernelConfig.{name} must be >= {minimum}; got {value}")
+            setattr(self, name, value)
 
         for name, minimum in _MIN_FLOAT_FIELDS.items():
             value = getattr(self, name)

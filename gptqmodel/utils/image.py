@@ -8,12 +8,10 @@ from __future__ import annotations
 import base64
 import ipaddress
 import json
-import os
 import socket
 import subprocess
 import sys
 import time
-import warnings
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Tuple, Union
@@ -26,7 +24,8 @@ if TYPE_CHECKING:
 
 # Bounds for fetching remote images (multimodal calibration data).  Without
 # them a broken/hostile URL can hang a quantization run forever or exhaust
-# memory.  The byte and pixel limits can also be tuned from the environment.
+# memory.  The byte and pixel limits can also be tuned through
+# ``KernelConfig.image_fetch_max_bytes`` / ``image_fetch_max_pixels``.
 DEFAULT_IMAGE_FETCH_CONNECT_TIMEOUT = 5.0
 DEFAULT_IMAGE_FETCH_READ_TIMEOUT = 30.0
 DEFAULT_IMAGE_FETCH_MAX_BYTES = 32 * 1024 * 1024
@@ -35,9 +34,6 @@ DEFAULT_IMAGE_FETCH_TOTAL_TIMEOUT = 120.0
 DEFAULT_IMAGE_FETCH_ATTEMPTS = 3
 DEFAULT_IMAGE_FETCH_BACKOFF_SECONDS = 0.5
 DEFAULT_IMAGE_FETCH_MAX_REDIRECTS = 5
-
-_IMAGE_FETCH_MAX_BYTES_ENV = "GPTQMODEL_IMAGE_FETCH_MAX_BYTES"
-_IMAGE_FETCH_MAX_PIXELS_ENV = "GPTQMODEL_IMAGE_FETCH_MAX_PIXELS"
 
 # HTTP statuses that are worth retrying: rate limiting and server-side errors.
 _RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
@@ -75,33 +71,25 @@ class _FetchFailure(Exception):
         super().__init__(reason)
 
 
-def _resolve_limit(value: Optional[int], env_name: str, default: int) -> int:
+def _resolve_limit(value: Optional[int], field: str, default: int) -> int:
     if value is None:
-        raw = os.getenv(env_name)
-        if raw is not None:
-            try:
-                value = int(raw)
-            except ValueError:
-                warnings.warn(
-                    f"{env_name}={raw!r} is not an integer; using the default of {default}.",
-                    RuntimeWarning,
-                    stacklevel=3,
-                )
-                value = None
+        from .kernel import get_kernel_config
+
+        value = getattr(get_kernel_config(), field)
     if value is None:
         return default
     value = int(value)
     if value <= 0:
-        raise ValueError(f"{env_name} must be positive, got {value}")
+        raise ValueError(f"KernelConfig.{field} must be positive, got {value}")
     return value
 
 
 def _resolve_max_bytes(max_bytes: Optional[int]) -> int:
-    return _resolve_limit(max_bytes, _IMAGE_FETCH_MAX_BYTES_ENV, DEFAULT_IMAGE_FETCH_MAX_BYTES)
+    return _resolve_limit(max_bytes, "image_fetch_max_bytes", DEFAULT_IMAGE_FETCH_MAX_BYTES)
 
 
 def _resolve_max_pixels(max_pixels: Optional[int]) -> int:
-    return _resolve_limit(max_pixels, _IMAGE_FETCH_MAX_PIXELS_ENV, DEFAULT_IMAGE_FETCH_MAX_PIXELS)
+    return _resolve_limit(max_pixels, "image_fetch_max_pixels", DEFAULT_IMAGE_FETCH_MAX_PIXELS)
 
 
 def _resolve_timeout(

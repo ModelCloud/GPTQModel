@@ -46,8 +46,6 @@ def isolated_pool(monkeypatch):
 
     previous = gptqmodel._DEVICE_THREAD_POOL
     gptqmodel._DEVICE_THREAD_POOL = None
-    # Keep the pool prebuild deterministic even if the runner sets the flag.
-    monkeypatch.setattr(auto, "env_flag", lambda *args, **kwargs: True)
     try:
         yield
     finally:
