@@ -18,9 +18,9 @@ import math
 
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring
 
 from ..configuration import ModelingConfig
+from ..runtime import auto_docstring
 from .configuration_lfm3 import Lfm3Config
 
 

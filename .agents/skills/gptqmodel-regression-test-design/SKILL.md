@@ -86,6 +86,23 @@ pass for the target path.
   Use the [serialization skill](../gptqmodel-checkpoint-serialization/SKILL.md)
   for container and index requirements.
 
+#### Re-saving a loaded packed checkpoint
+
+Save once, load through `GPTQModel.load`, then save **the loaded model** and
+reload it. Saving the original model twice bypasses the export shell that
+interprets the on-disk words. For a [planar GPTQ fixture](../../../tests/test_planar_model_e2e.py),
+include a 5-, 6- or 7-bit layer. Assert a nonempty, identical set of
+`qzeros` keys, exact words and dtypes across both files, and matching logits
+on fixed tokens after each load. Planar words already encode logical zeros.
+Applying the v1 offset again changes values without changing tensor shapes.
+
+On a GPTQ v1 checkpoint, keep the format fixed and change one field after load
+(`sym`, `desc_act`, `bits`, `group_size` or `pack_dtype`). Require an error
+naming the field and identical paths and file contents in a pre-existing
+destination. Pair this with an unchanged save and a supported GPTQ v1 to v2
+conversion. For the conversion compare decoded zero points across layouts.
+See the [re-save controls](../../../tests/test_resave_layout_field_guard_9629.py).
+
 #### Released checkpoint names and config fields
 
 **Renamed tensor slots.** Hand-write the affected released safetensors keys
@@ -383,6 +400,9 @@ calibration objectives and candidate ranking, use the
   actual dispatch, retained storage, output shape and dtype. For folding or
   fusion, compare with the unfused reference before and after storage rounding
   and verify rollback on rejection.
+- Vary [ambient autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve)
+  independently during first capture, later accumulation and solve. Check
+  moment values and selected codes. FP32 storage can hide a rounded product.
 
 #### AWQ affine rounding
 

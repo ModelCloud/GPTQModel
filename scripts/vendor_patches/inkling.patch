@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 -
 -from transformers.configuration_utils import PreTrainedConfig
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
  
 +from gptqmodel_torch.inkling_sliding import SlidingAttentionConfig
 +from gptqmodel_torch.inkling_vocabulary import VocabularyConfig
@@ -103,6 +103,31 @@
 -from ...runtime import PaddingStrategy, TensorType, logging
 +from ...runtime import logging
 +from ...runtime import PaddingStrategy, TensorType
- from transformers.utils.import_utils import requires
+ from ...runtime import requires
  
+ 
+--- a/inkling/image_processing_inkling.py
++++ b/inkling/image_processing_inkling.py
+@@ -24,7 +24,8 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, validate_preprocess_arguments
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+ 
+ 
+--- a/inkling/processing_inkling.py
++++ b/inkling/processing_inkling.py
+@@ -16,7 +16,9 @@
+ 
+ 
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, is_torch_available, logging
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ from ...runtime import requires
  

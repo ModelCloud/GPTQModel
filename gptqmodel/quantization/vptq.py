@@ -192,6 +192,20 @@ def _vectors_to_matrix(vectors: torch.Tensor, cols: int, padded_rows: int, rows:
     return data[:rows]
 
 
+def _row_component_scales(
+    row_scale: torch.Tensor, vector_len: int, columns: int
+) -> torch.Tensor:
+    """Per-vector component scales for row-normalized vectors.
+
+    Each matrix column becomes ``ceil(rows / vector_len)`` vectors whose
+    components are consecutive output rows, so every vector repeats the
+    row-scale block of its row range.
+    """
+
+    row_blocks, _ = _matrix_to_vectors(row_scale.unsqueeze(1), vector_len)
+    return row_blocks.repeat(columns, 1)
+
+
 _ScreenOperands = Tuple[torch.Tensor, torch.Tensor, torch.Tensor, float, torch.Tensor]
 _ScreenCache = Dict[Tuple[torch.Tensor, torch.dtype], _ScreenOperands]
 
@@ -530,8 +544,14 @@ def _weighted_kmeans(
     iters: int,
     tol: float,
     seed: int,
+    component_scale: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Reproducible weighted k-means (Lloyd) on `[num_vectors, vector_len]`.
+
+    ``component_scale``, when given, is the per-vector per-component scale of
+    the stored weight space. Assignment minimizes the scaled squared error
+    while the centroid mean still divides by the per-vector weights, because a
+    component scale shared by all vectors cancels from the mean.
 
     The centroid update reduces with
     :func:`_deterministic_segment_sum`, so repeated runs with the same inputs and
@@ -569,7 +589,12 @@ def _weighted_kmeans(
     assignment = None
     previous_inertia = None
     for _ in range(max(1, int(iters))):
-        assignment, residual = _chunked_assign(data, centroids)
+        if component_scale is None:
+            assignment, residual = _chunked_assign(data, centroids)
+        else:
+            assignment, residual = _chunked_assign(
+                data, centroids, component_scale=component_scale
+            )
         inertia = (residual.double() * weights.double()).sum()
 
         # Both reductions cover the same assignment, so the stable sort, bucket
@@ -1023,6 +1048,11 @@ class VPTQ:
             if kmeans_weight is not None:
                 weight_vectors, _ = _matrix_to_vectors(kmeans_weight[:, start:end], vector_len)
                 group_weights = weight_vectors.mean(dim=1)
+            kmeans_component_scale = None
+            if assignment_row_scale is not None and vector_len > 0:
+                kmeans_component_scale = _row_component_scales(
+                    assignment_row_scale, vector_len, end - start
+                )
             group_centroids, _ = _weighted_kmeans(
                 vectors,
                 num_centroids_for_group,
@@ -1030,6 +1060,7 @@ class VPTQ:
                 iters=qcfg.kmeans_iters,
                 tol=qcfg.kmeans_tol,
                 seed=qcfg.kmeans_seed,
+                component_scale=kmeans_component_scale,
             )
             # Round-trip through the storage dtype so quantization math and
             # runtime dequantization see identical codebook values.
@@ -1069,6 +1100,11 @@ class VPTQ:
                 if kmeans_weight is not None:
                     weight_vectors, _ = _matrix_to_vectors(kmeans_weight[:, start:end], vector_len)
                     group_weights = weight_vectors.mean(dim=1)
+                kmeans_component_scale = None
+                if assignment_row_scale is not None and vector_len > 0:
+                    kmeans_component_scale = _row_component_scales(
+                        assignment_row_scale, vector_len, end - start
+                    )
                 group_res_centroids, _ = _weighted_kmeans(
                     residual_vectors,
                     num_res,
@@ -1076,6 +1112,7 @@ class VPTQ:
                     iters=qcfg.kmeans_iters,
                     tol=qcfg.kmeans_tol,
                     seed=qcfg.kmeans_seed,
+                    component_scale=kmeans_component_scale,
                 )
                 res_centroids[cidx] = group_res_centroids.to(dtype=target_dtype)
                 working_res_centroids[cidx] = res_centroids[cidx].to(dtype=torch.float32)

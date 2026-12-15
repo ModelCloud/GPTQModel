@@ -142,11 +142,17 @@ Modeling code imports framework primitives from
 | Module | Provides |
 | --- | --- |
 | `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, output dataclasses, the generic task heads |
-| `runtime.decorators` | `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr` |
+| `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr` |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
-| `runtime.generic` | `ExplicitEnum`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast` |
+| `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, `to_py_obj`, torch/numpy type predicates |
+| `runtime.import_utils` | optional-dependency availability checks (`is_torch_available`, `is_vision_available`, `is_torchvision_available`, ...), torch version comparisons, `requires`, `requires_backends` |
+| `runtime.constants` | image normalization constants and processor file names (`IMAGE_PROCESSOR_NAME`, `PROCESSOR_NAME`, `VIDEO_PROCESSOR_NAME`) |
+| `runtime.io` | `safe_load_json_file` |
+| `runtime.type_validators` | `interval` (validated dataclass field bounds) |
+| `runtime.chat_templates` | `_get_template_variables` (undeclared chat-template variables) |
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |
 | `runtime.kwargs` | `accepts_precomputed_kwargs` |
+| `runtime.hooks` | `force_module_hooks` (fire a child module's hook around a parent forward) |
 | `runtime.initialization` | the guarded tensor initializers, imported as `init` |
 | `runtime.logging` | `get_logger`, `getLogger`, and the `warning_once` / `info_once` helpers without patching the stdlib logger |
 | `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |

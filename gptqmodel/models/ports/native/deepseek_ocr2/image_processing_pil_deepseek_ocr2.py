@@ -23,16 +23,15 @@ from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import to_channel_dimension_format
 from transformers.image_utils import (
-    IMAGENET_STANDARD_MEAN,
-    IMAGENET_STANDARD_STD,
     ChannelDimension,
     PILImageResampling,
     SizeDict,
     get_image_size,
     infer_channel_dimension_format,
 )
+from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import TensorType
 
 

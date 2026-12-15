@@ -16,15 +16,15 @@
 
 import io
 
-from transformers.utils import (
-    auto_docstring,
+from ...runtime import (
     is_mistral_common_available,
     is_soundfile_available,
     is_torch_available,
     requires_backends,
 )
+from ...runtime import auto_docstring
 from ...runtime import logging
-from transformers.utils.import_utils import requires
+from ...runtime import requires
 
 
 if is_torch_available():
@@ -41,7 +41,7 @@ from transformers.audio_utils import AudioInput, load_audio_as, make_list_of_aud
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import AudioKwargs, ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils.chat_template_utils import _get_template_variables
+from ...runtime import _get_template_variables
 
 
 logger = logging.get_logger(__name__)

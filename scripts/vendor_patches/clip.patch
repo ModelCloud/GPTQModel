@@ -1,14 +1,18 @@
 --- a/clip/configuration_clip.py
 +++ b/clip/configuration_clip.py
-@@ -21,13 +21,15 @@
- from transformers.utils import auto_docstring
- from ...runtime import logging
+@@ -18,7 +18,10 @@
+ from huggingface_hub.dataclasses import strict
  
-+from ...configuration import ModelingConfig
+ from transformers.configuration_utils import PreTrainedConfig
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
 +
++from ...configuration import ModelingConfig
+ 
  
  logger = logging.get_logger(__name__)
- 
+@@ -26,7 +29,7 @@
  
  @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
  @strict
@@ -17,7 +21,7 @@
      r"""
      Example:
  
-@@ -77,7 +79,7 @@
+@@ -76,7 +79,7 @@
  
  @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
  @strict
@@ -26,7 +30,7 @@
      r"""
      Example:
  
-@@ -122,7 +124,7 @@
+@@ -121,7 +124,7 @@
  
  @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
  @strict
@@ -37,16 +41,16 @@
          Dictionary of configuration options used to initialize [`CLIPTextConfig`].
 --- a/clip/image_processing_clip.py
 +++ b/clip/image_processing_clip.py
-@@ -20,6 +20,8 @@
+@@ -21,6 +21,8 @@
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
  
 +from gptqmodel_torch.clip_image import center_crop
 +
  
  @auto_docstring
  class CLIPImageProcessor(TorchvisionBackend):
-@@ -35,6 +37,9 @@
+@@ -36,6 +38,9 @@
      do_normalize = True
      do_convert_rgb = True
  

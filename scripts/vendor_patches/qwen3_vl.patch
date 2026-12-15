@@ -5,12 +5,12 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 +from transformers.configuration_utils import PreTrainedConfig
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
 +from ..configuration_vision_geometry import AxialVisionConfig
  
  
@@ -57,13 +57,27 @@
      r"""
      Example:
  
+--- a/qwen3_vl/processing_qwen3_vl.py
++++ b/qwen3_vl/processing_qwen3_vl.py
+@@ -20,7 +20,8 @@
+ import numpy as np
+ 
+ from transformers.processing_utils import _UNMARKED, MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
 --- a/qwen3_vl/video_processing_qwen3_vl.py
 +++ b/qwen3_vl/video_processing_qwen3_vl.py
-@@ -23,7 +23,8 @@
- from transformers.image_utils import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
+@@ -23,7 +23,10 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import Unpack, VideosKwargs
- from transformers.utils import auto_docstring, is_torchvision_available
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
++from ...runtime import is_torchvision_available
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  from transformers.video_processing_utils import BaseVideoProcessor

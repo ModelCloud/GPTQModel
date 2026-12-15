@@ -293,19 +293,11 @@ def matmul_fp32_reduce(
             # The Function returns the 2-D product; reshaping here keeps its
             # output free of views (#4974).
             return _reshape_reduced(_CudaWideMatmul.apply(x, weight, bias), shape)
-        if autocast_active(x.device.type):
-            # Autocast narrows the GEMM operands, so a bias fused into the
-            # epilogue is narrowed too (a BF16 bias can overflow as FP16).
-            # Keep the original expression, where the standalone addition
-            # retains the promoted range.
-            # The product must still use the module's activation dtype: a
-            # BF16 autocast context would otherwise return BF16 for an FP16
-            # module, violating the forward-dtype contract.
-            with fp32_epilogue_context(x.device.type):
-                output = torch.matmul(x, weight)
-            return output + bias if bias is not None else output
         # FP32 output also keeps split reductions wide, while retaining low-precision
         # tensor-core operands. No expanded FP32 weight copy is needed.
+        # Autocast does not narrow an explicit ``out_dtype=torch.float32``
+        # product, so the same FP32 epilogue runs under autocast and adds the
+        # stored bias once before the single output rounding.
         flat_x = x.reshape(-1, x.shape[-1])
         if bias is not None and (bias.dim() == 1 or bias.shape == shape):
             flat_bias = bias if bias.dim() == 1 else bias.reshape(-1, weight.shape[-1])

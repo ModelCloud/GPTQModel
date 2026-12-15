@@ -3,7 +3,7 @@
 @@ -19,13 +19,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -18,17 +18,18 @@
          Whether to use layernorm in the multimodal projector.
 --- a/lfm2_vl/image_processing_lfm2_vl.py
 +++ b/lfm2_vl/image_processing_lfm2_vl.py
-@@ -30,7 +30,8 @@
- )
+@@ -25,7 +25,9 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import auto_docstring
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  
  
  logger = logging.get_logger(__name__)
-@@ -472,6 +473,16 @@
+@@ -467,6 +469,16 @@
          image_sizes = [[new_height, new_width]] * batch_size
          return images, num_rows, num_cols, image_sizes
  
@@ -45,7 +46,7 @@
      def _preprocess(
          self,
          images: list["torch.Tensor"],
-@@ -498,7 +509,7 @@
+@@ -493,7 +505,7 @@
          disable_grouping: bool | None,
          **kwargs,
      ) -> BatchFeature:
@@ -54,7 +55,7 @@
              min_tiles = 1
              max_tiles = 1
              logger.debug(
-@@ -524,8 +535,6 @@
+@@ -519,8 +531,6 @@
              num_cols = [1] * stacked_images.shape[0]
              height, width = stacked_images.shape[-2:]
              image_sizes = [[height, width]] * stacked_images.shape[0]
@@ -63,7 +64,7 @@
              if do_resize:
                  stacked_images, num_rows, num_cols, image_sizes = self.resize_and_split(
                      stacked_images,
-@@ -540,6 +549,10 @@
+@@ -535,6 +545,10 @@
                      max_pixels_tolerance=max_pixels_tolerance,
                      resample=resample,
                  )
@@ -76,7 +77,17 @@
              cols_grouped[shape] = num_cols
 --- a/lfm2_vl/processing_lfm2_vl.py
 +++ b/lfm2_vl/processing_lfm2_vl.py
-@@ -312,7 +312,14 @@
+@@ -25,7 +25,8 @@
+     Unpack,
+ )
+ from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+@@ -311,7 +312,14 @@
  
              num_image_tokens, num_image_patches = [], []
              for image_size in image_sizes:

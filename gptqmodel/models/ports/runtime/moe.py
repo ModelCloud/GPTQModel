@@ -20,15 +20,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import wraps
 
-from transformers.utils.generic import GeneralInterface
-from transformers.utils.import_utils import (
+from . import logging
+from .compiler import is_torchdynamo_compiling
+from .generic import GeneralInterface
+from .import_utils import (
     is_torch_available,
     is_torch_greater_or_equal,
     is_torch_less_or_equal,
 )
-
-from . import logging
-from .compiler import is_torchdynamo_compiling
 
 
 if is_torch_available():

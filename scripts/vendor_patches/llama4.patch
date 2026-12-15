@@ -1,21 +1,21 @@
 --- a/llama4/configuration_llama4.py
 +++ b/llama4/configuration_llama4.py
-@@ -17,19 +17,20 @@
+@@ -17,10 +17,12 @@
  
  
  from huggingface_hub.dataclasses import strict
 -
  from transformers.configuration_utils import PreTrainedConfig
--from ...rope_parameters import RopeParameters
- from transformers.utils import auto_docstring
- from ...runtime import logging
- 
-+from ...configuration import ModelingConfig
-+from ...rope_parameters import RopeParameters
++from ...runtime import auto_docstring
++from ...runtime import logging
 +
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring, logging
+ 
  
  logger = logging.get_logger(__name__)
- 
+@@ -28,7 +30,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
@@ -24,7 +24,7 @@
      r"""
      vision_output_dim (`int`, *optional*, defaults to 7680):
          Dimensionality of the vision model output. Includes output of transformer
-@@ -45,10 +46,10 @@
+@@ -44,10 +46,10 @@
      """
  
      base_model_tp_plan = {
@@ -39,7 +39,7 @@
          "vision_adapter.mlp.fc1": "colwise",
          "vision_adapter.mlp.fc2": "rowwise",
          "patch_embedding.linear": "colwise_gather_output",
-@@ -79,7 +80,7 @@
+@@ -78,7 +80,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
@@ -48,7 +48,7 @@
      r"""
      intermediate_size_mlp (`int`, *optional*, defaults to 16384):
          Intermediate size of dense MLP layers. Larger value increases FFN capacity and compute.
-@@ -112,19 +113,19 @@
+@@ -111,19 +113,19 @@
      model_type = "llama4_text"
      default_theta = 500000.0
      base_model_tp_plan = {
@@ -79,7 +79,7 @@
      }
      # No `base_model_ep_plan`: the experts take every token pre-scaled by its router score rather than the routing,
      # so there is nothing to dispatch. They shard with the tensor-parallel plan above.
-@@ -198,7 +199,7 @@
+@@ -197,7 +199,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
@@ -88,3 +88,15 @@
      r"""
      boi_token_index (`int`, *optional*, defaults to 200080):
          The begin-of-image token index to wrap the image prompt.
+--- a/llama4/image_processing_llama4.py
++++ b/llama4/image_processing_llama4.py
+@@ -27,7 +27,8 @@
+ from transformers.image_transforms import group_images_by_shape, reorder_images, split_to_tiles
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def get_factors(dividend: int) -> set[int]:

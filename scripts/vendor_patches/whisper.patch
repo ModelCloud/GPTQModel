@@ -5,7 +5,7 @@
  from huggingface_hub.dataclasses import strict
  
 -from transformers.configuration_utils import PreTrainedConfig
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
  
@@ -114,4 +114,16 @@
 +            timestamp_begin = self.config.vocab + 1
  
          return timestamp_begin
+ 
+--- a/whisper/tokenization_whisper.py
++++ b/whisper/tokenization_whisper.py
+@@ -25,7 +25,8 @@
+ from tokenizers.models import BPE
+ 
+ from transformers.tokenization_utils_tokenizers import TokenizersBackend
+-from ...runtime import logging, to_py_obj
++from ...runtime import to_py_obj
++from ...runtime import logging
+ from .english_normalizer import BasicTextNormalizer, EnglishTextNormalizer
+ 
  

@@ -203,9 +203,14 @@ def test_marlin_bias_operand_is_checkpoint_order(cls, bias_dtype):
     kernel_bias = layer._kernel_bias(
         torch.empty(1, 128, device=DEVICE, dtype=torch.float16)
     )
-    assert kernel_bias.dtype is torch.float32
+    # An activation-dtype bias is staged in FP32 by the kernel; only a foreign
+    # dtype needs a host-side widening here.
+    expected_dtype = (
+        bias_dtype if bias_dtype in (torch.float16, torch.float32) else torch.float32
+    )
+    assert kernel_bias.dtype is expected_dtype
     assert kernel_bias.shape == (n,)
-    assert torch.equal(kernel_bias, bias)
+    assert torch.equal(kernel_bias, bias.to(expected_dtype))
 
 
 @pytest.mark.cuda
@@ -263,18 +268,23 @@ def test_marlin_padded_bias_operand_keeps_logical_width(k, n, group):
 @pytest.mark.cuda
 @pytest.mark.parametrize("cls", [MarlinLinear, AwqMarlinLinear], ids=["gptq", "awq"])
 @pytest.mark.parametrize(
+    "bias_dtype",
+    [torch.float32, torch.float16],
+    ids=["fp32", "activation"],
+)
+@pytest.mark.parametrize(
     ("k", "n", "group"),
     [(128, 128, 128), (256, 200, 32), (128, 104, 128)],
     ids=["aligned", "padded-n", "small-n"],
 )
-def test_marlin_bias_data_fill_is_observed(cls, k, n, group):
+def test_marlin_bias_data_fill_is_observed(cls, bias_dtype, k, n, group):
     """A ``.data.fill_`` mutation must reach the next launch (no stale cache)."""
 
     _require_runtime(torch.float16)
     layer = _layer(cls, k=k, n=n, group=group, dtype=torch.float16)
     with torch.no_grad():
         layer.register_buffer(
-            "bias", torch.zeros(n, dtype=torch.float32, device=DEVICE)
+            "bias", torch.zeros(n, dtype=bias_dtype, device=DEVICE)
         )
     _write_unit_weight(layer, k, n, group)
     layer.post_init()
@@ -287,6 +297,38 @@ def test_marlin_bias_data_fill_is_observed(cls, k, n, group):
 
     assert torch.equal(before, torch.full_like(before, 2.0 * k))
     assert torch.equal(after, torch.full_like(after, 2.0 * k + 7.0))
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    "cls", [MarlinLinear, AwqMarlinLinear], ids=["gptq", "awq"]
+)
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"]
+)
+def test_marlin_activation_dtype_bias_matches_fp32_staging(cls, dtype):
+    """A bias stored in the activation dtype is widened in-kernel, bit-exactly."""
+
+    _require_runtime(dtype)
+    k = n = 128
+    layer = _layer(cls, k=k, n=n, group=128, dtype=dtype)
+    bias = (torch.arange(n, device=DEVICE, dtype=torch.float32) - 64.0).to(dtype)
+    with torch.no_grad():
+        layer.register_buffer("bias", bias.clone())
+    _write_unit_weight(layer, k, n, 128)
+    layer.post_init()
+
+    x = torch.randn(1, k, dtype=dtype, device=DEVICE)
+    with torch.inference_mode():
+        operand = layer._kernel_bias(x)
+        assert operand.dtype is dtype
+        assert operand.data_ptr() == layer.bias.data_ptr()
+        assert torch.equal(operand, layer.bias)
+        direct = layer(x)
+        layer.register_buffer("bias", layer.bias.float())
+        wide = layer(x)
+    assert direct.dtype is dtype
+    assert torch.equal(direct, wide)
 
 
 @pytest.mark.cuda

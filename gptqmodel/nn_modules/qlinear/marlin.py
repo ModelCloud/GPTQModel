@@ -612,13 +612,13 @@ class MarlinLinear(GPTQQuantLinear):
         super()._save_to_state_dict(destination, prefix, keep_vars)
 
     def _kernel_bias(self, x: torch.Tensor) -> Optional[torch.Tensor]:
-        """Return the checkpoint-order FP32 bias for this call.
+        """Return the checkpoint-order bias operand for this call.
 
         ``self.bias`` keeps the checkpoint width and order. The native bias
         stage maps each padded Marlin tile column through the fixed 32-column
-        permutation and adds it in FP32, so no padded/permuted operand is
-        rebuilt on the Python path. A wide value the activation dtype cannot
-        hold still reaches the launch because this operand is FP32.
+        permutation and widens an activation-dtype operand to FP32 while it
+        stages the tile, so no padded/permuted operand is rebuilt on the Python
+        path and a wide FP32 checkpoint value still reaches the launch.
         """
 
         bias = self.bias
@@ -626,7 +626,9 @@ class MarlinLinear(GPTQQuantLinear):
             return None
         if bias.device != x.device:
             bias = bias.to(device=x.device)
-        if bias.dtype != torch.float32:
+        # The kernel stages an activation-dtype bias in FP32 while it loads
+        # the tile, so only a foreign dtype needs a host-side widening here.
+        if bias.dtype != torch.float32 and bias.dtype != x.dtype:
             bias = bias.to(dtype=torch.float32)
         return bias.reshape(-1)
 
@@ -661,7 +663,7 @@ class MarlinLinear(GPTQQuantLinear):
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 
-        if getattr(self, "_marlin_scale_fallback", False):
+        if self.__dict__.get("_marlin_scale_fallback", False):
             out = self._forward_checkpoint_scales(x)
             return self.adapter.apply(x=x, out=out) if self.adapter else out
 

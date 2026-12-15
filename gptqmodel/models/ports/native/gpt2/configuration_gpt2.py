@@ -17,7 +17,7 @@
 """OpenAI GPT-2 configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from ..classification_config import DefaultClassifierDropoutConfig
 

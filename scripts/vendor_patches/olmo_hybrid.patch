@@ -7,8 +7,8 @@
 -
 -from transformers.configuration_utils import PreTrainedConfig
 -from ...rope_parameters import RopeParameters
- from transformers.utils import auto_docstring
- from transformers.utils.type_validators import interval
+ from ...runtime import auto_docstring
+ from ...runtime import interval
 +
 +from gptqmodel_torch.deltanet_config import OlmoDeltaNetConfig
 +

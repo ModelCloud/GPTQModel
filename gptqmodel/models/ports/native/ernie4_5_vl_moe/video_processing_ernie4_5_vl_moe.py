@@ -28,26 +28,20 @@ from torchvision.transforms.functional import pil_to_tensor, to_pil_image
 
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import (
-    OPENAI_CLIP_MEAN,
-    OPENAI_CLIP_STD,
     ChannelDimension,
     PILImageResampling,
     SizeDict,
     get_image_size,
     validate_kwargs,
 )
+from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import (
-    IMAGE_PROCESSOR_NAME,
-    PROCESSOR_NAME,
-    VIDEO_PROCESSOR_NAME,
-    auto_docstring,
-    safe_load_json_file,
-)
+from ...runtime import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
+from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
 from transformers.utils.hub import cached_file, resolve_revision
-from transformers.utils.import_utils import is_torchvision_available
+from ...runtime import is_torchvision_available
 from ...runtime import is_tracing
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import (

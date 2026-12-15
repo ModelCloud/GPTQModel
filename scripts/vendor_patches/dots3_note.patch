@@ -5,7 +5,7 @@
  from huggingface_hub.dataclasses import strict
  
 -from transformers.configuration_utils import PreTrainedConfig
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
  
@@ -91,3 +91,15 @@
      model_type = "dots3_note"
      sub_configs_defaults = {
          "text_config": Dots3NoteTextConfig,
+--- a/dots3_note/feature_extraction_dots3_note.py
++++ b/dots3_note/feature_extraction_dots3_note.py
+@@ -20,7 +20,8 @@
+ from transformers.audio_utils import make_list_of_audio, mel_filter_bank
+ from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
+ from transformers.feature_extraction_utils import BatchFeature
+-from ...runtime import TensorType, is_torch_available
++from ...runtime import is_torch_available
++from ...runtime import TensorType
+ from ...runtime import requires
+ 
+ 

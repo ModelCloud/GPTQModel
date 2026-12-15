@@ -4,13 +4,13 @@
  
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
 +from ..decoder_geometry import InferredHeadDim
  
  

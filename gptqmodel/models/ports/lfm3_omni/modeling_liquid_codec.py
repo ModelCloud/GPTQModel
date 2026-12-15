@@ -20,12 +20,12 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import auto_docstring
 
 from ..runtime import (
     DynamicCache,
     ModelOutput,
     PreTrainedAudioTokenizerBase,
+    auto_docstring,
     can_return_tuple,
     is_tracing,
     torch_compilable_check,

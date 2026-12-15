@@ -621,6 +621,9 @@ def marlin_make_workspace_new(device: torch.device,
                        requires_grad=False)
 
 
+_CUDA_GET_CURRENT_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+
+
 def marlin_stream_key(device: torch.device) -> int:
     """Identify the CUDA stream currently active on ``device``.
 
@@ -632,10 +635,9 @@ def marlin_stream_key(device: torch.device) -> int:
     index = device.index
     if index is None:
         index = torch.cuda.current_device()
-    raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
-    if raw_stream is not None:
+    if _CUDA_GET_CURRENT_RAW_STREAM is not None:
         try:
-            return int(raw_stream(index))
+            return int(_CUDA_GET_CURRENT_RAW_STREAM(index))
         except Exception:  # pragma: no cover - fallback for other torch builds
             pass
     return int(torch.cuda.current_stream(index).cuda_stream)
@@ -1327,6 +1329,13 @@ def gptq_marlin_gemm(a: torch.Tensor,
             dtype=a.dtype,
             op_name=op_name,
         )
+        tile_override = thread_k != -1 or thread_n != -1 or num_threads != -1
+        if not use_owned_scratch and not tile_override:
+            return op(
+                a, c, b_q_weight, b_bias, b_scales, global_scale, b_zeros,
+                g_idx, perm, workspace, b_q_type.id, size_m, size_n, size_k,
+                is_k_full, use_atomic_add, use_fp32_reduce, is_zp_float,
+            )
         arguments = (
             a,
             c,
@@ -1347,16 +1356,13 @@ def gptq_marlin_gemm(a: torch.Tensor,
             use_fp32_reduce,
             is_zp_float,
         )
-        tile_override = thread_k != -1 or thread_n != -1 or num_threads != -1
         if use_owned_scratch and tile_override:
             return op(*arguments, c_tmp, a_tmp, thread_k, thread_n, num_threads)
         if use_owned_scratch:
             # Keep the historical 20-argument caller-owned scratch ABI.
             return op(*arguments, c_tmp, a_tmp)
-        if tile_override:
-            # An explicit tile is appended after the optional scratch pair.
-            return op(*arguments, None, None, thread_k, thread_n, num_threads)
-        return op(*arguments)
+        # An explicit tile is appended after the optional scratch pair.
+        return op(*arguments, None, None, thread_k, thread_n, num_threads)
     finally:
         if context_borrowed:
             context.release()

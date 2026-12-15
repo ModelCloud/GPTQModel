@@ -4,7 +4,7 @@
  import math
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from gptqmodel_torch.mla_config import LatentProjectionConfig
@@ -12,7 +12,7 @@
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="openbmb/MiniCPM3-4B")

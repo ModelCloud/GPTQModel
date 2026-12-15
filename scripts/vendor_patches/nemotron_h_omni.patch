@@ -1,14 +1,17 @@
 --- a/nemotron_h_omni/configuration_nemotron_h_omni.py
 +++ b/nemotron_h_omni/configuration_nemotron_h_omni.py
-@@ -18,6 +18,7 @@
+@@ -16,7 +16,9 @@
+ from huggingface_hub.dataclasses import strict
+ 
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
- from ...runtime import logging
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
  
-@@ -29,7 +30,7 @@
+@@ -28,7 +30,7 @@
  
  @auto_docstring(checkpoint="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16")
  @strict
@@ -17,3 +20,39 @@
      r"""
      vision_config (`dict` or `RadioConfig`, *optional*):
          Configuration for the RADIO vision encoder. Defaults to a default [`RadioConfig`].
+--- a/nemotron_h_omni/image_processing_nemotron_h_omni.py
++++ b/nemotron_h_omni/image_processing_nemotron_h_omni.py
+@@ -26,7 +26,8 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class NemotronH_Omni_Reasoning_V3ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/nemotron_h_omni/processing_nemotron_h_omni.py
++++ b/nemotron_h_omni/processing_nemotron_h_omni.py
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ImageInput
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
+ from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
+-from ...runtime import auto_docstring, is_torch_available
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr
+ from transformers.video_utils import VideoInput
+ 
+--- a/nemotron_h_omni/video_processing_nemotron_h_omni.py
++++ b/nemotron_h_omni/video_processing_nemotron_h_omni.py
+@@ -19,7 +19,8 @@
+ 
+ from transformers.image_processing_base import BatchFeature
+ from transformers.processing_utils import Unpack, VideosKwargs
+-from ...runtime import auto_docstring, is_torch_available
++from ...runtime import is_torch_available
++from ...runtime import auto_docstring
+ from transformers.video_processing_utils import BaseVideoProcessor
+ from transformers.video_utils import group_videos_by_shape, reorder_videos
+ 

@@ -21,9 +21,8 @@ from transformers.image_utils import (
     to_numpy_array,
     valid_images,
 )
-from transformers.utils import is_torch_device, is_torch_dtype, requires_backends
 
-from ..runtime import TensorType
+from ..runtime import TensorType, is_torch_device, is_torch_dtype, requires_backends
 
 
 def recursive_converter(converter, value):

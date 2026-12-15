@@ -12,7 +12,7 @@ generation seams. Modeling code imports from here, never from
 
 from transformers.utils import ModelOutput
 
-from . import initialization, logging
+from . import constants, initialization, logging
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
 from .cache import (
@@ -34,8 +34,27 @@ from .cache import (
     StaticLayer,
     StaticSlidingWindowLayer,
 )
+from .chat_templates import _get_template_variables
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
-from .decorators import can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
+from .constants import (
+    IMAGE_PROCESSOR_NAME,
+    IMAGENET_DEFAULT_MEAN,
+    IMAGENET_DEFAULT_STD,
+    IMAGENET_STANDARD_MEAN,
+    IMAGENET_STANDARD_STD,
+    OPENAI_CLIP_MEAN,
+    OPENAI_CLIP_STD,
+    PROCESSOR_NAME,
+    VIDEO_PROCESSOR_NAME,
+)
+from .decorators import (
+    add_start_docstrings,
+    auto_docstring,
+    can_return_tuple,
+    deprecate_attr,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from .generation import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -68,11 +87,36 @@ from .generation import (
 )
 from .generic import (
     ExplicitEnum,
+    GeneralInterface,
     PaddingStrategy,
     TensorType,
     is_flash_attention_requested,
+    is_numpy_array,
+    is_torch_device,
+    is_torch_dtype,
+    is_torch_tensor,
     maybe_autocast,
+    to_py_obj,
 )
+from .hooks import force_module_hooks
+from .import_utils import (
+    is_mistral_common_available,
+    is_num2words_available,
+    is_soundfile_available,
+    is_timm_available,
+    is_torch_available,
+    is_torch_flex_attn_available,
+    is_torch_greater_or_equal,
+    is_torch_less_or_equal,
+    is_torch_xpu_available,
+    is_torchdynamo_exporting,
+    is_torchvision_available,
+    is_torchvision_v2_available,
+    is_vision_available,
+    requires,
+    requires_backends,
+)
+from .io import safe_load_json_file
 from .kwargs import FlashAttentionKwargs, TransformersKwargs, Unpack, accepts_precomputed_kwargs
 from .layers import (
     GenericForQuestionAnswering,
@@ -131,6 +175,7 @@ from .outputs import (
     SequenceClassifierOutputWithPast,
     TokenClassifierOutput,
 )
+from .type_validators import interval
 from .vision import (
     get_max_seqlen,
     get_vision_attention_seqlens,
@@ -155,14 +200,51 @@ __all__ = [
     "TransformersKwargs",
     "Unpack",
     "accepts_precomputed_kwargs",
+    "auto_docstring",
     "can_return_tuple",
     "deprecate_attr",
     "deprecate_kwarg",
     "merge_with_config_defaults",
     "ExplicitEnum",
+    "GeneralInterface",
+    "IMAGENET_DEFAULT_MEAN",
+    "IMAGENET_DEFAULT_STD",
+    "IMAGENET_STANDARD_MEAN",
+    "IMAGENET_STANDARD_STD",
+    "IMAGE_PROCESSOR_NAME",
+    "OPENAI_CLIP_MEAN",
+    "OPENAI_CLIP_STD",
     "PaddingStrategy",
+    "PROCESSOR_NAME",
     "TensorType",
+    "VIDEO_PROCESSOR_NAME",
+    "_get_template_variables",
+    "add_start_docstrings",
+    "constants",
+    "force_module_hooks",
+    "is_mistral_common_available",
+    "is_num2words_available",
+    "is_numpy_array",
+    "is_soundfile_available",
+    "is_timm_available",
+    "is_torch_available",
+    "is_torch_device",
+    "is_torch_dtype",
+    "is_torch_flex_attn_available",
+    "is_torch_greater_or_equal",
+    "is_torch_less_or_equal",
+    "is_torch_tensor",
+    "is_torch_xpu_available",
+    "is_torchdynamo_exporting",
+    "is_torchvision_available",
+    "is_torchvision_v2_available",
+    "is_vision_available",
+    "requires",
+    "requires_backends",
+    "safe_load_json_file",
+    "to_py_obj",
     "initialization",
+    "interval",
     "logging",
     "get_max_seqlen",
     "get_vision_attention_seqlens",

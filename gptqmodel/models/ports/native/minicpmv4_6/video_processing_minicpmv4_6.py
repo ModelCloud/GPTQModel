@@ -27,9 +27,11 @@ from huggingface_hub.dataclasses import validate_typed_dict
 
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import divide_to_patches
-from transformers.image_utils import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict, validate_kwargs
+from transformers.image_utils import PILImageResampling, SizeDict, validate_kwargs
+from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import auto_docstring, is_torch_available
+from ...runtime import is_torch_available
+from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor

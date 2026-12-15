@@ -135,25 +135,83 @@ def test_matmul_fp32_reduce_fuses_bias_before_rounding(dtype):
 
 
 def test_matmul_fp32_reduce_keeps_bias_range_under_autocast():
-    """Autocast must keep the bias addition outside the narrowed epilogue.
+    """Autocast must keep the bias addition in the wide epilogue.
 
-    BF16 is the case that regresses: autocast narrows the GEMM to FP16, so a
-    BF16 bias inside the fused ``addmm`` is cast to FP16 and overflows, while
-    the standalone addition kept it through type promotion.
+    BF16 is the case that regresses: autocast narrows a plain GEMM to FP16, so
+    a BF16 bias fused into that epilogue can overflow. The output still keeps
+    the module's activation dtype.
     """
-    x = torch.full((129, 32), 1024, device="cuda", dtype=torch.bfloat16)
-    weight = torch.ones((32, 32), device="cuda", dtype=torch.bfloat16)
-    bias = torch.full((32,), -65536, device="cuda", dtype=torch.bfloat16)
+    dtype = torch.bfloat16
+    x = torch.full((129, 32), 1024, device="cuda", dtype=dtype)
+    weight = torch.ones((32, 32), device="cuda", dtype=dtype)
+    bias = torch.full((32,), -65536, device="cuda", dtype=dtype)
+    oracle = (x.double() @ weight.double() + bias.double()).to(dtype)
     with torch.autocast("cuda"):
-        # The expression the helper replaced: the matmul narrows, the
-        # standalone addition keeps the bias range through type promotion.
-        expected = torch.matmul(x, weight) + bias
         actual = matmul_fp32_reduce(x, weight, bias)
 
     assert torch.isfinite(actual).all()
-    assert actual.dtype == expected.dtype
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    oracle = (x.double() @ weight.double() + bias.double()).to(actual.dtype)
+    assert actual.dtype is dtype
+    torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_matmul_fp32_reduce_adds_bias_after_wide_product_under_autocast(dtype, autocast_dtype):
+    """Autocast must not round the product before the bias cancels it.
+
+    The exact FP32 product is ``256 * 128 + 0.5 = 32768.5``; adding the stored
+    ``-32768`` bias gives ``0.5``. Rounding the product to the activation dtype
+    first loses the fraction and returns ``0.0``.
+    """
+    x = torch.tensor([[256.0, 0.5]], device="cuda", dtype=dtype)
+    weight = torch.tensor([[128.0], [1.0]], device="cuda", dtype=dtype)
+    bias = torch.tensor([-32768.0], device="cuda", dtype=dtype)
+    oracle = (x.double() @ weight.double() + bias.double()).to(dtype)
+
+    eager = matmul_fp32_reduce(x, weight, bias)
+    with torch.autocast("cuda", dtype=autocast_dtype):
+        actual = matmul_fp32_reduce(x, weight, bias)
+
+    assert eager.dtype is dtype
+    assert actual.dtype is dtype
+    torch.testing.assert_close(eager, oracle, rtol=0, atol=0)
+    torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("module_cls", [TorchLinear, TritonV2Linear])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_cuda_linear_keeps_bias_epilogue_wide_under_autocast(module_cls, dtype, autocast_dtype):
+    """The module path must match the shared helper under autocast."""
+    in_features = out_features = 32
+    module = module_cls(
+        bits=4, group_size=32, sym=True, desc_act=False,
+        in_features=in_features, out_features=out_features, bias=True,
+        format=FORMAT.GPTQ_V2, register_buffers=True,
+    )
+    # Every nibble is code 8 and the scale is 1/16, so every weight is 0.5.
+    module.qweight.fill_(0x88888888 - 2**32)
+    module.qzeros.zero_()
+    module.scales.fill_(1.0 / 16.0)
+    module.bias.fill_(-15872.0)
+    module.post_init()
+    module = module.to(device="cuda", dtype=dtype).eval()
+
+    x = torch.full((1, in_features), 1024.0, device="cuda", dtype=dtype)
+    x[0, -1] = 1.0
+    oracle = (
+        x.double() @ torch.full((in_features, out_features), 0.5, device="cuda", dtype=torch.float64)
+        + module.bias.double()
+    ).to(dtype)
+
+    with torch.inference_mode():
+        eager = module(x)
+        with torch.autocast("cuda", dtype=autocast_dtype):
+            actual = module(x)
+
+    assert eager.dtype is dtype
+    assert actual.dtype is dtype
+    torch.testing.assert_close(eager, oracle, rtol=0, atol=0)
     torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
 
 

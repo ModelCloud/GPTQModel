@@ -3,7 +3,7 @@
 @@ -19,13 +19,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -24,4 +24,22 @@
 +class VoxtralConfig(ModelingConfig):
      r"""
      Example:
+ 
+--- a/voxtral/processing_voxtral.py
++++ b/voxtral/processing_voxtral.py
+@@ -17,13 +17,13 @@
+ import io
+ 
+ from ...runtime import (
+-    auto_docstring,
+     is_mistral_common_available,
+     is_soundfile_available,
+     is_torch_available,
+-    logging,
+     requires_backends,
+ )
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import requires
+ 
  

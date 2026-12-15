@@ -20,8 +20,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.integrations.accelerate import force_accelerate_hooks
-from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -40,11 +38,13 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,
+    auto_docstring,
     capture_outputs,
     create_causal_mask,
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
     deprecate_kwarg,
+    force_module_hooks,
     is_tracing,
     merge_with_config_defaults,
     torch_compilable_check,
@@ -292,7 +292,7 @@ class Lfm3ShortConv(nn.Module):
 
         self.layer_type = config.layer_types[layer_idx]
 
-    @force_accelerate_hooks("conv")
+    @force_module_hooks("conv")
     def forward(
         self,
         hidden_states: torch.Tensor,

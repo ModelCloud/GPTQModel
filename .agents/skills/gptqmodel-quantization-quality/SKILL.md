@@ -14,6 +14,27 @@ Start with the layer as inference sees it. State tensor orientation, input and o
 - For shared calibration, run sibling projections in both orders against fresh controls with matched random state. Vary one of scales, permutation, damping, or fallback at a time. Confirm same-policy reuse and changed-policy recomputation. Check the factor, actual decoded outputs and diagnostic metadata. Where concurrency exists, exercise cold private workers and shared captures separately.
 - Enumerate methods from the current public registry, then trace optional solvers, weight-only paths and platform-specific implementations. For a weight-only codec, check dead/outlier blocks, stored scales and decoded forward error. For an activation-aware method include the capture and solver. Identify native hardware exercised and distinguish code inspection, controlled interventions and measured regressions.
 
+## Ambient autocast during capture and solve
+
+Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.
+For the column `X = [[1], [1.0625]]`, the raw Gram entry is `2.12890625`.
+Widening a BF16 result gives `2.125`. Use a sensitive column alongside
+correlated channels and a nonzero teacher residual when testing correction.
+
+- **Capture.** From fresh state, run the same two batches with autocast off,
+  then enabled only for the first batch and only for the second. Exercise
+  [initial allocation](../../../tests/test_gptq_hessian_pipeline.py) and
+  [later accumulation](../../../tests/test_gsq_qqq_activation_contract.py).
+  Check counts and working dtypes. Compare each Gram or cross moment with
+  FP64 products of the actual operands using the method's normalization.
+- **Solve.** Repeat identical captures with autocast off. Enable BF16
+  autocast only around one solve on a supported device. Hold the seed,
+  backend and input dtype fixed. For a deterministic solve compare codes,
+  stored scales and replay weights exactly against the disabled run.
+  Exercise feedback across a block boundary. If refinement or retry moves
+  devices, test the destination's autocast scope too. The
+  [native correction tests](../../../tests/test_gptaq_foem_batch.py) isolate both stages.
+
 ## Paper and reference fidelity
 
 1. Identify the exact paper version, experiment, reference revision and

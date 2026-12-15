@@ -16,7 +16,7 @@
 
 
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import deprecate_attr
 
 

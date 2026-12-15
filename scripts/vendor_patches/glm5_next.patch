@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 -
  from transformers.configuration_utils import PreTrainedConfig
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
  
 +from ...configuration import ModelingConfig
 +from ..configuration_vision_geometry import AxialVisionConfig
@@ -93,3 +93,51 @@
      r"""
      image_token_id (`int`, *optional*, defaults to 154854):
          The image token index to encode the image prompt.
+--- a/glm5_next/image_processing_glm5_next.py
++++ b/glm5_next/image_processing_glm5_next.py
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Glm5NextImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/glm5_next/image_processing_pil_glm5_next.py
++++ b/glm5_next/image_processing_pil_glm5_next.py
+@@ -23,7 +23,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Glm5NextImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/glm5_next/processing_glm5_next.py
++++ b/glm5_next/processing_glm5_next.py
+@@ -18,7 +18,8 @@
+ import numpy as np
+ 
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/glm5_next/video_processing_glm5_next.py
++++ b/glm5_next/video_processing_glm5_next.py
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ChannelDimension, PILImageResampling, SizeDict, get_image_size
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+ from transformers.processing_utils import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from transformers.video_processing_utils import BaseVideoProcessor
+ from transformers.video_utils import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

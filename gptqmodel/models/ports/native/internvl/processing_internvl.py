@@ -22,7 +22,7 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import ImageInput, concatenate_list
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import deprecate_attr
 from transformers.video_utils import VideoInput
 

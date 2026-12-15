@@ -15,7 +15,7 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
 from gptqmodel_torch.qwen4_indexer_config import Qwen4IndexerConfig

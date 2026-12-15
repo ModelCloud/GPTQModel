@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
 from gptqmodel_torch.gemma3n_altup_config import AltUpConfig

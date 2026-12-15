@@ -2,11 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """The package-owned ``can_return_tuple`` and ``deprecate_kwarg`` decorators."""
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from gptqmodel.models.ports.runtime import (
+    add_start_docstrings,
+    auto_docstring,
     can_return_tuple,
     deprecate_attr,
     deprecate_kwarg,
@@ -232,3 +236,48 @@ def test_deprecate_attr_raises_for_unknown_attributes():
     getattr_with_deprecation = deprecate_attr("demo")
     with pytest.raises(AttributeError, match="module 'demo' has no attribute 'missing'"):
         getattr_with_deprecation("missing")
+
+
+def test_auto_docstring_keeps_the_object_and_its_docstring():
+    class Documented:
+        """Hand-written docstring."""
+
+    assert auto_docstring(Documented) is Documented
+    assert auto_docstring(checkpoint="org/model")(Documented) is Documented
+    assert auto_docstring(custom_intro="Intro")(Documented) is Documented
+    assert Documented.__doc__ == "Hand-written docstring."
+
+    def documented_function():
+        """Function docstring."""
+
+    assert auto_docstring(documented_function) is documented_function
+    assert auto_docstring(custom_args="x")(documented_function) is documented_function
+    assert documented_function.__doc__ == "Function docstring."
+
+
+def test_add_start_docstrings_prepends_to_the_docstring():
+    @add_start_docstrings("Header.\n", "Second line.\n")
+    def documented():
+        """Body."""
+
+    assert documented.__doc__ == "Header.\nSecond line.\nBody."
+
+    @add_start_docstrings("Header only.\n")
+    def without_docstring():
+        pass
+
+    assert without_docstring.__doc__ == "Header only.\n"
+
+
+def test_modeling_code_does_not_import_auto_docstring_from_transformers():
+    offenders = []
+    for path in sorted(Path("gptqmodel/models").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or node.module is None:
+                continue
+            if node.module.startswith("transformers.utils"):
+                for alias in node.names:
+                    if alias.name == "auto_docstring":
+                        offenders.append(f"{path}:{node.lineno}")
+    assert offenders == []

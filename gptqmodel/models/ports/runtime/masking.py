@@ -21,16 +21,14 @@ import torch
 import torch.nn.functional as F
 from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import is_torch_xpu_available
-from transformers.utils.generic import GeneralInterface
-from transformers.utils.import_utils import is_torch_flex_attn_available, is_torchdynamo_exporting
 
 from . import logging
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .decorators import deprecate_kwarg
 from .generation import PagedAttentionCache
-from .generic import is_flash_attention_requested
+from .generic import GeneralInterface, is_flash_attention_requested
+from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
 
 
 if is_torch_flex_attn_available():
