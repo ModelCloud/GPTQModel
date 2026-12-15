@@ -18,7 +18,10 @@ import torch.nn as nn
 from compile_state_utils import under_compile
 
 from gptqmodel.looper.linear_mode import LinearMode
-from gptqmodel.nn_modules.qlinear._numerics import matmul_fp32_reduce
+from gptqmodel.nn_modules.qlinear._numerics import (
+    _can_fuse_cpu_hip_bias,
+    matmul_fp32_reduce,
+)
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.cpu_features import has_avx512_bf16
 
@@ -100,6 +103,31 @@ def test_matmul_fp32_reduce_adds_bias_before_the_cpu_cast():
     weight = torch.full((K, OUT), WEIGHT, dtype=torch.float16)
     bias = torch.full((OUT,), BIAS, dtype=torch.float16)
     _assert_cancelled(matmul_fp32_reduce(_x(), weight, bias))
+
+
+def test_cpu_hip_bias_fusion_scope():
+    for dtype in (torch.float16, torch.bfloat16):
+        x = torch.zeros((4, 32), dtype=dtype)
+        weight = torch.zeros((32, 48), dtype=dtype)
+        bias = torch.zeros(48, dtype=dtype)
+
+        # Low-precision CPU calls keep the GEMM and bias in one epilogue.
+        assert _can_fuse_cpu_hip_bias(x, weight, bias) is True
+        # FP32 never rounds before the add.
+        assert _can_fuse_cpu_hip_bias(x.float(), weight.float(), bias.float()) is False
+        assert _can_fuse_cpu_hip_bias(x, weight, None) is False
+        # The operands must share a dtype.
+        assert _can_fuse_cpu_hip_bias(x, weight, bias.float()) is False
+        assert _can_fuse_cpu_hip_bias(x, weight.float(), bias) is False
+        # Ambient autocast is disabled around the addmm epilogue, so fusion
+        # stays enabled.
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            assert _can_fuse_cpu_hip_bias(x, weight, bias) is True
+
+        # A bias that cannot be expressed by the flattened 2D addmm input.
+        x3 = torch.zeros((2, 3, 32), dtype=dtype)
+        assert _can_fuse_cpu_hip_bias(x3, weight, torch.zeros((2, 1, 48), dtype=dtype)) is False
+        assert _can_fuse_cpu_hip_bias(x3, weight, torch.zeros((2, 3, 48), dtype=dtype)) is True
 
 
 def test_cpu_torch_aten_adds_bias_before_the_cast():

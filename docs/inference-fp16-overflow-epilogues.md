@@ -47,7 +47,7 @@ flowchart TD
 | --- | --- | --- |
 | `QQQLinear.forward` | Cast `A` to FP16, then `dynamic_quant`; `SUPPORTS_DTYPES` included BF16 | `dynamic_quant` runs on the stored FP16/BF16 activation; the kernel writes the activation dtype. Bias added in FP32 before the single cast |
 | `BitsAndBytesLinear` INT8 | `int8_vectorwise_quant(x.to(float16))` and an FP16 `int8_mm_dequant`; weight packed through `weight.to(float16)` | `_int8_vectorwise_quant_fp32` for BF16/FP32, FP32 weight scale, FP32 `mm * x_stats * weight_scb / 127**2 + bias` epilogue |
-| `matmul_fp32_reduce` (`_numerics.py`) | ROCm-only `_can_fuse_hip_bias`; CPU rounded before the bias | `_can_fuse_hip_bias` also covers CPU; `addmm` keeps the sum and bias in FP32 |
+| `matmul_fp32_reduce` (`_numerics.py`) | ROCm-only bias fusion; CPU rounded before the bias | `_can_fuse_cpu_hip_bias` also covers CPU; `addmm` keeps the sum and bias in FP32 |
 | CPU `TorchAten`/`TorchAtenAwq`/`TorchFusedAwq`/`AwqTorch` | `out.add_(self.bias)` after an FP16 matmul or fused op | biased layers use `matmul_fp32_reduce`; unbiased layers keep the fused kernel |
 | CPU `TorchCpuAvx512Awq` train path | `out.add_(self.bias)` after the BF16 matmul | `matmul_fp32_reduce` |
 | `AwqGEMMLinear` | rows > 1024 used `torch.matmul`; native path added bias after the cast | large-M uses `matmul_fp32_reduce`; native path uses `gemm_forward_fp32_reduce` + FP32 bias |

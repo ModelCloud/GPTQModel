@@ -373,20 +373,21 @@ dispatch:
 |---|---|---|
 | Fused GEMV (M=1) | `gptq_gemv(..., out_dtype=float32)` | `(raw + bias.float()).to(x.dtype)` |
 | Fused small-M GEMM | `gptq_gemm(..., out_dtype=float32)` | `(raw + bias.float()).to(x.dtype)` |
-| Split `dequantize + matmul` | `torch.addmm(bias, x, weight)` when `_can_fuse_hip_bias` | one rounding to `x.dtype` |
-| Split path, autocast or broadcast bias | `torch.matmul(x, weight)` | standalone add in the promoted dtype |
+| Split `dequantize + matmul` | `torch.addmm(bias, x, weight)` when `_can_fuse_cpu_hip_bias` | one rounding to `x.dtype` |
+| Split path, broadcast bias or mismatched dtype | `torch.matmul(x, weight)` | standalone add in the promoted dtype |
 
-`_can_fuse_hip_bias` (`gptqmodel/nn_modules/qlinear/_numerics.py`) is the single
-decision point: it is enabled only for low-precision ROCm activations with a
-matching-dtype bias, outside autocast, and only when the bias broadcasts to the
-flattened 2D output.
+`_can_fuse_cpu_hip_bias` (`gptqmodel/nn_modules/qlinear/_numerics.py`) is the
+single decision point: it is enabled for low-precision ROCm or CPU activations
+with a matching-dtype bias, and only when the bias broadcasts to the flattened
+2D output. `matmul_fp32_reduce` disables ambient autocast around the `addmm`
+epilogue so the fused reduction keeps its FP32 precision.
 
 ```mermaid
 flowchart TD
     A["TorchLinear._forward_eager"] --> B{"fused GEMV / GEMM?"}
     B -- "yes" --> C["gptq_gemv / gptq_gemm with out_dtype=float32"]
     C --> D["_apply_fused_bias: (out + bias.float()).to(x.dtype)"]
-    B -- "no" --> E{"_can_fuse_hip_bias?"}
+    B -- "no" --> E{"_can_fuse_cpu_hip_bias?"}
     E -- "yes" --> F["torch.addmm(bias, x_flat, weight)"]
     E -- "no" --> G["torch.matmul then add bias"]
     D --> H["visible output"]
