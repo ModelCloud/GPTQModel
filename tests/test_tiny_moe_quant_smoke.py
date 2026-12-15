@@ -183,7 +183,7 @@ def test_tiny_qwen3_moe_quantization_smoke(tmp_path: Path):
     quantized_expert_modules = []
 
     for expert_index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj", "down_proj"):
+        for suffix in ("gate", "up", "down"):
             module_name = f"model.model.layers.0.mlp.experts.{expert_index}.{suffix}"
             module = modules[module_name]
             assert isinstance(module, TorchLinear), module_name
@@ -216,7 +216,7 @@ def test_tiny_qwen3_moe_quantizes_dense_and_sparse_mlps(tmp_path, method, checkp
     )
 
     dense, sparse = model.model.model.layers
-    projections = {"gate_proj", "up_proj", "down_proj"}
+    projections = {"gate", "up", "down"}
     assert {name for name, module in dense.mlp.named_modules() if isinstance(module, BaseQuantLinear)} == projections
     assert {name for name, module in sparse.mlp.named_modules() if isinstance(module, BaseQuantLinear)} == {
         f"experts.{index}.{projection}" for index in range(config.num_experts) for projection in projections
@@ -278,7 +278,7 @@ def test_tiny_qwen3_moe_awq_routing_override_scales_every_expert(tmp_path: Path,
     assert raised == []
     rows = {str(row["module"]): row for row in model.quant_log}
     for expert_index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             module_name = f"mlp.experts.{expert_index}.{suffix}"
             assert module_name in rows
             # A plain-quantization fallback records "not applicable"; a real

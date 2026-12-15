@@ -26,7 +26,7 @@ def test_real_shared_mlp_inputs_and_excluded_head_gate():
     seen = {}
     handles = []
     for index, layer in enumerate(model.model.layers):
-        for name in ["mlp.gate_proj", "mlp.up_proj", "self_attn.qkv", "self_attn.g_proj"]:
+        for name in ["mlp.gate", "mlp.up", "self_attn.fused_qkv", "self_attn.g_proj"]:
             key = (index, name)
 
             def capture(module, args, key=key):
@@ -37,8 +37,8 @@ def test_real_shared_mlp_inputs_and_excluded_head_gate():
         with torch.inference_mode():
             model(torch.tensor([[3, 4, 5]]), use_cache=False)
         for index in range(2):
-            assert seen[index, "mlp.gate_proj"] is seen[index, "mlp.up_proj"]
-            assert seen[index, "self_attn.qkv"] is seen[index, "self_attn.g_proj"]
+            assert seen[index, "mlp.gate"] is seen[index, "mlp.up"]
+            assert seen[index, "self_attn.fused_qkv"] is seen[index, "self_attn.g_proj"]
     finally:
         for handle in handles:
             handle.remove()
@@ -109,7 +109,7 @@ def source_oracle(weights, config, tokens, *, padding=None, offset=0):
     for index, layer_type in enumerate(config.layer_types):
         prefix = f"model.layers.{index}."
         x = norm(hidden, prefix + "input_layernorm.weight")
-        packed = linear(x, prefix + "self_attn.qkv")
+        packed = linear(x, prefix + "self_attn.fused_qkv")
         q, k, v = packed.split([heads * dim, kv_heads * dim, kv_heads * dim], -1)
         q = q.reshape(batch, length, heads, dim).transpose(1, 2)
         k = k.reshape(batch, length, kv_heads, dim).transpose(1, 2)
@@ -144,11 +144,11 @@ def source_oracle(weights, config, tokens, *, padding=None, offset=0):
             gate = gate.sigmoid() if config.gate_attn_act_mode == "sigmoid" else F.silu(gate)
             output *= gate
         hidden = hidden + linear(
-            output.transpose(1, 2).reshape(batch, length, heads * dim), prefix + "self_attn.out_proj"
+            output.transpose(1, 2).reshape(batch, length, heads * dim), prefix + "self_attn.out"
         )
         x = norm(hidden, prefix + "post_attention_layernorm.weight")
         hidden += linear(
-            F.gelu(linear(x, prefix + "mlp.gate_proj")) * linear(x, prefix + "mlp.up_proj"), prefix + "mlp.down_proj"
+            F.gelu(linear(x, prefix + "mlp.gate")) * linear(x, prefix + "mlp.up"), prefix + "mlp.down"
         )
     hidden = norm(hidden, "model.norm.weight")
     return F.linear(
@@ -404,11 +404,11 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     expected = {
         f"model.layers.{i}.{name}"
         for i in range(2)
-        for name in ["self_attn.qkv", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
+        for name in ["self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"]
     }
     assert linears == expected
-    assert loaded.model.model.layers[0].self_attn.qkv.node_name == "qkv"
-    assert loaded.model.model.layers[0].self_attn.qkv.node_path == ".text.layer.0.attention.qkv"
+    assert loaded.model.model.layers[0].self_attn.fused_qkv.node_name == "fused_qkv"
+    assert loaded.model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
     # No placeholder dense .weight is installed on packed linears by a hook.
     for name in linears:
         assert not hasattr(loaded.model.get_submodule(name), "weight")
@@ -440,9 +440,9 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
             name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)
         } == expected
         actual_state = loaded.model.state_dict()
-        projection = loaded.model.model.layers[0].self_attn.qkv
-        assert projection.node_name == "qkv"
-        assert projection.node_path == ".text.layer.0.attention.qkv"
+        projection = loaded.model.model.layers[0].self_attn.fused_qkv
+        assert projection.node_name == "fused_qkv"
+        assert projection.node_path == ".text.layer.0.attention.fused_qkv"
         assert set(actual_state) == set(state)
         for key, value in state.items():
             torch.testing.assert_close(actual_state[key], value, rtol=0, atol=0)
@@ -470,7 +470,7 @@ def test_released_fp32_residual_stream_and_low_precision_projections(dtype):
     projections = []
     for layer in model.model.layers:
         handles.append(
-            layer.self_attn.qkv.register_forward_pre_hook(
+            layer.self_attn.fused_qkv.register_forward_pre_hook(
                 lambda module, args: projections.append(args[0].dtype)
             )
         )

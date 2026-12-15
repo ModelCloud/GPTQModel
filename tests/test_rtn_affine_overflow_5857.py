@@ -21,7 +21,8 @@ from gptqmodel.quantization.quantizer import Quantizer
 from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
 
 
-TARGET = "model.layers.0.self_attn.q_proj"
+CHECKPOINT_TARGET = "model.layers.0.self_attn.q_proj"
+TARGET = "model.layers.0.self_attn.q"
 BITS = 4
 GROUP_SIZE = 16
 WIDTH = 32
@@ -48,7 +49,7 @@ def _save_tiny_llama(directory, row):
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="w0", pad_token="w0").save_pretrained(directory)
 
     model = LlamaForCausalLM(config).to(torch.bfloat16).eval()
-    weight = model.get_submodule(TARGET).weight
+    weight = model.get_submodule(CHECKPOINT_TARGET).weight
     with torch.no_grad():
         weight[0, :GROUP_SIZE] = row
     model.save_pretrained(directory)
