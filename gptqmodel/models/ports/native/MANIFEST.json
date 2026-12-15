@@ -752,7 +752,7 @@
   "status": "verbatim"
  },
  "hunyuan_v1_moe/configuration_hunyuan_v1_moe.py": {
-  "sha256": "938c22159483e6edd46ccc7932298ea2d2354ab3e2750d237be6573a1970c3a8",
+  "sha256": "e3b1039e5640c4f9b531352211172abc4b65f19c132198f186cef511cdf088ea",
   "status": "patched"
  },
  "hunyuan_vl/__init__.py": {

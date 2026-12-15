@@ -230,6 +230,7 @@ CONTAINER_ALIASES = {
     "feedforward": ("ffn", "mlp"),
     "mlp_block": ("ffn", "mlp"),
     "ff": ("ffn", "mlp"),
+    "shared_mlp": ("shared", "shared_experts"),
 }
 
 

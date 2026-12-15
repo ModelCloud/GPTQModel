@@ -73,13 +73,13 @@ class HunYuanMoEV1Moe(nn.Module):
         super().__init__()
         self.router = HunYuanMoEV1Gate(config, layer_idx)
         self.experts = HunYuanMoEV1Experts(config)
-        self.shared_mlp = HunYuanMoEV1MLP(config)
+        self.shared_experts = HunYuanMoEV1MLP(config)
 
     def forward(self, hidden_states):
         tokens = hidden_states.flatten(0, -2)
         _, weights, indices = self.router(tokens)
         routed = self.experts(tokens, indices, weights)
-        return self.shared_mlp(hidden_states) + routed.reshape_as(hidden_states)
+        return self.shared_experts(hidden_states) + routed.reshape_as(hidden_states)
 
 
 class HunYuanMoEV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
@@ -102,7 +102,7 @@ class HunYuanMoEV1PreTrainedModel(NativePreTrainedModel):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _keep_in_fp32_modules_strict = ["gate.wg"]
+    _keep_in_fp32_modules_strict = ["router.wg"]
 
     def _init_weights(self, module):
         super()._init_weights(module)

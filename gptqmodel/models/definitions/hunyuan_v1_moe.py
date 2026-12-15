@@ -44,11 +44,19 @@ class HunYuanMoEV1QModel(BaseQModel):
             "mlp:moe:?": {
                 # Router weights are tiny and are not useful weight-only targets.
                 "router": ("wg:!",),
-                # The original forward runs shared_mlp before routed experts.
-                "shared_mlp": ("gate:0", "up:0", "down:1"),
+                # The original forward runs shared_experts before routed experts.
+                "shared_experts": ("gate:0", "up:0", "down:1"),
                 "experts:0": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
     ]
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return name.replace(".shared_mlp.", ".shared_experts.")
+
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        return name.replace(".shared_experts.", ".shared_mlp.")

@@ -3,7 +3,7 @@
 """Construction-time fp32 parameters in the Hunyuan-MoE, Zamba and Omni ports.
 
 Those ports allocate one parameter in fp32 exactly as upstream Transformers
-does: Hunyuan-MoE's router ``mlp.gate.wg`` and Zamba's ``mamba.A_log``. A bf16
+does: Hunyuan-MoE's router ``mlp.router.wg`` and Zamba's ``mamba.A_log``. A bf16
 checkpoint therefore loads with those parameters still fp32. Since #4620 the
 post-load guard only exempts ``_keep_in_fp32_modules(_strict)`` declarations, so
 both dense loads (and Hunyuan's quantize load with ``offload_to_disk=False``)
@@ -189,7 +189,7 @@ def _write_hunyuan_checkpoint(path: Path) -> None:
     model.to(torch.bfloat16)
     # The hub checkpoint stores the router weight as F32.
     for layer in model.model.layers:
-        layer.mlp.gate.wg.to(torch.float32)
+        layer.mlp.router.wg.to(torch.float32)
     model.save_pretrained(path)
     _tiny_tokenizer(path)
 
@@ -226,7 +226,7 @@ def test_hunyuan_and_zamba_declare_their_construction_fp32_modules():
 
     hunyuan = HunYuanMoEV1ForCausalLM(_tiny_hunyuan_config())
     for name, parameter in hunyuan.named_parameters():
-        if not name.endswith("mlp.gate.wg.weight"):
+        if not name.endswith("mlp.router.wg.weight"):
             parameter.data = parameter.data.to(torch.bfloat16)
     matcher = _compile_keep_in_fp32_matcher(hunyuan)
     assert matcher is not None
@@ -234,8 +234,8 @@ def test_hunyuan_and_zamba_declare_their_construction_fp32_modules():
         name for name, parameter in hunyuan.named_parameters() if parameter.dtype is torch.float32
     }
     assert hunyuan_fp32 == {
-        "model.layers.0.mlp.gate.wg.weight",
-        "model.layers.1.mlp.gate.wg.weight",
+        "model.layers.0.mlp.router.wg.weight",
+        "model.layers.1.mlp.router.wg.weight",
     }
     assert all(matcher(name) for name in hunyuan_fp32)
 
@@ -281,9 +281,9 @@ def test_hunyuan_a13b_bf16_checkpoint_loads_with_the_router_in_fp32(tmp_path):
     loaded = GPTQModel.load(str(tmp_path), device="cpu")
 
     assert isinstance(loaded.model, HunYuanMoEV1ForCausalLM)
-    router = loaded.model.model.layers[0].mlp.gate.wg.weight
+    router = loaded.model.model.layers[0].mlp.router.wg.weight
     assert router.dtype is torch.float32
-    assert loaded.model.model.layers[0].self_attn.q_proj.weight.dtype is torch.bfloat16
+    assert loaded.model.model.layers[0].self_attn.q.weight.dtype is torch.bfloat16
 
 
 def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
@@ -300,7 +300,7 @@ def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
     )
 
     assert isinstance(loaded.model, HunYuanMoEV1ForCausalLM)
-    assert loaded.model.model.layers[0].mlp.gate.wg.weight.dtype is torch.float32
+    assert loaded.model.model.layers[0].mlp.router.wg.weight.dtype is torch.float32
 
 
 def test_zamba_7b_v1_bf16_checkpoint_loads_with_a_log_in_fp32(tmp_path):

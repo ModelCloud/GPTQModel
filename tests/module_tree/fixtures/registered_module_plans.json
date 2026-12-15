@@ -2425,8 +2425,8 @@
         ["post_attention_layernorm:!"],
         ["mlp:?"],
         ["mlp.router.wg:!"],
-        ["mlp.shared_mlp.gate", "mlp.shared_mlp.up"],
-        ["mlp.shared_mlp.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
       ]
