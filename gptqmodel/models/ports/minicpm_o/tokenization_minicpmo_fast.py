@@ -16,12 +16,10 @@
 
 from typing import List
 
-from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
-
-from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as Qwen2TokenizerFast
+from ..qwen.tokenization_qwen2 import Qwen2Tokenizer as Qwen2TokenizerFast
 
 
-class MiniCPMOTokenizerFast(SavedGraphEncodeMixin, Qwen2TokenizerFast):
+class MiniCPMOTokenizerFast(Qwen2TokenizerFast):
     def __init__(self, **kwargs):
         self._bad_token_ids = kwargs.pop("bad_token_ids", [])
 

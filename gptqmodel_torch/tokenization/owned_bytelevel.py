@@ -13,6 +13,7 @@ from tokenicer.runtime import (
 )
 from tokenicer.runtime import _build_decode_table as _build_released_decode_table
 from tokenicer.runtime import _native_decoder_builder as _tokenicer_native_decoder_builder
+from tokenizers import models
 
 
 __all__ = [
@@ -226,3 +227,30 @@ class OwnedByteLevelDecode:
             else:
                 text = self.clean_up_tokenization(text)
         return text
+
+
+def enable_owned_bytelevel_decode(tokenizer, options):
+    """Attach the default native ByteLevel decoder to an owned provider instance.
+
+    Definition-owned tokenizer classes construct themselves directly instead of
+    passing through the model-type selectors. Attach the native decoder here
+    once, only for plain BPE/ByteLevel graphs and only when the caller did not
+    supply an explicit pipeline or disable the fast backend.
+    """
+    if not isinstance(tokenizer, OwnedByteLevelDecode):
+        return tokenizer
+    if getattr(tokenizer, "_owned_decode", None) is not None:
+        return tokenizer
+    if (
+        _EXPLICIT_PIPELINE.intersection(options)
+        or options.get("use_fast") is False
+        or options.get("gguf_file") is not None
+    ):
+        return tokenizer
+    backend = getattr(tokenizer, "_tokenizer", None)
+    if backend is None or type(backend.model) is not models.BPE or not _is_bytelevel_decoder(backend.decoder):
+        return tokenizer
+    builder = _native_decoder_builder()
+    if builder is not None:
+        tokenizer._enable_owned_decode(builder)
+    return tokenizer
