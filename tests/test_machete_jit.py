@@ -22,6 +22,7 @@ import gptqmodel.nn_modules.qlinear.machete as machete_linear_module
 import gptqmodel.utils.machete as machete_utils
 from gptqmodel import extension as extension_api
 from gptqmodel.utils import cpp as cpp_module
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel.utils.marlin_scalar_type import scalar_types
 
 
@@ -508,23 +509,25 @@ def test_cutlass_archive_rejects_unsafe_paths(member_name, tmp_path):
 def test_cutlass_offline_cache_miss_has_remediation(monkeypatch, tmp_path):
     monkeypatch.setattr(machete_utils, "_machete_project_root", lambda: tmp_path / "project")
     monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("GPTQMODEL_OFFLINE", "1")
     monkeypatch.delenv("GPTQMODEL_CUTLASS_DIR", raising=False)
     monkeypatch.setattr(
         machete_utils,
         "_download_cutlass_archive",
         lambda *_args, **_kwargs: pytest.fail("offline mode attempted a download"),
     )
-
-    with pytest.raises(RuntimeError, match=r"GPTQMODEL_OFFLINE=1.*GPTQMODEL_CUTLASS_DIR"):
-        machete_utils._ensure_cutlass_source()
+    configure_kernel(KernelConfig(machete_offline=True))
+    try:
+        with pytest.raises(RuntimeError, match=r"machete_offline=True.*GPTQMODEL_CUTLASS_DIR"):
+            machete_utils._ensure_cutlass_source()
+    finally:
+        configure_kernel(None)
 
 
 def test_cutlass_offline_uses_complete_extracted_cache_without_archive(monkeypatch, tmp_path):
     monkeypatch.setattr(machete_utils, "_machete_project_root", lambda: tmp_path / "project")
     monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("GPTQMODEL_OFFLINE", "1")
     monkeypatch.delenv("GPTQMODEL_CUTLASS_DIR", raising=False)
+    configure_kernel(KernelConfig(machete_offline=True))
     checkout = machete_utils._cutlass_cache_dir()
     _write_fake_cutlass_checkout(checkout, version=machete_utils._CUTLASS_VERSION)
     (checkout / machete_utils._CUTLASS_VERSION_MARKER).write_text(
@@ -537,7 +540,10 @@ def test_cutlass_offline_uses_complete_extracted_cache_without_archive(monkeypat
         encoding="utf-8",
     )
 
-    assert machete_utils._ensure_cutlass_source() == checkout.resolve()
+    try:
+        assert machete_utils._ensure_cutlass_source() == checkout.resolve()
+    finally:
+        configure_kernel(None)
 
 
 def test_ensure_cutlass_source_marks_matching_repo_local_checkout_without_redownload(monkeypatch, tmp_path):

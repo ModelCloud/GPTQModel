@@ -21,6 +21,16 @@ from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
 from gptqmodel.utils import image as image_utils
 from gptqmodel.utils.image import ImageFetchError, fetch_image, load_image_from_url
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 def _png_bytes(size=(8, 8)) -> bytes:
@@ -261,10 +271,16 @@ def test_permanent_request_errors_are_not_retried(monkeypatch):
     assert len(calls) == 1
 
 
-def test_invalid_env_limit_warns_and_falls_back(monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_BYTES", "abc")
-    with pytest.warns(RuntimeWarning):
-        assert image_utils._resolve_max_bytes(None) == image_utils.DEFAULT_IMAGE_FETCH_MAX_BYTES
+def test_image_fetch_limits_come_from_kernel_config():
+    configure_kernel(KernelConfig(image_fetch_max_bytes=16, image_fetch_max_pixels=10))
+    assert image_utils._resolve_max_bytes(None) == 16
+    assert image_utils._resolve_max_bytes(32) == 32
+    assert image_utils._resolve_max_pixels(None) == 10
+    assert image_utils._resolve_max_pixels(20) == 20
+    with pytest.raises(ValueError):
+        KernelConfig(image_fetch_max_bytes=0)
+    with pytest.raises(ValueError):
+        KernelConfig(image_fetch_max_pixels=0)
 
 
 def test_client_error_is_not_retried(image_server):
@@ -441,17 +457,17 @@ def test_pixel_bomb_is_rejected_before_decode(image_server):
     assert "pixel limit" in str(excinfo.value)
 
 
-def test_max_pixels_env_override(image_server, monkeypatch):
+def test_max_pixels_config_override(image_server):
     base, _ = image_server
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_PIXELS", "10")
+    configure_kernel(KernelConfig(image_fetch_max_pixels=10))
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(f"{base}/ok", allow_private_addresses=True)
     assert "pixel limit" in str(excinfo.value)
 
 
-def test_max_bytes_env_override(image_server, monkeypatch):
+def test_max_bytes_config_override(image_server):
     base, _ = image_server
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_BYTES", "16")
+    configure_kernel(KernelConfig(image_fetch_max_bytes=16))
     with pytest.raises(ImageFetchError):
         load_image_from_url(f"{base}/ok", allow_private_addresses=True)
 
@@ -578,8 +594,8 @@ def test_redirect_chain_respects_the_redirect_limit(image_server):
         )
 
 
-def test_local_image_paths_apply_the_pixel_limit(tmp_path, monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_IMAGE_FETCH_MAX_PIXELS", "100")
+def test_local_image_paths_apply_the_pixel_limit(tmp_path):
+    configure_kernel(KernelConfig(image_fetch_max_pixels=100))
     path = tmp_path / "large.png"
     Image.new("L", (100, 100), 0).save(path)
 

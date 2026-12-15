@@ -20,12 +20,22 @@ from gptqmodel.nn_modules.qlinear.tt_xla import XLALinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel.utils.tt_packing import (
     dequantize_tt_packed_4bit,
     repack_gptq_for_tt,
     unpack_tt_byte_planes_4bit,
     unpack_tt_word_4bit,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 BOUNDARY_WORDS = [4294967295, 305419896, 2141965807, 2147483648]
@@ -1658,7 +1668,7 @@ def test_gddr_guard_gives_up_at_budget(monkeypatch):
 
     from gptqmodel.utils import tt_thermal
 
-    monkeypatch.setenv("GPTQMODEL_TT_GDDR_MAX_WAIT_SECS", "5")
+    configure_kernel(KernelConfig(tt_gddr_max_wait_secs=5.0))
     clock = _ThermalClock()
     tt_thermal.reset_cooldown_state()
     peak = tt_thermal.wait_for_cooldown(
@@ -1684,7 +1694,7 @@ def test_gddr_guard_is_skipped_without_telemetry():
 def test_guard_can_be_disabled(monkeypatch):
     from gptqmodel.utils import tt_thermal
 
-    monkeypatch.setenv("GPTQMODEL_TT_GDDR_SOFT_LIMIT_C", "0")
+    configure_kernel(KernelConfig(tt_gddr_soft_limit_c=0.0))
     clock = _ThermalClock()
     tt_thermal.reset_cooldown_state()
     assert tt_thermal.wait_for_cooldown(
@@ -1698,7 +1708,7 @@ def test_cooldown_is_paid_at_most_once_per_window(monkeypatch):
 
     from gptqmodel.utils import tt_thermal
 
-    monkeypatch.setenv("GPTQMODEL_TT_COOLDOWN_SECS", "5")
+    configure_kernel(KernelConfig(tt_cooldown_secs=5.0))
     clock = _ThermalClock()
     tt_thermal.reset_cooldown_state()
     first = tt_thermal.before_device_open(
@@ -1728,7 +1738,7 @@ def test_cooldown_is_paid_at_most_once_per_window(monkeypatch):
 def test_zero_cooldown_disables_sleep(monkeypatch):
     from gptqmodel.utils import tt_thermal
 
-    monkeypatch.setenv("GPTQMODEL_TT_COOLDOWN_SECS", "0")
+    configure_kernel(KernelConfig(tt_cooldown_secs=0.0))
     clock = _ThermalClock()
     tt_thermal.reset_cooldown_state()
     tt_thermal.before_device_open(

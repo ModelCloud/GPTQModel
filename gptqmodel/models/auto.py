@@ -67,7 +67,6 @@ from ..quantization import (  # noqa: E402
 )
 from ..utils import BACKEND, PROFILE  # noqa: E402
 from ..utils.backend import normalize_backend, normalize_profile  # noqa: E402
-from ..utils.env import env_flag  # noqa: E402
 from ..utils.fd_limit import ensure_nofile_limit  # noqa: E402
 from ..utils.hf import (  # noqa: E402
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
@@ -86,7 +85,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
     kick_torch_quantize_prewarm,
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
-from ..utils.kernel import KernelConfig, configure_kernel  # noqa: E402
+from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
 from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
@@ -1161,7 +1160,7 @@ def _prebuild_device_thread_pool(device=None, quantize_config=None) -> None:
     from .. import resize_device_thread_pool
 
     warmup_devices = _quantize_warmup_devices(quantize_config, device)
-    if not env_flag("GPTQMODEL_POOL_PREWARM", default=True):
+    if not resolve_kernel_config(quantize_config).pool_prewarm:
         # Do not build eagerly, but still retune a pool an earlier load created.
         resize_device_thread_pool(warmup_devices=warmup_devices, create=False)
         return

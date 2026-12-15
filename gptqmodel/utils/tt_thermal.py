@@ -31,9 +31,9 @@ these hooks only run while no mesh is open. Nothing in this module raises on a
 missing driver or a missing ``pyluwen``: an unreadable temperature disables the
 guard instead of failing a load.
 
-Configuration (environment):
+Configuration (``KernelConfig`` fields):
 
-``GPTQMODEL_TT_COOLDOWN_SECS``
+``tt_cooldown_secs``
     Idle seconds after a device closes and before the next one opens. Default
     ``5``. This is a *teardown settle* delay, not a cooling delay: measured GDDR
     cooldown is ~2 C per minute, so five seconds of sleep sheds about 0.2 C.
@@ -41,14 +41,14 @@ Configuration (environment):
     re-opening the mesh the instant the previous one released it. Set ``0`` to
     disable.
 
-``GPTQMODEL_TT_GDDR_SOFT_LIMIT_C``
+``tt_gddr_soft_limit_c``
     Peak GDDR temperature, in Celsius, above which a load waits for cooldown.
     Default ``80``. Measured on this host, a TT-Metal model load raises peak
     GDDR by 20-34 C above idle, and the card throttles at 90 C and shuts down at
     110 C, so a load started above ~80 C can reach the shutdown limit on its own.
     Set ``0`` to disable the guard and only use the fixed sleep.
 
-``GPTQMODEL_TT_GDDR_MAX_WAIT_SECS``
+``tt_gddr_max_wait_secs``
     Upper bound on that wait, in seconds. Default ``900``. GDDR sheds heat at
     only about 2 C per minute here, so cooling from 98 C to 80 C legitimately
     takes ~9 minutes; the budget allows that once. When it is reached the load
@@ -57,10 +57,10 @@ Configuration (environment):
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Callable, Optional, Sequence
 
+from .kernel import get_kernel_config
 from .logger import setup_logger
 
 
@@ -75,33 +75,27 @@ DEFAULT_MAX_WAIT_SECS = 900.0
 _POLL_SECS = 15.0
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        log.warning(f"TTThermal: ignoring {name}={raw!r}; not a number, using {default}.")
-        return default
+def _configured(name: str, default: float) -> float:
+    value = getattr(get_kernel_config(), name)
+    return default if value is None else float(value)
 
 
 def cooldown_secs() -> float:
     """Return the configured idle delay between device ownership transitions."""
 
-    return max(_env_float("GPTQMODEL_TT_COOLDOWN_SECS", DEFAULT_COOLDOWN_SECS), 0.0)
+    return max(_configured("tt_cooldown_secs", DEFAULT_COOLDOWN_SECS), 0.0)
 
 
 def soft_limit_c() -> float:
     """Return the GDDR temperature above which a load waits for cooldown."""
 
-    return max(_env_float("GPTQMODEL_TT_GDDR_SOFT_LIMIT_C", DEFAULT_SOFT_LIMIT_C), 0.0)
+    return max(_configured("tt_gddr_soft_limit_c", DEFAULT_SOFT_LIMIT_C), 0.0)
 
 
 def max_wait_secs() -> float:
     """Return the upper bound on a thermal wait."""
 
-    return max(_env_float("GPTQMODEL_TT_GDDR_MAX_WAIT_SECS", DEFAULT_MAX_WAIT_SECS), 0.0)
+    return max(_configured("tt_gddr_max_wait_secs", DEFAULT_MAX_WAIT_SECS), 0.0)
 
 
 def gddr_temps() -> Optional[Sequence[int]]:
@@ -304,7 +298,7 @@ def wait_for_cooldown(
     """Pace a load until the GDDR is below the soft limit or the wait expires.
 
     Returns the last measured peak, or ``None`` when telemetry was unavailable.
-    The wait is bounded by ``GPTQMODEL_TT_GDDR_MAX_WAIT_SECS`` so a card with a
+    The wait is bounded by ``KernelConfig.tt_gddr_max_wait_secs`` so a card with a
     broken fan fails the load loudly in the logs instead of hanging forever.
     """
 

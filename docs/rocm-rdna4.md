@@ -939,7 +939,7 @@ flowchart TD
 | Finite-input overflow/cancellation | not reachable on gfx1250; the naive FMA fallback returned `-inf` | FP64 recompute matches the packed dot (`gptqmodel_ext/nf12_hip/nf12_decode.hip` lines 153-160) |
 
 `gptqmodel/utils/nf12_hip.py` line 35 lists `gfx1200`, `gfx1201`, and
-`gfx1250`; line 126 adds the `GPTQMODEL_NF12_HIP_FORCE_DOT_FALLBACK`
+`gfx1250`; line 126 adds the `KernelConfig.nf12_hip_force_dot_fallback`
 validation switch.
 
 ### AllSpark gfx1250: compilation vs runtime support

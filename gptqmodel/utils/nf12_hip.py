@@ -29,7 +29,7 @@ from pathlib import Path
 import torch
 
 from .cpp import TorchOpsJitExtension, default_jit_cuda_cflags, default_torch_ops_build_root
-from .env import env_flag
+from .kernel import get_kernel_config
 
 
 _OPS_NAME = "gptqmodel_nf12_hip_ops"
@@ -142,7 +142,7 @@ def _cuda_cflags() -> list[str]:
         "-U__HIP_NO_BFLOAT16_CONVERSIONS__",
         "-U__CUDA_NO_BFLOAT16_CONVERSIONS__",
     ]
-    if env_flag("GPTQMODEL_NF12_HIP_FORCE_DOT_FALLBACK"):
+    if get_kernel_config().nf12_hip_force_dot_fallback:
         # gfx1250 has no `dot12-insts`, so the kernel takes the portable FMA
         # path there. Force that path on gfx1200/gfx1201 to validate it against
         # the same oracle without gfx1250 hardware.
