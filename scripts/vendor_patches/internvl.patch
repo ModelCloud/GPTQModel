@@ -27,9 +27,9 @@
          Factor by which to downsample the image.
 --- a/internvl/video_processing_internvl.py
 +++ b/internvl/video_processing_internvl.py
-@@ -21,7 +21,8 @@
- from transformers.image_processing_utils import BatchFeature
- from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+@@ -22,7 +22,8 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

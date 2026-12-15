@@ -316,7 +316,17 @@ RUNTIME_MOVES = {
     ),
     "transformers.utils": (
         {
+            "IMAGENET_DEFAULT_MEAN",
+            "IMAGENET_DEFAULT_STD",
+            "IMAGENET_STANDARD_MEAN",
+            "IMAGENET_STANDARD_STD",
+            "IMAGE_PROCESSOR_NAME",
             "ModelOutput",
+            "OPENAI_CLIP_MEAN",
+            "OPENAI_CLIP_STD",
+            "PROCESSOR_NAME",
+            "VIDEO_PROCESSOR_NAME",
+            "add_start_docstrings",
             "auto_docstring",
             "logging",
             "PaddingStrategy",
@@ -339,6 +349,8 @@ RUNTIME_MOVES = {
             "is_vision_available",
             "merge_with_config_defaults",
             "requires_backends",
+            "safe_load_json_file",
+            "to_py_obj",
             "torch_compilable_check",
             "torch_int",
         },
@@ -376,6 +388,18 @@ RUNTIME_MOVES = {
     "transformers.generation.utils": (None, "runtime"),
     "transformers.masking_utils": (None, "runtime"),
     "transformers.vision_utils": (None, "runtime"),
+    "transformers.image_utils": (
+        {
+            "IMAGENET_DEFAULT_MEAN",
+            "IMAGENET_DEFAULT_STD",
+            "IMAGENET_STANDARD_MEAN",
+            "IMAGENET_STANDARD_STD",
+            "OPENAI_CLIP_MEAN",
+            "OPENAI_CLIP_STD",
+        },
+        "runtime",
+    ),
+    "transformers.utils.constants": (None, "runtime"),
     "transformers.utils.auto_docstring": (None, "runtime"),
     "transformers.utils.logging": (None, "runtime"),
     "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
@@ -404,7 +428,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

@@ -40,9 +40,9 @@
          Custom perceiver config or dict
 --- a/idefics2/image_processing_idefics2.py
 +++ b/idefics2/image_processing_idefics2.py
-@@ -31,7 +31,8 @@
-     make_nested_list_of_images,
- )
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, make_nested_list_of_images
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
@@ -52,9 +52,9 @@
  def get_resize_output_image_size(image, size: SizeDict) -> tuple[int, int]:
 --- a/idefics2/image_processing_pil_idefics2.py
 +++ b/idefics2/image_processing_pil_idefics2.py
-@@ -31,7 +31,8 @@
-     make_nested_list_of_images,
- )
+@@ -25,7 +25,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, make_nested_list_of_images
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

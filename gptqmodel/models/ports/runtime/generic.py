@@ -10,6 +10,7 @@ class (the framework and its generation code share instances of it).
 
 from __future__ import annotations
 
+from collections import UserDict
 from collections.abc import Callable, MutableMapping
 from contextlib import nullcontext
 from enum import Enum
@@ -71,6 +72,26 @@ def is_torch_tensor(x) -> bool:
 
 def is_numpy_array(x) -> bool:
     return isinstance(x, np.ndarray)
+
+
+def to_py_obj(obj):
+    """Convert tensors, numpy arrays and containers to plain Python objects."""
+
+    if isinstance(obj, (int, float)):
+        return obj
+    if isinstance(obj, (dict, UserDict)):
+        return {key: to_py_obj(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        if all(isinstance(item, (int, float, np.number)) for item in obj):
+            return list(obj)
+        return [to_py_obj(item) for item in obj]
+    if isinstance(obj, torch.Tensor):
+        return obj.tolist()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, np.number):
+        return obj.tolist()
+    return obj
 
 
 class ExplicitEnum(str, Enum):
@@ -162,4 +183,5 @@ __all__ = [
     "is_torch_dtype",
     "is_torch_tensor",
     "maybe_autocast",
+    "to_py_obj",
 ]

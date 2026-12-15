@@ -15,10 +15,12 @@
 """Intern-S1 video preprocessing and midpoint sampling on Transformers 5."""
 
 import numpy as np
-from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+from transformers.image_utils import PILImageResampling
 from transformers.processing_utils import VideosKwargs
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import VideoMetadata
+
+from ..runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 
 
 class InternS1VideoProcessorInitKwargs(VideosKwargs, total=False):

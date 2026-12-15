@@ -20,12 +20,8 @@ import torch
 from torch.nn import functional as F
 
 from transformers.image_processing_utils import BatchFeature, get_size_dict
-from transformers.image_utils import (
-    IMAGENET_STANDARD_MEAN,
-    IMAGENET_STANDARD_STD,
-    PILImageResampling,
-    SizeDict,
-)
+from transformers.image_utils import PILImageResampling, SizeDict
+from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 from transformers.processing_utils import Unpack, VideosKwargs
 from ...runtime import is_torchvision_available
 from ...runtime import auto_docstring

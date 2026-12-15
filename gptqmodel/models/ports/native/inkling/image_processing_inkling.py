@@ -26,7 +26,7 @@ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, v
 from transformers.processing_utils import ImagesKwargs, Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
-from transformers.utils.constants import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
+from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 
 
 class InklingImageProcessorKwargs(ImagesKwargs, total=False):

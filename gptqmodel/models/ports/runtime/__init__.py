@@ -12,7 +12,7 @@ generation seams. Modeling code imports from here, never from
 
 from transformers.utils import ModelOutput
 
-from . import initialization, logging
+from . import constants, initialization, logging
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
 from .cache import (
@@ -35,7 +35,25 @@ from .cache import (
     StaticSlidingWindowLayer,
 )
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
-from .decorators import auto_docstring, can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
+from .constants import (
+    IMAGE_PROCESSOR_NAME,
+    IMAGENET_DEFAULT_MEAN,
+    IMAGENET_DEFAULT_STD,
+    IMAGENET_STANDARD_MEAN,
+    IMAGENET_STANDARD_STD,
+    OPENAI_CLIP_MEAN,
+    OPENAI_CLIP_STD,
+    PROCESSOR_NAME,
+    VIDEO_PROCESSOR_NAME,
+)
+from .decorators import (
+    add_start_docstrings,
+    auto_docstring,
+    can_return_tuple,
+    deprecate_attr,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 from .generation import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -77,6 +95,7 @@ from .generic import (
     is_torch_dtype,
     is_torch_tensor,
     maybe_autocast,
+    to_py_obj,
 )
 from .import_utils import (
     is_mistral_common_available,
@@ -95,6 +114,7 @@ from .import_utils import (
     requires,
     requires_backends,
 )
+from .io import safe_load_json_file
 from .kwargs import FlashAttentionKwargs, TransformersKwargs, Unpack, accepts_precomputed_kwargs
 from .layers import (
     GenericForQuestionAnswering,
@@ -184,8 +204,19 @@ __all__ = [
     "merge_with_config_defaults",
     "ExplicitEnum",
     "GeneralInterface",
+    "IMAGENET_DEFAULT_MEAN",
+    "IMAGENET_DEFAULT_STD",
+    "IMAGENET_STANDARD_MEAN",
+    "IMAGENET_STANDARD_STD",
+    "IMAGE_PROCESSOR_NAME",
+    "OPENAI_CLIP_MEAN",
+    "OPENAI_CLIP_STD",
     "PaddingStrategy",
+    "PROCESSOR_NAME",
     "TensorType",
+    "VIDEO_PROCESSOR_NAME",
+    "add_start_docstrings",
+    "constants",
     "is_mistral_common_available",
     "is_num2words_available",
     "is_numpy_array",
@@ -205,6 +236,8 @@ __all__ = [
     "is_vision_available",
     "requires",
     "requires_backends",
+    "safe_load_json_file",
+    "to_py_obj",
     "initialization",
     "logging",
     "get_max_seqlen",

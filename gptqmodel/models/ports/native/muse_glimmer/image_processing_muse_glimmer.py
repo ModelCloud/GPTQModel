@@ -27,7 +27,7 @@ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
 from transformers.processing_utils import ImagesKwargs, Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
-from transformers.utils.constants import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
+from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 
 
 class MuseGlimmerImageProcessorKwargs(ImagesKwargs, total=False):

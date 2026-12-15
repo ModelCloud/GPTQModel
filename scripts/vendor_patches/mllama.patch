@@ -50,9 +50,9 @@
  
 --- a/mllama/image_processing_mllama.py
 +++ b/mllama/image_processing_mllama.py
-@@ -34,7 +34,8 @@
-     make_nested_list_of_images,
- )
+@@ -28,7 +28,8 @@
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, make_nested_list_of_images
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
@@ -62,9 +62,9 @@
  class MllamaImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/mllama/image_processing_pil_mllama.py
 +++ b/mllama/image_processing_pil_mllama.py
-@@ -34,7 +34,8 @@
-     make_nested_list_of_images,
+@@ -33,7 +33,8 @@
  )
+ from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

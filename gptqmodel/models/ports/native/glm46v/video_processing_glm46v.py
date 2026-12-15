@@ -21,7 +21,8 @@ import torch
 from torchvision.transforms.v2 import functional as tvF
 
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+from transformers.image_utils import PILImageResampling, SizeDict
+from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from transformers.processing_utils import Unpack, VideosKwargs
 from ...runtime import auto_docstring
 from ...runtime import TensorType

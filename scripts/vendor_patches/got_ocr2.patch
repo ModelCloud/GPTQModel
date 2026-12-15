@@ -27,9 +27,9 @@
  
 --- a/got_ocr2/image_processing_got_ocr2.py
 +++ b/got_ocr2/image_processing_got_ocr2.py
-@@ -25,7 +25,8 @@
- from transformers.image_transforms import group_images_by_shape, reorder_images
- from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+@@ -26,7 +26,8 @@
+ from transformers.image_utils import PILImageResampling, SizeDict
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
@@ -39,9 +39,9 @@
  class GotOcr2ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/got_ocr2/image_processing_pil_got_ocr2.py
 +++ b/got_ocr2/image_processing_pil_got_ocr2.py
-@@ -32,7 +32,8 @@
-     infer_channel_dimension_format,
+@@ -31,7 +31,8 @@
  )
+ from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from transformers.processing_utils import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring

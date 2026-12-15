@@ -35,6 +35,16 @@ def auto_docstring(obj=None, *, custom_intro=None, custom_args=None, checkpoint=
     return decorate if obj is None else decorate(obj)
 
 
+def add_start_docstrings(*docstr):
+    """Prepend ``docstr`` to the decorated object's docstring."""
+
+    def docstring_decorator(fn):
+        fn.__doc__ = "".join(docstr) + (fn.__doc__ or "")
+        return fn
+
+    return docstring_decorator
+
+
 def _warn_once(message):
     if message not in _warned:
         _warned.add(message)
