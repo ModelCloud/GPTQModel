@@ -477,21 +477,37 @@ class TurboQuantLayer(CacheLayerMixin):
         self.is_initialized = True
 
     def _validate_update(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
-        self._validate_states(key_states, value_states)
-        if key_states.shape[-1] != self.head_dim:
+        shape = key_states.shape
+        if key_states.ndim != 4 or value_states.ndim != 4:
             raise ValueError(
-                f"TurboQuant KV cache head_dim is fixed at {self.head_dim}, got {key_states.shape[-1]}"
+                "TurboQuant KV cache expects [batch, kv_heads, seq_len, head_dim] states, got "
+                f"{tuple(shape)} and {tuple(value_states.shape)}"
             )
-        if key_states.dtype != self.dtype:
+        if shape != value_states.shape:
+            raise ValueError(
+                f"TurboQuant KV cache requires matching key/value shapes, got "
+                f"{tuple(shape)} and {tuple(value_states.shape)}"
+            )
+        dtype = key_states.dtype
+        if dtype != value_states.dtype:
+            raise ValueError("TurboQuant KV cache requires matching key/value dtypes")
+        device = key_states.device
+        if device != value_states.device:
+            raise ValueError("TurboQuant KV cache requires matching key/value devices")
+        if shape[-1] != self.head_dim:
+            raise ValueError(
+                f"TurboQuant KV cache head_dim is fixed at {self.head_dim}, got {shape[-1]}"
+            )
+        if dtype != self.dtype:
             raise ValueError(
                 "TurboQuant KV cache dtype is fixed by the first forward: "
-                f"expected {self.dtype}, got {key_states.dtype}"
+                f"expected {self.dtype}, got {dtype}"
             )
-        if key_states.device != self.device:
+        if device != self.device:
             raise ValueError(
-                f"TurboQuant KV cache device is fixed at {self.device}, got {key_states.device}"
+                f"TurboQuant KV cache device is fixed at {self.device}, got {device}"
             )
-        if int(key_states.shape[0]) != self.batch_size or int(key_states.shape[1]) != self.num_heads:
+        if int(shape[0]) != self.batch_size or int(shape[1]) != self.num_heads:
             raise ValueError(
                 "TurboQuant KV cache batch/head shape changed; use the cache batch operations"
             )
