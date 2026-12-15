@@ -29,6 +29,7 @@ from gptqmodel.quantization.config import (
     QuantizeEmbedConfig,
 )
 from gptqmodel.utils.tied_weights import lm_head_quantization_is_tied
+from gptqmodel.weight_loader import CheckpointSession
 
 
 def _texts(count=8):
@@ -309,3 +310,29 @@ def test_requantize_one_tied_endpoint_saves_both_weights(tied_quantized_dir, tmp
     with torch.inference_mode():
         actual = reloaded.model(input_ids=input_ids).logits
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_resave_uses_the_export_shell_tie_when_live_storage_is_separate(tied_quantized_dir, tmp_path):
+    model = GPTQModel.load(tied_quantized_dir, device="cpu", backend=BACKEND.TORCH)
+    head = model.get_output_embeddings()
+    embedding = model.get_input_embeddings()
+    assert head.weight is embedding.weight
+    assert "lm_head.weight" not in CheckpointSession(tied_quantized_dir).weight_map
+
+    # Give the live head its own storage while retaining the source checkpoint.
+    head.weight = nn.Parameter(head.weight.detach().clone(), requires_grad=head.weight.requires_grad)
+    assert head.weight is not embedding.weight
+
+    model.save(tmp_path)
+    saved_config = json.loads((tmp_path / "config.json").read_text())
+    assert saved_config["tie_word_embeddings"] is True
+    assert "lm_head.weight" not in CheckpointSession(str(tmp_path)).weight_map
+
+    restored = GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH)
+    assert restored.get_output_embeddings().weight is restored.get_input_embeddings().weight
+    torch.testing.assert_close(
+        restored.get_input_embeddings().weight.cpu(),
+        embedding.weight.cpu(),
+        rtol=0,
+        atol=0,
+    )

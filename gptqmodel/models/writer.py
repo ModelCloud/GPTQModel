@@ -2692,23 +2692,6 @@ def ModelWriter(cls):
 
         # The config, quantize_config and model may be edited in place in save_quantized.
         config = copy.deepcopy(self.model.config)
-        # A wrapper flag can claim a tie while the checkpoint (and the live
-        # model) stores a distinct head. A packed head cannot share the input
-        # embedding, and the loader resolves that pair as untied, so persist
-        # the resolved decision or the saved checkpoint cannot be reloaded
-        # (#4799, #9666).
-        resolved_tie = lm_head_is_tied(
-            self.model,
-            getattr(self, "lm_head", "lm_head"),
-            prefer_runtime=True,
-        )
-        if resolved_tie is not None:
-            config.tie_word_embeddings = resolved_tie
-        output_embeddings = self.get_output_embeddings() if callable(
-            getattr(self, "get_output_embeddings", None)
-        ) else None
-        if isinstance(output_embeddings, BaseQuantLinear):
-            config.tie_word_embeddings = False
 
         quantize_config = copy.deepcopy(self.quantize_config)
         _record_gguf_block_fallbacks(self, quantize_config)
@@ -2826,6 +2809,22 @@ def ModelWriter(cls):
                 "Model save: exact native checkpoint passthrough enabled; "
                 "skipping native shell materialization."
             )
+
+        # Resolve tying from the model whose weights will actually be written.
+        # Re-saving a loaded checkpoint can rebuild ties on the export shell
+        # even if the live model currently has separate storage.
+        resolved_tie = lm_head_is_tied(
+            model_for_save,
+            getattr(self, "lm_head", "lm_head"),
+            prefer_runtime=checkpoint_passthrough_plan is None,
+        )
+        if resolved_tie is not None:
+            config.tie_word_embeddings = resolved_tie
+        output_embeddings = self.get_output_embeddings() if callable(
+            getattr(self, "get_output_embeddings", None)
+        ) else None
+        if isinstance(output_embeddings, BaseQuantLinear):
+            config.tie_word_embeddings = False
 
         if checkpoint_passthrough_plan is not None:
             state_dict = _build_exllamav3_checkpoint_passthrough_state_dict(
