@@ -133,7 +133,7 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  from ...runtime import deprecate_attr
- from transformers.video_utils import VideoInput
+ from ...runtime import VideoInput
  
 --- a/gemma4_unified/video_processing_gemma4_unified.py
 +++ b/gemma4_unified/video_processing_gemma4_unified.py
@@ -145,5 +145,5 @@
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  from transformers.video_processing_utils import BaseVideoProcessor
- from transformers.video_utils import VideoInput
+ from ...runtime import VideoInput
  

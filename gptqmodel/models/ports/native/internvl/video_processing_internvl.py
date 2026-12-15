@@ -26,7 +26,7 @@ from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import VideoMetadata, group_videos_by_shape, reorder_videos
+from ...runtime import VideoMetadata, group_videos_by_shape, reorder_videos
 
 
 class InternVLVideoProcessorInitKwargs(VideosKwargs, total=False):

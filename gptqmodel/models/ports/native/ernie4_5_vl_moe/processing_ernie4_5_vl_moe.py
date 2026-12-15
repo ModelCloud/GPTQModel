@@ -26,7 +26,7 @@ from transformers.tokenization_utils_base import TextInput
 from .....utils.hub import resolve_revision
 from ...runtime import auto_docstring
 from ...runtime import deprecate_attr
-from transformers.video_utils import VideoInput
+from ...runtime import VideoInput
 from .video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
 
 

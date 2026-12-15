@@ -21,9 +21,8 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import ImageInput, concatenate_list, make_flat_list_of_images
 from transformers.processing_utils import ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.video_utils import VideoInput, make_batched_videos
 
-from ..runtime import Unpack
+from ..runtime import Unpack, VideoInput, make_batched_videos
 
 
 class InternS1ImagesKwargs(ImagesKwargs, total=False):

@@ -45,7 +45,7 @@ from .....utils.hub import cached_file, resolve_revision
 from ...runtime import is_torchvision_available
 from ...runtime import is_tracing
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import (
+from ...runtime import (
     VideoInput,
     VideoMetadata,
     group_videos_by_shape,
