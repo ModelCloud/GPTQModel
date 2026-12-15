@@ -37,10 +37,10 @@
          "vision_config": Lfm3VlVisionConfig,
 --- a/lfm3_vl/processing_lfm3_vl.py
 +++ b/lfm3_vl/processing_lfm3_vl.py
-@@ -16,7 +16,8 @@
- import numpy as np
+@@ -17,7 +17,8 @@
  
- from transformers.processing_utils import MultiModalData, ProcessorMixin
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging

@@ -19,7 +19,8 @@ from typing import Any
 
 import numpy as np
 
-from transformers.processing_utils import _UNMARKED, MultiModalData, ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
+from ...runtime import _UNMARKED, MultiModalData, ProcessingKwargs
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr

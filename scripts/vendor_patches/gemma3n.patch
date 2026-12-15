@@ -122,3 +122,15 @@
  
  
  logger = logging.get_logger(__name__)
+--- a/gemma3n/processing_gemma3n.py
++++ b/gemma3n/processing_gemma3n.py
+@@ -20,7 +20,8 @@
+ from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import ImageInput, make_nested_list_of_images
+ from transformers.processing_utils import ProcessorMixin
+-from ...runtime import MultiModalData, ProcessingKwargs, Unpack
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
+ from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
+ from ...runtime import auto_docstring
+ from ...runtime import deprecate_attr

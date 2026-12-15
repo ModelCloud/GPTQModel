@@ -113,11 +113,14 @@
  if is_torch_available():
 --- a/gemma4_unified/image_processing_gemma4_unified.py
 +++ b/gemma4_unified/image_processing_gemma4_unified.py
-@@ -23,7 +23,8 @@
+@@ -21,8 +21,10 @@
+ from transformers.image_processing_backends import TorchvisionBackend
+ from transformers.image_processing_utils import BatchFeature
  from ...runtime import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
+-from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -125,9 +128,13 @@
  class Gemma4UnifiedImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma4_unified/processing_gemma4_unified.py
 +++ b/gemma4_unified/processing_gemma4_unified.py
-@@ -22,7 +22,8 @@
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
- from ...runtime import Unpack
+@@ -20,9 +20,11 @@
+ from ...runtime import AudioInput
+ from ...runtime import ImageInput, make_nested_list_of_images
+ from transformers.processing_utils import ProcessorMixin
+-from ...runtime import MultiModalData, ProcessingKwargs, Unpack
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
@@ -137,11 +144,14 @@
  
 --- a/gemma4_unified/video_processing_gemma4_unified.py
 +++ b/gemma4_unified/video_processing_gemma4_unified.py
-@@ -22,7 +22,8 @@
+@@ -20,8 +20,10 @@
+ 
+ from transformers.image_processing_utils import BatchFeature
  from ...runtime import PILImageResampling
- from transformers.processing_utils import VideosKwargs
- from ...runtime import Unpack
+-from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  from transformers.video_processing_utils import BaseVideoProcessor

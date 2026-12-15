@@ -22,10 +22,12 @@ import numpy as np
 import pcre
 import torch
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, VideosKwargs
+from transformers.processing_utils import ProcessorMixin
 
 from ..runtime import (
     AudioInput,
+    ProcessingKwargs,
+    VideosKwargs,
     auto_docstring,
     is_numpy_array,
     is_pil_image,

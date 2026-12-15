@@ -41,22 +41,23 @@
          Dictionary of configuration options used to initialize [`CLIPTextConfig`].
 --- a/clip/image_processing_clip.py
 +++ b/clip/image_processing_clip.py
-@@ -16,10 +16,13 @@
+@@ -16,9 +16,13 @@
  """Image processor class for CLIP."""
  
  from transformers.image_processing_backends import TorchvisionBackend
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
  from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.clip_image import center_crop
  
  
  @auto_docstring
-@@ -36,6 +39,9 @@
+@@ -35,6 +39,9 @@
      do_normalize = True
      do_convert_rgb = True
  
@@ -68,13 +69,16 @@
          if "use_square_size" in kwargs and kwargs["use_square_size"]:
 --- a/clip/image_processing_pil_clip.py
 +++ b/clip/image_processing_pil_clip.py
-@@ -16,7 +16,8 @@
+@@ -16,8 +16,10 @@
  """Image processor class for CLIP."""
  
  from transformers.image_processing_backends import PilBackend
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
  from ...runtime import auto_docstring
+ 
+ 

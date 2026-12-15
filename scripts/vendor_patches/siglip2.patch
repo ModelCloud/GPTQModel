@@ -34,11 +34,14 @@
  
 --- a/siglip2/image_processing_pil_siglip2.py
 +++ b/siglip2/image_processing_pil_siglip2.py
-@@ -23,7 +23,8 @@
+@@ -21,8 +21,10 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
  from ...runtime import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
+-from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -46,11 +49,14 @@
  def convert_image_to_patches(image: np.ndarray, patch_size: int) -> np.ndarray:
 --- a/siglip2/image_processing_siglip2.py
 +++ b/siglip2/image_processing_siglip2.py
-@@ -24,7 +24,8 @@
+@@ -22,8 +22,10 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
  from ...runtime import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
+-from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  

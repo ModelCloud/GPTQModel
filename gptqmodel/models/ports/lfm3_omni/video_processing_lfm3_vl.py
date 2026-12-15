@@ -20,7 +20,6 @@ import torch
 from torchvision.transforms.v2 import functional as tvF
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import SizeDict
-from transformers.processing_utils import VideosKwargs
 from transformers.video_processing_utils import BaseVideoProcessor
 
 from ..runtime import (
@@ -28,6 +27,7 @@ from ..runtime import (
     TensorType,
     Unpack,
     VideoMetadata,
+    VideosKwargs,
     auto_docstring,
     group_videos_by_shape,
     logging,

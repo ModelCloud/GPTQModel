@@ -24,7 +24,7 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import SizeDict
 from ...runtime import PILImageResampling
 from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
-from transformers.processing_utils import VideosKwargs
+from ...runtime import VideosKwargs
 from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType

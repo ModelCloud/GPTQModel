@@ -36,9 +36,13 @@
  
 --- a/glmasr/processing_glmasr.py
 +++ b/glmasr/processing_glmasr.py
-@@ -22,7 +22,9 @@
- from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
- from ...runtime import Unpack
+@@ -20,9 +20,12 @@
+ from ...runtime import AudioInput, make_audio_chat_template_content, make_list_of_audio_chat_template
+ from transformers.feature_extraction_utils import BatchFeature
+ from transformers.processing_utils import ProcessorMixin
+-from ...runtime import ProcessingKwargs, Unpack
++from ...runtime import ProcessingKwargs
++from ...runtime import Unpack
  from transformers.tokenization_utils_base import TextInput
 -from ...runtime import auto_docstring, is_torch_available, logging
 +from ...runtime import is_torch_available

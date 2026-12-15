@@ -26,7 +26,7 @@ from ...runtime import group_images_by_shape, reorder_images
 from transformers.image_utils import SizeDict
 from ...runtime import ImageInput, PILImageResampling
 from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
-from transformers.processing_utils import ImagesKwargs
+from ...runtime import ImagesKwargs
 from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType

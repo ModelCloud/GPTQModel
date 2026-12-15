@@ -27,16 +27,17 @@
          The visual indicator token ids to encode the image prompt.
 --- a/ovis2/image_processing_ovis2.py
 +++ b/ovis2/image_processing_ovis2.py
-@@ -24,10 +24,12 @@
+@@ -24,9 +24,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -44,7 +45,7 @@
  # Helper functions for patch/tile calculations
 --- a/ovis2/image_processing_pil_ovis2.py
 +++ b/ovis2/image_processing_pil_ovis2.py
-@@ -23,17 +23,13 @@
+@@ -23,16 +23,13 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import to_channel_dimension_format
  from transformers.image_utils import SizeDict
@@ -56,12 +57,13 @@
 -    PILImageResampling,
 -    infer_channel_dimension_format,
 -)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ChannelDimension, infer_channel_dimension_format
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  

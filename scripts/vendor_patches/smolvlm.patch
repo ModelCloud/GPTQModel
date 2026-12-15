@@ -31,7 +31,7 @@
          The scale factor for the image encoder.
 --- a/smolvlm/image_processing_pil_smolvlm.py
 +++ b/smolvlm/image_processing_pil_smolvlm.py
-@@ -24,16 +24,12 @@
+@@ -24,15 +24,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import PaddingMode, pad
  from transformers.image_utils import SizeDict
@@ -42,11 +42,12 @@
 -    PILImageResampling,
 -    make_nested_list_of_images,
 -)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -54,7 +55,7 @@
  class SmolVLMImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/smolvlm/image_processing_smolvlm.py
 +++ b/smolvlm/image_processing_smolvlm.py
-@@ -26,16 +26,12 @@
+@@ -26,15 +26,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
@@ -65,11 +66,12 @@
 -    PILImageResampling,
 -    make_nested_list_of_images,
 -)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -77,10 +79,10 @@
  class SmolVLMImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/smolvlm/processing_smolvlm.py
 +++ b/smolvlm/processing_smolvlm.py
-@@ -21,7 +21,9 @@
- 
+@@ -22,7 +22,9 @@
  from ...runtime import make_nested_list_of_images
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData, ProcessingKwargs
 -from ...runtime import auto_docstring, is_num2words_available, logging
 +from ...runtime import is_num2words_available
 +from ...runtime import auto_docstring
@@ -90,16 +92,17 @@
  
 --- a/smolvlm/video_processing_smolvlm.py
 +++ b/smolvlm/video_processing_smolvlm.py
-@@ -21,10 +21,14 @@
+@@ -21,9 +21,14 @@
  
  from transformers.image_processing_utils import BatchFeature, get_size_dict
  from transformers.image_utils import SizeDict
 -from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
+-from ...runtime import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import VideosKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring, is_torchvision_available, logging
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
 +from ...runtime import is_torchvision_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging

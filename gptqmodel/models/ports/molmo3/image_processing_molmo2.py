@@ -8,9 +8,8 @@ from torch.nn import functional as F
 from transformers.image_processing_backends import TorchvisionBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import SizeDict
-from transformers.processing_utils import ImagesKwargs
 
-from ..runtime import PILImageResampling
+from ..runtime import ImagesKwargs, PILImageResampling
 
 
 class TilingOptions(ImagesKwargs, total=False):

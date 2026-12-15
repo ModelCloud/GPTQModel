@@ -40,7 +40,7 @@
          Custom perceiver config or dict
 --- a/idefics2/image_processing_idefics2.py
 +++ b/idefics2/image_processing_idefics2.py
-@@ -23,16 +23,12 @@
+@@ -23,15 +23,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
@@ -51,11 +51,12 @@
 -    PILImageResampling,
 -    make_nested_list_of_images,
 -)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -63,7 +64,7 @@
  def get_resize_output_image_size(image, size: SizeDict) -> tuple[int, int]:
 --- a/idefics2/image_processing_pil_idefics2.py
 +++ b/idefics2/image_processing_pil_idefics2.py
-@@ -23,16 +23,12 @@
+@@ -23,15 +23,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import PaddingMode, pad
  from transformers.image_utils import SizeDict
@@ -74,11 +75,12 @@
 -    PILImageResampling,
 -    make_nested_list_of_images,
 -)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling, make_nested_list_of_images
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -86,9 +88,13 @@
  if TYPE_CHECKING:
 --- a/idefics2/processing_idefics2.py
 +++ b/idefics2/processing_idefics2.py
-@@ -26,7 +26,8 @@
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
- from ...runtime import Unpack
+@@ -24,9 +24,11 @@
+ from transformers.feature_extraction_utils import BatchFeature
+ from ...runtime import ImageInput, is_valid_image, load_image
+ from transformers.processing_utils import ProcessorMixin
+-from ...runtime import MultiModalData, ProcessingKwargs, Unpack
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
  from transformers.tokenization_utils_base import AddedToken, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring

@@ -15,7 +15,8 @@
 # limitations under the License.
 import numpy as np
 
-from transformers.processing_utils import MultiModalData, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
+from ...runtime import MultiModalData
 from ...runtime import auto_docstring
 from ...runtime import logging
 

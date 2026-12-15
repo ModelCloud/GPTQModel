@@ -120,6 +120,15 @@ class PaddingStrategy(ExplicitEnum):
     DO_NOT_PAD = "do_not_pad"
 
 
+class TruncationStrategy(ExplicitEnum):
+    """Values for the ``truncation`` argument, useful for IDE tab-completion."""
+
+    ONLY_FIRST = "only_first"
+    ONLY_SECOND = "only_second"
+    LONGEST_FIRST = "longest_first"
+    DO_NOT_TRUNCATE = "do_not_truncate"
+
+
 def is_flash_attention_requested(
     config=None, requested_attention_implementation: str | None = None, version: int | list[int] | None = None
 ) -> bool:
@@ -177,6 +186,7 @@ __all__ = [
     "GeneralInterface",
     "PaddingStrategy",
     "TensorType",
+    "TruncationStrategy",
     "is_flash_attention_requested",
     "is_numpy_array",
     "is_torch_device",

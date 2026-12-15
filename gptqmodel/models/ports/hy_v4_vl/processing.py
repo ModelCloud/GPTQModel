@@ -4,12 +4,13 @@
 import torch
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import SizeDict
-from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
 from transformers.video_processing_utils import BaseVideoProcessor
 
 from ..native.auto import NativeTokenizer
 from ..native.hunyuan_vl.image_processing_hunyuan_vl import HunYuanVLImageProcessor
 from ..native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessorInitKwargs
+from ..runtime import ProcessingKwargs
 
 
 class HYV4VLImageProcessor(HunYuanVLImageProcessor):

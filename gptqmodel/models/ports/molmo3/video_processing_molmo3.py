@@ -3,10 +3,9 @@
 
 import torch
 from transformers.image_processing_utils import BatchFeature
-from transformers.processing_utils import VideosKwargs
 from transformers.video_processing_utils import BaseVideoProcessor
 
-from ..runtime import PILImageResampling
+from ..runtime import PILImageResampling, VideosKwargs
 from .image_processing_molmo2 import grid_positions, patch_vectors, pool_windows, resize_pixels
 
 

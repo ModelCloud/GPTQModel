@@ -75,16 +75,17 @@
          Configuration of the text backbone. When `None`, default values are used.
 --- a/hunyuan_vl/image_processing_hunyuan_vl.py
 +++ b/hunyuan_vl/image_processing_hunyuan_vl.py
-@@ -25,10 +25,12 @@
+@@ -25,9 +25,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -92,16 +93,17 @@
  # Adapted from gptqmodel.models.ports.native.hunyuan_vl.image_processing_hunyuan_vl.HunYuanVLImageProcessorKwargs
 --- a/hunyuan_vl/image_processing_pil_hunyuan_vl.py
 +++ b/hunyuan_vl/image_processing_pil_hunyuan_vl.py
-@@ -24,10 +24,12 @@
+@@ -24,9 +24,12 @@
  from transformers.image_processing_backends import PilBackend
  from transformers.image_processing_utils import BatchFeature
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -109,9 +111,13 @@
  # Adapted from gptqmodel.models.ports.native.hunyuan_vl.image_processing_hunyuan_vl.HunYuanVLImageProcessorKwargs
 --- a/hunyuan_vl/processing_hunyuan_vl.py
 +++ b/hunyuan_vl/processing_hunyuan_vl.py
-@@ -19,7 +19,8 @@
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
- from ...runtime import Unpack
+@@ -17,9 +17,11 @@
+ 
+ from ...runtime import ImageInput
+ from transformers.processing_utils import ProcessorMixin
+-from ...runtime import MultiModalData, ProcessingKwargs, Unpack
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
