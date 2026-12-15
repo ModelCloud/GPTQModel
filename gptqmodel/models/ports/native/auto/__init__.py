@@ -13,14 +13,13 @@ from copy import deepcopy
 from importlib import import_module
 
 from torch import nn
-from transformers import __version__ as _FRAMEWORK_VERSION
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
-from ...runtime import PreTrainedConfig
+from ...runtime import PreTrainedConfig, transformers_version
 from ...runtime import SubConfigSpec as _FrameworkSubConfigSpec
 from . import _local_registry as _local
 from . import _registry
@@ -355,7 +354,7 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     # Forward the selector so the model_type is read from the same file the
     # loader will read.
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
-    payload = read_model_config_metadata(model_id_or_path, config_format_version=_FRAMEWORK_VERSION, **kwargs)
+    payload = read_model_config_metadata(model_id_or_path, config_format_version=transformers_version(), **kwargs)
     if payload is None:
         payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.

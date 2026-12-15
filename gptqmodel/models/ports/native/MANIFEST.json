@@ -1688,7 +1688,7 @@
   "status": "verbatim"
  },
  "whisper/feature_extraction_whisper.py": {
-  "sha256": "cebfc8506ce34472790386f4f470017a4d074dee6a56dcdeb4d74abb5554297d",
+  "sha256": "e78ee5684e4bddf5144f14dc861223af23307b3cd85621ad6a7482e1a8badefe",
   "status": "patched"
  },
  "whisper/generation_whisper.py": {

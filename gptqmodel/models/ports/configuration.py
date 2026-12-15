@@ -41,13 +41,13 @@ _CONFIG_CONSTRUCTOR_FIELDS = frozenset({
 
 def read_pretrained_config_dict(model_id_or_path, **kwargs):
     """Read config data without invoking the framework's file resolver when possible."""
-    from transformers import __version__ as framework_version
-
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+
+    from .runtime import transformers_version
 
     config_dict = read_model_config_metadata(
         model_id_or_path,
-        config_format_version=framework_version,
+        config_format_version=transformers_version(),
         **kwargs,
     )
     if config_dict is None:

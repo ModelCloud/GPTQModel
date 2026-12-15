@@ -94,6 +94,12 @@ def test_general_interface_matches_the_framework():
     assert local["registered"]() == "ok"
 
 
+def test_transformers_version_matches_the_installed_package():
+    import transformers
+
+    assert import_utils.transformers_version() == transformers.__version__
+
+
 def test_torch_and_numpy_type_helpers():
     assert generic.is_torch_device(torch.device("cpu"))
     assert not generic.is_torch_device("cpu")

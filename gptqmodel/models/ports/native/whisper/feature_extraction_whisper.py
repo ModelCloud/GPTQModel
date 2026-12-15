@@ -19,8 +19,7 @@ Feature extractor class for Whisper
 
 import numpy as np
 
-from transformers import is_torch_available
-from ...runtime import mel_filter_bank, spectrogram, window_function
+from ...runtime import is_torch_available, mel_filter_bank, spectrogram, window_function
 from ...runtime import SequenceFeatureExtractor
 from ...runtime import BatchFeature
 from ...runtime import logging
