@@ -446,12 +446,15 @@ def is_canonical_checkpoint_leaf_module(name, model):
     except AttributeError:
         return False
     siblings = {_ALIAS_TO_CANONICAL.get(name, name) for name, _ in parent.named_children()}
-    if (_FFN_PROJECTIONS - {leaf}) & siblings or "fused_gate_up" in siblings:
-        return True
-    # Shared-expert banks keep the gate/up/down projections as direct
-    # parameters on one module instead of registering three child linears.
-    parameters = {name for name, _ in parent.named_parameters(recurse=False)}
-    return bool((_FFN_PROJECTIONS - {leaf}) & parameters)
+    # Shared-expert and packed-expert banks keep their projections as direct
+    # parameters on one module instead of registering child linears. Released
+    # Granite checkpoints spell the packed bank ``gate_up_proj``, which
+    # canonicalizes to ``fused_gate_up``.
+    parameters = {
+        _ALIAS_TO_CANONICAL.get(name, name) for name, _ in parent.named_parameters(recurse=False)
+    }
+    projections = siblings | parameters
+    return bool((_FFN_PROJECTIONS - {leaf}) & projections or "fused_gate_up" in projections)
 
 
 def checkpoint_leaf_candidates(name, model=None):

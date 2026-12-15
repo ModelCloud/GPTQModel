@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Granite MoE variants keep canonical ``shared_experts`` and load released ``shared_mlp``."""
 
+import json
+
 import pytest
 import torch
 from safetensors.torch import save_file
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig
+from gptqmodel.models.ports.native.granitemoe.configuration_granitemoe import GraniteMoeConfig
 from gptqmodel.models.ports.native.granitemoe_swa.configuration_granitemoe_swa import GraniteMoeSWAConfig
 from gptqmodel.models.ports.native.granitemoehybrid.configuration_granitemoehybrid import (
     GraniteMoeHybridConfig,
@@ -17,6 +20,20 @@ from gptqmodel_torch.granitemoehybrid import StandaloneGraniteMoeHybrid
 
 
 def _config(family: str):
+    if family == "granitemoe":
+        return GraniteMoeConfig(
+            vocab_size=128,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            num_local_experts=4,
+            num_experts_per_tok=2,
+            pad_token_id=0,
+            bos_token_id=1,
+            eos_token_id=2,
+        )
     if family == "granitemoe_swa":
         return GraniteMoeSWAConfig(
             vocab_size=128,
@@ -152,3 +169,47 @@ def test_native_granite_loads_shared_experts_layouts(tmp_path, family, layout):
         expected_logits = source(input_ids, use_cache=False).logits
         actual_logits = loaded(input_ids, use_cache=False).logits
     torch.testing.assert_close(actual_logits, expected_logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("family", ["granitemoe", "granitemoe_swa", "granitemoeshared", "granitemoehybrid"])
+def test_lazy_granite_materializes_released_experts_down_proj(tmp_path, family):
+    from gptqmodel.weight_loader.source import CheckpointSource
+
+    definition = MODEL_MAP[family]
+    config = _config(family)
+    with torch.device("meta"):
+        shell = definition.loader.from_config(config)
+    source = definition.loader.from_config(config)
+    released = {}
+    for name, tensor in source.state_dict().items():
+        key = name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp.")
+        if key.endswith(".experts.down"):
+            key = f"{key}_proj"
+        released[key] = tensor.detach().clone().contiguous()
+    checkpoint_path = tmp_path / family
+    checkpoint_path.mkdir()
+    save_file(released, str(checkpoint_path / "model.safetensors"))
+    (checkpoint_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(released, "model.safetensors")})
+    )
+
+    turtle = CheckpointSource.from_checkpoint(
+        model_local_path=str(checkpoint_path),
+        config=config,
+        target_model=shell,
+        hf_conversion_map_reversed=definition.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_aliases=definition.lazy_checkpoint_aliases,
+    )
+    assert turtle is not None
+    expected_key = "model.layers.0.block_sparse_moe.experts.down_proj"
+    assert turtle.resolve_tensor_source("model.layers.0.mlp.experts", "down")[0] == expected_key
+    turtle.materialize_submodule(
+        target_model=shell,
+        target_submodule=shell.model.layers[0].mlp,
+        module_path="model.layers.0.mlp",
+        device=torch.device("cpu"),
+        recurse=True,
+        show_progress=False,
+    )
+    assert shell.model.layers[0].mlp.experts.down.device.type == "cpu"
+    torch.testing.assert_close(shell.model.layers[0].mlp.experts.down, released[expected_key])
