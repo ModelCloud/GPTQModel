@@ -332,6 +332,41 @@ def test_sinq_dispatch_tracks_scale_mutations(fake_layer_factory):
     _assert_both(module, True)
 
 
+def test_dispatch_cache_tracks_grad_requirements(fake_layer_factory):
+    for cls in (TorchLinear, SinqLinear):
+        module = fake_layer_factory(cls)
+        _assert_both(module, True)
+        assert module._can_use_triton_dequant() is True
+
+        # Grad-enabled fast paths must not drop a scale gradient.
+        module.scales.requires_grad_(True)
+        _assert_both(module, False)
+        assert module._can_use_triton_dequant() is False
+
+        # No-grad execution can still use the fast paths, and the cached
+        # verdicts must flip back when grad mode is re-enabled.
+        with torch.no_grad():
+            _assert_both(module, True)
+            assert module._can_use_triton_dequant() is True
+        _assert_both(module, False)
+        assert module._can_use_triton_dequant() is False
+
+        module.scales.requires_grad_(False)
+        _assert_both(module, True)
+        assert module._can_use_triton_dequant() is True
+
+        if cls is SinqLinear:
+            # The fused kernel consumes sinq_scale; the Triton weight decode
+            # does not, so only the fused verdict changes.
+            module.sinq_scale.requires_grad_(True)
+            _assert_both(module, False)
+            assert module._can_use_triton_dequant() is True
+            with torch.no_grad():
+                _assert_both(module, True)
+            module.sinq_scale.requires_grad_(False)
+            _assert_both(module, True)
+
+
 def test_dispatch_gemm_profile_follows_arch_cache_clear(fake_layer_factory, monkeypatch):
     arch_name = ["sm_89"]
     monkeypatch.setattr(torch_linear_mod, "_fused_arch_key", lambda device: arch_name[0])

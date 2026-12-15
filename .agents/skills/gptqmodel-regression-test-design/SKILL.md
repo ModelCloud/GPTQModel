@@ -277,6 +277,12 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   effects and follow resolution into dispatch. For calibration replay, preserve
   the original rows, mask, routing and RNG state in an independent control.
   [Configuration, placement and replay](references/configuration-and-replay.md)
+- For a fast-path dispatch cache, toggle each state input in its signature and
+  assert the selected path changes. Include `torch.is_grad_enabled()` and the
+  `requires_grad` flag of every differentiable operand: warm the cache under
+  `torch.no_grad()`, run a grad-enabled forward, and check that the output
+  requires grad and every expected `.grad` is populated and matches the dense
+  path.
 - For [calibration masks](references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   test the same values at dataset ingestion and decoder replay.
 - For [ByteLevel tokenizers](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
