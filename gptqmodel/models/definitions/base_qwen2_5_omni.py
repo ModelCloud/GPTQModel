@@ -74,10 +74,10 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     require_load_processor = True
     conversation_calibration = True
 
-    @staticmethod
-    def checkpoint_key_for_save(name: str) -> str:
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
         if "token2wav." not in name:
-            return name
+            return super().checkpoint_key_for_save(name)
         name = name.replace(".self_attn.q.", ".attn.to_q.")
         name = name.replace(".self_attn.k.", ".attn.to_k.")
         name = name.replace(".self_attn.v.", ".attn.to_v.")

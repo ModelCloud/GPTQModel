@@ -277,6 +277,24 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
         torch.testing.assert_close(tensor, saved[name], rtol=0, atol=0, msg=lambda msg, name=name: f"{name}: {msg}")
 
 
+def test_omni_checkpoint_key_for_save_composes_thinker_and_token2wav_layouts():
+    save_key = Qwen2_5_OmniGPTQ.checkpoint_key_for_save
+    assert save_key("thinker.model.audio_tower.conv1.weight") == "thinker.audio_tower.conv1.weight"
+    assert save_key("thinker.model.visual.patch_embed.proj.weight") == "thinker.visual.patch_embed.proj.weight"
+    assert (
+        save_key("thinker.model.language_model.layers.0.input_layernorm.weight")
+        == "thinker.model.layers.0.input_layernorm.weight"
+    )
+    assert (
+        save_key("token2wav.code2wav_dit_model.transformer_blocks.0.self_attn.q.weight")
+        == "token2wav.code2wav_dit_model.transformer_blocks.0.attn.to_q.weight"
+    )
+    assert (
+        save_key("token2wav.code2wav_dit_model.transformer_blocks.0.mlp.ff.0.weight")
+        == "token2wav.code2wav_dit_model.transformer_blocks.0.ff.ff.0.weight"
+    )
+
+
 @pytest.mark.parametrize("method", ["gptq", "rtn"])
 def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, method):
     """A saved checkpoint must carry `spk_dict.pt` and restore its speaker map.
