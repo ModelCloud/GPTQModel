@@ -168,10 +168,12 @@ class Qwen4Indexer(nn.Module):
                     tail_positions,
                     torch.full_like(tail_positions, sequence_length),
                 )
+                # Match the old group assignment's cast when autocast changed
+                # the stored projection dtype during prefill.
                 sequence.scatter_(
                     1,
                     tail_positions.unsqueeze(-1).expand(-1, -1, width),
-                    tail,
+                    tail.to(dtype=history.dtype),
                 )
             current_mask = compression_mask[:, -length:].bool()
             current_ranks = current_mask.long().cumsum(1) - 1

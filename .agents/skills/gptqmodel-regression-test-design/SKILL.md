@@ -269,6 +269,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   the same owner and compare with a fresh run. For overlapping work, vary
   completion order and distinguish result readiness from storage lifetime.
   [Failure, retry, concurrency and caches](references/failure-and-concurrency.md)
+- When replacing cache slice assignments with indexed writes, check whether
+  the write still accepts stored state produced under autocast. Keep the
+  public input dtype fixed and change the autocast scope between prefill and
+  decode. Compare the next output and cached state with the original path.
 - For changed configuration, give the override and default different observable
   effects and follow resolution into dispatch. For calibration replay, preserve
   the original rows, mask, routing and RNG state in an independent control.

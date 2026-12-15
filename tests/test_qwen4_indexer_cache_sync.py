@@ -157,3 +157,37 @@ def test_qwen4_indexer_decode_avoids_row_scalar_reads(
         atol=0,
         rtol=0,
     )
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@torch.inference_mode()
+def test_qwen4_indexer_decode_reuses_tail_after_autocast_prefill(device):
+    torch.manual_seed(9352)
+    indexer = _make_indexer(device, ratio=4)
+    actual_cache, reference_cache = _DenseCache(), _DenseCache()
+    hidden_states = torch.randn(2, 5, 16, dtype=torch.float32, device=device)
+    cos, sin = (torch.randn(1, 5, 2, dtype=torch.bfloat16, device=device) for _ in range(2))
+    mask = torch.tensor([[1, 1, 1, 1, 1], [0, 1, 1, 1, 0]], dtype=torch.bool, device=device)
+
+    prefill = (hidden_states[:, :3], (cos[:, :3], sin[:, :3]), mask[:, :3])
+    with torch.autocast(device, dtype=torch.bfloat16):
+        actual_prefill = indexer(*prefill, actual_cache)
+        expected_prefill = _reference_cache_forward(indexer, *prefill, reference_cache)
+    assert torch.equal(actual_prefill, expected_prefill)
+    assert actual_cache.get_compression_tail(indexer.layer_idx).dtype == torch.bfloat16
+
+    decode = (hidden_states[:, 3:], (cos[:, 3:], sin[:, 3:]), mask)
+    expected = _reference_cache_forward(indexer, *decode, reference_cache)
+    with _ScalarReadRecorder() as recorder:
+        actual = indexer(*decode, actual_cache)
+    assert recorder.reads == 0
+    assert torch.equal(actual, expected)
+
+    tail = actual_cache.get_compression_tail(indexer.layer_idx)
+    assert tail.dtype == torch.float32
+    torch.testing.assert_close(
+        tail, reference_cache.get_compression_tail(indexer.layer_idx), atol=0, rtol=0,
+    )
+    torch.testing.assert_close(
+        actual_cache.centers[indexer.layer_idx], reference_cache.centers[indexer.layer_idx], atol=0, rtol=0,
+    )
