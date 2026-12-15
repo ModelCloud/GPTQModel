@@ -129,7 +129,7 @@ def test_macaq_triton_w4a4_identity_bh_uses_forward_dtype(monkeypatch, target_dt
         return torch.zeros(x.shape[:-1] + (w_packed.shape[0],), dtype=x.dtype)
 
     monkeypatch.setattr(macaq_module, "mxfp4_w4a4_linear", fake_w4a4)
-    layer = _make_layer(precision="w4a4", rotation="none", pre_mode="none").to(target_dtype)
+    layer = _make_layer(precision="w4a4", rotation="none", pre_mode="balance").to(target_dtype)
     x = torch.randn(3, IN_FEATURES, dtype=target_dtype)
 
     out = layer(x)
@@ -154,8 +154,29 @@ def test_macaq_triton_w4a4_identity_bh_stays_bf16(monkeypatch):
         return torch.zeros(x.shape[:-1] + (w_packed.shape[0],), dtype=x.dtype)
 
     monkeypatch.setattr(macaq_module, "mxfp4_w4a4_linear", fake_w4a4)
-    layer = _make_layer(precision="w4a4", rotation="none", pre_mode="none")
+    layer = _make_layer(precision="w4a4", rotation="none", pre_mode="balance")
 
     layer(torch.randn(2, IN_FEATURES, dtype=torch.bfloat16))
 
     assert seen == [torch.bfloat16]
+
+
+@pytest.mark.parametrize("target_dtype", [torch.float16, torch.float32])
+def test_macaq_triton_w4a4_untransformed_uses_direct_packer(monkeypatch, target_dtype):
+    """Without rotation or prescale, W4A4 passes no identity BH to the kernel."""
+
+    seen = []
+
+    def fake_w4a4(x, w_packed, w_scales, *, pre_scale=None, bh=None, bias=None, **kwargs):
+        seen.append((pre_scale, bh))
+        return torch.zeros(x.shape[:-1] + (w_packed.shape[0],), dtype=x.dtype)
+
+    monkeypatch.setattr(macaq_module, "mxfp4_w4a4_linear", fake_w4a4)
+    layer = _make_layer(precision="w4a4", rotation="none", pre_mode="none").to(target_dtype)
+    x = torch.randn(3, IN_FEATURES, dtype=target_dtype)
+
+    out = layer(x)
+
+    assert seen == [(None, None)]
+    assert layer._kernel_identity_bh is None
+    assert out.dtype == target_dtype
