@@ -98,16 +98,17 @@
          The image token index to encode the start of image.
 --- a/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
-@@ -23,10 +23,13 @@
+@@ -23,9 +23,13 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
@@ -116,16 +117,17 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
-@@ -20,10 +20,13 @@
+@@ -20,9 +20,13 @@
  from transformers.image_processing_backends import PilBackend
  from transformers.image_processing_utils import BatchFeature
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
@@ -134,9 +136,13 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
-@@ -23,11 +23,11 @@
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
- from ...runtime import Unpack
+@@ -21,13 +21,14 @@
+ 
+ from ...runtime import ImageInput
+ from transformers.processing_utils import ProcessorMixin
+-from ...runtime import MultiModalData, ProcessingKwargs, Unpack
++from ...runtime import MultiModalData, ProcessingKwargs
++from ...runtime import Unpack
  from transformers.tokenization_utils_base import TextInput
 -from transformers.utils import resolve_revision
 +from .....utils.hub import resolve_revision
@@ -148,7 +154,7 @@
  
  
  @auto_docstring
-@@ -204,7 +204,7 @@
+@@ -204,7 +205,7 @@
          if "video_processor" not in original_kwargs:
              # `VideoProcessor.from_dict()`` doesn't work for this model
              # so load it `from_pretrained` unless user passes their own video-processor
@@ -159,7 +165,7 @@
          processor_dict, kwargs = cls._resolve_subprocessors(
 --- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
-@@ -28,27 +28,18 @@
+@@ -28,26 +28,18 @@
  
  from transformers.image_processing_utils import BatchFeature
  from transformers.image_utils import SizeDict
@@ -171,11 +177,7 @@
 -    get_image_size,
 -    validate_kwargs,
 -)
-+from ...runtime import ChannelDimension
-+from ...runtime import PILImageResampling, get_image_size, validate_kwargs
-+from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import VideosKwargs
- from ...runtime import Unpack
+-from ...runtime import Unpack, VideosKwargs
 -from ...runtime import (
 -    IMAGE_PROCESSOR_NAME,
 -    PROCESSOR_NAME,
@@ -187,6 +189,11 @@
 -)
 -from transformers.utils.hub import cached_file, resolve_revision
 -from ...runtime import is_torchvision_available, is_tracing
++from ...runtime import ChannelDimension
++from ...runtime import PILImageResampling, get_image_size, validate_kwargs
++from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
 +from ...runtime import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
 +from ...runtime import auto_docstring
 +from ...runtime import logging

@@ -25,7 +25,7 @@ from ...runtime import PaddingMode, pad
 from transformers.image_utils import SizeDict
 from ...runtime import ChannelDimension
 from ...runtime import ImageInput, PILImageResampling, get_image_size
-from transformers.processing_utils import ImagesKwargs
+from ...runtime import ImagesKwargs
 from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType

@@ -15,7 +15,8 @@
 # limitations under the License.
 
 
-from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
+from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import is_torch_available
 from ...runtime import auto_docstring
 from ...runtime import logging

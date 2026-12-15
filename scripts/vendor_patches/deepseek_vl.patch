@@ -18,16 +18,17 @@
  
 --- a/deepseek_vl/image_processing_deepseek_vl.py
 +++ b/deepseek_vl/image_processing_deepseek_vl.py
-@@ -22,10 +22,12 @@
+@@ -22,9 +22,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -35,17 +36,18 @@
  class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/deepseek_vl/image_processing_pil_deepseek_vl.py
 +++ b/deepseek_vl/image_processing_pil_deepseek_vl.py
-@@ -21,10 +21,13 @@
+@@ -21,9 +21,13 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import resize as np_resize
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ChannelDimension, ImageInput, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ChannelDimension
 +from ...runtime import ImageInput, PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  

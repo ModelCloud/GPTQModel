@@ -91,11 +91,14 @@
  
 --- a/muse_glimmer/image_processing_muse_glimmer.py
 +++ b/muse_glimmer/image_processing_muse_glimmer.py
-@@ -27,7 +27,8 @@
+@@ -25,8 +25,10 @@
+ from ...runtime import group_images_by_shape, reorder_images
+ from transformers.image_utils import SizeDict
  from ...runtime import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
+-from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
@@ -103,10 +106,10 @@
  
 --- a/muse_glimmer/processing_muse_glimmer.py
 +++ b/muse_glimmer/processing_muse_glimmer.py
-@@ -14,7 +14,8 @@
- # See the License for the specific language governing permissions and
+@@ -15,7 +15,8 @@
  # limitations under the License.
- from transformers.processing_utils import MultiModalData, ProcessorMixin
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -115,11 +118,14 @@
  logger = logging.get_logger(__name__)
 --- a/muse_glimmer/video_processing_muse_glimmer.py
 +++ b/muse_glimmer/video_processing_muse_glimmer.py
-@@ -25,7 +25,9 @@
+@@ -23,8 +23,11 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
  from ...runtime import PILImageResampling
- from transformers.processing_utils import VideosKwargs
- from ...runtime import Unpack
+-from ...runtime import Unpack, VideosKwargs
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType

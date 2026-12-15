@@ -23,7 +23,8 @@ import numpy as np
 from ...runtime import load_audio
 from transformers.feature_extraction_utils import BatchFeature
 from ...runtime import ImageInput
-from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
+from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from ...runtime import is_torch_available

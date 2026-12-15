@@ -24,13 +24,8 @@ import numpy as np
 
 from transformers.feature_extraction_utils import BatchFeature
 from ...runtime import ImageInput
-from transformers.processing_utils import (
-    MultiModalData,
-    OmniModalProcessingKwargs,
-    OmniModalProcessorMixin,
-    ProcessingKwargs,
-    VideosKwargs,
-)
+from transformers.processing_utils import OmniModalProcessorMixin
+from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, VideosKwargs
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import AudioInput, PreTokenizedInput, TextInput
 from ...runtime import auto_docstring

@@ -150,16 +150,17 @@
          Configuration for the vision encoders. Defaults to `DeepseekOcr2VisionConfig()`.
 --- a/deepseek_ocr2/image_processing_deepseek_ocr2.py
 +++ b/deepseek_ocr2/image_processing_deepseek_ocr2.py
-@@ -23,10 +23,12 @@
+@@ -23,9 +23,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import PILImageResampling
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -167,7 +168,7 @@
  class DeepseekOcr2ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/deepseek_ocr2/image_processing_pil_deepseek_ocr2.py
 +++ b/deepseek_ocr2/image_processing_pil_deepseek_ocr2.py
-@@ -23,17 +23,13 @@
+@@ -23,16 +23,13 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import to_channel_dimension_format
  from transformers.image_utils import SizeDict
@@ -179,12 +180,13 @@
 -    get_image_size,
 -    infer_channel_dimension_format,
 -)
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ChannelDimension, infer_channel_dimension_format
 +from ...runtime import PILImageResampling, get_image_size
 +from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -192,9 +194,9 @@
  class DeepseekOcr2ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/deepseek_ocr2/processing_deepseek_ocr2.py
 +++ b/deepseek_ocr2/processing_deepseek_ocr2.py
-@@ -22,7 +22,8 @@
- from ...runtime import make_flat_list_of_images
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+@@ -23,7 +23,8 @@
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData, ProcessingKwargs
  from transformers.tokenization_utils_base import TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring

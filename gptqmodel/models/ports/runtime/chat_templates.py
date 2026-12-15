@@ -10,6 +10,10 @@ import jinja2
 import jinja2.meta
 
 
+_CONTROL_TOKEN_START = "\U000f0000"
+_CONTROL_TOKEN_END = "\U000f0001"
+
+
 @lru_cache
 def _get_template_variables(chat_template: str | None) -> frozenset[str]:
     """Return the undeclared variables referenced by a chat template."""
@@ -20,4 +24,4 @@ def _get_template_variables(chat_template: str | None) -> frozenset[str]:
     return frozenset(jinja2.meta.find_undeclared_variables(ast))
 
 
-__all__ = ["_get_template_variables"]
+__all__ = ["_CONTROL_TOKEN_END", "_CONTROL_TOKEN_START", "_get_template_variables"]

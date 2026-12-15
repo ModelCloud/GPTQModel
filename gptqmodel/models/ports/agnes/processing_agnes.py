@@ -17,11 +17,11 @@
 import json
 
 import numpy as np
-from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
 
 from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
-from ..runtime import auto_docstring, logging
+from ..runtime import MultiModalData, ProcessingKwargs, auto_docstring, logging
 from .configuration_agnes import AgnesConfig
 from .image_processing_agnes import AgnesImageProcessor
 from .video_processing_agnes import AgnesVideoProcessor

@@ -90,11 +90,14 @@
          The begin-of-image token index to wrap the image prompt.
 --- a/llama4/image_processing_llama4.py
 +++ b/llama4/image_processing_llama4.py
-@@ -29,7 +29,8 @@
+@@ -27,8 +27,10 @@
+ from ...runtime import group_images_by_shape, reorder_images, split_to_tiles
+ from transformers.image_utils import SizeDict
  from ...runtime import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
+-from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  

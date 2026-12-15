@@ -22,7 +22,7 @@ from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from ...runtime import resize
 from ...runtime import ImageInput
-from transformers.processing_utils import ImagesKwargs
+from ...runtime import ImagesKwargs
 from ...runtime import Unpack
 from ...runtime import is_vision_available
 from ...runtime import auto_docstring

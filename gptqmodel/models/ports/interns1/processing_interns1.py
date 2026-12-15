@@ -18,10 +18,20 @@ from typing import Optional, Union
 import numpy as np
 import torch
 from transformers.image_processing_utils import BatchFeature
-from transformers.processing_utils import ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
-from ..runtime import ImageInput, Unpack, VideoInput, concatenate_list, make_batched_videos, make_flat_list_of_images
+from ..runtime import (
+    ImageInput,
+    ImagesKwargs,
+    MultiModalData,
+    ProcessingKwargs,
+    Unpack,
+    VideoInput,
+    concatenate_list,
+    make_batched_videos,
+    make_flat_list_of_images,
+)
 
 
 class InternS1ImagesKwargs(ImagesKwargs, total=False):

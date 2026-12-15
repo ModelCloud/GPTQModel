@@ -88,11 +88,14 @@
  if is_torch_available():
 --- a/phi4_multimodal/image_processing_phi4_multimodal.py
 +++ b/phi4_multimodal/image_processing_phi4_multimodal.py
-@@ -26,7 +26,9 @@
+@@ -24,8 +24,11 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import SizeDict
  from ...runtime import ImageInput, PILImageResampling
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
+-from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
@@ -101,10 +104,10 @@
  logger = logging.get_logger(__name__)
 --- a/phi4_multimodal/processing_phi4_multimodal.py
 +++ b/phi4_multimodal/processing_phi4_multimodal.py
-@@ -19,7 +19,8 @@
- """
+@@ -20,7 +20,8 @@
  
- from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData, ProcessingKwargs
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging

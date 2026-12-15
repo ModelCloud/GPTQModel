@@ -18,16 +18,17 @@
  
 --- a/llava/image_processing_llava.py
 +++ b/llava/image_processing_llava.py
-@@ -24,10 +24,12 @@
+@@ -24,9 +24,12 @@
  from transformers.image_processing_utils import BatchFeature
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -35,16 +36,17 @@
  @auto_docstring
 --- a/llava/image_processing_pil_llava.py
 +++ b/llava/image_processing_pil_llava.py
-@@ -20,10 +20,12 @@
+@@ -20,9 +20,12 @@
  from transformers.image_processing_backends import PilBackend
  from transformers.image_processing_utils import BatchFeature
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import PILImageResampling
 +from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -52,10 +54,10 @@
  @auto_docstring
 --- a/llava/processing_llava.py
 +++ b/llava/processing_llava.py
-@@ -23,8 +23,11 @@
-     ProcessingKwargs,
-     ProcessorMixin,
- )
+@@ -20,8 +20,11 @@
+ from ...runtime import get_image_size, to_numpy_array
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData, ProcessingKwargs
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -65,7 +67,7 @@
  
  
  logger = logging.get_logger(__name__)
-@@ -65,9 +68,9 @@
+@@ -62,9 +65,9 @@
      def replace_image_token(self, image_inputs: dict, image_idx: int, **kwargs) -> str:
          pixel_values = image_inputs["pixel_values"][image_idx]
          height, width = get_image_size(to_numpy_array(pixel_values))
@@ -78,7 +80,7 @@
          return self.image_token * num_image_tokens
  
      def _get_num_multimodal_tokens(self, image_sizes=None, **kwargs):
-@@ -91,11 +94,9 @@
+@@ -88,11 +91,9 @@
              crop_size = images_kwargs["crop_size"]
              resized_height, resized_width = crop_size["height"], crop_size["width"]
  

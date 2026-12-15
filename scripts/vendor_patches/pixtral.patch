@@ -21,16 +21,17 @@
  
 --- a/pixtral/image_processing_pil_pixtral.py
 +++ b/pixtral/image_processing_pil_pixtral.py
-@@ -23,10 +23,12 @@
+@@ -23,9 +23,12 @@
  from transformers.image_processing_utils import BatchFeature, get_size_dict
  from ...runtime import PaddingMode, pad
  from transformers.image_utils import SizeDict
 -from ...runtime import ChannelDimension, ImageInput, PILImageResampling, get_image_size
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ChannelDimension
 +from ...runtime import ImageInput, PILImageResampling, get_image_size
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -38,16 +39,17 @@
  # Adapted from gptqmodel.models.ports.native.pixtral.image_processing_pixtral.PixtralImageProcessorKwargs
 --- a/pixtral/image_processing_pixtral.py
 +++ b/pixtral/image_processing_pixtral.py
-@@ -24,10 +24,12 @@
+@@ -24,9 +24,12 @@
  from transformers.image_processing_utils import BatchFeature, get_size_dict
  from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import ChannelDimension, ImageInput, PILImageResampling, get_image_size
+-from ...runtime import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
 +from ...runtime import ChannelDimension
 +from ...runtime import ImageInput, PILImageResampling, get_image_size
- from transformers.processing_utils import ImagesKwargs
- from ...runtime import Unpack
--from ...runtime import TensorType, auto_docstring
++from ...runtime import ImagesKwargs
++from ...runtime import Unpack
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
  
@@ -55,10 +57,10 @@
  def _num_image_tokens(image_size: tuple[int, int], patch_size: tuple[int, int]) -> int:
 --- a/pixtral/processing_pixtral.py
 +++ b/pixtral/processing_pixtral.py
-@@ -24,7 +24,9 @@
-     ProcessingKwargs,
-     ProcessorMixin,
- )
+@@ -21,7 +21,9 @@
+ 
+ from transformers.processing_utils import ProcessorMixin
+ from ...runtime import MultiModalData, ProcessingKwargs
 -from ...runtime import auto_docstring, is_vision_available, logging
 +from ...runtime import is_vision_available
 +from ...runtime import auto_docstring

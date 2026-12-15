@@ -20,7 +20,6 @@ import numpy as np
 import torch
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import SizeDict
-from transformers.processing_utils import VideosKwargs
 from transformers.video_processing_utils import BaseVideoProcessor
 
 from ..runtime import (
@@ -29,6 +28,7 @@ from ..runtime import (
     TensorType,
     Unpack,
     VideoMetadata,
+    VideosKwargs,
     get_image_size,
     group_videos_by_shape,
     is_torchvision_available,

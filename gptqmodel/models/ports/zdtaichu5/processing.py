@@ -15,13 +15,9 @@ from typing import Optional
 
 import torch
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import (
-    ImagesKwargs,
-    MultiModalData,
-    ProcessingKwargs,
-    ProcessorMixin,
-    VideosKwargs,
-)
+from transformers.processing_utils import ProcessorMixin
+
+from ..runtime import ImagesKwargs, MultiModalData, ProcessingKwargs, VideosKwargs
 
 
 class ZDTaichu5_0_ImagesKwargs(ImagesKwargs):
