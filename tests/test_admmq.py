@@ -1508,6 +1508,54 @@ def test_admmq_reports_convergence_and_stop_reason(max_iter, switch_iter, tol, i
     assert diagnostics["converged"] is (stop_reason == "early_stop")
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_admmq_solver_reads_the_host_at_most_once_per_iteration():
+    """Finiteness, stagnation and early-stop metrics share one host read."""
+
+    torch.manual_seed(123)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2
+    x = _calibration()
+
+    def solve(max_iter, profile):
+        config = _small_config(
+            max_iter=max_iter,
+            update_iter=1,
+            switch_iter=0,
+            early_stop_tol=1e-30,
+            refresh_on_stagnation=False,
+        )
+        solver = ADMMQ(_make_layer(weight).to("cuda"), qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(x.to("cuda"), None)
+        if not profile:
+            solver.quantize()
+            return None, solver.admmq_diagnostics["iterations"]
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU],
+        ) as trace:
+            solver.quantize()
+            torch.cuda.synchronize()
+        # Scalar reads surface as ``_local_scalar_dense`` (``.item()``/bool)
+        # and device-to-host transfers as ``_to_copy`` (``.tolist()``).
+        reads = sum(
+            1
+            for event in trace.events()
+            if event.key in ("aten::_local_scalar_dense", "aten::_to_copy")
+        )
+        return reads, solver.admmq_diagnostics["iterations"]
+
+    solve(1, profile=False)
+    short_reads, short_iterations = solve(6, profile=True)
+    long_reads, long_iterations = solve(12, profile=True)
+
+    assert short_reads > 0
+    assert short_iterations == 6
+    assert long_iterations == 12
+    # Each additional iteration performs at most one batched device-to-host
+    # read instead of one read per scalar metric.
+    assert long_reads - short_reads <= long_iterations - short_iterations
+
+
 @pytest.mark.parametrize(
     ("replacement", "reason"),
     [
