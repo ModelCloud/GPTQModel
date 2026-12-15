@@ -4,7 +4,6 @@ from dataclasses import replace
 
 import torch
 from torch import nn
-from transformers.core_model_loading import WeightRenaming
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
@@ -14,6 +13,7 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     PreTrainedModel,
+    WeightRenaming,
     can_return_tuple,
 )
 

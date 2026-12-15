@@ -44,7 +44,7 @@ from ..models._const import (
     EXPERT_INDEX_PLACEHOLDER,
     SUPPORTS_MODULE_TYPES,
 )
-from ..models.ports.runtime import Conv1D, PretrainedConfig, id_tensor_storage
+from ..models.ports.runtime import Conv1D, PretrainedConfig, build_glob_alternation, id_tensor_storage
 from ..nn_modules.qlinear import (
     QZEROS_FORMAT_BUFFER,
     BaseQuantLinear,
@@ -5606,10 +5606,6 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
         patterns.extend(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
     if not patterns:
         return set()
-    try:
-        from transformers.core_model_loading import build_glob_alternation
-    except ImportError as error:
-        raise RuntimeError("Cannot resolve native FP32 policy: Transformers dtype-policy compiler unavailable") from error
     try:
         policy, _, _ = build_glob_alternation(patterns)
     except (pcre.error, TypeError, ValueError) as error:

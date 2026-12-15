@@ -22,10 +22,6 @@ Four-partition checkpoints retain the native Transformers implementation.
 
 import torch
 from torch import nn
-from transformers.conversion_mapping import (
-    get_checkpoint_conversion_mapping,
-    register_checkpoint_conversion_mapping,
-)
 
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.codegen.modeling_codegen import (
@@ -47,7 +43,11 @@ from ..native.codegen.modeling_codegen import (
 from ..native.codegen.modeling_codegen import (
     CodeGenPreTrainedModel as NativeCodeGenPreTrainedModel,
 )
-from ..runtime import GradientCheckpointingLayer
+from ..runtime import (
+    GradientCheckpointingLayer,
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from .configuration_codegen import CodeGenConfig
 
 

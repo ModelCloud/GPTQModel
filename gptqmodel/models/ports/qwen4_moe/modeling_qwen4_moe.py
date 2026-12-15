@@ -3,9 +3,6 @@
 
 from dataclasses import replace
 
-from transformers.conversion_mapping import get_checkpoint_conversion_mapping
-from transformers.core_model_loading import PrefixChange
-
 from ..qwen4.modeling_qwen4 import (
     Qwen4ForCausalLM,
     Qwen4ForConditionalGeneration,
@@ -13,6 +10,7 @@ from ..qwen4.modeling_qwen4 import (
     Qwen4TextModel,
     Qwen4VisionModel,
 )
+from ..runtime import PrefixChange, get_checkpoint_conversion_mapping
 from .configuration_qwen4_moe import Qwen4MoeConfig, Qwen4MoeTextConfig, Qwen4MoeVisionConfig
 
 

@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Amazon's original names and matrix orientation under the released layer layout."""
-from transformers.core_model_loading import Transpose, WeightConverter, WeightRenaming
-
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from gptqmodel_torch.ergo_checkpoint import ergo_release_weights
+
+from ..runtime import Transpose, WeightConverter, WeightRenaming
 
 
 def _canonical_runtime(name):

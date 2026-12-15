@@ -14,16 +14,17 @@ from __future__ import annotations
 from dataclasses import replace
 
 import torch
-from transformers.core_model_loading import (
+from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
+
+from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
+
+from .checkpoint import (
     Concatenate,
     Interleave,
     MergeModulelist,
     Transpose,
     WeightConverter,
 )
-from transformers.modeling_utils import PreTrainedModel as _FrameworkModel
-
-from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
 
 
 _GATED_BANKS = ("gate_up_proj", "fused_gate_up")

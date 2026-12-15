@@ -5,11 +5,10 @@
 from dataclasses import replace
 
 import torch
-from transformers.core_model_loading import ConversionOps, WeightConverter
 
 from gptqmodel.weight_loader import safe_open
 
-from ..runtime import PreTrainedModel, load_checkpoint
+from ..runtime import ConversionOps, PreTrainedModel, WeightConverter, load_checkpoint
 
 
 class ActiveKDAHeads(ConversionOps):

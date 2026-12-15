@@ -7,13 +7,17 @@ from copy import copy
 from dataclasses import replace
 
 import pcre
-from transformers.conversion_mapping import get_checkpoint_conversion_mapping
-from transformers.core_model_loading import WeightConverter, WeightRenaming, apply_renamings
 
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, native_checkpoint_key_mapping
 
+from ...runtime import (
+    WeightConverter,
+    WeightRenaming,
+    apply_renamings,
+    get_checkpoint_conversion_mapping,
+)
 from ...runtime.model_base import PreTrainedModel as _PortModel
 
 

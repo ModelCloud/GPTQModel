@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 
 def reversed_mapping():
-    from transformers.core_model_loading import Chunk
+    from ..runtime import Chunk
 
     pairs = [
         (r"^language_model\.model\.", "language_model.backbone."),

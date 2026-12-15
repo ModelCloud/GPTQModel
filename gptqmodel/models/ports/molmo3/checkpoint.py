@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers.core_model_loading import Chunk, Concatenate, Split, WeightConverter, WeightRenaming
-
 from gptqmodel_torch.molmo3_checkpoint import _GROUNDING_NAMES, _PROJECTOR_NAMES, _TEXT_NAMES, _VISION_NAMES
+
+from ..runtime import Chunk, Concatenate, Split, WeightConverter, WeightRenaming
 
 
 def checkpoint_mapping():

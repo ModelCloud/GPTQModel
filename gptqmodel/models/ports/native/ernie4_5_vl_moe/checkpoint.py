@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from transformers.core_model_loading import WeightConverter
+from ...runtime import WeightConverter
 
 
 def scope_text_router_conversion(model, load_config):
