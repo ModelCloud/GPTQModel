@@ -16,7 +16,7 @@
 
 import io
 
-from transformers.utils import (
+from ...runtime import (
     is_mistral_common_available,
     is_soundfile_available,
     is_torch_available,
@@ -24,7 +24,7 @@ from transformers.utils import (
 )
 from ...runtime import auto_docstring
 from ...runtime import logging
-from transformers.utils.import_utils import requires
+from ...runtime import requires
 
 
 if is_torch_available():

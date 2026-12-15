@@ -28,7 +28,7 @@ from transformers.image_utils import (
     SizeDict,
 )
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import is_torchvision_available
+from ...runtime import is_torchvision_available
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor

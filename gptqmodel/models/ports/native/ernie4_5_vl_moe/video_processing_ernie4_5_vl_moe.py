@@ -42,7 +42,7 @@ from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
 from transformers.utils.hub import cached_file, resolve_revision
-from transformers.utils.import_utils import is_torchvision_available
+from ...runtime import is_torchvision_available
 from ...runtime import is_tracing
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import (

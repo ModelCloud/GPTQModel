@@ -172,11 +172,12 @@
  logger = logging.get_logger(__name__)
 --- a/gemma4/image_processing_pil_gemma4.py
 +++ b/gemma4/image_processing_pil_gemma4.py
-@@ -24,7 +24,9 @@
+@@ -23,7 +23,10 @@
+ from transformers.image_transforms import resize
  from transformers.image_utils import ImageInput
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import is_vision_available
--from ...runtime import TensorType, auto_docstring, logging
+-from ...runtime import TensorType, auto_docstring, is_vision_available, logging
++from ...runtime import is_vision_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
@@ -197,11 +198,18 @@
  
 --- a/gemma4/video_processing_gemma4.py
 +++ b/gemma4/video_processing_gemma4.py
-@@ -25,7 +25,9 @@
+@@ -20,14 +20,14 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.processing_utils import Unpack, VideosKwargs
+ from ...runtime import (
+-    TensorType,
+-    auto_docstring,
+     is_torch_available,
+     is_torchvision_available,
      is_torchvision_v2_available,
      is_vision_available,
+-    logging,
  )
--from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType

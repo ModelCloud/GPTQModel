@@ -99,6 +99,18 @@
      r"""
      boi_token_id (`int`, *optional*, defaults to 255999):
          The begin-of-image token index to wrap the image prompt.
+--- a/gemma4_unified/feature_extraction_gemma4_unified.py
++++ b/gemma4_unified/feature_extraction_gemma4_unified.py
+@@ -19,7 +19,8 @@
+ 
+ from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
+ from transformers.image_processing_utils import BatchFeature
+-from ...runtime import TensorType, is_torch_available
++from ...runtime import is_torch_available
++from ...runtime import TensorType
+ 
+ 
+ if is_torch_available():
 --- a/gemma4_unified/image_processing_gemma4_unified.py
 +++ b/gemma4_unified/image_processing_gemma4_unified.py
 @@ -22,7 +22,8 @@

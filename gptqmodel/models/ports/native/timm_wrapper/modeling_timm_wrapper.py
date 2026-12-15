@@ -5,7 +5,7 @@
 from dataclasses import dataclass
 
 import torch
-from transformers.utils import requires_backends
+from ...runtime import requires_backends
 from ...runtime import ModelOutput
 
 from ...runtime import ImageClassifierOutput, can_return_tuple

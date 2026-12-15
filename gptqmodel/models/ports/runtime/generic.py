@@ -10,11 +10,67 @@ class (the framework and its generation code share instances of it).
 
 from __future__ import annotations
 
+from collections.abc import Callable, MutableMapping
 from contextlib import nullcontext
 from enum import Enum
 
+import numpy as np
 import pcre
 import torch
+
+
+class GeneralInterface(MutableMapping):
+    """Dict-like object with a class-wide registry and per-instance overrides."""
+
+    _global_mapping = {}
+
+    def __init__(self):
+        self._local_mapping = {}
+
+    def __getitem__(self, key):
+        if key in self._local_mapping:
+            return self._local_mapping[key]
+        return self._global_mapping[key]
+
+    def __setitem__(self, key, value):
+        self._local_mapping.update({key: value})
+
+    def __delitem__(self, key):
+        del self._local_mapping[key]
+
+    def __iter__(self):
+        return iter({**self._global_mapping, **self._local_mapping})
+
+    def __len__(self):
+        return len(self._global_mapping.keys() | self._local_mapping.keys())
+
+    @classmethod
+    def register(cls, key: str, value: Callable):
+        cls._global_mapping.update({key: value})
+
+    def valid_keys(self) -> list[str]:
+        return list(self.keys())
+
+
+def is_torch_device(x) -> bool:
+    return isinstance(x, torch.device)
+
+
+def is_torch_dtype(x) -> bool:
+    if isinstance(x, str):
+        if hasattr(torch, x):
+            x = getattr(torch, x)
+        else:
+            return False
+    return isinstance(x, torch.dtype)
+
+
+def is_torch_tensor(x) -> bool:
+    return isinstance(x, torch.Tensor)
+
+
+def is_numpy_array(x) -> bool:
+    return isinstance(x, np.ndarray)
 
 
 class ExplicitEnum(str, Enum):
@@ -97,8 +153,13 @@ def maybe_autocast(
 
 __all__ = [
     "ExplicitEnum",
+    "GeneralInterface",
     "PaddingStrategy",
     "TensorType",
     "is_flash_attention_requested",
+    "is_numpy_array",
+    "is_torch_device",
+    "is_torch_dtype",
+    "is_torch_tensor",
     "maybe_autocast",
 ]

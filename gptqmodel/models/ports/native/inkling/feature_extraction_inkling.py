@@ -24,7 +24,7 @@ from transformers.feature_extraction_sequence_utils import SequenceFeatureExtrac
 from transformers.feature_extraction_utils import BatchFeature
 from ...runtime import logging
 from ...runtime import PaddingStrategy, TensorType
-from transformers.utils.import_utils import requires
+from ...runtime import requires
 
 
 logger = logging.get_logger(__name__)

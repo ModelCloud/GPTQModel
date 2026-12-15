@@ -20,9 +20,9 @@ import numpy as np
 from transformers.audio_utils import make_list_of_audio, mel_filter_bank
 from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.utils import is_torch_available
+from ...runtime import is_torch_available
 from ...runtime import TensorType
-from transformers.utils.import_utils import requires
+from ...runtime import requires
 
 
 if is_torch_available():
