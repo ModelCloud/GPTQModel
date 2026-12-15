@@ -86,14 +86,12 @@ _NVCC_VERSION_CACHE: tuple[int, int] | None = None
 # timings collected on an AMD Zen 3 CPU running at 2.2 GHz, where 8 threads was
 # the best overall tradeoff across Marlin, AWQ, QQQ, ExLlama, and Paro.
 _DEFAULT_NVCC_THREADS = "8"
-_GLOBAL_KERNEL_REBUILD_ENV = "GPTQMODEL_KERNEL_REBUILD"
 _TORCH_OPS_BUILD_ROOT_ENV = "GPTQMODEL_TORCH_EXTENSIONS_DIR"
 _CUDA_BUILD_SCHEDULING_FLAGS_WITH_VALUE = frozenset(("--threads", "--split-compile"))
 _CUDA_BUILD_SCHEDULING_FLAG_PREFIXES = ("--threads=", "--split-compile=")
 # Cross-process JIT build lock tuning. The lock itself is a kernel-released
 # flock, so a killed holder can never leave the cache permanently locked; the
 # timeout only bounds how long a process waits for another's in-flight build.
-_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV = "GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT"
 _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS = 600.0
 _TORCH_OPS_FILE_LOCK_POLL_SECONDS = 0.1
 # torch's opt-out for the ccache/sccache launcher it prepends to the compiler.
@@ -563,13 +561,10 @@ def _replace_staged_tree(source_root: Path, target_root: Path) -> None:
 def _torch_ops_file_lock_timeout_seconds() -> float:
     """Resolve how long one process waits on another's in-flight JIT build."""
 
-    raw_timeout = os.getenv(_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV)
-    if raw_timeout is None:
+    timeout = get_kernel_config().torch_ops_lock_timeout
+    if timeout is None:
         return _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS
-    try:
-        return max(0.0, float(raw_timeout))
-    except ValueError:
-        return _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS
+    return max(0.0, float(timeout))
 
 
 @contextmanager
@@ -1340,7 +1335,7 @@ def torch_cxx11_abi_define() -> str:
 def resolved_jit_opt_level(opt_level: str | None = "O3") -> str | None:
     """Resolve the effective JIT optimization level, honoring the global env override."""
 
-    override = os.getenv("GPTQMODEL_NVCC_COMPILE_LEVEL")
+    override = get_kernel_config().nvcc_compile_level
     raw_level = override if override is not None else opt_level
     if raw_level is None:
         return None
@@ -1357,7 +1352,7 @@ def resolved_jit_opt_level(opt_level: str | None = "O3") -> str | None:
     if normalized in {"O0", "O1", "O2", "O3"}:
         return normalized
     raise ValueError(
-        "GPTQMODEL_NVCC_COMPILE_LEVEL must be one of O0/O1/O2/O3 or NONE/NOOPT/OFF."
+        "KernelConfig.nvcc_compile_level must be one of O0/O1/O2/O3 or NONE/NOOPT/OFF."
     )
 
 
@@ -1727,7 +1722,7 @@ class TorchOpsJitExtension:
         while the builder is still legitimately compiling.
         """
 
-        if os.getenv(_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV) is not None:
+        if get_kernel_config().torch_ops_lock_timeout is not None:
             return _torch_ops_file_lock_timeout_seconds()
         baseline_seconds = self.compile_baseline_seconds or 0.0
         return max(_TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS, 5.0 * baseline_seconds)
@@ -1808,10 +1803,15 @@ class TorchOpsJitExtension:
         self._load_attempted = True
         self._load_result = False
         self._last_error = error
-        rebuild_env = self.force_rebuild_env or _GLOBAL_KERNEL_REBUILD_ENV
+        hint = "Set `KernelConfig(kernel_rebuild=True)` to retry now."
+        if self.force_rebuild_env:
+            hint = (
+                "Set `KernelConfig(kernel_rebuild=True)` or "
+                f"`{self.force_rebuild_env}=1` to retry now."
+            )
         setup_logger().info(
             f"{self.display_name}: torch.ops JIT build failed earlier in this environment; "
-            f"using fallback path. Set `{rebuild_env}=1` to retry now."
+            f"using fallback path. {hint}"
         )
         return True
 
@@ -2143,7 +2143,7 @@ class TorchOpsJitExtension:
     def force_rebuild_enabled(self) -> bool:
         """Check whether this extension should ignore and replace cached binaries."""
 
-        if env_flag(_GLOBAL_KERNEL_REBUILD_ENV, default=False):
+        if get_kernel_config().kernel_rebuild:
             return True
         if not self.force_rebuild_env:
             return False
@@ -2514,7 +2514,8 @@ class TorchOpsJitExtension:
                     self._last_error = (
                         f"{self.display_name}: timed out after {lock_timeout_seconds:.0f}s waiting for the "
                         f"cross-process JIT build lock `{self._cross_process_lock_path()}`; another process "
-                        f"may be stuck building this extension. Adjust via `{_TORCH_OPS_FILE_LOCK_TIMEOUT_ENV}`."
+                        "may be stuck building this extension. Adjust via "
+                        "`KernelConfig(torch_ops_lock_timeout=...)`."
                     )
                     log.warning("%s", self._last_error)
                     setup_logger().info(f"{self.display_name}: JIT build lock wait timed out; using fallback path.")

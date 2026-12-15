@@ -15,6 +15,16 @@ import pytest
 
 from gptqmodel.utils import cpp as cpp_module
 from gptqmodel.utils import swordfish
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 class _FakeSpinner:
@@ -284,7 +294,6 @@ def test_torch_stable_abi_target_define_matches_libtorch_encoding():
 def test_default_jit_cflags_allow_noopt(monkeypatch):
     """Guard the noopt path so callers can intentionally omit all `-O*` flags."""
 
-    monkeypatch.delenv("GPTQMODEL_NVCC_COMPILE_LEVEL", raising=False)
 
     flags = cpp_module.default_jit_cflags(opt_level=None)
 
@@ -296,7 +305,7 @@ def test_default_jit_cuda_cflags_respect_o2_override(monkeypatch):
     """Guard the global override so kernels can be forced onto one explicit optimization level."""
 
     monkeypatch.setattr(cpp_module, "IS_ROCM", False)
-    monkeypatch.setenv("GPTQMODEL_NVCC_COMPILE_LEVEL", "O2")
+    configure_kernel(KernelConfig(nvcc_compile_level="O2"))
 
     flags = cpp_module.default_jit_cuda_cflags(
         opt_level="O3",
@@ -314,7 +323,7 @@ def test_default_jit_cuda_cflags_respect_noopt_override(monkeypatch):
     """Guard the noopt override so users can disable every emitted `-O*` flag when needed."""
 
     monkeypatch.setattr(cpp_module, "IS_ROCM", False)
-    monkeypatch.setenv("GPTQMODEL_NVCC_COMPILE_LEVEL", "NONE")
+    configure_kernel(KernelConfig(nvcc_compile_level="NONE"))
 
     flags = cpp_module.default_jit_cuda_cflags(
         opt_level="O3",
@@ -331,7 +340,6 @@ def test_default_jit_cuda_cflags_allow_quiet_ptxas(monkeypatch):
     """Guard per-kernel PTXAS verbosity overrides so AWQ can suppress giant compile logs."""
 
     monkeypatch.setattr(cpp_module, "IS_ROCM", False)
-    monkeypatch.delenv("GPTQMODEL_NVCC_COMPILE_LEVEL", raising=False)
 
     flags = cpp_module.default_jit_cuda_cflags(
         include_ptxas_optimizations=True,
@@ -1059,7 +1067,7 @@ def test_torch_ops_jit_extension_global_kernel_rebuild_clears_cache(monkeypatch,
     logger = _FakeLogger()
     runtime = type("RuntimeNamespace", (), {"kernel": object()})()
 
-    monkeypatch.setenv("GPTQMODEL_KERNEL_REBUILD", "1")
+    configure_kernel(KernelConfig(kernel_rebuild=True))
     monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
     monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
     monkeypatch.setattr(
@@ -1961,7 +1969,7 @@ def test_torch_ops_jit_extension_recorded_build_failure_is_retried_when_invalida
             cpp_module.time, "time", lambda: real_time() + cpp_module._BUILD_FAILURE_RETRY_SECONDS + 1.0
         )
     else:
-        monkeypatch.setenv("GPTQMODEL_KERNEL_REBUILD", "1")
+        configure_kernel(KernelConfig(kernel_rebuild=True))
 
     second = _make_loader(tmp_path)
     monkeypatch.setattr(second, "_ops_available", lambda: False)
@@ -2080,7 +2088,7 @@ def test_torch_ops_jit_extension_build_lock_is_released_when_holder_is_killed(mo
     logger = _FakeLogger()
     runtime = type("RuntimeNamespace", (), {"kernel": object()})()
 
-    monkeypatch.setenv("GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT", "5")
+    configure_kernel(KernelConfig(torch_ops_lock_timeout=5.0))
     monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
     monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
 
@@ -2113,7 +2121,7 @@ def test_torch_ops_jit_extension_build_lock_wait_is_bounded(monkeypatch, tmp_pat
         compile_calls = []
         logger = _FakeLogger()
 
-        monkeypatch.setenv("GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT", "0.5")
+        configure_kernel(KernelConfig(torch_ops_lock_timeout=0.5))
         monkeypatch.setattr(loader, "_ops_available", lambda: False)
         monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
         monkeypatch.setattr(cpp_module, "load", lambda **kwargs: compile_calls.append(kwargs))
