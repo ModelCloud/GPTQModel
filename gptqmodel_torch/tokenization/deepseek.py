@@ -9,7 +9,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend as _Rus
 from transformers.utils.hub import cached_file
 
 from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _native_decoder_builder
-from .saved_graph_encode import SavedGraphEncodeMixin
+from .saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
 
 
 _DOWNLOAD_KEYS = {"cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder", "_commit_hash"}
@@ -60,7 +60,13 @@ def load_release_bytelevel(path, options, *, metadata=None, graph=None):
         if type(metadata.get(role)) is bool:
             kwargs.setdefault(role, metadata[role])
     builder = _native_decoder_builder()
-    provider = TokenizersBackend if builder is not None else _RustTokenizersBackend
+    # The saved-graph encoder does not depend on the native decoder, so the
+    # owned class still wins on interpreters without one.
+    provider = (
+        TokenizersBackend
+        if builder is not None or saved_graph_supported()
+        else _RustTokenizersBackend
+    )
     tokenizer = provider.from_pretrained(path, **kwargs)
     if builder is not None:
         tokenizer._enable_owned_decode(builder)
