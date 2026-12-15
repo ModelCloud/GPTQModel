@@ -42,9 +42,9 @@ def exl3_mlx_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(value, device=device).contiguous()
+    return move_to_torch(value, device=device).contiguous()
 
 
 def exl3_quantize_weight_mlx_to_torch(

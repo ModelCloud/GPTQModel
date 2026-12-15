@@ -638,9 +638,9 @@ def optimize_paro_linear_mlx_to_torch(
     )
 
     def to_torch(value):
-        from gptqmodel_torch.linalg._bridge import array_to_torch as _copy
+        from gptqmodel_torch.linalg._bridge import move_to_torch
 
-        return _copy(value, device=weight.device).contiguous()
+        return move_to_torch(value, device=weight.device).contiguous()
 
     pseudo_weight, pack_weight, q_scales, q_zeros, theta, channel_scales = (
         to_torch(value) for value in result[:6]

@@ -355,11 +355,11 @@ def _to_mx(tensor):
 
 
 def _to_torch(array, like):
-    """Copy an MLX array back to ``like``'s device and dtype."""
+    """Move an MLX array back to ``like``'s device and dtype."""
 
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(array, device=like.device, dtype=like.dtype)
+    return move_to_torch(array, device=like.device, dtype=like.dtype)
 
 
 def _native_cholesky():

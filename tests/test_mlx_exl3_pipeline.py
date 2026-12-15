@@ -308,6 +308,30 @@ def test_exl3_processor_bridge_preserves_mps_values():
         torch.testing.assert_close(actual[2][key].cpu(), expected[2][key], rtol=0, atol=0)
 
 
+@pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="MPS is unavailable"
+)
+def test_exl3_mps_outputs_stay_on_metal(monkeypatch):
+    from gptqmodel_torch.linalg import _bridge
+
+    def fail(*args, **kwargs):
+        raise AssertionError("MPS EXL3 outputs must not be copied through the host")
+
+    monkeypatch.setattr(_bridge, "array_to_torch", fail)
+    weight, hessian, _, _ = _inputs(11317)
+    reconstructed, _, _ = exl3_quantize_weight_mlx_to_torch(
+        torch.from_numpy(weight).to("mps"),
+        torch.from_numpy(hessian).to("mps"),
+        sample_count=8,
+        bits=4,
+        codebook="mcg",
+        force_output_scales=None,
+        sigma_reg=0.025,
+        seed=787,
+    )
+    assert reconstructed.device.type == "mps"
+
+
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16), ids=("fp16", "bf16"))
 @pytest.mark.parametrize("name,out_features,in_features", QWEN38_27B_PROJECTIONS)
 def test_exl3_pipeline_qwen38_projection_oracle(
