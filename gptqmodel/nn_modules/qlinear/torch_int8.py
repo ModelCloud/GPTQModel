@@ -12,7 +12,6 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PreTrainedModel
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -1284,7 +1283,7 @@ class TorchInt8Linear(GPTQQuantLinear):
         return int8_module(x.contiguous(), bias=bias)
 
 
-def dequantize_model(model: PreTrainedModel):
+def dequantize_model(model: nn.Module):
     for name, module in model.named_modules():
         if isinstance(module, BaseQuantLinear) and not isinstance(module, TorchInt8Linear):
             raise ValueError(

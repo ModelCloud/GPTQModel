@@ -14,7 +14,6 @@ from typing import Union
 
 import torch
 from huggingface_hub import snapshot_download
-from transformers import PreTrainedModel
 
 from gptqmodel_nfx._mlx_bridge import to_mx
 
@@ -856,7 +855,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
 
 def _convert_gptq_to_mlx_weights(
     model_id_or_path: str,
-    model: Union[PreTrainedModel, BaseQModel],
+    model: Union[torch.nn.Module, BaseQModel],
     gptq_config: dict,
     lm_head_name: str,
     *,
