@@ -12,7 +12,7 @@ from gptqmodel_torch.tokenization.saved_graph_encode import (
     saved_graph_supported,
 )
 
-from ..native.auto import NativeTokenizer
+from ..native.auto import NativeTokenizer, _select_owned_tokenizer_provider
 from ..runtime import TokenizersBackend as _RustTokenizersBackend
 
 
@@ -39,4 +39,8 @@ class FuyuTokenizer(NativeTokenizer):
             if type(tokenizer) is TokenizersBackend and builders is not None:
                 tokenizer._owned_decode = _OwnedByteFallbackDecode(tokenizer._tokenizer, *builders)
             return tokenizer
-        return Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+        provider, native_decoder = _select_owned_tokenizer_provider(provider, kwargs, model_type)
+        tokenizer = Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+        if native_decoder is not None and type(tokenizer) is provider:
+            tokenizer._enable_owned_decode(native_decoder)
+        return tokenizer

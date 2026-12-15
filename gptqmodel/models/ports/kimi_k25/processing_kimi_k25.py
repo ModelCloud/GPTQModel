@@ -56,7 +56,9 @@ class Kimi_K25Processor(NativeKimiProcessor):
             if config is None:
                 config = Kimi_K25Config.from_pretrained(pretrained_model_name_or_path, **kwargs)
             tokenizer = TikTokenTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
-            tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False)
+            tokenizer = Tokenicer.load(
+                tokenizer, model_config=config, trust_remote_code=False
+            ).tokenizer
 
         if image_processor is None or video_processor is None:
             image_data, _ = Kimi_K25ImageProcessor.get_image_processor_dict(pretrained_model_name_or_path, **kwargs)

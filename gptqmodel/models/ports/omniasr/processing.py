@@ -6,7 +6,7 @@ import torch
 from ..owned_serialized_providers import ParakeetTokenizer
 from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor
 from .languages import LANGUAGE_HINTS
-from .tokenization_omniasr import TokenizersBackend
+from .tokenization_omniasr import TokenizersBackend, load_owned_provider
 
 
 class OmniASRFeatureExtractor(SequenceFeatureExtractor):
@@ -58,7 +58,12 @@ class _SpeechProcessor(ProcessorMixin):
         if tokenizer is None:
             from gptqmodel_torch.tokenization import Tokenicer
 
-            tokenizer = cls.tokenizer_type.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            if cls.tokenizer_type is TokenizersBackend:
+                tokenizer = load_owned_provider(pretrained_model_name_or_path, **kwargs)
+            else:
+                tokenizer = Tokenicer.load_provider(
+                    cls.tokenizer_type, pretrained_model_name_or_path, **kwargs
+                )
             tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
         processor_dict["tokenizer"] = tokenizer
         feature_config = processor_dict.get("feature_extractor", {})

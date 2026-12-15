@@ -93,3 +93,14 @@ def select_owned_provider(provider, load_kwargs):
         if builders is not None or saved_graph_supported():
             return TokenizersBackend, builders
     return provider, None
+
+
+def load_owned_provider(model_id_or_path, **kwargs):
+    """Load the owned OmniASR backend and enable native Fuse decoding when available."""
+    from gptqmodel_torch.tokenization import Tokenicer
+
+    provider, builders = select_owned_provider(_RustTokenizersBackend, kwargs)
+    tokenizer = Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+    if builders is not None and type(tokenizer) is provider:
+        tokenizer._enable_owned_decode(builders)
+    return tokenizer

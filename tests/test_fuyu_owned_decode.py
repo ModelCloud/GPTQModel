@@ -210,6 +210,18 @@ def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, 
     assert tokenizer.decode([1, 2]) == reference.decode([1, 2])
 
 
+def test_fuyu_tokenizer_uses_owned_provider_for_declared_gpt2_provider(tmp_path, monkeypatch):
+    from gptqmodel.models.ports import gpt_bytelevel
+    from gptqmodel.models.ports.fuyu.tokenization_fuyu import FuyuTokenizer
+    from tests.test_package_tokenizer_selection import _write_qwen_bpe
+
+    monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: None)
+    monkeypatch.setattr(gpt_bytelevel, "saved_graph_supported", lambda: True)
+    path = _write_qwen_bpe(tmp_path / "ckpt", "fuyu", "GPT2Tokenizer")
+    tokenizer = FuyuTokenizer.from_pretrained(path)
+    assert type(tokenizer) is gpt_bytelevel.GPT2Tokenizer
+
+
 def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, Phi3Config)
     calls = []
