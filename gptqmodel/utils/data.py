@@ -12,7 +12,8 @@ from typing import Callable, Dict, List, Optional
 import torch
 from torch import LongTensor, Tensor
 from torch.utils.data import DataLoader
-from transformers import PreTrainedTokenizer
+
+from ..models.ports.runtime import PreTrainedTokenizer
 
 
 def make_data_block(

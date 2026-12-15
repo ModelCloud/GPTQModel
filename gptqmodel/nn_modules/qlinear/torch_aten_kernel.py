@@ -7,7 +7,6 @@
 from typing import Optional, Tuple
 
 import torch
-from transformers import PreTrainedModel
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -722,7 +721,7 @@ class TorchAtenLinear(PackableQuantLinear):
         self.scales = None
 
 
-def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None):
+def dequantize_model(model: torch.nn.Module, dtype: Optional[torch.dtype] = None):
     return dequantize_quantized_model(
         model,
         dtype,

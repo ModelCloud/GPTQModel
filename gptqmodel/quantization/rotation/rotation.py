@@ -7,7 +7,6 @@
 import typing
 
 import torch
-from transformers import PreTrainedModel
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
@@ -184,7 +183,7 @@ def _rotation_parents(plan: ModulePlan):
     return next(iter(attn_parents)), next(iter(mlp_parents))
 
 
-def fuse_layer_norms(model: PreTrainedModel, pre_lm_head_norm_module_name: str, layers_node: str, lm_head_name: str,
+def fuse_layer_norms(model: torch.nn.Module, pre_lm_head_norm_module_name: str, layers_node: str, lm_head_name: str,
                      plan: ModulePlan = None, *, untie_output_head: bool = False):
     layers, layers_path = get_module_by_name_prefix(model, layers_node)
     plan = plan or _default_rotation_plan()
@@ -375,7 +374,7 @@ def rotate_ov_proj(layer, head_num, head_dim, plan: ModulePlan = None, attn_pare
 
 
 @torch.inference_mode()
-def rotate_model(model: PreTrainedModel, rotate_mode: str, device: torch.device, lm_head_name: str,
+def rotate_model(model: torch.nn.Module, rotate_mode: str, device: torch.device, lm_head_name: str,
                  layers_node: str, Q=None, plan: ModulePlan = None, embedding_name: str = None,
                  seed: int = ROTATION_SEED):
     Q = (

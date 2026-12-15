@@ -17,10 +17,10 @@ from enum import Enum
 from pathlib import Path
 
 import torch
-import transformers
 from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
+from ..models.ports.runtime import transformers_version
 from ..quantization.config import METHOD, resolve_model_rotation
 from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
@@ -443,7 +443,7 @@ class QuantizationCheckpointAdapter:
             "packed_kernel": str(self.model.qlinear_kernel),
             "runtime": {
                 "torch": torch.__version__,
-                "transformers": transformers.__version__,
+                "transformers": transformers_version(),
             },
         }
         self._identity = identity
