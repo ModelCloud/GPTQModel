@@ -6,6 +6,7 @@ from transformers import XLNetConfig as ReferenceConfig
 from transformers import XLNetLMHeadModel as Reference
 
 from gptqmodel.models.ports.xlnet_decoder import XLNetConfig, XLNetLMHeadModel
+from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
 
 @pytest.mark.parametrize("same_length", [True, False])
@@ -24,7 +25,9 @@ def test_xlnet_causal_streams_memory_and_generation(same_length):
     }
     ref = Reference(ReferenceConfig(**options)).eval()
     local = XLNetLMHeadModel(XLNetConfig(**options)).eval()
-    local.load_state_dict(ref.state_dict())
+    released = ref.state_dict()
+    key_map = runtime_checkpoint_key_map(local, released)
+    local.load_state_dict({key_map[key]: value for key, value in released.items()})
     ids = torch.tensor([[4, 9, 8, 3], [7, 10, 15, 2]])
     segments = torch.tensor([[0, 1, 1, 1], [1, 1, 0, 0]])
     with torch.inference_mode():

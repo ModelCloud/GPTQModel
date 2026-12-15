@@ -65,7 +65,7 @@ def test_selected_configuration_never_executes_checkpoint_code(tmp_path, monkeyp
     with torch.device("meta"):
         model = InternS1QModel.loader.from_config(selected, trust_remote_code=trust)
     assert type(model) is InternS1ForConditionalGeneration
-    assert model.model.language_model.layers[0].self_attn.q_proj.weight.device.type == "meta"
+    assert model.model.language_model.layers[0].self_attn.q.weight.device.type == "meta"
     loaded = InternS1QModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="never").eval()
     assert type(loaded) is InternS1ForConditionalGeneration
     ids = torch.tensor([[1, 17, 18, 19]])
@@ -109,21 +109,36 @@ def native_text_reference(model):
     reference = (Qwen3MoeModel if model.is_moe_model else Qwen3Model)._from_config(
         config, dtype=next(model.parameters()).dtype,
     ).eval()
-    weights = model.model.language_model.state_dict()
-    if model.is_moe_model:
-        weights = dict(weights)
-        for index in range(config.num_hidden_layers):
-            if not hasattr(model.model.language_model.layers[index].mlp, "experts"):
+    weights, experts = {}, {}
+    for name, value in model.model.language_model.state_dict().items():
+        if ".mlp.experts." in name:
+            prefix, expert_name = name.split(".mlp.experts.", 1)
+            expert, leaf = expert_name.split(".", 1)
+            if expert.isdigit():
+                experts.setdefault(prefix, {}).setdefault(int(expert), {})[leaf] = value
                 continue
-            prefix = f"layers.{index}.mlp.experts."
-            weights[prefix + "gate_up_proj"] = torch.stack([
-                torch.cat([weights.pop(f"{prefix}{expert}.gate_proj.weight"),
-                           weights.pop(f"{prefix}{expert}.up_proj.weight")])
-                for expert in range(config.num_experts)
-            ])
-            weights[prefix + "down_proj"] = torch.stack([
-                weights.pop(f"{prefix}{expert}.down_proj.weight") for expert in range(config.num_experts)
-            ])
+        if name.startswith("token_embedding."):
+            name = "embed_tokens." + name.removeprefix("token_embedding.")
+        name = (
+            name
+            .replace(".self_attn.q.", ".self_attn.q_proj.")
+            .replace(".self_attn.k.", ".self_attn.k_proj.")
+            .replace(".self_attn.v.", ".self_attn.v_proj.")
+            .replace(".self_attn.out.", ".self_attn.o_proj.")
+            .replace(".mlp.gate.", ".mlp.gate_proj.")
+            .replace(".mlp.up.", ".mlp.up_proj.")
+            .replace(".mlp.down.", ".mlp.down_proj.")
+            .replace(".mlp.router.", ".mlp.gate.")
+        )
+        weights[name] = value
+    for prefix, per_expert in experts.items():
+        ordered = [per_expert[index] for index in range(len(per_expert))]
+        weights[f"{prefix}.mlp.experts.gate_up_proj"] = torch.stack([
+            torch.cat([expert["gate.weight"], expert["up.weight"]]) for expert in ordered
+        ])
+        weights[f"{prefix}.mlp.experts.down_proj"] = torch.stack([
+            expert["down.weight"] for expert in ordered
+        ])
     reference.load_state_dict(weights, strict=True)
     return reference
 
@@ -411,7 +426,7 @@ def test_per_expert_moe_checkpoint_reloads_with_no_missing_or_unexpected_keys(tm
     torch.manual_seed(5)
     original = InternS1ForConditionalGeneration(tiny_config(moe=True)).eval()
     state = {key: value.contiguous() for key, value in original.state_dict().items()}
-    assert any(".mlp.experts.0.gate_proj.weight" in key for key in state)
+    assert any(".mlp.experts.0.gate.weight" in key for key in state)
     original.config.save_pretrained(tmp_path)
     save_file(state, tmp_path / "model.safetensors", {"format": "pt"})
 

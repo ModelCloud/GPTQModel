@@ -123,7 +123,7 @@ def linear(x, state, name):
 def oracle(model, ids, mask=None, positions=None, past=None, return_cache=False):
     """Source equations in float64, with no calls to owned model helpers."""
     c, state = model.config, model.state_dict()
-    x = F.embedding(ids, state["model.embed_tokens.weight"].double())
+    x = F.embedding(ids, state["model.token_embedding.weight"].double())
     batch, length = ids.shape
     prefix = past[0][0].shape[-2] if past is not None else 0
     total = prefix + length
@@ -135,9 +135,9 @@ def oracle(model, ids, mask=None, positions=None, past=None, return_cache=False)
 
     def mlp(x, name):
         return linear(
-            F.silu(linear(x, state, name + ".gate_proj")) * linear(x, state, name + ".up_proj"),
+            F.silu(linear(x, state, name + ".gate")) * linear(x, state, name + ".up"),
             state,
-            name + ".down_proj",
+            name + ".down",
         )
 
     for index in range(c.num_hidden_layers):
@@ -147,9 +147,9 @@ def oracle(model, ids, mask=None, positions=None, past=None, return_cache=False)
         q, k, v = [
             linear(y, state, p + "self_attn." + name).view(batch, length, heads, head).transpose(1, 2)
             for name, heads in [
-                ("q_proj", c.num_attention_heads),
-                ("k_proj", c.num_key_value_heads),
-                ("v_proj", c.num_key_value_heads),
+                ("q", c.num_attention_heads),
+                ("k", c.num_key_value_heads),
+                ("v", c.num_key_value_heads),
             ]
         ]
         theta = c.rope_parameters["rope_theta"]
@@ -187,7 +187,7 @@ def oracle(model, ids, mask=None, positions=None, past=None, return_cache=False)
             allowed = allowed & mask[:, None, None, :].bool()
         probs = scores.masked_fill(~allowed, -1e100).softmax(-1)
         y = (probs @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
-        x = x + linear(y, state, p + "self_attn.o_proj")
+        x = x + linear(y, state, p + "self_attn.out")
         y = norm(x, p + "post_attention_layernorm")
         if c.num_experts:
             flat = y.reshape(-1, c.hidden_size)
@@ -577,7 +577,7 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
         handle.remove()
     assert len(captured) >= 2
     expected_inputs = [
-        F.embedding(sample["input_ids"], original["model.embed_tokens.weight"].half()) for sample in samples
+        F.embedding(sample["input_ids"], original["model.token_embedding.weight"].half()) for sample in samples
     ]
     for value in captured[:2]:
         assert any(torch.equal(value, reference) for reference in expected_inputs)
@@ -643,7 +643,7 @@ def test_failed_safetensor_load_repair_state_assignment_and_subfolder(tmp_path, 
     loaded = XverseQModel.loader.from_pretrained(tmp_path, subfolder="nested", attn_implementation="eager").eval()
     destination = tiny_model(num_experts=4 if moe else 0, moe_top_k=2, num_shared_experts=1 if moe else None)
     with torch.no_grad():
-        destination.model.embed_tokens.weight.add_(0.217)
+        destination.model.token_embedding.weight.add_(0.217)
     destination.load_state_dict(loaded.state_dict(), assign=assign)
     ids = torch.tensor([[4, 8, 12]])
     with torch.inference_mode():
@@ -794,7 +794,7 @@ def test_optional_outputs_labels_router_loss_and_four_dimensional_mask(moe, tupl
             assert torch.count_nonzero(torch.triu(attention, diagonal=1)) == 0
         mask = torch.zeros(2, 1, 4, 4).masked_fill(torch.ones(4, 4).triu(1).bool(), torch.finfo(torch.float32).min)
         torch.testing.assert_close(
-            model(inputs_embeds=model.model.embed_tokens(ids), attention_mask=mask).logits,
+            model(inputs_embeds=model.model.token_embedding(ids), attention_mask=mask).logits,
             output.logits,
             rtol=0,
             atol=0,
