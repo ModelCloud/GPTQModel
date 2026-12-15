@@ -344,6 +344,9 @@ __global__ void gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *
   half *B_shared = mem_shared + kSmemSizeA;
   half *scales_shared = mem_shared + kSmemSizeA + kSmemSizeB;
   half *zeros_shared = mem_shared + kSmemSizeA + kSmemSizeB + kSmemSizeScales;
+  // Pad the slice-reduction staging stride so the 8 rows of a warp map to
+  // distinct bank groups instead of all hitting the same banks.
+  constexpr int C_SHARED_STRIDE = CTA_N + 8;
   float *C_shared = reinterpret_cast<float *>(mem_shared);
   half A_shared_warp_[2][WARP_M * INTRIN_K /
                          WARP_SIZE];
@@ -514,9 +517,9 @@ __global__ void gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *
             {
               if (z > 0)
               {
-                C_warp[ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id] += C_shared[warp_offset_m * CTA_N + ax0_0_1 * OP_M * CTA_N + warp_offset_n + ax1_0_1 * 16 + ((local_id % 4) / 2 * 8 + (threadIdx.x / 4)) * CTA_N + (local_id / 4) * 8 + (local_id % 2) + (threadIdx.x % 4) * 2];
+                C_warp[ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id] += C_shared[warp_offset_m * C_SHARED_STRIDE + ax0_0_1 * OP_M * C_SHARED_STRIDE + warp_offset_n + ax1_0_1 * 16 + ((local_id % 4) / 2 * 8 + (threadIdx.x / 4)) * C_SHARED_STRIDE + (local_id / 4) * 8 + (local_id % 2) + (threadIdx.x % 4) * 2];
               }
-              C_shared[warp_offset_m * CTA_N + ax0_0_1 * OP_M * CTA_N + warp_offset_n + ax1_0_1 * 16 + ((local_id % 4) / 2 * 8 + (threadIdx.x / 4)) * CTA_N + (local_id / 4) * 8 + (local_id % 2) + (threadIdx.x % 4) * 2] = C_warp[ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id];
+              C_shared[warp_offset_m * C_SHARED_STRIDE + ax0_0_1 * OP_M * C_SHARED_STRIDE + warp_offset_n + ax1_0_1 * 16 + ((local_id % 4) / 2 * 8 + (threadIdx.x / 4)) * C_SHARED_STRIDE + (local_id / 4) * 8 + (local_id % 2) + (threadIdx.x % 4) * 2] = C_warp[ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id];
             };
           }
         }
@@ -534,7 +537,7 @@ __global__ void gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *
 #pragma unroll
           for (int local_id = 0; local_id < OP_M * 16 / WARP_SIZE; ++local_id)
           {
-            C_warp[ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id] = C_shared[warp_offset_m * CTA_N + ax0_0_1 * OP_M * CTA_N + warp_offset_n + ax1_0_1 * 16 + ((local_id % 4) / 2 * 8 + (threadIdx.x / 4)) * CTA_N + (local_id / 4) * 8 + (local_id % 2) + (threadIdx.x % 4) * 2];
+            C_warp[ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id] = C_shared[warp_offset_m * C_SHARED_STRIDE + ax0_0_1 * OP_M * C_SHARED_STRIDE + warp_offset_n + ax1_0_1 * 16 + ((local_id % 4) / 2 * 8 + (threadIdx.x / 4)) * C_SHARED_STRIDE + (local_id / 4) * 8 + (local_id % 2) + (threadIdx.x % 4) * 2];
           };
         }
       }

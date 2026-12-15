@@ -35,6 +35,15 @@ __device__ __forceinline__ int make_divisible(int c, int divisor){
   return (c + divisor - 1) / divisor;
 }
 
+// Each warp owns 8 consecutive rows of the 16-byte shared-memory staging
+// tiles. A row with the 40-half stride starts 20 banks after the previous one,
+// so consecutive rows overlap by four banks in a 128-bit store. Visiting the
+// rows as 0,4,1,5,2,6,3,7 pairs rows whose bank ranges are disjoint, making
+// both the stores and the existing ldmatrix reads bank-conflict free.
+__device__ __forceinline__ int warp_row_permute(int row_in_warp) {
+  return (row_in_warp >> 1) + ((row_in_warp & 1) << 2);
+}
+
 template <typename output_t>
 __device__ __forceinline__ void store_accum_value(output_t* ptr, float value)
 {
@@ -575,16 +584,17 @@ __global__ void __launch_bounds__(128) gemmv2_forward_4bit_cuda_m128n64k32(int s
   const int sf_w = zeros_w * 8;
 
   bool ld_zero_flag = (threadIdx.y * 32 + threadIdx.x) * 8 < 64;
-  int ld_A_row = (blockIdx_y / j_factors1 * 128 + threadIdx.y * row_stride_warp + threadIdx.x * 8 / 32);     // threadIdx.y is warp_id
+  int row_in_warp = warp_row_permute(((int)threadIdx.x) / (32 / 8));
+  int ld_A_row = (blockIdx_y / j_factors1 * 128 + threadIdx.y * row_stride_warp + row_in_warp);     // threadIdx.y is warp_id
   // bool wb_C_flag = (threadIdx.x / 4) < M;
 
   half* A_ptr = A 
-                + static_cast<int64_t>((((int)blockIdx_y) / j_factors1 * 128 + (((int)threadIdx.y) * row_stride_warp) + ((int)threadIdx.x) / (32 / 8))) * IC
+                + static_cast<int64_t>((((int)blockIdx_y) / j_factors1 * 128 + (((int)threadIdx.y) * row_stride_warp) + row_in_warp)) * IC
                 + (((int)threadIdx.x) % (32 / 8)) * 8;
   
   int* B_ptr = B
             + ((int)threadIdx.y) * (IC / 8) * 8
-            + (((int)threadIdx.x) / (32 / 8)) * (IC / 8)
+            + row_in_warp * (IC / 8)
             + (((int)blockIdx_y) % j_factors1) * 64 * (IC / 8)
             + (((int)threadIdx.x) % (32 / 8)) * 1;
   
@@ -592,25 +602,25 @@ __global__ void __launch_bounds__(128) gemmv2_forward_4bit_cuda_m128n64k32(int s
                         
   half* A_shared_ptr = A_shared 
                     + ((int)threadIdx.y) * row_stride_warp * (32 + 8) 
-                    + (((int)threadIdx.x) / (32 / 8)) * (32 + 8)
+                    + row_in_warp * (32 + 8)
                     + (((int)threadIdx.x) % (32 / 8) ) * 8;
 
   half* B_shared_ptr = B_shared
                     + ((int)threadIdx.y) * (row_stride / 4) * (32 + 8)
-                    + (((int)threadIdx.x) / (32 / 8)) * (32 + 8)
+                    + row_in_warp * (32 + 8)
                     + (((int)threadIdx.x) % (32 / 8)) * 8;
   
 
   int* zeros_ptr = zeros
                 + ((int)threadIdx.y) * zeros_w * 8
-                + (((int)threadIdx.x) / (32 / 8)) * zeros_w
+                + row_in_warp * zeros_w
                 + (((int)blockIdx_y) % j_factors1) * 64 * zeros_w
                 // this term is zero
                 + (((int)threadIdx.x) % (32 / 8)) / G ;
   
   half* scaling_factors_ptr = scaling_factors
                             + ((int)threadIdx.y) * sf_w * 8
-                            + (((int)threadIdx.x) / (32 / 8)) * sf_w
+                            + row_in_warp * sf_w
                             + (((int)blockIdx_y) % j_factors1) * (64) * sf_w
                             // this term is zero
                             + (((int)threadIdx.x) % (32 / 8)) * 8 / G;
