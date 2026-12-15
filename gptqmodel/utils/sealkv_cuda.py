@@ -19,6 +19,20 @@ except ImportError:
     _triton_knobs = None
 
 
+_CAPABILITY_MAJOR = {}
+
+
+def _capability_major(device):
+    index = device.index
+    if index is None:
+        index = torch.cuda.current_device()
+    major = _CAPABILITY_MAJOR.get(index)
+    if major is None:
+        major = torch.cuda.get_device_capability(index)[0]
+        _CAPABILITY_MAJOR[index] = major
+    return major
+
+
 def supported(tensor):
     return (
         tl is not None
@@ -27,7 +41,7 @@ def supported(tensor):
         and tensor.ndim > 0
         and 8 <= tensor.shape[-1] <= 256
         and tensor.shape[-1].bit_count() == 1
-        and torch.cuda.get_device_capability(tensor.device)[0] >= 8
+        and _capability_major(tensor.device) >= 8
     )
 
 
@@ -325,6 +339,7 @@ def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired):
 
 def center_encode(
     rotated, mean, bits, book, *, out=None, fit_scale=False, arena=None, slot=0, name="k",
+    internal_aligned=False,
 ):
     """Center, normalize and trellis-encode 16-token blocks in one launch per batch.
 
@@ -412,7 +427,8 @@ def center_encode(
                 (rows,),
                 args,
                 (
-                    "center_encode", _tensor_signature(args[:9]),
+                    "center_encode",
+                    _ENCODE_SIGNATURE if internal_aligned else _tensor_signature(args[:9]),
                     width, tokens, bits, offset_output,
                 ),
                 stream,
@@ -426,7 +442,10 @@ def center_encode(
                     (rows,),
                     (normalized, payload, book, scale, row_base, width, bits, offset_output),
                     (
-                        "fit_scale", _tensor_signature((normalized, payload, book, scale)),
+                        "fit_scale",
+                        _FIT_SCALE_SIGNATURE
+                        if internal_aligned
+                        else _tensor_signature((normalized, payload, book, scale)),
                         width, bits, offset_output,
                     ),
                     stream,
@@ -468,7 +487,8 @@ def center_encode(
                     (count,),
                     args,
                     (
-                        "center_encode", _tensor_signature(args[:9]),
+                        "center_encode",
+                        _ENCODE_SIGNATURE if internal_aligned else _tensor_signature(args[:9]),
                         width, tokens, bits, offset_output,
                     ),
                     stream,
@@ -494,7 +514,9 @@ def center_encode(
                         ),
                         (
                             "fit_scale",
-                            _tensor_signature((normalized, fit_payload, book, fit_scale_tensor)),
+                            _FIT_SCALE_SIGNATURE
+                            if internal_aligned
+                            else _tensor_signature((normalized, fit_payload, book, fit_scale_tensor)),
                             width,
                             bits,
                             offset_output,
@@ -516,7 +538,7 @@ def center_encode(
 
 def center_encode_pair(
     rotated_k, rotated_v, mean_k, mean_v, key_bits, value_bits, book, *,
-    out=None, fit_scale=False, arena=None, slot=0,
+    out=None, fit_scale=False, arena=None, slot=0, internal_aligned=False,
 ):
     """Center and encode key and value blocks in one paired launch.
 
@@ -643,7 +665,8 @@ def center_encode_pair(
                 (rows, 2),
                 args,
                 (
-                    "center_encode_pair", _tensor_signature(args[:17]),
+                    "center_encode_pair",
+                    _ENCODE_PAIR_SIGNATURE if internal_aligned else _tensor_signature(args[:17]),
                     width, tokens, key_bits, value_bits, offset_output,
                 ),
                 stream,
@@ -657,7 +680,10 @@ def center_encode_pair(
                     (rows,),
                     (normalized_v, payload_v, book, scale_v, row_base, width, value_bits, offset_output),
                     (
-                        "fit_scale", _tensor_signature((normalized_v, payload_v, book, scale_v)),
+                        "fit_scale",
+                        _FIT_SCALE_SIGNATURE
+                        if internal_aligned
+                        else _tensor_signature((normalized_v, payload_v, book, scale_v)),
                         width, value_bits, offset_output,
                     ),
                     stream,
@@ -693,7 +719,8 @@ def center_encode_pair(
                     (count, 2),
                     args,
                     (
-                        "center_encode_pair", _tensor_signature(args[:17]),
+                        "center_encode_pair",
+                        _ENCODE_PAIR_SIGNATURE if internal_aligned else _tensor_signature(args[:17]),
                         width, tokens, key_bits, value_bits, False,
                     ),
                     stream,
@@ -708,7 +735,9 @@ def center_encode_pair(
                         (normalized_v, payload_v[start:], book, scale_v[start:], 0, width, value_bits, False),
                         (
                             "fit_scale",
-                            _tensor_signature((normalized_v, payload_v[start:], book, scale_v[start:])),
+                            _FIT_SCALE_SIGNATURE
+                            if internal_aligned
+                            else _tensor_signature((normalized_v, payload_v[start:], book, scale_v[start:])),
                             width,
                             value_bits,
                             False,
@@ -1581,7 +1610,7 @@ def rotate_pair_for_sealing(rows_k, rows_v, signs):
     return out[0], out[1]
 
 
-def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None):
+def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None, internal_aligned=False):
     """Rotate keys and values into one buffer so a single mean covers both."""
     if rows_v.shape != rows_k.shape or rows_v.dtype != rows_k.dtype or rows_v.device != rows_k.device:
         raise ValueError("SealKV CUDA paired rotation requires matching key and value rows")
@@ -1596,6 +1625,23 @@ def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None):
         raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
     strides, heads, token_count = layout_k if layout_k else ((), 0, 0)
     device = rows_k.device.index
+    signature = (
+        (
+            (rows_k.dtype, True),
+            (rows_v.dtype, True),
+            (signs.dtype, True),
+            (torch.float32, True),
+            (torch.float32, True),
+        )
+        if internal_aligned
+        else (
+            _tensor_sig(rows_k),
+            _tensor_sig(rows_v),
+            _tensor_sig(signs),
+            (torch.float32, True),
+            (torch.float32, True),
+        )
+    )
     with _device_context(device):
         _launch(
             _rotate_pair_rows,
@@ -1606,7 +1652,7 @@ def rotate_pair_for_sealing_stacked(rows_k, rows_v, signs, *, tokens=None):
             ),
             (
                 "rotate_pair",
-                (_tensor_sig(rows_k), _tensor_sig(rows_v), _tensor_sig(signs), (torch.float32, True), (torch.float32, True)),
+                signature,
                 width,
                 width.bit_length() - 1,
                 strides,
@@ -1745,9 +1791,42 @@ def _tensor_sig(tensor):
 
 
 _FLOAT32_ALIGNED = (torch.float32, True)
-# Arena fields are always base allocations with fixed dtypes: 2-bit/3-bit/4-bit
-# codes and packed means are uint8, steps and scales are bfloat16. Skipping
-# their per-call pointer checks keeps the launch key small.
+_FIT_SCALE_SIGNATURE = (
+    (torch.float32, True),
+    (torch.uint8, True),
+    (torch.float32, True),
+    (torch.bfloat16, True),
+)
+_ENCODE_SIGNATURE = (
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.uint8, True),
+    (torch.bfloat16, True),
+    (torch.bfloat16, True),
+    (torch.float32, True),
+    (torch.uint8, True),
+    (torch.uint8, True),
+)
+_ENCODE_PAIR_SIGNATURE = (
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.float32, True),
+    (torch.uint8, True),
+    (torch.uint8, True),
+    (torch.bfloat16, True),
+    (torch.bfloat16, True),
+    (torch.bfloat16, True),
+    (torch.bfloat16, True),
+    (torch.float32, True),
+    (torch.uint8, True),
+    (torch.uint8, True),
+    (torch.uint8, True),
+    (torch.uint8, True),
+)
 _ARENA_SIGNATURE = (
     (torch.uint8, True),
     (torch.uint8, True),

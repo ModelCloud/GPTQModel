@@ -401,6 +401,7 @@ class SealKVLayer(TurboQuantLayer):
         record = {}
         key_bits, value_bits = self._key_bits, self._value_bits
         keys, values = block["k"], block["v"]
+        internal_aligned = out is None
         if out is not None and (
             self.cuda_backend is None or not keys.numel() or keys.shape[-2] != self.block_size
         ):
@@ -443,6 +444,7 @@ class SealKVLayer(TurboQuantLayer):
             encoded = self.cuda_backend.center_encode_pair(
                 rotated["k"], rotated["v"], means["k"], means["v"],
                 key_bits, value_bits, self.book, out=pair_out, fit_scale=self.value_scale_fit,
+                internal_aligned=internal_aligned,
             )
         for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
             rows, mean = block[name], means[name]
@@ -457,6 +459,7 @@ class SealKVLayer(TurboQuantLayer):
                 codes, packed_mean, step, scale = self.cuda_backend.center_encode(
                     rotated[name], mean, bits, self.book, out=single_out,
                     fit_scale=self.value_scale_fit and name == "v",
+                    internal_aligned=internal_aligned,
                 )
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
@@ -492,7 +495,7 @@ class SealKVLayer(TurboQuantLayer):
             return False
         rows = keys.shape[0] * keys.shape[1] * self.block_size
         stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(
-            keys, values, self.signs, tokens=self.block_size,
+            keys, values, self.signs, tokens=self.block_size, internal_aligned=True,
         )
         combined = stacked.mean(-2, keepdim=True)
         if self._key_bits == self._value_bits and rows <= 512:
@@ -500,6 +503,7 @@ class SealKVLayer(TurboQuantLayer):
                 stacked[0], stacked[1], combined[0], combined[1],
                 self._key_bits, self._value_bits, self.book,
                 arena=arena, slot=slot, fit_scale=self.value_scale_fit,
+                internal_aligned=True,
             )
         else:
             for index, (name, bits) in enumerate((("k", self._key_bits), ("v", self._value_bits))):
@@ -507,6 +511,7 @@ class SealKVLayer(TurboQuantLayer):
                     stacked[index], combined[index], bits, self.book,
                     arena=arena, slot=slot, name=name,
                     fit_scale=self.value_scale_fit and name == "v",
+                    internal_aligned=True,
                 )
         return True
 
