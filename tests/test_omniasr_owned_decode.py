@@ -126,6 +126,11 @@ def test_omniasr_uses_existing_provider_for_explicit_or_unavailable_native_decod
     assert calls == []
 
     monkeypatch.setattr(tokenization_omniasr, "_native_decoder_builders", lambda: None)
+    saved = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    assert type(saved) is tokenization_omniasr.TokenizersBackend
+    assert saved.decode(ids) == baseline.decode(ids)
+
+    monkeypatch.setattr(tokenization_omniasr, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)

@@ -10,7 +10,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     OwnedByteLevelDecode,
     _native_decoder_builder,
 )
-from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
+from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
 
 from .native.codegen.tokenization_codegen import CodeGenTokenizer as _VendoredCodeGenTokenizer
 from .native.gpt2.tokenization_gpt2 import GPT2Tokenizer as _VendoredGPT2Tokenizer
@@ -55,6 +55,10 @@ def select_owned_provider(provider, options):
         owned_provider = WhisperTokenizer
     else:
         return provider, None
-    if not _EXPLICIT_PIPELINE.intersection(options) and (builder := _native_decoder_builder()) is not None:
-        return owned_provider, builder
+    if not _EXPLICIT_PIPELINE.intersection(options):
+        builder = _native_decoder_builder()
+        # The saved-graph encoder does not depend on the native decoder, so the
+        # owned class still wins on interpreters without one.
+        if builder is not None or saved_graph_supported():
+            return owned_provider, builder
     return provider, None

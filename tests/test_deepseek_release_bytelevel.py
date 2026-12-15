@@ -75,3 +75,17 @@ def test_deepseek_release_bytelevel_bos_defaults(tmp_path, config_class, monkeyp
     config.save_pretrained(destination)
     saved = load_hf_tokenizer(destination, model_config=config, local_files_only=True)
     assert saved.encode(text) == [4, *ids]
+
+    # The saved-graph encoder does not need the native decoder, so the owned
+    # provider still wins when the decoder is unavailable.
+    monkeypatch.setattr(deepseek, "_native_decoder_builder", lambda: None)
+    monkeypatch.setattr(deepseek, "saved_graph_supported", lambda: True)
+    saved_graph = load()
+    assert type(saved_graph) is deepseek.TokenizersBackend
+    assert saved_graph.encode(text) == [4, *ids]
+    assert getattr(saved_graph, "_owned_decode", None) is None
+
+    monkeypatch.setattr(deepseek, "saved_graph_supported", lambda: False)
+    fallback = load()
+    assert type(fallback) is not deepseek.TokenizersBackend
+    assert fallback.encode(text) == [4, *ids]

@@ -15,7 +15,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     _OwnedDecode,
     _supports_compact_decode,
 )
-from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
+from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
 
 
 def _native_decoder_builders():
@@ -85,7 +85,10 @@ def select_owned_provider(provider, load_kwargs):
         provider is _RustTokenizersBackend
         and load_kwargs.get("use_fast") is not False
         and not _EXPLICIT_PIPELINE.intersection(load_kwargs)
-        and (builders := _native_decoder_builders()) is not None
     ):
-        return TokenizersBackend, builders
+        builders = _native_decoder_builders()
+        # The saved-graph encoder does not depend on the native decoder, so the
+        # owned class still wins on interpreters without one.
+        if builders is not None or saved_graph_supported():
+            return TokenizersBackend, builders
     return provider, None
