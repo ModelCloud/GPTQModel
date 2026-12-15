@@ -648,12 +648,12 @@ class ADMMQ(GPTQ):
         # eigh returns the complete spectrum in ascending order. Dropping
         # null directions reports the condition of only the nonzero subspace
         # and can make a rank-deficient Hessian look perfectly conditioned.
-        smallest = float(eigenvalues[0].item())
+        smallest, largest = eigenvalues[[0, -1]].tolist()
         if smallest <= 0.0:
             return float("inf")
         # Divide as Python doubles so a small positive eigenvalue is neither
         # floored nor subject to FP32 ratio overflow.
-        return float(eigenvalues[-1].item()) / smallest
+        return float(largest) / float(smallest)
 
     def _should_pairswap(self, condition_number: float) -> bool:
         cfg = self.qcfg
@@ -757,27 +757,79 @@ class ADMMQ(GPTQ):
         rho = rho_initial
         stop_reason = "max_iter"
         max_iter = int(cfg.max_iter)
+        update_iter = int(cfg.update_iter)
+        switch_iter = int(cfg.switch_iter)
+        early_stop_tol = float(cfg.early_stop_tol)
+        window = max(2, int(cfg.stagnation_window))
+        finite_one = torch.ones((), dtype=dtype, device=weight.device)
+        finite_zero = torch.zeros((), dtype=dtype, device=weight.device)
         # Reuse the fixed reference objective for stagnation and diagnostics.
         initial_objective_value = float(initial_objective.item())
 
         for step in range(max_iter):
-            rho = admm_rho_at(step, rho_initial, rho_update, int(cfg.update_iter))
+            rho = admm_rho_at(step, rho_initial, rho_update, update_iter)
             right_hand_side = hessian_weight + rho * discrete - dual
             continuous = torch.empty_like(weight_scaled)
             check_iterate = step == 0 or (step + 1) % check_every == 0
+            finite_iterate = None
             for start in range(0, rows, chunk_rows):
                 end = min(start + chunk_rows, rows)
                 block = right_hand_side[start:end] @ eigenvectors
                 block = block / (eigenvalues + rho)
                 block = block @ eigenvectors.t()
-                # A NaN/Inf iterate makes every later projection and the final
-                # objective meaningless. Stop here and use the RTN fallback
-                # instead of running the remaining iterations.
-                if check_iterate and not bool(torch.isfinite(block).all()):
+                if check_iterate:
+                    block_finite = torch.isfinite(block).all()
+                    finite_iterate = (
+                        block_finite
+                        if finite_iterate is None
+                        else finite_iterate & block_finite
+                    )
+                continuous[start:end] = block
+            del right_hand_side
+
+            # The projection target is W + V / rho, not the continuous iterate.
+            target_scaled = continuous + dual / rho
+            target_weight = target_scaled * column_sigma
+            projected = self._project(target_weight, grids)
+            discrete = projected / column_sigma
+            dual = dual + rho * (continuous - discrete)
+
+            iterations = step + 1
+            check_error = iterations % update_iter == 0
+            # ``d_rel`` is non-negative, so a zero tolerance can never stop
+            # early and does not need a per-iteration host read.
+            check_stop = early_stop_tol > 0.0 and switch_iter <= iterations < max_iter
+
+            # Stagnation is measured on the normalized reconstruction error,
+            # not on the iterate change: a shrinking change is convergence,
+            # while a flat error means the fixed grid has stopped helping.
+            # Sample it once per penalty update to bound the extra matmul.
+            current_error = self._objective(weight, projected, hessian) if check_error else None
+            d_rel = (discrete - previous).square().sum() / denominator if check_stop else None
+
+            # A non-finite iterate, the sampled objective and the early-stop
+            # metric all live on the device. Read them together so an iteration
+            # performs at most one device-to-host synchronization.
+            reads: List[torch.Tensor] = []
+            if finite_iterate is not None:
+                reads.append(torch.where(finite_iterate, finite_one, finite_zero))
+            if current_error is not None:
+                reads.append(current_error)
+            if d_rel is not None:
+                reads.append(d_rel)
+            values = torch.stack(reads).tolist() if reads else []
+            read_index = 0
+            if finite_iterate is not None:
+                finite_ok = bool(values[read_index])
+                read_index += 1
+                if not finite_ok:
+                    # A NaN/Inf iterate makes every later projection and the
+                    # final objective meaningless. Stop here and use the RTN
+                    # fallback instead of running the remaining iterations.
                     raise _AdmmNumericalFailure(
                         "non_finite_iterate",
-                        f"iteration {step + 1}",
-                        iterations=step + 1,
+                        f"iteration {iterations}",
+                        iterations=iterations,
                         diagnostics={
                             "condition_number": condition_number,
                             "ill_conditioned": condition_number > ILL_CONDITIONED_THRESHOLD,
@@ -792,33 +844,19 @@ class ADMMQ(GPTQ):
                             "grid_mse_norm": mse_norm,
                         },
                     )
-                continuous[start:end] = block
-            del right_hand_side
-
-            # The projection target is W + V / rho, not the continuous iterate.
-            target_scaled = continuous + dual / rho
-            target_weight = target_scaled * column_sigma
-            projected = self._project(target_weight, grids)
-            discrete = projected / column_sigma
-            dual = dual + rho * (continuous - discrete)
-
-            iterations = step + 1
-
-            # Stagnation is measured on the normalized reconstruction error,
-            # not on the iterate change: a shrinking change is convergence,
-            # while a flat error means the fixed grid has stopped helping.
-            # Sample it once per penalty update to bound the extra matmul.
-            if (step + 1) % int(cfg.update_iter) == 0:
-                current_error = self._objective(weight, projected, hessian)
-                current_error_value = float(current_error.item())
+            if check_error:
+                current_error_value = values[read_index]
+                read_index += 1
                 error_rel = (
                     current_error_value / initial_objective_value
                     if initial_objective_value > 0.0
                     else current_error_value
                 )
                 error_history.append(error_rel)
+            if check_stop:
+                d_rel_value = values[read_index]
+                read_index += 1
 
-            window = max(2, int(cfg.stagnation_window))
             if (
                 cfg.refresh_on_stagnation
                 and not refresh_attempted
@@ -833,25 +871,31 @@ class ADMMQ(GPTQ):
                     continuous_weight = continuous * column_sigma
                     refreshed = self._fit_grids(continuous_weight, mse_norm=mse_norm)
                     refreshed_projection = self._project(target_weight, refreshed)
-                    old_value = float(projection_objective(target_scaled, discrete).item())
-                    new_value = float(
-                        projection_objective(target_scaled, refreshed_projection / column_sigma).item()
-                    )
+                    refreshed_discrete = refreshed_projection / column_sigma
+                    refresh_reads = [
+                        projection_objective(target_scaled, discrete),
+                        projection_objective(target_scaled, refreshed_discrete),
+                    ]
+                    if check_stop:
+                        refresh_reads.append(
+                            (refreshed_discrete - previous).square().sum() / denominator
+                        )
+                    refresh_values = torch.stack(refresh_reads).tolist()
+                    old_value, new_value = refresh_values[0], refresh_values[1]
                     if refresh_accepts(new_value, old_value, float(cfg.refresh_accept_rel)):
                         refresh_accepted = True
                         refresh_improvement = 0.0 if old_value == 0.0 else (old_value - new_value) / old_value
-                        refreshed_discrete = refreshed_projection / column_sigma
                         dual = dual + rho * (discrete - refreshed_discrete)
                         discrete = refreshed_discrete
                         grids = refreshed
+                        if check_stop:
+                            d_rel_value = refresh_values[2]
 
             # Measure convergence on the iterate that will carry into the
             # next solve, including any accepted grid refresh.
-            if int(cfg.switch_iter) <= iterations < max_iter:
-                d_rel = (discrete - previous).square().sum() / denominator
-                if float(d_rel.item()) < float(cfg.early_stop_tol):
-                    stop_reason = "early_stop"
-                    break
+            if check_stop and d_rel_value < early_stop_tol:
+                stop_reason = "early_stop"
+                break
             previous = discrete
 
         quantized = discrete * column_sigma
@@ -865,26 +909,26 @@ class ADMMQ(GPTQ):
             flips = 0
 
         final_objective = self._objective(weight, quantized, hessian)
+        final_value = float(final_objective.item())
+        final_finite = math.isfinite(final_value)
         fallback_to_rtn = False
         fallback_reason: Optional[str] = None
-        if not bool(torch.isfinite(final_objective)) or final_objective > initial_objective:
-            finite_final = bool(torch.isfinite(final_objective))
-            fallback_reason = "non_finite_objective" if not finite_final else "worse_than_rtn"
+        if not final_finite or final_value > initial_objective_value:
+            fallback_reason = "non_finite_objective" if not final_finite else "worse_than_rtn"
             log.warn(
                 "ADMM-Q: module `%s` start with mse=%s did not improve on its RTN initialization "
                 "(initial=%s final=%s); using its RTN projection as the candidate.",
                 self.name,
                 mse_norm,
                 initial_objective_value,
-                float(final_objective.item()) if finite_final else "nan",
+                final_value if final_finite else "nan",
             )
             quantized = rtn
             grids = rtn_grids
-            final_objective = initial_objective
+            final_value = initial_objective_value
             flips = 0
             fallback_to_rtn = True
 
-        final_value = float(final_objective.item())
         diagnostics = {
             "status": "solved",
             "converged": stop_reason == "early_stop",
@@ -1041,7 +1085,8 @@ class ADMMQ(GPTQ):
             with torch.autocast(device_type=hessian.device.type, enabled=False):
                 quantized, grids = self._admm_weight_solve(weight, hessian, eigh_durations=eigh_durations)
                 loss = self._objective(weight, quantized, hessian) / max(1, self.nsamples)
-            if not bool(torch.isfinite(loss)):
+            loss_value = float(loss.item())
+            if not math.isfinite(loss_value):
                 iterations = (
                     None
                     if self.admmq_diagnostics is None
@@ -1052,7 +1097,7 @@ class ADMMQ(GPTQ):
                     f"module `{self.name}` produced a non-finite reconstruction loss",
                     iterations=iterations,
                 )
-            return quantized, grids, float(loss.item())
+            return quantized, grids, loss_value
 
         def prepare_cpu(device):
             self.H = safe_move_to(self.H, device)
