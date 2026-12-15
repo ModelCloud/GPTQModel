@@ -370,6 +370,8 @@ class SealKVLayer(TurboQuantLayer):
         self._attention_workspace = state.attention_workspace
         self._grouped_query_key = None
         self._grouped_query = False
+        self._attention_plan_key = None
+        self._attention_plan = None
         self.mlx_backend = None
 
     def _prepare(self):
@@ -934,12 +936,22 @@ class SealKVLayer(TurboQuantLayer):
             tail_storage = tail.storage if isinstance(tail, _DenseTail) else None
             tail_rows = tail.length if tail_storage is not None else tail["k"].shape[-2]
         book_lookup, signs, key_bits, value_bits = self._attention_codec
+        blocks = len(chunks) - 2
+        plan = None
+        if mask is None:
+            plan_key = (blocks, query_shape[0], query_shape[1], query_shape[-1], query.dtype, self.num_heads)
+            if self._attention_plan_key == plan_key:
+                plan = self._attention_plan
+            else:
+                plan = self.cuda_backend._attention_plan(query, chunks[0], blocks, key_bits, value_bits)
+                self._attention_plan_key = plan_key
+                self._attention_plan = plan
         output = self.cuda_backend._packed_attention(
             query,
             chunks[0],
             tail,
             arena,
-            len(chunks) - 2,
+            blocks,
             book_lookup,
             signs,
             key_bits,
@@ -951,6 +963,7 @@ class SealKVLayer(TurboQuantLayer):
             internal_aligned=True,
             tail_storage=tail_storage,
             tail_length=tail_rows,
+            plan=plan,
         )
         if append:
             # Publish only after attention has successfully dispatched.
@@ -968,17 +981,20 @@ class SealKVDynamicCache(TurboQuantDynamicCache):
 
     def sealkv_decode(self, module, query, key, value, mask, options):
         layer = self.layers[module.layer_idx]
+        q_shape = query.shape
+        k_shape = key.shape
+        seq_len = layer.get_seq_length()
         if (
             module.training
             or torch.is_grad_enabled()
-            or query.shape[-2] != 1
+            or q_shape[-2] != 1
             or not layer.is_initialized
             or layer.cuda_backend is None
-            or layer.get_seq_length() < layer.sink_size + layer.window
+            or seq_len < layer.sink_size + layer.window
             # The merge reduces at most 65536 splits. At long context a
             # packed split spans 256 tokens plus six dense splits per head.
-            or layer.get_seq_length() >= (65536 - 6) * 256
-            or query.shape[0] * query.shape[1] > 65535
+            or seq_len >= (65536 - 6) * 256
+            or q_shape[0] * q_shape[1] > 65535
             or module.config._attn_implementation not in ("eager", "sdpa")
             or options.get("output_attentions")
             or getattr(module.config, "output_attentions", False)
@@ -986,11 +1002,11 @@ class SealKVDynamicCache(TurboQuantDynamicCache):
             or getattr(module, "sliding_window", None)
             or query.dtype != key.dtype
             or query.device != key.device
-            or key.shape[-2] != 1
-            or query.shape[0] != key.shape[0]
-            or query.shape[-1] != key.shape[-1]
-            or not key.shape[1]
-            or query.shape[1] % key.shape[1]
+            or k_shape[-2] != 1
+            or q_shape[0] != k_shape[0]
+            or q_shape[-1] != k_shape[-1]
+            or not k_shape[1]
+            or q_shape[1] % k_shape[1]
             or not query.numel()
         ):
             return None
@@ -999,10 +1015,11 @@ class SealKVDynamicCache(TurboQuantDynamicCache):
             or mask.device != query.device
             or mask.ndim != 4
             or mask.dtype not in (torch.bool, torch.float32, query.dtype)
-            or mask.shape[0] not in (1, query.shape[0])
-            or mask.shape[1] not in (1, query.shape[1])
+            or mask.shape[0] not in (1, q_shape[0])
+            or mask.shape[1] not in (1, q_shape[1])
             or mask.shape[2] != 1
-            or mask.shape[-1] != layer.get_seq_length() + 1
+            or mask.shape[-1] != seq_len + 1
         ):
             return None
-        return layer._decode_attention(query, key, value, mask, module.scaling)
+        # Gradients are disabled above, so skip the wrapper's second check.
+        return layer._decode_attention_impl(query, key, value, mask, module.scaling)
