@@ -121,7 +121,7 @@ def _cuda_kernels():
 
 
 def _kernels(tensor):
-    if tensor.is_cuda and torch.version.cuda:
+    if tensor.is_cuda and (torch.version.cuda is not None or torch.version.hip is not None):
         return _cuda_kernels()
     return None
 
