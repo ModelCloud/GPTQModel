@@ -155,7 +155,8 @@ def test_matmul_fp32_reduce_keeps_bias_range_under_autocast():
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_matmul_fp32_reduce_adds_bias_after_wide_product_under_autocast(dtype):
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_matmul_fp32_reduce_adds_bias_after_wide_product_under_autocast(dtype, autocast_dtype):
     """Autocast must not round the product before the bias cancels it.
 
     The exact FP32 product is ``256 * 128 + 0.5 = 32768.5``; adding the stored
@@ -168,7 +169,7 @@ def test_matmul_fp32_reduce_adds_bias_after_wide_product_under_autocast(dtype):
     oracle = (x.double() @ weight.double() + bias.double()).to(dtype)
 
     eager = matmul_fp32_reduce(x, weight, bias)
-    with torch.autocast("cuda"):
+    with torch.autocast("cuda", dtype=autocast_dtype):
         actual = matmul_fp32_reduce(x, weight, bias)
 
     assert eager.dtype is dtype
@@ -179,7 +180,8 @@ def test_matmul_fp32_reduce_adds_bias_after_wide_product_under_autocast(dtype):
 
 @pytest.mark.parametrize("module_cls", [TorchLinear, TritonV2Linear])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_cuda_linear_keeps_bias_epilogue_wide_under_autocast(module_cls, dtype):
+@pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
+def test_cuda_linear_keeps_bias_epilogue_wide_under_autocast(module_cls, dtype, autocast_dtype):
     """The module path must match the shared helper under autocast."""
     in_features = out_features = 32
     module = module_cls(
@@ -204,7 +206,7 @@ def test_cuda_linear_keeps_bias_epilogue_wide_under_autocast(module_cls, dtype):
 
     with torch.inference_mode():
         eager = module(x)
-        with torch.autocast("cuda"):
+        with torch.autocast("cuda", dtype=autocast_dtype):
             actual = module(x)
 
     assert eager.dtype is dtype
