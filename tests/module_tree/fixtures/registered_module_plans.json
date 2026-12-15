@@ -2022,11 +2022,11 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["feed_forward.router:!"],
-        ["feed_forward.experts.{expert_index}.gate", "feed_forward.experts.{expert_index}.up", "feed_forward.shared_expert.gate", "feed_forward.shared_expert.up"],
-        ["feed_forward.experts.{expert_index}.down", "feed_forward.shared_expert.down"],
-        ["feed_forward.gate", "feed_forward.up"],
-        ["feed_forward.down"]
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.shared_expert.gate", "mlp.shared_expert.up"],
+        ["mlp.experts.{expert_index}.down", "mlp.shared_expert.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Llama4TextQModel/gptq": {
@@ -2036,11 +2036,11 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["feed_forward.router:!"],
-        ["feed_forward.experts.{expert_index}.gate", "feed_forward.experts.{expert_index}.up", "feed_forward.shared_expert.gate", "feed_forward.shared_expert.up"],
-        ["feed_forward.experts.{expert_index}.down", "feed_forward.shared_expert.down"],
-        ["feed_forward.gate", "feed_forward.up"],
-        ["feed_forward.down"]
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.shared_expert.gate", "mlp.shared_expert.up"],
+        ["mlp.experts.{expert_index}.down", "mlp.shared_expert.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "OptQModel/gptq": {

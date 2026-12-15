@@ -117,15 +117,15 @@ class Llama4TextConfig(ModelingConfig):
         "layers.*.self_attn.k": "colwise",
         "layers.*.self_attn.v": "colwise",
         "layers.*.self_attn.out": "rowwise",
-        "layers.*.feed_forward.shared_expert.gate": "colwise",
-        "layers.*.feed_forward.shared_expert.up": "colwise",
-        "layers.*.feed_forward.shared_expert.down": "rowwise",
-        "layers.*.feed_forward.experts.gate_up_proj": "packed_rowwise",  # row because not linear
-        "layers.*.feed_forward.experts.down": "colwise",  # col because not linear
-        "layers.*.feed_forward.experts": "moe_tp_experts",
-        "layers.*.feed_forward.gate": "colwise",
-        "layers.*.feed_forward.up": "colwise",
-        "layers.*.feed_forward.down": "rowwise",
+        "layers.*.mlp.shared_expert.gate": "colwise",
+        "layers.*.mlp.shared_expert.up": "colwise",
+        "layers.*.mlp.shared_expert.down": "rowwise",
+        "layers.*.mlp.experts.gate_up_proj": "packed_rowwise",  # row because not linear
+        "layers.*.mlp.experts.down": "colwise",  # col because not linear
+        "layers.*.mlp.experts": "moe_tp_experts",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     # No `base_model_ep_plan`: the experts take every token pre-scaled by its router score rather than the routing,
     # so there is nothing to dispatch. They shard with the tensor-parallel plan above.

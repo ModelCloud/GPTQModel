@@ -181,7 +181,7 @@ def _llama4_mixed_config():
 def test_llama4_dense_layers_are_declared_next_to_moe():
     definition, _, model, layers = _build_meta("llama4_text", _llama4_mixed_config())
 
-    assert [type(layer.feed_forward).__name__ for layer in layers] == [
+    assert [type(layer.mlp).__name__ for layer in layers] == [
         "Llama4TextMoe",
         "Llama4TextMLP",
         "Llama4TextMoe",
@@ -191,10 +191,10 @@ def test_llama4_dense_layers_are_declared_next_to_moe():
     _assert_plan_resolves(
         plan,
         (
-            "feed_forward.gate",
-            "feed_forward.up",
-            "feed_forward.down",
-            "feed_forward.experts.0.gate",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
+            "mlp.experts.0.gate",
         ),
         quantize=True,
     )
@@ -213,29 +213,29 @@ def _llama4_scout_config():
     return config
 
 
-def test_llama4_scout_declares_no_dense_feed_forward_branch():
+def test_llama4_scout_declares_no_dense_mlp_branch():
     """Scout is all-MoE, so #4245's dense fallback must not be required (#4689)."""
 
     definition, config, model, layers = _build_meta("llama4_text", _llama4_scout_config())
 
-    assert [type(layer.feed_forward).__name__ for layer in layers] == [
+    assert [type(layer.mlp).__name__ for layer in layers] == [
         "Llama4TextMoe",
         "Llama4TextMoe",
     ]
 
     # The class tree still declares the dense branch for Maverick.
-    assert ModulePlan.from_tree(Llama4TextQModel.module_tree).find("feed_forward.gate") is not None
+    assert ModulePlan.from_tree(Llama4TextQModel.module_tree).find("mlp.gate") is not None
 
     # A Scout checkpoint resolves an effective tree without it, so a strict
-    # `create_named_modules` never asks for `feed_forward.gate_proj`.
+    # `create_named_modules` never asks for `mlp.gate_proj`.
     tree = definition._resolve_effective_module_tree(model, QC)
     plan = ModulePlan.from_tree(tree)
-    assert plan.find("feed_forward.gate") is None
+    assert plan.find("mlp.gate") is None
     _assert_plan_resolves(
         plan,
         (
-            "feed_forward.experts.0.gate",
-            "feed_forward.shared_expert.gate",
+            "mlp.experts.0.gate",
+            "mlp.shared_expert.gate",
         ),
         quantize=True,
     )
@@ -243,8 +243,8 @@ def test_llama4_scout_declares_no_dense_feed_forward_branch():
     with definition._module_tree_context(tree):
         modules = definition.simple_layer_modules(config, QC)
     names = {name.split(":", 1)[0] for block in modules for name in block}
-    assert "feed_forward.experts.0.gate" in names
-    assert "feed_forward.gate" not in names
+    assert "mlp.experts.0.gate" in names
+    assert "mlp.gate" not in names
 
 
 def _gemma4_moe_config():

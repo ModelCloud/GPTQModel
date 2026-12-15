@@ -952,7 +952,7 @@
   "status": "verbatim"
  },
  "llama4/configuration_llama4.py": {
-  "sha256": "61c2170a82e93d1bb53fa992ccedce9fddd3884c37d18edb28c0cd433a1f9537",
+  "sha256": "2c525a708d6d0d74bcbe0f3ecca9b63a19b2fc5f161290719f23bc75c827c158",
   "status": "patched"
  },
  "llama4/image_processing_llama4.py": {
