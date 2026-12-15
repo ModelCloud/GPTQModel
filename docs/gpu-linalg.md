@@ -1782,3 +1782,76 @@ covariance and diagonal inputs.
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle L
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle U --strided
 ```
+
+## Batched Cholesky inverse
+
+The native Cholesky inverse accepts batched factors up to order 64, with any
+leading batch dimensions up to a total batch of 32,768 on the RTX 4090 and RTX
+5090 and 16,384 on the Radeon AI PRO R9700, subject to the measured per-order
+bands below. One block inverts each matrix in shared memory and writes the
+symmetric Gram directly into Torch's column-major output layout. Inputs may be
+contiguous or transposed matrices, 3-D padded batch strides, or 4-D contiguous
+batches. `out=` accepts a separate dense or padded buffer, or the factor
+itself.
+
+Batched CUDA launches size each block to the matrix for orders through 16:
+one warp for orders 1–5, two warps for 6–8, four warps for 9–11, and eight
+warps for 12–16. Orders 17–32 select between `invert_diagonal_tiles` and the
+warp-column `invert_small_factor<32>` kernel by target, dtype, and batch; the
+R9700 keeps the warp-column path for FP64 through order 32 and switches FP32
+to diagonal tiles above batch 128. Orders 33–64 use
+`invert_small_factor<64>`.
+
+A single device status scalar collects the lowest failing `(batch, pivot)` with
+an atomic minimum and is copied once to a pinned host integer. A singular batch
+raises the same first-failure `LinAlgError` message as Torch without one host
+synchronization per matrix.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Batched input | Torch | One native block per matrix for measured orders and batches |
+| Status read | Per-factor `Tensor.item` on 2-D inputs | One pinned host copy of an encoded batch/pivot status |
+| Output layout | Torch | `empty(sizes).transpose(-1, -2)` matching Torch strides |
+| Singular batch | Torch | Lowest batch and pivot encoded into one scalar |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> S{cholesky_inverse_supported}
+    S -- Outside measured bands --> T[torch.cholesky_inverse]
+    S -- Eligible --> K[load_kernel on the factor GPU]
+    K --> B{Order <= 32}
+    B -- Yes --> A[invert_diagonal_tiles or invert_small_factor<32>]
+    B -- No --> C[invert_small_factor<64>]
+    A --> M[Atomic-min batch and pivot status]
+    C --> M
+    M --> H[Pinned host copy of status]
+    H -- Zero pivot --> E[Raise LinAlgError]
+    H -- Success --> O[Return inverse]
+```
+
+The measured batched bands are inclusive in order and batch:
+
+| Target | FP32 order: batch | FP64 order: batch |
+| --- | --- | --- |
+| RTX 4090 | 1–3: 1–32,768; 4–5: 1–16,384; 6–8: 1–8,192; 9–47: 1–32,768; 48–64: 2–32,768 | 1: 1–8,192; 2–5: 1–4,096; 6–7: 1–2,048; 8–64: 1–32,768 |
+| RTX 5090 | 1–2: 1–32,768; 3–5: 1–16,384; 6–7: 1–8,192; 8: 1–4,096; 9–64: 1–32,768 | 1: 1–16,384; 2–39: 1–32,768; 40–63: 1 or 4–32,768; 64: 1–32,768 |
+| Radeon AI PRO R9700 | 25–64: 2–16,384 | 17: 1–256; 18–64: 1–16,384 |
+
+The final warmed public-dispatch sweeps covered every order 1–64 at batch 4,
+band-boundary orders at batches 64, 1,024, 8,192, and 32,768 (16,384 on the
+R9700), and transposed, row-padded, and column-padded layouts at batches 16,
+256, and 2,048. Both dtypes are covered by the sweep; the unit tests cover
+both triangles and separate and in-place outputs. Each result was checked
+against an FP64 Torch reference. A few host-contention outliers were
+re-measured and replaced with their nine-sample medians.
+
+| GPU | Qualified cases | Median vs Torch | Minimum vs Torch | Maximum vs Torch | Max FP32 error | Max FP64 error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 392 | 2.064× | 1.136× | 9.691× | 2.10e-7 | 4.18e-16 |
+| RTX 5090 | 402 | 1.984× | 1.075× | 8.601× | 2.10e-7 | 4.18e-16 |
+| Radeon AI PRO R9700 | 263 | 2.667× | 1.039× | 25.483× | 2.12e-7 | 3.79e-16 |
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --batch-sweep
+PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --batch-sweep --dtype float64
+```

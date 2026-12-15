@@ -677,6 +677,30 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 small = torch.eye(63, device=device)
                 assert cholesky_inverse(small, out=small) is small
                 assert torch.equal(small, torch.eye(63, device=device))
+                for dtype in (torch.float32, torch.float64):
+                    batch = 5
+                    order = 48
+                    scale = float(2 ** (rank % 2 + 1))
+                    expected = (torch.eye(order, dtype=dtype, device=device) / (scale * scale)).expand(
+                        batch, order, order,
+                    ).contiguous()
+                    upper = bool(rank % 2)
+                    for alias in (False, True):
+                        factor = (torch.eye(order, dtype=dtype, device=device) * scale).expand(
+                            batch, order, order,
+                        ).contiguous()
+                        if upper:
+                            factor = factor.mT
+                        assert not cholesky_inverse_supported(factor, out=factor.mT)
+                        out = factor if alias else torch.empty_like(factor)
+                        version = out._version
+                        assert cholesky_inverse(factor, upper=upper, out=out) is out
+                        assert out._version == version + 1
+                        assert torch.equal(out, expected)
+                pair = (torch.eye(33, device=device) * 2.0).expand(2, 33, 33).contiguous()
+                assert cholesky_inverse(pair, out=pair) is pair
+                expected_pair = (torch.eye(33, device=device) * 0.25).expand(2, 33, 33)
+                assert torch.equal(pair, expected_pair)
 
         with ThreadPoolExecutor(max_workers=THREADS) as pool:
             list(pool.map(worker, range(THREADS)))

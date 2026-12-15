@@ -7,7 +7,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
+from gptqmodel_torch.linalg import _gpu_cholesky_inverse as inverse_module
+from gptqmodel_torch.linalg._gpu_bridge import _device_target, load_kernel, supported_device
 from gptqmodel_torch.linalg._gpu_cholesky_inverse import cholesky_inverse, cholesky_inverse_supported
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 
@@ -337,3 +338,204 @@ def test_cuda_inverse_uses_input_gpu_architecture(dtype, order):
         assert inverse is not None and torch.equal(inverse, factor)
         assert torch.cuda.current_device() == blackwell.index
     assert load_kernel("cholesky_inverse", ada) is not load_kernel("cholesky_inverse", blackwell)
+
+
+def _batched_factor(device, batch, order, dtype):
+    generator = torch.Generator(device=device).manual_seed(31 + batch * 131 + order)
+    samples = torch.randn((batch, order, order), device=device, dtype=torch.float64, generator=generator)
+    hessian = samples @ samples.mT + 0.02 * order * torch.eye(order, device=device, dtype=torch.float64)
+    return torch.linalg.cholesky(hessian).to(dtype)
+
+
+@pytest.mark.parametrize(("order", "batch"), [(17, 4), (24, 4), (32, 2), (33, 16), (48, 64), (64, 2)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("upper", [False, True])
+def test_batched_inverse_matches_float64(device, order, batch, dtype, upper):
+    if torch.version.hip is not None and dtype is torch.float32 and order < 25:
+        pytest.skip("The R9700 FP32 batched band starts at order 25")
+    factor = _batched_factor(device, batch, order, dtype)
+    if upper:
+        factor = factor.mT
+    assert cholesky_inverse_supported(factor, upper=upper)
+    reference = torch.cholesky_inverse(factor.double(), upper=upper)
+    unused = torch.ones((batch, order, order), device=device, dtype=torch.bool)
+    unused = unused.tril(-1) if upper else unused.triu(1)
+    factor.masked_fill_(unused, float("nan"))
+
+    actual = cholesky_inverse(factor, upper=upper)
+    native = torch.cholesky_inverse(factor, upper=upper)
+    assert actual.shape == factor.shape and actual.dtype == dtype and actual.device == device
+    assert actual.stride() == native.stride()
+    assert torch.isfinite(actual).all()
+    assert torch.equal(actual, actual.transpose(-1, -2))
+    tol = 1e-5 if dtype == torch.float32 else 1e-12
+    assert (actual.double() - reference).norm() <= tol * reference.norm()
+    other_layout = factor.mT.contiguous().mT if factor.is_contiguous() else factor.contiguous()
+    assert torch.equal(actual, cholesky_inverse(other_layout, upper=upper))
+    assert factor[unused].isnan().all()
+
+
+@pytest.mark.parametrize(("order", "batch"), [(1, 3), (2, 8), (5, 4), (6, 3), (8, 4), (12, 3), (16, 4)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_batched_small_order_matches_float64(device, order, batch, dtype):
+    if torch.version.hip is not None:
+        pytest.skip("The R9700 batched band starts at order 17")
+    factor = _batched_factor(device, batch, order, dtype)
+    assert cholesky_inverse_supported(factor)
+    reference = torch.cholesky_inverse(factor.double())
+    actual = cholesky_inverse(factor)
+    assert actual.stride() == torch.cholesky_inverse(factor).stride()
+    assert torch.isfinite(actual).all()
+    assert torch.equal(actual, actual.transpose(-1, -2))
+    tol = 1e-5 if dtype == torch.float32 else 1e-12
+    assert (actual.double() - reference).norm() <= tol * reference.norm()
+
+
+@pytest.mark.parametrize(("order", "batch", "dtype"), [(33, 5, torch.float32), (48, 4, torch.float64)])
+@pytest.mark.parametrize("alias", [False, True])
+def test_batched_out_storage_and_current_stream(device, order, batch, dtype, alias):
+    source = _batched_factor(device, batch, order, dtype)
+    assert cholesky_inverse_supported(source)
+    oracle = torch.cholesky_inverse(source.double())
+    factor = torch.empty_like(source)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(stream):
+        factor.copy_(source)
+        out = factor if alias else torch.empty_like(factor, memory_format=torch.contiguous_format)
+        version = out._version
+        actual = cholesky_inverse(factor, out=out)
+    stream.synchronize()
+
+    assert actual is out
+    assert out._version == version + 1
+    tol = 1e-5 if dtype == torch.float32 else 1e-12
+    assert (out.double() - oracle).norm() <= tol * oracle.norm()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_batched_layouts_and_views(device, dtype):
+    order, batch = 48, 4
+    base = _batched_factor(device, batch, order, dtype)
+    assert cholesky_inverse_supported(base)
+    reference = torch.cholesky_inverse(base.double())
+    tol = 1e-5 if dtype == torch.float32 else 1e-12
+
+    padded_storage = torch.empty(batch, order * order + 19, device=device, dtype=dtype)
+    padded_storage[:, : order * order] = base.reshape(batch, order * order)
+    padded = torch.as_strided(padded_storage, (batch, order, order), (order * order + 19, order, 1))
+    column_storage = torch.empty(batch, order * order + 19, device=device, dtype=dtype)
+    column_storage[:, : order * order] = base.mT.reshape(batch, order * order)
+    column_major = torch.as_strided(column_storage, (batch, order, order), (order * order + 19, 1, order))
+    four_dimensional = base.reshape(1, batch, order, order).contiguous()
+
+    for factor, upper, expected in (
+        (base.mT, True, reference),
+        (padded, False, reference),
+        (padded.mT, True, reference),
+        (column_major, False, reference),
+        (four_dimensional, False, reference.unsqueeze(0)),
+    ):
+        assert cholesky_inverse_supported(factor, upper=upper)
+        actual = cholesky_inverse(factor, upper=upper)
+        assert actual.shape == factor.shape
+        assert actual.stride() == torch.cholesky_inverse(factor, upper=upper).stride()
+        assert (actual.double() - expected).norm() <= tol * expected.norm()
+
+    single = _batched_factor(device, 1, 32, dtype)
+    if torch.version.hip is not None and dtype is torch.float32:
+        assert not cholesky_inverse_supported(single)
+    else:
+        assert cholesky_inverse_supported(single)
+        single_expected = torch.cholesky_inverse(single.double())
+        assert (cholesky_inverse(single).double() - single_expected).norm() <= tol * single_expected.norm()
+
+    padded_out_storage = torch.empty(batch, order * order + 23, device=device, dtype=dtype)
+    padded_out = torch.as_strided(
+        padded_out_storage, (batch, order, order), (order * order + 23, order, 1),
+    )
+    column_out_storage = torch.empty(batch, order * order + 23, device=device, dtype=dtype)
+    column_out = torch.as_strided(
+        column_out_storage, (batch, order, order), (order * order + 23, 1, order),
+    )
+    for out in (padded_out, column_out):
+        assert cholesky_inverse_supported(padded, out=out)
+        actual = cholesky_inverse(padded, out=out)
+        assert actual is out
+        assert (out.double() - reference).norm() <= tol * reference.norm()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_batched_singular_reports_first_zero(device, dtype):
+    factor = torch.eye(48, dtype=dtype, device=device).expand(5, 48, 48).contiguous()
+    assert cholesky_inverse_supported(factor)
+    factor[2, 10, 10] = -0.0
+    factor[4, 3, 3] = 0.0
+    factor[2, 10, 11] = float("nan")
+    with pytest.raises(torch.linalg.LinAlgError, match=r"\(Batch element 2\): The diagonal element 11 is zero"):
+        cholesky_inverse(factor)
+
+
+def test_batched_envelope_and_fallback(device):
+    target = _device_target(device)
+    expected_bands = {
+        "sm_89": {
+            torch.float32: (
+                (1, 3, 1, 32768), (4, 5, 1, 16384), (6, 8, 1, 8192),
+                (9, 47, 1, 32768), (48, 64, 2, 32768),
+            ),
+            torch.float64: (
+                (1, 1, 1, 8192), (2, 5, 1, 4096), (6, 7, 1, 2048), (8, 64, 1, 32768),
+            ),
+        },
+        "sm_120": {
+            torch.float32: (
+                (1, 2, 1, 32768), (3, 5, 1, 16384), (6, 7, 1, 8192),
+                (8, 8, 1, 4096), (9, 64, 1, 32768),
+            ),
+            torch.float64: (
+                (1, 1, 1, 16384), (2, 39, 1, 32768),
+                (40, 63, 1, 1), (40, 63, 4, 32768), (64, 64, 1, 32768),
+            ),
+        },
+        "gfx1201": {
+            torch.float32: ((25, 64, 2, 16384),),
+            torch.float64: ((17, 17, 1, 256), (18, 64, 1, 16384)),
+        },
+    }
+    for dtype, expected in expected_bands[target].items():
+        assert inverse_module._BATCHED_BANDS[(target, dtype)] == expected
+
+    def supported(order, batch, dtype):
+        factor = torch.eye(order, dtype=dtype, device=device).expand(batch, order, order).contiguous()
+        return cholesky_inverse_supported(factor)
+
+    if target == "gfx1201":
+        assert supported(25, 2, torch.float32)
+        assert not supported(25, 1, torch.float32)
+        assert supported(17, 256, torch.float64)
+        assert not supported(17, 257, torch.float64)
+    elif target == "sm_89":
+        assert supported(3, 64, torch.float32)
+        assert not supported(48, 1, torch.float32)
+        assert supported(48, 2, torch.float32)
+        assert supported(1, 64, torch.float64)
+    else:
+        assert supported(2, 64, torch.float32)
+        assert not supported(40, 2, torch.float64)
+        assert supported(40, 4, torch.float64)
+
+    assert not cholesky_inverse_supported(torch.eye(4))
+    assert not cholesky_inverse_supported(torch.eye(4).expand(2, 4, 4))
+    assert not cholesky_inverse_supported(torch.empty((0, 16, 16), device=device))
+    assert not cholesky_inverse_supported(torch.empty((2, 65, 65), device=device))
+    assert not cholesky_inverse_supported(torch.eye(48, device=device).expand(2, 48, 48))
+    strided = torch.eye(48, device=device).expand(2, 48, 48).contiguous()[:, ::2, ::2]
+    assert not cholesky_inverse_supported(strided)
+    factor = _batched_factor(device, 2, 65, torch.float32)
+    assert try_gpu("cholesky_inverse", factor) is None
+    actual = linalg_dispatch("cholesky_inverse", factor)
+    assert torch.allclose(actual, torch.cholesky_inverse(factor), rtol=1e-5, atol=1e-5)
+    empty = torch.empty((0, 16, 16), device=device)
+    assert try_gpu("cholesky_inverse", empty) is None
+    assert linalg_dispatch("cholesky_inverse", empty).shape == (0, 16, 16)
