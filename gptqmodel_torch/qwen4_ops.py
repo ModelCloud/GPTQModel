@@ -148,20 +148,63 @@ class Qwen4Indexer(nn.Module):
             counts = nn.functional.pad(compression_mask.long().cumsum(1), (1, 0))
             tail = cache.get_compression_tail(self.layer_idx)
             capacity = (length + size - 1) // size
-            groups = history.new_zeros(history.size(0), capacity, size, history.size(-1))
-            next_tail = history.new_zeros(history.size(0), size, history.size(-1))
-            for row in range(history.size(0)):
-                tokens = history[row, compression_mask[row, -length:]]
-                if tail is not None:
-                    prefix = counts[row, -length - 1].item() % size
-                    tokens = torch.cat((tail[row, :prefix], tokens))
-                complete, leftover = divmod(tokens.size(0), size)
-                if complete:
-                    groups[row, :complete] = tokens[: complete * size].reshape(complete, size, -1)
-                if leftover:
-                    next_tail[row, :leftover] = tokens[-leftover:]
-                    if complete < capacity:
-                        groups[row, complete] = next_tail[row]
+            width = history.size(-1)
+            prefix = (
+                torch.zeros(history.size(0), dtype=torch.long, device=history.device)
+                if tail is None
+                else counts[:, -length - 1] % size
+            )
+            # Each row contributes at most ``size - 1`` tail tokens plus
+            # ``length`` current tokens. Keep one extra slot so invalid entries
+            # scatter to a discarded position without branching on device
+            # values, avoiding a per-row host synchronization.
+            sequence_length = size - 1 + length
+            sequence = history.new_zeros(history.size(0), sequence_length + 1, width)
+            if tail is not None:
+                tail_offsets = torch.arange(size, device=history.device)
+                tail_positions = tail_offsets.unsqueeze(0).expand(history.size(0), size)
+                tail_positions = torch.where(
+                    tail_positions < prefix[:, None],
+                    tail_positions,
+                    torch.full_like(tail_positions, sequence_length),
+                )
+                # Match the old group assignment's cast when autocast changed
+                # the stored projection dtype during prefill.
+                sequence.scatter_(
+                    1,
+                    tail_positions.unsqueeze(-1).expand(-1, -1, width),
+                    tail.to(dtype=history.dtype),
+                )
+            current_mask = compression_mask[:, -length:].bool()
+            current_ranks = current_mask.long().cumsum(1) - 1
+            current_positions = prefix[:, None] + current_ranks
+            current_positions = torch.where(
+                current_mask,
+                current_positions,
+                torch.full_like(current_positions, sequence_length),
+            )
+            sequence.scatter_(
+                1,
+                current_positions.unsqueeze(-1).expand(-1, -1, width),
+                history,
+            )
+            sequence = sequence[:, :sequence_length]
+            groups = sequence[:, : capacity * size].reshape(
+                history.size(0), capacity, size, width
+            )
+            token_counts = prefix + counts[:, -1] - counts[:, -length - 1]
+            complete = torch.div(token_counts, size, rounding_mode="floor")
+            leftover = token_counts - complete * size
+            offsets = torch.arange(size, device=history.device)
+            next_tail_positions = (complete * size)[:, None] + offsets[None, :]
+            next_tail_valid = offsets[None, :] < leftover[:, None]
+            next_tail_positions = next_tail_positions.clamp(max=sequence_length - 1)
+            next_tail = torch.gather(
+                sequence,
+                1,
+                next_tail_positions.unsqueeze(-1).expand(-1, -1, width),
+            )
+            next_tail = next_tail.masked_fill(~next_tail_valid.unsqueeze(-1), 0)
             means = groups[..., : self.head_dim].float().mean(2).to(history.dtype)
             pooled_cos, pooled_sin = groups[:, :, 0, self.head_dim :].chunk(2, -1)
             centers = apply_rotary_pos_emb(self.k_norm(means)[:, None], cos=pooled_cos, sin=pooled_sin).squeeze(1)
