@@ -409,18 +409,27 @@ class CPTCLinear(WeightOnlyQuantLinear):
                         and self.in_features == 4096 and self.out_features in (4096, 11008)
                         and cuda_capability(x.device) == (8, 9)
             )
-        if use_mma and self.yaqa and x.dtype == torch.float16:
-            # A finite FP16 row can rotate beyond FP16 before its weights
-            # scale the product. Captured or compiled calls cannot branch
-            # on a device scalar, so they use the wide decode directly.
+        mma_input = None
+        if use_mma and self.yaqa:
+            # Narrowing can overflow or round a tiny rotation by a large
+            # fraction, even when the narrowed value stays nonzero. Captured
+            # or compiled calls use wide decode without a device scalar check.
             if torch.compiler.is_compiling():
                 use_mma = False
             else:
                 with tensor_device_context(x):
-                    use_mma = (not torch.cuda.is_current_stream_capturing()
-                               and bool(activations.abs().amax() <= torch.finfo(x.dtype).max))
+                    use_mma = not torch.cuda.is_current_stream_capturing()
+                    if use_mma:
+                        mma_input = activations.to(x.dtype)
+                        inexact_subnormal = (
+                            (activations.abs() < torch.finfo(x.dtype).tiny)
+                            & (mma_input.float() != activations)
+                        )
+                        use_mma = not bool((~torch.isfinite(mma_input) | inexact_subnormal).any())
         if use_mma:
-            mma_input = activations.to(x.dtype).reshape(rows, self.in_features).contiguous()
+            if mma_input is None:
+                mma_input = activations.to(x.dtype)
+            mma_input = mma_input.reshape(rows, self.in_features).contiguous()
             output = ops.mma(
                 mma_input, self.cptc_packed, self.cptc_table,
                 self.cptc_coeffs, self._scale_values(), self.bits,
