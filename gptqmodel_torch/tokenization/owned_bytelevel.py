@@ -1,249 +1,44 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native ByteLevel decoding for package-owned Rust tokenizer providers."""
+"""Transformers adapter for Tokenicer's native ByteLevel decode state."""
 
-import json
-import sys
-from array import array
-from codecs import charmap_encode
-from functools import partial
-from threading import Lock
+from tokenicer.runtime import (
+    _UNSET,
+    _CompactDecode,
+    _DecodeVocabulary,
+    _is_bytelevel_decoder,
+    _OwnedDecode,
+    _released_bytelevel_decoder,
+    _supports_compact_decode,
+)
+from tokenicer.runtime import _build_decode_table as _build_released_decode_table
+from tokenicer.runtime import _native_decoder_builder as _tokenicer_native_decoder_builder
 
-from tokenizers import decoders, models
+
+__all__ = [
+    "OwnedByteLevelDecode",
+    "_CompactDecode",
+    "_DecodeVocabulary",
+    "_EXPLICIT_PIPELINE",
+    "_MIN_IDS_TO_BUILD",
+    "_OwnedDecode",
+    "_UNSET",
+    "_build_released_decode_table",
+    "_is_bytelevel_decoder",
+    "_native_decoder_builder",
+    "_released_bytelevel_decoder",
+    "_supports_compact_decode",
+]
 
 
 _EXPLICIT_PIPELINE = frozenset({
     "tokenizer_object", "tokenizer_file", "decoder", "normalizer", "pre_tokenizer", "post_processor", "vocab", "merges",
 })
 _MIN_IDS_TO_BUILD = 128
-_UNSET = object()
-
-
-def _is_bytelevel_decoder(decoder):
-    if type(decoder) is decoders.ByteLevel:
-        return True
-    if type(decoder) is not decoders.Sequence:
-        return False
-    stages = json.loads(decoder.__getstate__())["decoders"]
-    return len(stages) == 1 and stages[0]["type"] == "ByteLevel"
-
-
-def _supports_compact_decode():
-    return sys.implementation.name == "cpython" and sys.byteorder == "little" and sys.version_info[:2] in {(3, 13), (3, 14)}
 
 
 def _native_decoder_builder():
-    if sys.implementation.name != "cpython" or sys.byteorder != "little":
-        return None
-    if _supports_compact_decode():
-        try:
-            from tokenicer.engines._saved_graph import _native_bytelevel_decoder as build
-        except ImportError:
-            build = _released_bytelevel_decoder
-
-        def build_compact(pieces):
-            decoder = build(pieces)
-            batch = getattr(decoder, "decode_small_batch", None)
-            if batch is None:
-                return decoder
-            return _CompactDecode(getattr(decoder, "_try_decode_compact", None), batch)
-
-        return build_compact
-    if sys.version_info[:2] != (3, 12):
-        return None
-    try:
-        from tokenicer.engines._saved_graph import _native_bytelevel_decoder as build
-    except ImportError:
-        return None
-
-    def build_scalar(pieces):
-        decoder = build(pieces)
-        if decoder is None or hasattr(decoder, "_try_decode_compact"):
-            return decoder
-        decode = getattr(decoder, "decode_str", None)
-        if decode is None:
-            return None
-        limit = getattr(pieces, "size", None)
-        if limit is None:
-            limit = max(pieces) + 1 if pieces else 0
-        return _ScalarDecode(decode, limit)
-
-    return build_scalar
-
-
-class _ScalarDecode:
-    """Adapt tokenicer's ``Encoder.decode_str`` to the compact decoder protocol.
-
-    CPython 3.12 builds of tokenicer expose the UTF-8 decode entry point but
-    not the inline compact/small-batch methods (those need the 3.13 vectorcall
-    API). ``decode_str`` returns the same text for the IDs in the decode table
-    and raises for an ID outside it, so the adapter validates the container and
-    bounds first and reports an unknown ID as "not compact-decodable".
-    """
-
-    __slots__ = ("_decode", "_limit")
-
-    def __init__(self, decode, limit):
-        self._decode = decode
-        self._limit = limit
-
-    def _try_decode_compact(self, ids):
-        if type(ids) not in (list, tuple):
-            return None
-        limit = self._limit
-        for token_id in ids:
-            if type(token_id) is not int or not 0 <= token_id < limit:
-                return None
-        try:
-            return self._decode(ids)
-        except (KeyError, OverflowError, TypeError, ValueError):
-            return None
-
-
-class _CompactDecode:
-    def __init__(self, scalar, batch):
-        self.scalar = scalar
-        self.batch = batch
-
-    def _try_decode_compact(self, ids):
-        if self.scalar is not None and (text := self.scalar(ids)) is not None:
-            return text
-        decoded = self.batch((ids,))
-        return None if decoded is None else decoded[0]
-
-
-def _released_bytelevel_decoder(pieces):
-    """Pack effective ByteLevel spellings for the released native encoder."""
-    try:
-        from transformers.convert_slow_tokenizer import bytes_to_unicode
-    except ImportError:
-        return None
-
-    charmap = {ord(symbol): byte for byte, symbol in bytes_to_unicode().items()}
-
-    def piece_bytes(piece):
-        try:
-            raw, _ = charmap_encode(piece, "strict", charmap)
-            return raw
-        except UnicodeEncodeError:
-            # ByteLevel leaves the entire token literal when a character
-            # falls outside the byte alphabet.
-            return piece.encode("utf-8")
-
-    return _build_released_decode_table(pieces, piece_bytes)
-
-
-def _build_released_decode_table(pieces, piece_bytes):
-    try:
-        from tokenicer.engines import EngineConfig
-        from tokenicer.engines._jit import native
-    except ImportError:
-        return None
-    backend = native(EngineConfig())
-    encoder = getattr(backend, "Encoder", None)
-    if not hasattr(encoder, "decode_small_batch") or not pieces:
-        return None
-
-    blob = bytearray()
-    offsets = array("I", [0])
-    token_ids = array("I")
-    try:
-        for token_id, piece in pieces.items():
-            blob.extend(piece_bytes(piece))
-            offsets.append(len(blob))
-            token_ids.append(token_id)
-        return encoder(r"(?!)", blob, offsets, token_ids)
-    except (OverflowError, UnicodeEncodeError, ValueError):
-        return None
-
-
-class _DecodeVocabulary:
-    """Stream effective ID spellings without copying the Rust vocabulary."""
-
-    def __init__(self, backend, skip_special_tokens):
-        self.backend = backend
-        self.size = backend.get_vocab_size()
-        # Rust retains special spellings even after a descriptor's flag changes.
-        self.skipped = (
-            {
-                backend.id_to_token(token_id)
-                for token_id in backend.get_added_tokens_decoder()
-                if backend.decode([token_id], skip_special_tokens=True) == ""
-            }
-            if skip_special_tokens else ()
-        )
-
-    def __bool__(self):
-        return self.size != 0
-
-    def items(self):
-        for token_id in range(self.size):
-            token = self.backend.id_to_token(token_id)
-            if token is not None:
-                yield token_id, "" if token in self.skipped else token
-
-
-class _OwnedDecode:
-    build_limit = sys.maxsize
-
-    def __init__(self, backend, build_decoder):
-        self.backend = backend
-        self.build_decoder = build_decoder
-        self.is_bpe = type(backend.model) is models.BPE
-        self._decoder_keep = _UNSET
-        self._decoder_skip = _UNSET
-        self._build_locks = {False: Lock(), True: Lock()}
-        self.publish_lock = Lock()
-        self.released = False
-        self._remaining_build_ids = 0
-
-    def get_warm(self, skip_special_tokens):
-        return self._decoder_skip if skip_special_tokens else self._decoder_keep
-
-    def _set_warm(self, skip_special_tokens, decode):
-        if skip_special_tokens:
-            self._decoder_skip = decode
-        else:
-            self._decoder_keep = decode
-
-    def _capture_decoder(self, skip_special_tokens):
-        if type(self.backend.model) is models.BPE and _is_bytelevel_decoder(self.backend.decoder):
-            pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
-            return partial(self._build_compact, pieces)
-        return None
-
-    def _build_compact(self, pieces):
-        return getattr(self.build_decoder(pieces), "_try_decode_compact", None)
-
-    def get_or_build(self, owner, skip_special_tokens, *, row_size):
-        decode = self.get_warm(skip_special_tokens)
-        if decode is not _UNSET:
-            return decode
-        if not _MIN_IDS_TO_BUILD <= row_size <= self.build_limit or self.released:
-            return None
-
-        with self._build_locks[skip_special_tokens]:
-            decode = self.get_warm(skip_special_tokens)
-            if decode is not _UNSET:
-                return decode
-            with self.publish_lock:
-                if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
-                    return None
-                if self._remaining_build_ids:
-                    self._remaining_build_ids = max(0, self._remaining_build_ids - row_size)
-                    if self._remaining_build_ids:
-                        return None
-                # The skip metadata probes the live decoder. Keep it private
-                # until these calls finish, then build the table outside the lock.
-                build = self._capture_decoder(skip_special_tokens)
-
-            built = build() if build is not None else None
-
-            with self.publish_lock:
-                if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
-                    return None
-                self._set_warm(skip_special_tokens, built)
-                return built
+    return _tokenicer_native_decoder_builder()
 
 
 def _batch_rows(sequences):
@@ -269,7 +64,11 @@ class OwnedByteLevelDecode:
     _owned_decode = None
 
     def _enable_owned_decode(self, builder):
-        self._owned_decode = _OwnedDecode(self._tokenizer, builder)
+        self._owned_decode = _OwnedDecode(
+            self._tokenizer,
+            builder,
+            vocabulary_factory=lambda backend, skip: _DecodeVocabulary(backend, skip),
+        )
 
     def _release_decode_snapshot(self):
         state = self._owned_decode

@@ -6,11 +6,11 @@ import json
 import os
 from pathlib import Path
 
+from tokenicer.local_asset import normalize_legacy_metaspace
 from tokenizers import Tokenizer, normalizers
 from tokenizers.models import BPE
 
 from .equivalence import transformers_class_name
-from .serialized import normalize_legacy_metaspace
 from .util import _tokenizer_metadata
 
 

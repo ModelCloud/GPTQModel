@@ -19,6 +19,7 @@ import os
 import types
 from typing import List, Optional, Union
 
+from tokenicer.metadata import special_token_overrides
 from tokenizers import AddedToken
 
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
@@ -201,41 +202,19 @@ def tokenizer_special_token_overrides(path, **kwargs) -> dict:
     tokenizer_config = _tokenizer_metadata(path, "tokenizer_config.json", **kwargs)
     has_decoder = "added_tokens_decoder" in kwargs or "added_tokens_decoder" in tokenizer_config
     special_tokens_map = {} if has_decoder else _tokenizer_metadata(path, "special_tokens_map.json", **kwargs)
-    overrides = {}
-    # HF's legacy branch lets the special-token map override config declarations.
-    for metadata, legacy in ((tokenizer_config, False), (special_tokens_map, True)):
-        for key, value in metadata.items():
-            if key in kwargs:
-                continue
-            if key in {"additional_special_tokens", "extra_special_tokens"}:
-                alias = "extra_special_tokens" if key == "additional_special_tokens" else "additional_special_tokens"
-                if alias in kwargs or (alias in overrides and not legacy):
-                    continue
-                if isinstance(value, list):
-                    tokens = [_special_token(token) for token in value]
-                    if legacy:
-                        existing = overrides.pop(alias, overrides.get(key, []))
-                        tokens = existing + [token for token in tokens if token not in existing]
-                    overrides[key] = tokens
-            elif key.endswith("_token") and isinstance(value, dict):
-                overrides[key] = _special_token(value)
-            elif legacy and key.endswith("_token"):
-                overrides[key] = None if value is None else _special_token(value)
-
-    tokenizer_class = tokenizer_config.get("tokenizer_class")
-    if not isinstance(tokenizer_class, str) or tokenizer_class not in {"LlamaTokenizer", "LlamaTokenizerFast"}:
-        return overrides
-
-    defaults = {
-        "bos_token": "<s>",
-        "eos_token": "</s>",
-        "unk_token": "<unk>",
+    overrides = special_token_overrides(
+        tokenizer_config,
+        special_tokens_map,
+        provided=kwargs.keys(),
+    )
+    return {
+        key: (
+            [_special_token(token) for token in value]
+            if isinstance(value, list)
+            else None if value is None else _special_token(value)
+        )
+        for key, value in overrides.items()
     }
-    for key, default_value in defaults.items():
-        if tokenizer_config.get(key, None) == "":
-            overrides.setdefault(key, default_value)
-
-    return overrides
 
 
 def tokenizer_config_dict(path) -> dict:
