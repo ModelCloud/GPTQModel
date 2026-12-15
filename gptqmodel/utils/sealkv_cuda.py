@@ -1188,12 +1188,14 @@ if tl is not None:
     def _unseal_tile(
         CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid,
         B: tl.constexpr, D: tl.constexpr, DIRECT_WORDS: tl.constexpr,
-        STREAM: tl.constexpr, PIN_BOOK: tl.constexpr,
+        STREAM: tl.constexpr, PIN_BOOK: tl.constexpr, STRIP: tl.constexpr,
     ):
         nbytes: tl.constexpr = B * D // 8
-        if B == 2 and D >= 32:
-            # 32-bit words hold sixteen 2-bit codes. Load each word once and
-            # expand it in registers instead of gathering per column.
+        if D >= 32 and (B == 2 or (B == 4 and STRIP <= 2)):
+            # 32-bit words hold a whole number of 2/4-bit codes. Load each
+            # word once and expand it in registers instead of gathering per
+            # column. Short strips favor a second word load; longer two-bit
+            # strips reuse the loaded words with a small gather.
             words: tl.constexpr = B * D // 32
             codes_per_word: tl.constexpr = 32 // B
             base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
@@ -1202,11 +1204,19 @@ if tl is not None:
                 payload = tl.load(base + w[None, :], valid[:, None], 0, eviction_policy="evict_first")
             else:
                 payload = tl.load(base + w[None, :], valid[:, None], 0)
-            following = tl.gather(
-                payload,
-                tl.broadcast_to(((w + 1) % words)[None, :], (token.shape[0], words)),
-                1,
-            )
+            if B == 2 and STRIP > 2:
+                following = tl.gather(
+                    payload,
+                    tl.broadcast_to(((w + 1) % words)[None, :], (token.shape[0], words)),
+                    1,
+                )
+            else:
+                if STREAM:
+                    following = tl.load(
+                        base + ((w + 1) % words)[None, :], valid[:, None], 0, eviction_policy="evict_first",
+                    )
+                else:
+                    following = tl.load(base + ((w + 1) % words)[None, :], valid[:, None], 0)
             lo = tl.reshape(
                 tl.broadcast_to(payload[:, :, None], (token.shape[0], words, codes_per_word)),
                 (token.shape[0], D),
@@ -1410,11 +1420,11 @@ if tl is not None:
             pin_book = KB == 2 or VB == 2
             k = _unseal_tile(
                 KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D,
-                KB == 4 or VB != 2 or (KB == 2 and VB == 2), stream, pin_book,
+                KB == 4 or VB != 2 or (KB == 2 and VB == 2), stream, pin_book, STRIP,
             )
             v = _unseal_tile(
                 VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4,
-                stream, pin_book,
+                stream, pin_book, STRIP,
             )
         if WIDE_DOT:
             score = tl.dot(q, tl.trans(_round_tf32(k)), input_precision="tf32") * SCALE
