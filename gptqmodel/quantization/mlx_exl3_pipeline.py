@@ -15,7 +15,7 @@ from functools import lru_cache
 
 import torch
 
-from ..utils.mlx_runtime import to_mx as _to_mx
+from ..utils.mlx_runtime import to_mx_many
 from ..utils.quant_metrics import relative_error_from_energies
 from .mlx_exl3 import exl3_pack_trellis_mlx
 from .mlx_exl3_fallback import exl3_fallback_quantize_mlx
@@ -60,10 +60,6 @@ def exl3_quantize_weight_mlx_to_torch(
 ):
     """Bridge Torch processor tensors through the native MLX EXL3 pipeline."""
 
-    from gptqmodel_nfx._mlx_bridge import to_mx
-
-    if weight.device.type == "mps":
-        torch.mps.synchronize()
     generator = torch.Generator(device="cpu").manual_seed(seed)
     input_signs = (
         (torch.randn(weight.shape[0], generator=generator).sign() + 1e-5)
@@ -78,10 +74,14 @@ def exl3_quantize_weight_mlx_to_torch(
     )
     # Keep the converted operands alive until the outputs have been copied
     # back: an MLX view over an MPS tensor must outlive its in-flight GPU work.
-    weight_mx = _to_mx(weight)
-    hessian_mx = _to_mx(hessian)
-    input_signs_mx = to_mx(input_signs[:, None])
-    output_signs_mx = to_mx(output_signs[None, :])
+    (
+        weight_mx,
+        hessian_mx,
+        input_signs_mx,
+        output_signs_mx,
+    ), _backing = to_mx_many(
+        (weight, hessian, input_signs[:, None], output_signs[None, :])
+    )
     result = exl3_quantize_weight_mlx(
         weight_mx,
         hessian_mx,

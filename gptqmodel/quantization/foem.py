@@ -22,7 +22,7 @@ from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
 from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
-from ..utils.mlx_runtime import to_mx as _to_mx
+from ..utils.mlx_runtime import to_mx_many
 from ..utils.p2p import safe_move_to
 from ..utils.torch import torch_sync
 from .gar import (
@@ -81,14 +81,11 @@ def _quantize_foem_weight_mlx_to_torch(
 
     from .mlx_foem import foem_quantize_weight_mlx
 
-    if weight.device.type == "mps":
-        torch.mps.synchronize()
     # Keep the converted operands alive until the residual copy below has
     # synchronized the MLX stream. Dropping an MLX array that aliases an MPS
     # tensor while its GPU work is still in flight releases the shared buffer
     # mid-kernel and the next ``mx.synchronize()`` never returns.
-    weight_mx = _to_mx(weight)
-    inverse_hessian_mx = _to_mx(inverse_hessian)
+    (weight_mx, inverse_hessian_mx), _backing = to_mx_many((weight, inverse_hessian))
     result = foem_quantize_weight_mlx(
         weight_mx,
         inverse_hessian_mx,

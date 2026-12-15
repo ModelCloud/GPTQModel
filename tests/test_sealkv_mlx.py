@@ -141,3 +141,41 @@ def test_sealkv_torch_wrappers_stay_on_metal(monkeypatch):
         chunk, "k", bits, book_mps, signs.float().to("mps"), torch.float16
     )
     assert decoded.device.type == "mps"
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_sealkv_torch_wrappers_match_cpu_values_on_metal():
+    """The MPS wrappers must feed real device values into MLX, not stale host bytes."""
+
+    from gptqmodel.utils import sealkv_mlx
+    from gptqmodel.utils.sealkv import _codec_tables
+
+    width, bits = 128, 2
+    signs, book = _codec_tables(width, 0, "cptc")
+    rows = torch.randn(1, 2, 16, width, dtype=torch.float16)
+
+    codes_cpu = sealkv_mlx.encode_torch(rows, bits, book.float())
+    codes_mps = sealkv_mlx.encode_torch(
+        rows.to("mps"), bits, book.float().to("mps")
+    )
+    assert torch.equal(codes_cpu, codes_mps.cpu())
+
+    chunk_cpu = {
+        "k_codes": codes_cpu,
+        "k_mean": torch.zeros(1, 2, 1, width // 2, dtype=torch.uint8),
+        "k_scale": torch.ones(1, 2, 16, 1, dtype=torch.float16),
+        "k_step": torch.ones(1, 2, 1, 1, dtype=torch.float16),
+    }
+    chunk_mps = {name: value.to("mps") for name, value in chunk_cpu.items()}
+    replay_cpu = sealkv_mlx.replay_torch(
+        chunk_cpu, "k", bits, book.float(), signs.float(), torch.float16
+    )
+    replay_mps = sealkv_mlx.replay_torch(
+        chunk_mps,
+        "k",
+        bits,
+        book.float().to("mps"),
+        signs.float().to("mps"),
+        torch.float16,
+    )
+    assert torch.equal(replay_cpu, replay_mps.cpu())

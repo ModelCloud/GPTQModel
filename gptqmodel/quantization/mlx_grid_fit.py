@@ -169,8 +169,6 @@ def fit_grid_mlx(
     ``None``, matching :func:`~gptqmodel.quantization.quantizer._finite_code_bounds`.
     """
 
-    import torch
-
     if mx is None:
         raise RuntimeError("mlx.core is not installed")
     if x.dim() != 2:
@@ -186,12 +184,9 @@ def fit_grid_mlx(
     )
     # ``contiguous()`` may enqueue a copy, so the flush comes after it; the
     # prepared tensors stay in scope until the kernel has been evaluated.
-    prepared = [t.detach().contiguous() for t in (x, scale_min_rows, limit_rows)]
-    if x.device.type == "mps":
-        torch.mps.synchronize()
-    from gptqmodel_torch.linalg._bridge import to_mx as _to_mx
+    from gptqmodel_torch.mlx_bridge import to_mx_many
 
-    arrays = [_to_mx(t) for t in prepared]
+    arrays, _backing = to_mx_many((x, scale_min_rows, limit_rows))
 
     kernel = _kernel(group)
     outputs = kernel(

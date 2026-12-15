@@ -53,6 +53,7 @@ from ._bridge import (
     metal_enabled,
     mx,
     to_mx,
+    to_mx_many,
     to_torch,
 )
 from .gemm import fp32_gemm
@@ -441,8 +442,7 @@ def _eigh_path(matrix: torch.Tensor, rtol, atol) -> torch.Tensor:
     scaled = vectors * reciprocal.unsqueeze(0)
     # Keep the MLX views alive until the result has been exported; dropping a
     # DLPack view before its GPU work is synchronized can stall the stream.
-    scaled_mx = to_mx(scaled)
-    vectors_mx = to_mx(vectors)
+    (scaled_mx, vectors_mx), _backing = to_mx_many((scaled, vectors))
     result = fp32_gemm(scaled_mx, vectors_mx, transpose_b=True)
     return to_torch(result, like=matrix)
 

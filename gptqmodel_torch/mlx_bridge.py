@@ -133,18 +133,11 @@ def _rebuild(tensor: torch.Tensor, target):
     return mx.view(packed, dtype=target).reshape(tuple(tensor.shape))
 
 
-def to_mx(tensor: torch.Tensor):
-    """Return an MLX array for ``tensor`` with the dtype resolved explicitly.
-
-    A host tensor is copied into MLX-owned memory; a Metal tensor is a
-    zero-copy DLPack view. The caller must keep that view alive until every
-    MLX operation reading it has been synchronized: dropping it while GPU
-    work is still in flight can stall the next ``mx.synchronize()``.
-    """
+def _to_mx_one(tensor: torch.Tensor):
+    """Convert one detached, contiguous tensor to MLX without flushing MPS."""
 
     import mlx.core as mx
 
-    tensor = tensor.detach().contiguous()
     target = _mlx_dtype(tensor.dtype)
 
     # float64 has no GPU representation: the array can be built but not
@@ -158,13 +151,53 @@ def to_mx(tensor: torch.Tensor):
     if tensor.device.type == "cpu":
         return mx.array(tensor)
 
-    if tensor.device.type == "mps":
-        torch.mps.synchronize()
     result = mx.from_dlpack(tensor)
     if result.dtype == target:
         return result
     # The protocol narrowed or retyped the buffer; do not trust it.
     return _rebuild(tensor, target)
+
+
+def to_mx(tensor: torch.Tensor):
+    """Return an MLX array for ``tensor`` with the dtype resolved explicitly.
+
+    A host tensor is copied into MLX-owned memory; a Metal tensor is a
+    zero-copy DLPack view. The caller must keep that view alive until every
+    MLX operation reading it has been synchronized: dropping it while GPU
+    work is still in flight can stall the next ``mx.synchronize()``.
+    """
+
+    tensor = tensor.detach().contiguous()
+    if tensor.device.type == "mps":
+        torch.mps.synchronize()
+    return _to_mx_one(tensor)
+
+
+def to_mx_many(tensors):
+    """Convert several tensors to MLX with a single MPS flush.
+
+    Repeated operands share one conversion. Returns ``(arrays, backing)`` in
+    input order; ``backing`` holds the contiguous torch tensors the arrays
+    alias and must stay in scope until the MLX work reading them is
+    synchronized.
+    """
+
+    unique = []
+    slots = {}
+    index_of = []
+    for tensor in tensors:
+        key = id(tensor)
+        slot = slots.get(key)
+        if slot is None:
+            slot = len(unique)
+            slots[key] = slot
+            unique.append(tensor.detach().contiguous())
+        index_of.append(slot)
+
+    if any(tensor.device.type == "mps" for tensor in unique):
+        torch.mps.synchronize()
+    arrays = [_to_mx_one(tensor) for tensor in unique]
+    return [arrays[slot] for slot in index_of], unique
 
 
 def copy_to_torch(array, *, device=None, dtype=None) -> torch.Tensor:
@@ -196,10 +229,14 @@ def copy_to_torch(array, *, device=None, dtype=None) -> torch.Tensor:
         result = torch.frombuffer(raw, dtype=natural).reshape(shape)
     else:
         result = torch.empty(shape, dtype=natural)
-    if dtype is not None:
+    if dtype is not None and result.dtype != dtype:
         result = result.to(dtype=dtype)
     if device is not None:
-        result = result.to(device=device)
+        target = torch.device(device)
+        # ``result`` is already a CPU tensor; moving to another CPU device
+        # would only add a copy without changing where the data lives.
+        if target.type != "cpu":
+            result = result.to(device=target)
     return result
 
 
@@ -212,15 +249,19 @@ def move_to_torch(array, *, device=None, dtype=None) -> torch.Tensor:
     to hit their speed target.
     """
 
-    if device is not None and torch.device(device).type == "cpu":
-        return copy_to_torch(array, device=device, dtype=dtype)
+    target = None if device is None else torch.device(device)
+    if target is not None and target.type == "cpu":
+        return copy_to_torch(array, device=target, dtype=dtype)
     # ``torch.from_dlpack`` synchronizes the producing MLX stream itself; a
     # blanket ``mx.synchronize()`` can block on an unrelated stuck stream.
     result = torch.from_dlpack(array)
-    if dtype is not None:
+    if dtype is not None and result.dtype != dtype:
         result = result.to(dtype=dtype)
-    if device is not None:
-        result = result.to(device=device)
+    if target is not None and (
+        result.device.type != target.type
+        or (target.index is not None and result.device.index != target.index)
+    ):
+        result = result.to(device=target)
     return result
 
 
@@ -268,5 +309,6 @@ __all__ = [
     "copy_to_torch",
     "move_to_torch",
     "to_mx",
+    "to_mx_many",
     "to_torch",
 ]

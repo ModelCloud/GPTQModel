@@ -94,7 +94,7 @@ from ._bridge import (
     metal_enabled,
     same_device,
     same_float_dtype,
-    to_mx,
+    to_mx_many,
     to_torch,
 )
 
@@ -452,15 +452,16 @@ def solve_triangular(
     for size in batch_shape:
         batch *= size
 
-    a = _reshape(to_mx(A), (batch, n, n))
+    (a_mx, b_mx), _backing = to_mx_many((A, B))
+    a = _reshape(a_mx, (batch, n, n))
     if left:
         k = B.shape[-1]
-        b = _reshape(to_mx(B), (batch, n, k))
+        b = _reshape(b_mx, (batch, n, k))
         x = _solve_left(a, b, upper=upper, unitriangular=unitriangular)[:, :, :k]
         out = _reshape(x, batch_shape + (n, k))
     else:
         k = B.shape[-2]
-        b = _reshape(to_mx(B), (batch, k, n))
+        b = _reshape(b_mx, (batch, k, n))
         # X A = B  <=>  A^T X^T = B^T, so the lower solver handles either
         # orientation without a second Metal kernel.
         at = _contiguous(_swapaxes(a, 1, 2))
@@ -509,8 +510,7 @@ def _solve_batched_host(A: torch.Tensor, B: torch.Tensor, *, upper: bool) -> tor
     """
 
     mx = _mx()
-    a = to_mx(A)
-    b = to_mx(_blocked_rows_contiguous(B))
+    (a, b), _backing = to_mx_many((A, _blocked_rows_contiguous(B)))
     with mx.stream(mx.cpu):
         solution = mx.linalg.solve_triangular(a, b, upper=upper)
         mx.eval(solution)

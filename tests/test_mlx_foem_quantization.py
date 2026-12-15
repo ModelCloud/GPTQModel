@@ -556,12 +556,18 @@ def test_foem_mlx_bridge_keeps_inputs_alive_until_outputs_convert(monkeypatch):
     weight = torch.zeros((2, 32), dtype=torch.float32)
     factor = torch.eye(32, dtype=torch.float32)
     views = []
+    backings = []
 
-    def fake_to_mx(tensor):
-        del tensor
-        view = _View()
-        views.append(weakref.ref(view))
-        return view
+    def fake_to_mx_many(tensors):
+        del tensors
+        arrays = []
+        for _ in range(2):
+            view = _View()
+            views.append(weakref.ref(view))
+            arrays.append(view)
+        backing = [_View(), _View()]
+        backings.extend(weakref.ref(item) for item in backing)
+        return arrays, backing
 
     def fake_quantize(weight_mx, inverse_mx, **kwargs):
         del kwargs
@@ -576,9 +582,12 @@ def test_foem_mlx_bridge_keeps_inputs_alive_until_outputs_convert(monkeypatch):
         assert all(ref() is not None for ref in views), (
             "an MLX input view was released before the outputs were converted"
         )
+        assert all(ref() is not None for ref in backings), (
+            "an input backing tensor was released before the outputs were converted"
+        )
         return torch.zeros((2, 32), dtype=torch.float32)
 
-    monkeypatch.setattr(foem_module, "_to_mx", fake_to_mx)
+    monkeypatch.setattr(foem_module, "to_mx_many", fake_to_mx_many)
     monkeypatch.setattr(foem_module, "_mlx_array_to_torch", fake_to_torch)
     monkeypatch.setattr(
         mlx_foem, "foem_quantize_weight_mlx", fake_quantize

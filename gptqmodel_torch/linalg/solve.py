@@ -40,7 +40,7 @@ from ._bridge import (
     metal_enabled,
     mx,
     same_device,
-    to_mx,
+    to_mx_many,
     to_torch,
 )
 from .gemm import _batched_gemm, _index
@@ -471,8 +471,9 @@ def _solve_metal(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:
 
     batch = int(prod(A.shape[:-2])) if A.dim() > 2 else 1
     k = int(B.shape[-1])
-    a = to_mx(A).reshape(batch, n, n)
-    b = to_mx(B).reshape(batch, n, k)
+    (a, b), _backing = to_mx_many((A, B))
+    a = a.reshape(batch, n, n)
+    b = b.reshape(batch, n, k)
     if n <= FUSED_MAX:
         x = _fused_solve(a, b, batch=batch, n=n, k=k)
     else:

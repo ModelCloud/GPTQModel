@@ -623,16 +623,20 @@ def optimize_paro_linear_mlx_to_torch(
 
     from .paro.optimization import ParoOptimizationResult
 
-    if weight.device.type == "mps":
-        torch.mps.synchronize()
     input_rows = inputs.detach().float().reshape(-1, inputs.shape[-1]).contiguous()
-    from gptqmodel_torch.linalg._bridge import to_mx as _to_mx
+    from gptqmodel_torch.mlx_bridge import to_mx_many
 
     # Keep the converted operands alive until the outputs have been moved
     # back: an MLX view over an MPS tensor must outlive its GPU work.
-    weight_mx = _to_mx(weight.detach().float())
-    bias_mx = None if bias is None else _to_mx(bias.detach().float())
-    input_rows_mx = _to_mx(input_rows)
+    tensors = [weight.detach().float(), input_rows]
+    if bias is not None:
+        tensors.insert(1, bias.detach().float())
+    converted, _backing = to_mx_many(tensors)
+    if bias is None:
+        weight_mx, input_rows_mx = converted
+        bias_mx = None
+    else:
+        weight_mx, bias_mx, input_rows_mx = converted
     result = optimize_paro_linear_mlx(
         weight_mx,
         bias_mx,
