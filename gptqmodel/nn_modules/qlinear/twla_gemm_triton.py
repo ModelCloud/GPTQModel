@@ -44,6 +44,12 @@ _TILES = {
 }
 
 
+#: Largest column tile for the activation-narrowing kernel. Triton unrolls
+#: ``tl.arange(0, BLOCK_K)``; a 65536-wide tile took minutes to compile while
+#: a 4096-wide tile compiles in about a second and loops over the row.
+_NARROW_BLOCK_K = 4096
+
+
 def twla_gemm_tile(
     rows: int, family: str, dtype: torch.dtype = torch.float16
 ) -> tuple[int, int, int, int]:
@@ -249,13 +255,20 @@ def _narrow_rotated_activations_kernel(
     BLOCK_K: tl.constexpr,
 ):
     row = tl.program_id(0)
-    columns = tl.arange(0, BLOCK_K)
-    values = tl.load(x_ptr + row * stride_xm + columns * stride_xk, mask=columns < K, other=0.0)
-    narrowed = values.to(tl.float16)
-    tl.store(narrow_ptr + row * K + columns, narrowed, mask=columns < K)
-    outside_range = (tl.abs(narrowed) == float("inf")) | ((values != 0.0) & (narrowed == 0.0))
-    wide = tl.sum(outside_range.to(tl.int32), 0) > 0
-    tl.store(wide_rows_ptr + row, wide)
+    wide = 0
+    for k0 in range(0, K, BLOCK_K):
+        columns = k0 + tl.arange(0, BLOCK_K)
+        mask = columns < K
+        values = tl.load(
+            x_ptr + row * stride_xm + columns * stride_xk, mask=mask, other=0.0
+        )
+        narrowed = values.to(tl.float16)
+        tl.store(narrow_ptr + row * K + columns, narrowed, mask=mask)
+        outside_range = (tl.abs(narrowed) == float("inf")) | (
+            (values != 0.0) & (narrowed == 0.0)
+        )
+        wide += tl.sum(outside_range.to(tl.int32), 0)
+    tl.store(wide_rows_ptr + row, wide > 0)
 
 
 def _narrow_rotated_activations(x):
@@ -269,7 +282,7 @@ def _narrow_rotated_activations(x):
     with torch.cuda.device(x.device):
         _narrow_rotated_activations_kernel[(rows,)](
             x, narrowed, wide_rows, columns, *x.stride(),
-            BLOCK_K=triton.next_power_of_2(columns),
+            BLOCK_K=min(triton.next_power_of_2(columns), _NARROW_BLOCK_K),
         )
     return narrowed, wide_rows
 
