@@ -136,7 +136,12 @@ def test_published_granite_h_tiny_headers():
         model = StandaloneGraniteMoeHybrid(config)
     shapes, _ = _source_shapes(model)
     assert model.lm_head.weight is model.model.token_embedding.weight
-    shapes = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
+    shapes = {
+        default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
+            ".shared_experts.", ".shared_mlp."
+        ): shape
+        for name, shape in shapes.items()
+    }
     shapes.pop("lm_head.weight")  # The release serializes only its tied embedding.
     for i in range(config["num_hidden_layers"]):
         prefix = f"model.layers.{i}.block_sparse_moe"

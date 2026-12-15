@@ -15,7 +15,7 @@ The file builds the installed ``GraniteMoeHybridForCausalLM`` from a tiny
 config on ``meta`` and runs the same Defuser conversion as the loader. It also
 pins the AWQ policy: the state-space path between ``in_proj`` and ``out_proj``
 is not a homogenous linear boundary, and the post-attention norm feeds a
-``shared_mlp`` consumer outside the MoE replay boundary.
+``shared_experts`` consumer outside the MoE replay boundary.
 """
 
 from __future__ import annotations
@@ -221,8 +221,8 @@ def test_awq_post_attention_norm_is_not_a_scale_source(case):
     """The MoE source feeds three consumers but the replay boundary is one block.
 
     ``post_attention_layernorm`` drives the router, the routed experts and
-    ``shared_mlp``. The group's ``module2inspect`` is the MoE block, which does
-    not contain ``shared_mlp``, so compensating only the router and the experts
+    ``shared_experts``. The group's ``module2inspect`` is the MoE block, which does
+    not contain ``shared_experts``, so compensating only the router and the experts
     still changes the shared branch (measured 1.5e-2 relative logit drift on a
     tiny model). The declaration must refuse the fold; every projection still
     quantizes plainly.
@@ -236,8 +236,8 @@ def test_awq_post_attention_norm_is_not_a_scale_source(case):
             "block_sparse_moe.experts.0.gate",
             "block_sparse_moe.experts.0.up",
             "block_sparse_moe.experts.0.down",
-            "shared_mlp.input_linear",
-            "shared_mlp.output_linear",
+            "shared_experts.input_linear",
+            "shared_experts.output_linear",
         ):
             assert name in case.quantized, name
 
