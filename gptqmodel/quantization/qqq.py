@@ -29,6 +29,7 @@ from ..quantization.quantizer import (
     _lane_aligned,
     _mse_shrink_grid,
     _neutralize_dead_columns,
+    _shrink_grid_factors,
 )
 from ..utils import setup_logger
 from ..utils.device import get_device
@@ -231,9 +232,12 @@ class Quantizer(nn.Module):
         else:
             x = x.flatten().unsqueeze(0)
 
-        tmp = torch.zeros(x.shape[0], device=dev)
-        xmin = torch.minimum(x.min(1)[0], tmp)
-        xmax = torch.maximum(x.max(1)[0], tmp)
+        xmin, xmax = torch.aminmax(x, dim=1)
+        if xmin.dtype not in (torch.float32, torch.float64):
+            xmin = xmin.to(torch.float32)
+            xmax = xmax.to(torch.float32)
+        xmin.clamp_(max=0)
+        xmax.clamp_(min=0)
 
         if self.sym:
             # The symmetric zero point below is fixed at ``(maxq + 1) // 2``,
@@ -244,8 +248,8 @@ class Quantizer(nn.Module):
             xmax = torch.maximum(torch.abs(xmin), xmax)
             xmin = -xmax
         both_zero = (xmin == 0) & (xmax == 0)
-        xmin = torch.where(both_zero, xmin - 1, xmin)
-        xmax = torch.where(both_zero, xmax + 1, xmax)
+        xmin = torch.where(both_zero, -1.0, xmin)
+        xmax = torch.where(both_zero, 1.0, xmax)
 
         if self._maxq_value < 0:
             self.scale = xmax
@@ -272,11 +276,7 @@ class Quantizer(nn.Module):
                 groupwise = self.groupsize == -1 and self.sym
                 # ``1 - i/grid`` in host float, rounded to ``xmin``'s dtype,
                 # reproduces the values the per-step loop got from ``p * xmin``.
-                p = torch.tensor(
-                    [1 - i / self.grid for i in range(steps)],
-                    dtype=xmin.dtype,
-                    device=dev,
-                ).unsqueeze(1)
+                p = _shrink_grid_factors(steps, self.grid, xmin.dtype, dev)
                 xmin1 = p * xmin.unsqueeze(0)
                 xmax1 = p * xmax.unsqueeze(0)
                 if self._maxq_value < 0:

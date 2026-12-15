@@ -5,8 +5,10 @@
 
 # adapted from @qwopqwop200 's [GPTQ-for-LLaMa](https://github.com/qwopqwop200/GPTQ-for-LLaMa/tree/cuda), which itself is based on [gptq](https://github.com/IST-DASLab/gptq)
 
+import ctypes
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Optional, Union
 
 import torch
@@ -196,8 +198,11 @@ def _affine_scale(
     """
 
     span = xmax - xmin
-    wide_span = torch.isfinite(xmax) & torch.isfinite(xmin) & torch.isinf(span)
-    return torch.where(wide_span, xmax / maxq - xmin / maxq, span / maxq)
+    # An overflowing subtraction can only be ``inf`` when at least one endpoint
+    # is finite or infinite in the opposite direction; in every such case the
+    # divided form produces the same ``+/-inf`` as ``span / maxq``. Keeping the
+    # test to one ``isinf`` removes three per-group kernels from the fit.
+    return torch.where(torch.isinf(span), xmax / maxq - xmin / maxq, span / maxq)
 
 
 def _replace_zero_scale(
@@ -217,7 +222,7 @@ def _replace_zero_scale(
         zero_mask = scale == 0
     safe_scale = torch.where(
         zero_mask,
-        torch.full_like(scale, torch.finfo(scale.dtype).tiny),
+        torch.finfo(scale.dtype).tiny,
         scale,
     )
     if zero is None:
@@ -227,7 +232,7 @@ def _replace_zero_scale(
     # valid zero points, but pin undefined lanes to zero so the result stays
     # finite.
     undefined_zero = zero_mask & ~torch.isfinite(zero)
-    safe_zero = torch.where(undefined_zero, torch.zeros_like(zero), zero)
+    safe_zero = torch.where(undefined_zero, 0.0, zero)
     return safe_scale, safe_zero
 
 
@@ -338,9 +343,35 @@ def finite_grid_steps(
     ULP, admitting a step whose multiply-back reconstruction exceeds the limit;
     step down whenever ``scale * steps > limit``.
     """
-    limit = torch.as_tensor(value_limit, dtype=scale.dtype, device=scale.device)
-    steps = torch.floor(limit / scale).clamp_min(0)
+    if isinstance(value_limit, torch.Tensor):
+        limit = value_limit.to(dtype=scale.dtype, device=scale.device)
+    else:
+        limit = _scalar_limit_tensor(value_limit, scale)
+    steps = torch.floor(limit / scale)
     return torch.where(scale * steps > limit, steps - 1, steps).clamp_min(0)
+
+
+def _rounded_scalar(value: float | int, dtype: torch.dtype) -> float:
+    """Round a Python scalar to ``dtype`` on the host."""
+
+    if dtype is torch.float32:
+        return ctypes.c_float(float(value)).value
+    # ``torch.full`` rejects an out-of-range Python float, while a host
+    # conversion saturates to ``inf`` exactly like the original device scalar.
+    return torch.as_tensor(value, dtype=dtype).item()
+
+
+def _scalar_limit_tensor(value_limit: float | int, scale: torch.Tensor) -> torch.Tensor:
+    """Return a scalar limit on ``scale``'s device without a synchronous copy.
+
+    ``torch.as_tensor(python_scalar, device="cuda")`` performs a blocking
+    host-to-device copy, which drains the stream when it runs once per group.
+    Filling a 0-dim tensor from the host-rounded scalar keeps the same operand
+    dtype and tensor/tensor arithmetic while enqueueing asynchronously.
+    """
+
+    rounded = _rounded_scalar(value_limit, scale.dtype)
+    return torch.full((), rounded, dtype=scale.dtype, device=scale.device)
 
 
 def _finite_code_bounds(
@@ -369,20 +400,28 @@ def _finite_code_bounds(
     if value_limit is None or maxq_value < 0:
         return None, None
 
-    limit = _value_limit_like(value_limit, scale)
-    limit = torch.as_tensor(limit, dtype=scale.dtype, device=scale.device)
-    usable = torch.isfinite(scale) & (scale > 0) & torch.isfinite(limit) & (limit >= 0)
-    # A non-finite scale is a different defect; leave the full grid visible to
-    # validation instead of inventing a constraint from it.
-    safe_scale = torch.where(usable, scale, torch.ones_like(scale))
-    safe_limit = torch.where(usable, limit, torch.zeros_like(limit))
-
-    steps = finite_grid_steps(safe_scale, safe_limit)
-    steps = torch.where(
-        usable,
-        steps,
-        torch.full_like(steps, float(maxq_value)),
-    )
+    if isinstance(value_limit, torch.Tensor):
+        limit = _value_limit_like(value_limit, scale)
+        usable = (
+            torch.isfinite(scale) & (scale > 0)
+            & torch.isfinite(limit) & (limit >= 0)
+        )
+        steps = torch.floor(limit / scale)
+        steps = torch.where(scale * steps > limit, steps - 1, steps)
+        steps = torch.where(usable, steps, float(maxq_value))
+    else:
+        # Weight fits pass the replay dtype's maximum as a Python float. A
+        # device scalar would synchronize the stream on every group, so keep
+        # the host-rounded value and fill a 0-dim operand asynchronously.
+        rounded = _rounded_scalar(value_limit, scale.dtype)
+        if math.isfinite(rounded) and rounded >= 0.0:
+            limit = torch.full((), rounded, dtype=scale.dtype, device=scale.device)
+            usable = torch.isfinite(scale) & (scale > 0)
+            steps = torch.floor(limit / scale)
+            steps = torch.where(scale * steps > limit, steps - 1, steps)
+            steps = torch.where(usable, steps, float(maxq_value))
+        else:
+            steps = torch.full_like(scale, float(maxq_value))
 
     if requires_groupwise_processing:
         lo = torch.clamp(-steps, min=-maxq_value)
@@ -392,8 +431,7 @@ def _finite_code_bounds(
         hi = torch.clamp(zero + steps, 0, maxq_value)
     # A zero point outside ``[0, maxq]`` is a broken grid, not a finite-range
     # case; keep the range non-empty so the clamp cannot invert its bounds.
-    lo = torch.minimum(lo, hi)
-    return lo, hi
+    return torch.minimum(lo, hi), hi
 
 
 def narrowing_loses_codes(weight_dtype: torch.dtype, bits: int, sym: bool) -> bool:
@@ -670,6 +708,28 @@ def _adjacent_zero_point(
     return torch.where(primary == lower, upper, lower)
 
 
+@lru_cache(maxsize=64)
+def _shrink_grid_factors(
+    steps: int,
+    grid: int,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    """Return the cached ``1 - i / grid`` shrink factors on ``device``.
+
+    The factors depend only on the candidate count, grid and dtype, so building
+    them from a Python list on every fit repeated a synchronous host-to-device
+    copy for every group. The returned tensor is read-only for callers.
+    """
+
+    with torch.inference_mode(False):
+        return torch.tensor(
+            [1 - i / grid for i in range(steps)],
+            dtype=dtype,
+            device=device,
+        ).unsqueeze(1)
+
+
 def _mse_shrink_candidates(
     xmin: torch.Tensor,
     xmax: torch.Tensor,
@@ -701,11 +761,7 @@ def _mse_shrink_candidates(
     dev = xmin.device
     # ``1 - i/grid`` in host float, rounded to ``xmin``'s dtype, reproduces
     # the values the per-step loop got from ``p * xmin``.
-    p = torch.tensor(
-        [1 - i / grid for i in range(steps)],
-        dtype=xmin.dtype,
-        device=dev,
-    ).unsqueeze(1)
+    p = _shrink_grid_factors(steps, grid, xmin.dtype, dev)
     xmin1 = p * xmin.unsqueeze(0)
     xmax1 = p * xmax.unsqueeze(0)
     if maxq_value < 0:
@@ -966,13 +1022,19 @@ class Quantizer(nn.Module):
                 self.code_hi = self.code_hi.reshape(shape)
             return
 
-        tmp = torch.zeros(x.shape[0], device=dev)
         # ``aminmax`` returns both extremes from a single reduction pass; the
         # separate ``min(dim=1)``/``max(dim=1)`` pair also materializes the
         # arg-min/arg-max indices that the range search never consumes.
         xmin_raw, xmax_raw = torch.aminmax(x, dim=1)
-        xmin = torch.minimum(xmin_raw, tmp)
-        xmax = torch.maximum(xmax_raw, tmp)
+        # A float32 zero template widens half-precision reductions before the
+        # clamp, matching the promotion the range math has always used.
+        if xmin_raw.dtype not in (torch.float32, torch.float64):
+            xmin_raw = xmin_raw.to(torch.float32)
+            xmax_raw = xmax_raw.to(torch.float32)
+        xmin_raw.clamp_(max=0)
+        xmax_raw.clamp_(min=0)
+        xmin = xmin_raw
+        xmax = xmax_raw
 
         if self.qcfg.sym:
             # A symmetric grid stores the fixed zero point ``(maxq + 1) // 2``,
@@ -991,8 +1053,8 @@ class Quantizer(nn.Module):
         # proves the whole range is zero.  The non-symmetric path needs both
         # comparisons because an all-negative group has ``xmax == 0``.
         both_zero = xmax == 0 if self.qcfg.sym else (xmin == 0) & (xmax == 0)
-        xmin = torch.where(both_zero, xmin - 1, xmin)
-        xmax = torch.where(both_zero, xmax + 1, xmax)
+        xmin = torch.where(both_zero, -1.0, xmin)
+        xmax = torch.where(both_zero, 1.0, xmax)
 
         if self._maxq_value < 0:
             self.scale = xmax
