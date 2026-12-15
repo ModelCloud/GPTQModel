@@ -46,6 +46,7 @@ def test_defaults_are_the_retired_environment_defaults():
         "bitsandbytes_cpu_int8_dense": True,
         "bitsandbytes_triton": False,
         "disable_bitblas": False,
+        "bitblas_enable_tuning": None,
         "gsq_disable_cuda_relaxation": False,
         "gsq_disable_hip_relaxation": False,
         "cpu_workers": None,

@@ -61,7 +61,12 @@ _BOOL_FIELDS = (
     "gsq_disable_hip_relaxation",
 )
 
-_OPTIONAL_BOOL_FIELDS = ("torch_triton_dequant", "gguf_cpp_native_matmul", "compiler_cache")
+_OPTIONAL_BOOL_FIELDS = (
+    "torch_triton_dequant",
+    "gguf_cpp_native_matmul",
+    "compiler_cache",
+    "bitblas_enable_tuning",
+)
 
 # A GGUF dequant target is a Torch execution device, not a hardware family:
 # ROCm is addressed through Torch's ``cuda`` spelling, as everywhere else.
@@ -241,6 +246,9 @@ class KernelConfig:
     bitsandbytes_cpu_int8_dense: bool = True
     bitsandbytes_triton: bool = False
     disable_bitblas: bool = False
+    # BitBLAS autotuning. ``None`` keeps the historical default: off while
+    # repacking GPTQ weights, on when loading a BitBLAS checkpoint.
+    bitblas_enable_tuning: Optional[bool] = None
 
     # GSQ fused relaxation. Replace ``GPTQMODEL_GSQ_DISABLE_*_RELAXATION``.
     gsq_disable_cuda_relaxation: bool = False
