@@ -487,6 +487,9 @@ def test_native_linear_matches_fp64_and_keeps_packed_state(cptc_gpu, dtype, rows
             calls.append("decode")
             return ops.decode(*args)
 
+        def repair(self, *args):
+            return ops.repair(*args)
+
     monkeypatch.setattr("gptqmodel.nn_modules.qlinear.cptc.native_ops", lambda _: NativeCalls())
     for _ in range(3):
         result = layer(x).cpu()
@@ -733,6 +736,72 @@ def test_bf16_native_unscaled_dot_overflow(cptc_gpu):
     x = torch.full((1, 128), 2.0**127, dtype=torch.bfloat16, device=device)
     y = ops.mma(x, packed, table, coeffs, scales, spec.bits, spec.trellis_depth, spec.shift)
     torch.testing.assert_close(y.cpu(), torch.full((1, 2), 256.0), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("rows", (1, 16, 17))
+@pytest.mark.parametrize("codebook_format", (CPTC_CODEBOOK_E2M5, CPTC_CODEBOOK_BF16))
+def test_bf16_finite_bias_cancels_fp32_product_overflow(device, rows, codebook_format):
+    if device == "cuda":
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA unavailable")
+        if not cptc.native_supported(torch.device("cuda", torch.cuda.current_device())):
+            pytest.skip("CPTC native kernels require CUDA SM80+ or ROCm RDNA4")
+    layer = CPTCLinear(4, 128, 4, bias=True, codebook_format=codebook_format).to(device)
+    if codebook_format == CPTC_CODEBOOK_E2M5:
+        layer.cptc_table.fill_(32)  # +1.0 in E2M5
+        layer.cptc_scale_bits.fill_(torch.tensor(8.0).view(torch.int32).item())
+    else:
+        layer.cptc_table.fill_(torch.tensor(8.0, dtype=torch.bfloat16).view(torch.int16).item())
+    layer.cptc_packed.zero_()
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), device=device))
+    # Every row sums 128 * 8 * 2**118 = 2**128, which overflows FP32. The
+    # stored bias brings the exact result back to 2**120, which fits BF16.
+    layer.bias.fill_(-(2.0**128 - 2.0**120))
+    layer.post_init()
+    x = torch.full((rows, 128), 2.0**118, dtype=torch.bfloat16, device=device)
+    expected = torch.full((rows, 4), 2.0**120, dtype=torch.bfloat16, device=device)
+    with torch.inference_mode():
+        actual = layer(x)
+    assert actual.dtype == torch.bfloat16
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("rows", (1, 17))
+def test_bf16_instream_scales_recover_cancelled_fp32_overflow(cptc_gpu, rows):
+    device, ops = cptc_gpu
+    bits, block_size, depth = 4, 128, 16
+    spec = CPTCSpec(bits, depth, block_size=block_size)
+    codes = torch.tensor([[128, 128]] * 4, dtype=torch.uint8, device=device)
+    values = torch.ones(1 << depth, device=device)
+    packed = pack_states(encode_parity(torch.zeros((4, block_size), device=device), values, spec, ops, codes), spec)
+    layer = CPTCLinear(
+        bits,
+        block_size,
+        4,
+        bias=True,
+        trellis_depth=depth,
+        block_size=block_size,
+        codebook_format=CPTC_CODEBOOK_INSTREAM,
+    ).to(device)
+    layer.cptc_packed.copy_(packed.reshape_as(layer.cptc_packed))
+    layer.cptc_table.fill_(32)  # +1.0 in E2M5
+    layer.cptc_coeffs.copy_(torch.tensor(spec.coefficients(), device=device))
+    layer.cptc_scale_anchor_bits.view(torch.float32).fill_(1.0)
+    layer.post_init()
+    sum_codes = layer.dequantize_weight()[0].double().sum().item()
+    x = torch.full((rows, block_size), 2.0**118, dtype=torch.bfloat16, device=device)
+    target_dot = 2.0**128 + 2.0**118
+    layer.cptc_scale_anchor_bits.view(torch.float32).fill_(target_dot / (2.0**118 * sum_codes))
+    layer.bias.fill_(-(target_dot - 2.0**120))
+    layer.post_init()
+    with torch.inference_mode():
+        actual = layer(x)
+    weight = layer.dequantize_weight()
+    expected = (x.double() @ weight.double().T + layer.bias.double()).to(torch.bfloat16)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_config_format_resolution_and_architecture(monkeypatch):
