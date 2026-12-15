@@ -140,10 +140,10 @@ class PrismaticForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         self.language_model.set_output_embeddings(new_embeddings)
 
     def get_decoder(self):
-        return self.language_model.get_decoder()
+        return self.language_model.model
 
     def set_decoder(self, decoder):
-        self.language_model.set_decoder(decoder)
+        self.language_model.model = decoder
 
     def resize_token_embeddings(self, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True, **kwargs):
         embedding = self.language_model.resize_token_embeddings(

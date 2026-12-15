@@ -845,10 +845,10 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         self.language_model.set_output_embeddings(new_embeddings)
 
     def set_decoder(self, decoder):
-        self.language_model.set_decoder(decoder)
+        self.language_model.model = decoder
 
     def get_decoder(self):
-        return self.language_model.get_decoder()
+        return self.language_model.model
 
     def resize_token_embeddings(self, new_num_tokens: int | None = None, pad_to_multiple_of=None) -> nn.Embedding:
         model_embeds = self.language_model.resize_token_embeddings(new_num_tokens, pad_to_multiple_of)
