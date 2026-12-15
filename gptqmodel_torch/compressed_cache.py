@@ -60,7 +60,6 @@ class CompressedCacheMixin:
         capacity = max(capacity, candidates) if initialized else candidates
         write_offsets = torch.arange(candidates, device=states.device)
         histories = []
-        max_width = 0
         for req, first, values in zip(self.requests, past_groups, states):
             page = req.pages[-1]
             record = page.layers.get(stream)
@@ -76,19 +75,42 @@ class CompressedCacheMixin:
                 record.end_group = torch.maximum(record.end_group, first + candidates)
             history = [p.layers[stream] for p in req.pages if stream in p.layers]
             histories.append(history)
-            max_width = max(max_width, *(entry.values.size(0) for entry in history))
 
         if tail is not None:
             self._write_state(("compression_tail", layer_idx, name), tail)
 
-        # Extra slots receive unused page entries. Unique destinations avoid
-        # duplicate scatter writes or a host synchronization to read row lengths.
-        merged = states.new_zeros((len(histories), capacity + max_width, *states.shape[2:]))
-        offsets = torch.arange(max_width, device=states.device)
+        # Merge each row's page histories with a constant number of tensor ops.
+        # Later pages overwrite earlier pages at overlapping group indices, so a
+        # stable sort keeps history order and the last duplicate writer wins.
+        tail_shape = states.shape[2:]
+        device = states.device
+        merged = states.new_zeros((len(histories), capacity, *tail_shape))
         for row, history in zip(merged, histories):
-            for entry in history:
-                local = offsets[: entry.values.size(0)]
-                indices = entry.first_group + local
-                live = (indices < entry.end_group) & (indices < capacity)
-                row.index_copy_(0, torch.where(live, indices, capacity + local), entry.values)
-        return merged[:, :capacity].contiguous()
+            if not history:
+                continue
+            widths = [entry.values.size(0) for entry in history]
+            total = sum(widths)
+            firsts = torch.stack([entry.first_group for entry in history]).to(device=device)
+            ends = torch.stack([entry.end_group for entry in history]).to(device=device)
+            width_tensor = torch.tensor(widths, dtype=torch.long, device=device)
+            offsets = torch.cumsum(width_tensor, 0) - width_tensor
+            positions = torch.arange(total, device=device)
+            local = positions - torch.repeat_interleave(offsets, width_tensor)
+            indices = torch.repeat_interleave(firsts, width_tensor) + local
+            live_ends = torch.repeat_interleave(ends, width_tensor)
+            values = torch.cat([entry.values for entry in history], dim=0)
+            live = (indices < live_ends) & (indices < capacity)
+            keys = torch.where(live, indices, capacity + positions)
+            sorted_keys, order = torch.sort(keys, stable=True)
+            is_last = torch.ones_like(sorted_keys, dtype=torch.bool)
+            if total > 1:
+                is_last[:-1] = sorted_keys[:-1] != sorted_keys[1:]
+            # Keep each live index's last writer; move all other slots to unique
+            # discarded sentinel positions.
+            final_keys = torch.where(
+                is_last & (sorted_keys < capacity), sorted_keys, capacity + positions[order]
+            )
+            buffer = states.new_zeros((capacity + total, *tail_shape))
+            buffer.index_copy_(0, final_keys, values[order])
+            row.copy_(buffer[:capacity])
+        return merged
