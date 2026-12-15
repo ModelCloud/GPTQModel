@@ -253,6 +253,49 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
+def test_packed_attention_internal_aligned_matches_checked_path():
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils.sealkv import _decode_append
+
+    torch.manual_seed(19)
+    dim, qheads, heads, batch, blocks = 128, 32, 8, 1, 4
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    tail = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    source = torch.randn(batch, heads, blocks * layer.block_size, dim, **opts)
+    records = []
+    for i in range(0, blocks * layer.block_size, layer.block_size):
+        block = source[..., i : i + layer.block_size, :]
+        records.append(layer._seal({"k": block, "v": -block}))
+    arena = {name: torch.stack([record[name] for record in records]) for name in records[0]}
+    key = torch.randn(batch, heads * 8, 1, dim, **opts)[..., :heads, :, :]
+    value = torch.randn(batch, heads * 8, 1, dim, **opts)[..., :heads, :, :]
+
+    def run(internal_aligned):
+        next_tail = {n: torch.zeros(batch, heads, 33, dim, **opts) for n in ("k", "v")}
+        append = _decode_append(key, value, next_tail, False, 0, 33 * dim)
+        out = sealkv_cuda._packed_attention(
+            q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
+            append=append, internal_aligned=internal_aligned,
+        )
+        return out, next_tail
+
+    checked_out, checked_tail = run(False)
+    fast_out, fast_tail = run(True)
+    torch.testing.assert_close(fast_out, checked_out, rtol=0, atol=0)
+    for name in ("k", "v"):
+        torch.testing.assert_close(fast_tail[name], checked_tail[name], rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
 def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
     from gptqmodel.utils import sealkv_cuda
 

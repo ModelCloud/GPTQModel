@@ -267,10 +267,16 @@ def encode(rows, bits, book):
 _ENCODE_SCRATCH = threading.local()
 _NULL_CONTEXT = nullcontext()
 _RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_IS_CAPTURING = getattr(torch._C, "_cuda_isCurrentStreamCapturing", None)
+if _IS_CAPTURING is None:
+    _IS_CAPTURING = torch.cuda.is_current_stream_capturing
+_GET_DEVICE = getattr(torch._C, "_cuda_getDevice", None)
+if _GET_DEVICE is None:
+    _GET_DEVICE = torch.cuda.current_device
 
 
 def _device_context(device):
-    return torch.cuda.device(device) if torch.cuda.current_device() != device else _NULL_CONTEXT
+    return torch.cuda.device(device) if _GET_DEVICE() != device else _NULL_CONTEXT
 
 
 def _check_encode_out(tensor, numel):
@@ -299,7 +305,7 @@ def _new_encode_scratch(like, width, trace_a, trace_b, capacity, paired):
 
 def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired):
     # Captured graphs own their allocations; do not share them through the cache.
-    if torch.cuda.is_current_stream_capturing():
+    if _IS_CAPTURING():
         return _new_encode_scratch(like, width, trace_a, trace_b, rows, paired)
     key = (like.device.index, stream, width, trace_a, trace_b, paired)
     cache = getattr(_ENCODE_SCRATCH, "entries", None)
@@ -1559,11 +1565,22 @@ def _launch_hook_active(hook):
 
 
 def _direct_launch_ready():
-    runtime = None if _triton_knobs is None else _triton_knobs.runtime
-    return runtime is not None and not (
-        _launch_hook_active(runtime.launch_enter_hook)
-        or _launch_hook_active(runtime.launch_exit_hook)
-    )
+    if _triton_knobs is None:
+        return False
+    runtime = _triton_knobs.runtime
+    if runtime is None:
+        return False
+    hook = runtime.launch_enter_hook
+    if hook is not None:
+        calls = getattr(hook, "calls", None)
+        if calls is None or calls:
+            return False
+    hook = runtime.launch_exit_hook
+    if hook is not None:
+        calls = getattr(hook, "calls", None)
+        if calls is None or calls:
+            return False
+    return True
 
 
 def _direct_launcher(compiled):
@@ -1634,13 +1651,13 @@ def _current_stream(device):
     return torch.cuda.current_stream(device).cuda_stream
 
 
-def _launch(kernel, grid, args, key, stream, device, **options):
+def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **options):
     # Short-context decode is launch-bound, and Triton's per-call argument
     # binder costs more than the launch itself. Reuse the compiled runner for
     # the same specializations; ``key`` must cover every constexpr value and
     # runtime specialization class in ``args``.
     # A compiled kernel belongs to one Triton function and one device.
-    cache_key = (kernel, device, tuple(sorted(options.items())), key)
+    cache_key = (kernel, device, tuple(sorted(options.items())), key) if options else (kernel, device, key)
     entry = _LAUNCH_CACHE.get(cache_key)
     if entry is None:
         try:
@@ -1654,7 +1671,7 @@ def _launch(kernel, grid, args, key, stream, device, **options):
     compiled, runners, direct = entry
     if compiled is False:
         return kernel[grid](*args, **options)
-    if direct is not None and _direct_launch_ready():
+    if direct is not None and (direct_ready if direct_ready is not None else _direct_launch_ready()):
         launch, function, metadata, cooperative, pdl, annotations, signature = direct
         return launch(
             grid[0],
@@ -1689,18 +1706,23 @@ def _launch(kernel, grid, args, key, stream, device, **options):
 
 
 def _packed_attention(
-    query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None, append=(),
+    query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *,
+    workspace=None, strip=None, append=(), internal_aligned=False,
 ):
     batch, qheads, _, dim = query.shape
-    heads = sink["k"].shape[1]
+    sink_k = sink["k"]
+    sink_v = sink["v"]
+    tail_k = tail["k"]
+    tail_v = tail["v"]
+    heads = sink_k.shape[1]
+    group = qheads // heads
     context = 384 + blocks * 16
-    grouped = uses_grouped_tiles(query, heads)
+    grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
     head_merge = grouped and dim == 128 and qheads >= 16
     output_only = head_merge and batch == 1 and 4096 <= context <= 6144
     if strip is None:
         strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
     splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
-    out = torch.empty_like(query, memory_format=torch.contiguous_format)
     mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
     strides = (
         (0, 0, 0)
@@ -1708,13 +1730,13 @@ def _packed_attention(
         else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
     )
     device = query.device.index
-    current_device = torch.cuda.current_device()
+    current_device = _GET_DEVICE()
     device_context = torch.cuda.device(device) if current_device != device else _NULL_CONTEXT
     with device_context:
         stream = _current_stream(device)
         # Scratch is shared only by ordered launches on the owning stream.
         # During graph capture the graph allocator owns its scratch instead.
-        reusable = workspace is not None and not torch.cuda.is_current_stream_capturing()
+        reusable = workspace is not None and not _IS_CAPTURING()
         entries = batch * qheads * splits
         if (
             reusable
@@ -1737,6 +1759,7 @@ def _packed_attention(
         # Bound the split tile so the wider merge stays small.
         merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
         q = query.contiguous()
+        out = torch.empty_like(q)
         # Early rotation creates values finer than the BF16 input grid. Keep
         # them through the grouped dots and round only the output to BF16.
         wide_dot = (rotated or merge_rotates) and grouped and q.dtype == torch.bfloat16
@@ -1746,7 +1769,21 @@ def _packed_attention(
         log_dim = dim.bit_length() - 1
         q_sig = _tensor_sig(q)
         qr_sig = (rotation_dtype, True) if rotated else q_sig
-        signs_sig = _tensor_sig(signs)
+        if internal_aligned:
+            sink_k_sig = (sink_k.dtype, True)
+            sink_v_sig = (sink_v.dtype, True)
+            tail_k_sig = (tail_k.dtype, True)
+            tail_v_sig = (tail_v.dtype, True)
+            book_sig = (book.dtype, True)
+            signs_sig = (signs.dtype, True)
+        else:
+            sink_k_sig = _tensor_sig(sink_k)
+            sink_v_sig = _tensor_sig(sink_v)
+            tail_k_sig = _tensor_sig(tail_k)
+            tail_v_sig = _tensor_sig(tail_v)
+            book_sig = _tensor_sig(book)
+            signs_sig = _tensor_sig(signs)
+        direct_ready = _direct_launch_ready()
         if rotated:
             _launch(
                 _rotate_rows,
@@ -1755,18 +1792,71 @@ def _packed_attention(
                 ("rotate", (q_sig, signs_sig, qr_sig), dim, log_dim, False, (), 0, 0),
                 stream,
                 device,
+                direct_ready=direct_ready,
             )
-        tail_len = tail["k"].shape[-2] + 1 - append[5] if append else tail["k"].shape[-2]
-        tail_stride = tail["k"].stride(1)
-        group = qheads // heads
+        tail_len = tail_k.shape[-2] + 1 - append[5] if append else tail_k.shape[-2]
+        tail_stride = tail_k.stride(1)
         mask_tensor = mask if mask is not None else query
-        split_tensors = (
+        if mask is not None:
+            mask_sig = _tensor_sig(mask)
+        elif q is query:
+            mask_sig = q_sig
+        else:
+            mask_sig = _tensor_sig(query)
+        if append:
+            if internal_aligned:
+                append_sig = (
+                    _tensor_sig(append[0]),
+                    _tensor_sig(append[1]),
+                    (append[2].dtype, True),
+                    (append[3].dtype, True),
+                )
+            else:
+                append_sig = (
+                    _tensor_sig(append[0]),
+                    _tensor_sig(append[1]),
+                    _tensor_sig(append[2]),
+                    _tensor_sig(append[3]),
+                )
+            append_rest = append[4:]
+            if len(append_rest) == 3:
+                a0, a1, a2 = append_rest
+                append_spec = (
+                    _specialization(a0) if type(a0) is int else a0,
+                    _specialization(a1) if type(a1) is int else a1,
+                    _specialization(a2) if type(a2) is int else a2,
+                )
+            else:
+                append_spec = tuple(
+                    _specialization(value) if type(value) is int else value
+                    for value in append_rest
+                )
+        else:
+            append_sig = ()
+            append_spec = ()
+        splits_spec = _specialization(splits)
+        split_signature = (
+            q_sig,
+            qr_sig,
+            sink_k_sig,
+            sink_v_sig,
+            tail_k_sig,
+            tail_v_sig,
+            _ARENA_SIGNATURE,
+            book_sig,
+            signs_sig,
+            mask_sig,
+            _FLOAT32_ALIGNED,
+            _FLOAT32_ALIGNED,
+            *append_sig,
+        )
+        split_args = (
             q,
             qr,
-            sink["k"],
-            sink["v"],
-            tail["k"],
-            tail["v"],
+            sink_k,
+            sink_v,
+            tail_k,
+            tail_v,
             arena["k_codes"],
             arena["k_mean"],
             arena["k_scale"],
@@ -1780,30 +1870,6 @@ def _packed_attention(
             mask_tensor,
             partials,
             lse,
-        )
-        if mask is not None:
-            mask_sig = _tensor_sig(mask)
-        elif q is query:
-            mask_sig = q_sig
-        else:
-            mask_sig = _tensor_sig(query)
-        split_signature = (
-            q_sig,
-            qr_sig,
-            _tensor_sig(sink["k"]),
-            _tensor_sig(sink["v"]),
-            _tensor_sig(tail["k"]),
-            _tensor_sig(tail["v"]),
-            _ARENA_SIGNATURE,
-            _tensor_sig(book),
-            signs_sig,
-            mask_sig,
-            _FLOAT32_ALIGNED,
-            _FLOAT32_ALIGNED,
-            *(_tensor_sig(tensor) for tensor in append[:4]),
-        )
-        split_args = (
-            *split_tensors,
             blocks,
             tail_len,
             tail_stride,
@@ -1850,26 +1916,23 @@ def _packed_attention(
                 strip,
                 _specialization(blocks),
                 _specialization(tail_len),
-                _specialization(splits),
+                splits_spec,
                 _specialization(strides[0]),
                 _specialization(strides[1]),
                 _specialization(strides[2]),
-                tuple(
-                    _specialization(value) if type(value) is int else value
-                    for value in append[4:]
-                ) if append else (),
+                append_spec,
             ),
             stream,
             device,
+            direct_ready=direct_ready,
         )
         split_width = 1 << (splits - 1).bit_length()
         columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
-        merge_tensors = (partials, lse, merged, signs)
         merged_sig = _FLOAT32_ALIGNED if rotated and not merge_rotates else (query.dtype, True)
         _launch(
             _attention_merge,
             (batch * qheads, dim // columns),
-            (*merge_tensors, splits, dim, split_width, columns, log_dim, merge_rotates),
+            (partials, lse, merged, signs, splits, dim, split_width, columns, log_dim, merge_rotates),
             (
                 "merge",
                 (_FLOAT32_ALIGNED, _FLOAT32_ALIGNED, merged_sig, signs_sig),
@@ -1878,10 +1941,11 @@ def _packed_attention(
                 columns,
                 log_dim,
                 merge_rotates,
-                _specialization(splits),
+                splits_spec,
             ),
             stream,
             device,
+            direct_ready=direct_ready,
         )
         if rotated and not merge_rotates:
             _launch(
@@ -1891,5 +1955,6 @@ def _packed_attention(
                 ("rotate", (_FLOAT32_ALIGNED, signs_sig, (query.dtype, True)), dim, log_dim, True, (), 0, 0),
                 stream,
                 device,
+                direct_ready=direct_ready,
             )
     return out

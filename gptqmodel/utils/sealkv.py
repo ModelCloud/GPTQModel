@@ -316,6 +316,9 @@ class SealKVLayer(TurboQuantLayer):
     def _prepare(self):
         self.signs, self.book = self.state.codec_tables(self.head_dim, self.device)
         self.book_lookup = self.state.codec_lookup(self.head_dim, self.device)
+        self._key_bits = self.state.config.bits.key
+        self._value_bits = self.state.config.bits.value
+        self._attention_codec = (self.book_lookup, self.signs, self._key_bits, self._value_bits)
         self.cuda_backend = None
         self.mlx_backend = None
         if self.device.type == "cuda":
@@ -335,7 +338,7 @@ class SealKVLayer(TurboQuantLayer):
 
     def _seal(self, block, out=None):
         record = {}
-        key_bits, value_bits = self.state.config.bits.key, self.state.config.bits.value
+        key_bits, value_bits = self._key_bits, self._value_bits
         keys, values = block["k"], block["v"]
         if out is not None and (
             self.cuda_backend is None or not keys.numel() or keys.shape[-2] != self.block_size
@@ -439,7 +442,7 @@ class SealKVLayer(TurboQuantLayer):
         # Newly sealed blocks may still be in separate allocations.
         cached = self._arena_used if self._arena is not None else 0
         suffixes = ("_codes", "_mean", "_scale", "_step")
-        widths = (self.state.config.bits.key, self.state.config.bits.value)
+        widths = (self._key_bits, self._value_bits)
         output = []
         for name, bits in zip(("k", "v"), widths):
             dense = prefix[name].new_empty(shape)
@@ -490,7 +493,7 @@ class SealKVLayer(TurboQuantLayer):
             return self._materialize_cuda(chunks)
         return tuple(
             torch.cat([self._read(chunk, name, bits) for chunk in chunks], dim=-2)
-            for name, bits in (("k", self.state.config.bits.key), ("v", self.state.config.bits.value))
+            for name, bits in (("k", self._key_bits), ("v", self._value_bits))
         )
 
     def materialize(self):
@@ -737,8 +740,10 @@ class SealKVLayer(TurboQuantLayer):
             )
         return size
 
-    def _grouped_tiles(self, query):
-        key = (query.shape[1], query.dtype, query.shape[-1])
+    def _grouped_tiles(self, query, shape=None):
+        if shape is None:
+            shape = query.shape
+        key = (shape[1], query.dtype, shape[-1])
         if key != self._grouped_query_key:
             self._grouped_query_key = key
             self._grouped_query = self.cuda_backend.uses_grouped_tiles(query, self.num_heads)
@@ -753,18 +758,25 @@ class SealKVLayer(TurboQuantLayer):
     def _decode_attention_impl(self, query, key, value, mask, scale):
         chunks = self._chunks
         tail = chunks[-1]
+        arena = self._arena
+        used = self._arena_used
         append = ()
         reserved = tail.storage if isinstance(tail, _DenseTail) else None
+        tail_k = tail.get("k")
+        tail_shape = tail_k.shape if tail_k is not None else None
+        query_shape = query.shape
+        key_len = key.shape[-2]
+        window = self.window
         if (
-            (query.shape[0] == 1 or reserved is not None)
-            and query.shape[1] >= 16 and self.head_dim == 128
-            and self._arena is not None and self._arena_used == len(chunks) - 2
-            and key.shape[-2] == 1
-            and "k" in tail and tail["k"].shape[-2] < self.window
-            and self._grouped_tiles(query)
+            (query_shape[0] == 1 or reserved is not None)
+            and query_shape[1] >= 16 and self.head_dim == 128
+            and arena is not None and used == len(chunks) - 2
+            and key_len == 1
+            and tail_shape is not None and tail_shape[-2] < window
+            and self._grouped_tiles(query, query_shape)
         ):
             self._validate_update(key, value)
-            batch, heads, tokens, dim = tail["k"].shape
+            batch, heads, tokens, dim = tail_shape
             if reserved is None:
                 scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
                 next_key, next_value = scratch.unbind()
@@ -772,37 +784,39 @@ class SealKVLayer(TurboQuantLayer):
                 out_stride = (tokens + 1) * dim
             else:
                 new_tail = _DenseTail(reserved, tokens + 1)
-                out_stride = self.window * dim
+                out_stride = window * dim
             append = _decode_append(
                 key, value, new_tail, reserved is not None, 0, out_stride,
             )
-            arena = self._arena
         elif (
-            query.shape[-2] == 1
+            query_shape[-2] == 1
             and self.cuda_backend is not None
-            and self._arena is not None
-            and self._arena_used == len(chunks) - 2
-            and self._arena["k_codes"].shape[0] > self._arena_used
-            and "k" in tail and tail["k"].shape[-2] == self.window
-            and key.shape[-2] == 1
+            and arena is not None
+            and used == len(chunks) - 2
+            and arena["k_codes"].shape[0] > used
+            and tail_shape is not None and tail_shape[-2] == window
+            and key_len == 1
         ):
             # A full tail seals its first block. Write that block directly
             # into the free arena slot instead of copying it afterwards.
-            used = self._arena_used
             slot = {
-                name + suffix: self._arena[name + suffix][used]
+                name + suffix: arena[name + suffix][used]
                 for name in ("k", "v")
                 for suffix in ("_codes", "_mean", "_step", "_scale")
             }
             self._validate_update(key, value)
-            self._seal({n: tail[n][..., :self.block_size, :] for n in ("k", "v")}, out=slot)
-            batch, heads, _, dim = tail["k"].shape
-            length = self.window - self.block_size + 1
+            block = {
+                "k": tail_k[..., :self.block_size, :],
+                "v": tail["v"][..., :self.block_size, :],
+            }
+            self._seal(block, out=slot)
+            batch, heads, _, dim = tail_shape
+            length = window - self.block_size + 1
             if self.batch_size > 1:
-                scratch = key.new_empty((2, batch, heads, self.window, dim))
+                scratch = key.new_empty((2, batch, heads, window, dim))
                 next_key, next_value = scratch.unbind()
                 new_tail = _DenseTail({"k": next_key, "v": next_value}, length)
-                out_stride = self.window * dim
+                out_stride = window * dim
             else:
                 scratch = key.new_empty((2, batch, heads, length, dim))
                 next_key, next_value = scratch.unbind()
@@ -811,26 +825,27 @@ class SealKVLayer(TurboQuantLayer):
             append = _decode_append(
                 key, value, new_tail, False, self.block_size, out_stride,
             )
-            chunks = chunks[:-1] + [_ArenaBlock(self._arena, used), tail]
-            arena = self._arena
+            chunks = chunks[:-1] + [_ArenaBlock(arena, used), tail]
         else:
             chunks = self._stage(key, value)
             arena = self._stage_arena(chunks)
             tail = chunks[-1]
+        book_lookup, signs, key_bits, value_bits = self._attention_codec
         output = self.cuda_backend._packed_attention(
             query,
             chunks[0],
             tail,
             arena,
             len(chunks) - 2,
-            self.book_lookup,
-            self.signs,
-            self.state.config.bits.key,
-            self.state.config.bits.value,
+            book_lookup,
+            signs,
+            key_bits,
+            value_bits,
             mask,
             scale,
             workspace=self._attention_workspace,
             append=append,
+            internal_aligned=True,
         )
         if append:
             # Publish only after attention has successfully dispatched.
