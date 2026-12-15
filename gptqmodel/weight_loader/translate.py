@@ -1035,6 +1035,18 @@ class CheckpointTranslator:
             for pattern, repl in self._checkpoint_aliases:
                 add(pattern.sub(repl, candidate, count=1))
 
+        # A definition may rename a runtime container (e.g. Granite's
+        # ``mlp`` -> ``block_sparse_moe``) before the framework conversion map
+        # applies. Feed those rewritten names back through the chain so
+        # runtime->checkpoint converters that still spell the released
+        # container also resolve.
+        aliased_candidates = list(candidates)
+        for candidate in aliased_candidates:
+            if candidate in initial_candidates:
+                continue
+            apply_chain(candidate, forward_chain)
+            apply_chain(candidate, reverse_chain)
+
         # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
         # published spelling must still resolve against the released keys.
         from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
@@ -1341,6 +1353,19 @@ class CheckpointTranslator:
             fused_candidate = (fused_name, expert_index, split_index, split_dim)
             if fused_candidate not in runtime_candidates:
                 runtime_candidates.append(fused_candidate)
+
+        # A definition-declared container alias can rename the runtime path
+        # before the framework conversion map matches it.
+        aliased_runtime_candidates: list[tuple[str, Optional[int], Optional[int], Optional[int]]] = []
+        for runtime_name, fused_expert_index, fused_split_index, fused_split_dim in runtime_candidates:
+            for pattern, repl in self._checkpoint_aliases:
+                aliased = pattern.sub(repl, runtime_name, count=1)
+                if aliased == runtime_name:
+                    continue
+                candidate = (aliased, fused_expert_index, fused_split_index, fused_split_dim)
+                if candidate not in runtime_candidates and candidate not in aliased_runtime_candidates:
+                    aliased_runtime_candidates.append(candidate)
+        runtime_candidates.extend(aliased_runtime_candidates)
         # The expert index may be part of module_path, so inspect the full tensor name too.
         for fused_name, expert_index, split_index, split_dim in self._fused_checkpoint_requests(combined_name):
             fused_candidate = (fused_name, expert_index, split_index, split_dim)

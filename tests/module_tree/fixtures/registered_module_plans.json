@@ -762,10 +762,10 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["block_sparse_moe:?"],
-        ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
-        ["block_sparse_moe.experts.{expert_index}.down"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
         ["shared_experts.input_linear"],
         ["shared_experts.output_linear"]
       ]
@@ -3542,9 +3542,9 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["block_sparse_moe:?"],
-        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
-        ["block_sparse_moe.experts.{expert_index}.down"]
+        ["mlp:?"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"]
       ]
     },
     "GraniteMoeHybridQModel/gptq": {
@@ -3557,10 +3557,10 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["block_sparse_moe:?"],
-        ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
-        ["block_sparse_moe.experts.{expert_index}.down"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
         ["shared_experts.input_linear"],
         ["shared_experts.output_linear"]
       ]
@@ -3573,10 +3573,10 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["block_sparse_moe:?"],
-        ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
-        ["block_sparse_moe.experts.{expert_index}.down"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
         ["shared_experts.input_linear"],
         ["shared_experts.output_linear"]
       ]

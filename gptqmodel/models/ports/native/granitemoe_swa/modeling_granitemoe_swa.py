@@ -84,7 +84,7 @@ class GraniteMoeSWADecoderLayer(GraniteMoeDecoderLayer):
         self.shared_experts = GraniteMoeSWAMLP(config) if config.shared_intermediate_size else None
 
     def _feed_forward(self, values):
-        routed = self.block_sparse_moe(values)
+        routed = self.mlp(values)
         if self.shared_experts is not None:
             routed = routed + self.shared_experts(values)
         return routed

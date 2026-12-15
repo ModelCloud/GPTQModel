@@ -18,7 +18,7 @@ def test_granitemoe_model_type_selects_definition(tmp_path):
 
 def test_granitemoe_module_tree_targets_defused_expert_projections():
     tree = GraniteMoeQModel.module_tree[-1]
-    moe_tree = tree["block_sparse_moe:moe:?"]
+    moe_tree = tree["mlp:moe:?"]
 
     assert GraniteMoeQModel.dynamic_expert_index == "num_local_experts"
     assert GraniteMoeQModel.pre_lm_head_norm_module == "model.norm"
@@ -38,9 +38,9 @@ def _expert_modules(definition):
 def test_granitemoe_targets_defused_gate_up_down_expert_projections():
     flat_modules = _expert_modules(GraniteMoeQModel)
 
-    assert "block_sparse_moe.experts.0.gate" in flat_modules
-    assert "block_sparse_moe.experts.0.up" in flat_modules
-    assert "block_sparse_moe.experts.0.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.0.up" in flat_modules
+    assert "mlp.experts.0.down" in flat_modules
     assert not any("input_linear" in name or "output_linear" in name for name in flat_modules)
     assert not any(name.endswith((".w1", ".w2", ".w3")) for name in flat_modules)
 
@@ -48,9 +48,9 @@ def test_granitemoe_targets_defused_gate_up_down_expert_projections():
 def test_granitemoehybrid_targets_defused_gate_up_down_expert_projections():
     flat_modules = _expert_modules(GraniteMoeHybridQModel)
 
-    assert "block_sparse_moe.experts.0.gate" in flat_modules
-    assert "block_sparse_moe.experts.0.up" in flat_modules
-    assert "block_sparse_moe.experts.0.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.0.up" in flat_modules
+    assert "mlp.experts.0.down" in flat_modules
     assert not any(name.endswith((".w1", ".w2", ".w3")) for name in flat_modules)
 
     # Shared MLP and Mamba projections keep their own (correct) leaf names.

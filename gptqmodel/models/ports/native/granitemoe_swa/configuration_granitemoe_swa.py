@@ -62,9 +62,9 @@ class GraniteMoeSWAConfig(InferredHeadDim, ModelingConfig):
         "layers.*.self_attn": "local_params",
     }
     base_model_ep_plan = {
-        "layers.*.block_sparse_moe.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.block_sparse_moe.experts.down": "grouped_gemm",
-        "layers.*.block_sparse_moe.experts": "ep_dispatch_experts",
+        "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
+        "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 
     vocab_size: int = 32000

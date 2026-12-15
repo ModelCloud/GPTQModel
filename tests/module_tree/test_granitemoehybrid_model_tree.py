@@ -7,7 +7,7 @@ The decoder interleaves a Mamba branch with full attention and a MoE block. The
 Mamba branch owns checkpoint state the generic Llama tree cannot name: the
 depthwise ``conv1d`` and the gated output ``norm`` are modules, while
 ``dt_bias``/``A_log``/``D`` are parameters of the ``mamba`` container itself.
-The MoE router is a checkpoint-owned 2-D parameter of ``block_sparse_moe``.
+The MoE router is a checkpoint-owned 2-D parameter of ``mlp``.
 Without explicit ``:!`` entries those owners either fail ``ModulePlan.find()``
 or resolve with no policy flag, so nothing records that they must stay dense.
 
@@ -173,14 +173,14 @@ def test_mamba_branch_owners_are_explicit_and_dense(case):
 
 def test_moe_router_is_checkpoint_owned_and_unquantized(case):
     plan = case.plan
-    spec = plan.find("block_sparse_moe.router")
+    spec = plan.find("mlp.router")
     assert spec is not None and not spec.quantize, spec
     assert set(spec.flags) & {"!", "?"}
-    assert "block_sparse_moe.router" not in case.quantized
-    assert plan.is_moe("block_sparse_moe.router")
+    assert "mlp.router" not in case.quantized
+    assert plan.is_moe("mlp.router")
 
     for layer in case.layers:
-        router = layer.block_sparse_moe.router
+        router = layer.mlp.router
         assert isinstance(router.weight, nn.Parameter) and router.weight.dim() == 2
         assert not any(
             isinstance(child, tuple(SUPPORTS_MODULE_TYPES)) for child in router.modules() if child is not router
@@ -233,9 +233,9 @@ def test_awq_post_attention_norm_is_not_a_scale_source(case):
         nodes = case.wrapper.awq_get_modules_for_scaling(layer, _features(layer), {})
         assert all(node.get("prev_op") is not layer.post_attention_layernorm for node in nodes)
         for name in (
-            "block_sparse_moe.experts.0.gate",
-            "block_sparse_moe.experts.0.up",
-            "block_sparse_moe.experts.0.down",
+            "mlp.experts.0.gate",
+            "mlp.experts.0.up",
+            "mlp.experts.0.down",
             "shared_experts.input_linear",
             "shared_experts.output_linear",
         ):

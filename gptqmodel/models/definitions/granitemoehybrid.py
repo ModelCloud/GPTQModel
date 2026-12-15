@@ -8,6 +8,11 @@ from types import MethodType
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+from .granitemoe import (
+    GRANITE_MOE_CHECKPOINT_ALIASES,
+    granite_moe_key_for_load,
+    granite_moe_key_for_save,
+)
 
 
 class GraniteMoeHybridQModel(BaseQModel):
@@ -16,7 +21,11 @@ class GraniteMoeHybridQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=granite_moe_key_for_load,
     )
+    checkpoint_key_for_load = staticmethod(granite_moe_key_for_load)
+    checkpoint_key_for_save = staticmethod(granite_moe_key_for_save)
+    lazy_checkpoint_aliases = GRANITE_MOE_CHECKPOINT_ALIASES
 
     # Quantized Granite Mamba layers must use the eager path because the fast kernels
     # expect dense projections instead of GPTQ quantized linear modules.
@@ -60,7 +69,7 @@ class GraniteMoeHybridQModel(BaseQModel):
             # Disable the fold instead of emitting an unscoreable group; every
             # projection still quantizes plainly.
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
-            "block_sparse_moe:moe:?": {
+            "mlp:moe:?": {
                 # The top-k router owns a 2-D checkpoint weight on the MoE
                 # block input. Declare it so the plan covers that weight; it
                 # stays in the source dtype.
@@ -75,13 +84,6 @@ class GraniteMoeHybridQModel(BaseQModel):
         },
     ]
 
-    @staticmethod
-    def checkpoint_key_for_load(name: str) -> str:
-        return name.replace(".shared_mlp.", ".shared_experts.")
-
-    @staticmethod
-    def checkpoint_key_for_save(name: str) -> str:
-        return name.replace(".shared_experts.", ".shared_mlp.")
     # Mamba layers: the gated output `norm` feeds `out_proj` but is declared after it, so the block walk cannot reach it.
     awq_folds = (AWQFoldDeclaration("mamba.norm", "mamba.out_proj"),)
 

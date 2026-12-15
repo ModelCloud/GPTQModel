@@ -89,7 +89,7 @@ def _clipped_names(processor, layer, linears, features):
 
 
 def test_routed_experts_are_clipped_and_q_k_are_not():
-    """Regression: ``block_sparse_moe`` matched ``k_`` and lost every expert.
+    """Regression: the released ``block_sparse_moe`` matched ``k_`` and lost every expert.
 
     Roles come from the model's module plan, the same plan that already tags
     these leaves ``gate``/``up``/``down`` for every other consumer.
@@ -100,10 +100,10 @@ def test_routed_experts_are_clipped_and_q_k_are_not():
         "self_attn.k_proj",
         "self_attn.v_proj",
         "self_attn.o_proj",
-        "block_sparse_moe.experts.0.gate_proj",
-        "block_sparse_moe.experts.0.up_proj",
-        "block_sparse_moe.experts.0.down_proj",
-        "block_sparse_moe.experts.63.down_proj",
+        "mlp.experts.0.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.0.down",
+        "mlp.experts.63.down",
     ]
     layer, linears, features = _layer_and_features(names)
     plan = ModulePlan.from_tree(granitemoe.GraniteMoeQModel.module_tree)
@@ -116,10 +116,10 @@ def test_routed_experts_are_clipped_and_q_k_are_not():
     assert clipped == {
         "self_attn.v_proj",
         "self_attn.o_proj",
-        "block_sparse_moe.experts.0.gate_proj",
-        "block_sparse_moe.experts.0.up_proj",
-        "block_sparse_moe.experts.0.down_proj",
-        "block_sparse_moe.experts.63.down_proj",
+        "mlp.experts.0.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.0.down",
+        "mlp.experts.63.down",
     }
 
 

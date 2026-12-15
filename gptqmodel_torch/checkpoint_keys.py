@@ -233,6 +233,13 @@ CONTAINER_ALIASES = {
     "shared_mlp": ("shared", "shared_experts"),
 }
 
+# Released MoE container spellings that map to ``mlp`` only when the runtime
+# tree does not register the released container itself (e.g. Granite's
+# ``block_sparse_moe`` versus Kimi-K3's still-registered MoE block).
+_AMBIGUOUS_FFN_CONTAINERS = {
+    "block_sparse_moe": "mlp",
+}
+
 
 _CONTAINER_CANONICAL_TO_ALIASES: dict[str, tuple[str, ...]] = {}
 for _alias, (_role, _canonical) in CONTAINER_ALIASES.items():
@@ -385,6 +392,35 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
         for candidate in candidates:
             if candidate != key and candidate in runtime:
                 mapping[key] = candidate
+                break
+        if key in mapping:
+            continue
+        # Released MoE container spellings whose runtime name is ``mlp``. Only
+        # rewrite when the released container is absent from the runtime tree,
+        # so a family that still registers ``block_sparse_moe`` alongside a
+        # dense ``mlp`` keeps its own MoE container.
+        parts = key.split(".")
+        for index, part in enumerate(parts):
+            replacement = _AMBIGUOUS_FFN_CONTAINERS.get(part)
+            if replacement is None or has_module(".".join(parts[: index + 1])):
+                continue
+            rewritten = list(parts)
+            rewritten[index] = replacement
+            rewritten_key = ".".join(rewritten)
+            rewritten_container = canonicalize_container_key(rewritten_key, exists=has_module)
+            rewritten_attention = canonicalize_attention_key(rewritten_container)
+            for candidate in (
+                canonicalize_moe_router(canonicalize_checkpoint_leaf(rewritten_attention)),
+                canonicalize_checkpoint_leaf(rewritten_attention),
+                canonicalize_moe_router(rewritten_attention),
+                rewritten_attention,
+                canonicalize_moe_router(rewritten_container),
+                rewritten_container,
+            ):
+                if candidate in runtime:
+                    mapping[key] = candidate
+                    break
+            if key in mapping:
                 break
     return mapping
 

@@ -5,6 +5,11 @@
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
+from .granitemoe import (
+    GRANITE_MOE_CHECKPOINT_ALIASES,
+    granite_moe_key_for_load,
+    granite_moe_key_for_save,
+)
 
 
 class GraniteMoeSWAQModel(BaseQModel):
@@ -19,7 +24,11 @@ class GraniteMoeSWAQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+        checkpoint_key_for_load=granite_moe_key_for_load,
     )
+    checkpoint_key_for_load = staticmethod(granite_moe_key_for_load)
+    checkpoint_key_for_save = staticmethod(granite_moe_key_for_save)
+    lazy_checkpoint_aliases = GRANITE_MOE_CHECKPOINT_ALIASES
     published_moe_router_name = "router"
 
     # Per-layer sliding-window dispatch and post-attention sink scaling are not
@@ -41,7 +50,7 @@ class GraniteMoeSWAQModel(BaseQModel):
             # Exclude the direct sink parameter, while quantizing the linears.
             "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "block_sparse_moe:moe:?": {
+            "mlp:moe:?": {
                 "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0:in=normalized", "up:0:in=normalized", "down:1"),
@@ -50,14 +59,5 @@ class GraniteMoeSWAQModel(BaseQModel):
             "shared_experts": ("input_linear:0:in=normalized", "output_linear:1"),
         },
     ]
-
-    @staticmethod
-    def checkpoint_key_for_load(name: str) -> str:
-        return name.replace(".shared_mlp.", ".shared_experts.")
-
-    @staticmethod
-    def checkpoint_key_for_save(name: str) -> str:
-        return name.replace(".shared_experts.", ".shared_mlp.")
-
 
 __all__ = ["GraniteMoeSWAQModel"]

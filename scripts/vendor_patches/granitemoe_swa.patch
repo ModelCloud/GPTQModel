@@ -20,7 +20,7 @@
      r"""
      shared_intermediate_size (`int`, *optional*, defaults to 0):
          intermediate size for shared experts. Defaults to `0`, which disables the shared experts.
-@@ -53,16 +54,16 @@
+@@ -53,17 +54,17 @@
  
      model_type = "granitemoe_swa"
      base_model_tp_plan = {
@@ -36,12 +36,15 @@
          "layers.*.self_attn": "local_params",
      }
      base_model_ep_plan = {
-         "layers.*.block_sparse_moe.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.block_sparse_moe.experts.gate_up_proj": "grouped_gemm",
 -        "layers.*.block_sparse_moe.experts.down_proj": "grouped_gemm",
-+        "layers.*.block_sparse_moe.experts.down": "grouped_gemm",
-         "layers.*.block_sparse_moe.experts": "ep_dispatch_experts",
+-        "layers.*.block_sparse_moe.experts": "ep_dispatch_experts",
++        "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
++        "layers.*.mlp.experts.down": "grouped_gemm",
++        "layers.*.mlp.experts": "ep_dispatch_experts",
      }
  
+     vocab_size: int = 32000
 @@ -71,6 +72,7 @@
      intermediate_size: int = 11008
      num_hidden_layers: int = 32

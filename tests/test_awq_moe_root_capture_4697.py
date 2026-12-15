@@ -118,7 +118,7 @@ def _calibration():
 @pytest.mark.parametrize(
     ("model_type", "moe_root", "num_experts"),
     [
-        ("granitemoe", "block_sparse_moe", 8),
+        ("granitemoe", "mlp", 8),
         ("gpt_oss", "mlp", 8),
     ],
 )
@@ -161,7 +161,7 @@ def test_declared_moe_root_capture_drives_gate_up_group(
     }
     for layer_index in range(config.num_hidden_layers):
         for expert_index in range(num_experts):
-            for projection in ("gate_proj", "up_proj"):
+            for projection in ("gate", "up"):
                 module_name = f"{moe_root}.experts.{expert_index}.{projection}"
                 row = rows[(layer_index, module_name)]
                 # The group exists only when the declared root feature was
@@ -194,24 +194,24 @@ def test_empty_declared_root_uses_a_captured_expert(tmp_path):
     )
     layer = model.model.model.layers[0]
     input_feat = {
-        f"block_sparse_moe.experts.{expert}.{projection}": torch.randn(1, 4, 64)
+        f"mlp.experts.{expert}.{projection}": torch.randn(1, 4, 64)
         for expert in range(8)
-        for projection in ("gate_proj", "up_proj", "down_proj")
+        for projection in ("gate", "up", "down")
     }
     # Simulate a missing capture hook: the declared root feature stays empty
     # while every routed projection still has its own (non-empty) capture.
-    input_feat["block_sparse_moe"] = torch.empty(0)
+    input_feat["mlp"] = torch.empty(0)
 
     nodes = model.awq_get_modules_for_scaling(layer, input_feat, {})
 
     (group,) = [node for node in nodes if node["prev_op"] is layer.post_attention_layernorm]
-    assert group["_input_feature_name"] == "block_sparse_moe.experts.0.gate_proj"
-    assert group["inp"] is input_feat["block_sparse_moe.experts.0.gate_proj"]
+    assert group["_input_feature_name"] == "mlp.experts.0.gate"
+    assert group["inp"] is input_feat["mlp.experts.0.gate"]
     assert len(group["layers"]) == 2 * 8
     grouped = {id(module) for module in group["layers"]}
     for expert in range(8):
-        for projection in ("gate_proj", "up_proj"):
+        for projection in ("gate", "up"):
             module = layer.get_submodule(
-                f"block_sparse_moe.experts.{expert}.{projection}"
+                f"mlp.experts.{expert}.{projection}"
             )
             assert id(module) in grouped

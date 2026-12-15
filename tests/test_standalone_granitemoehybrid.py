@@ -57,13 +57,13 @@ def packed(request, tmp_path_factory):
     if request.param == "experts_only":
         # Equal scores must select the same experts as the native Granite-H topk.
         with torch.no_grad():
-            model.model.layers[0].block_sparse_moe.router.weight.zero_()
+            model.model.layers[0].mlp.router.weight.zero_()
     weights = model.state_dict()
     if released:
         weights = {
-            k.replace(".block_sparse_moe.experts.gate_up_proj", ".block_sparse_moe.input_linear.weight")
-            .replace(".block_sparse_moe.experts.down_proj", ".block_sparse_moe.output_linear.weight")
-            .replace(".block_sparse_moe.router.weight", ".block_sparse_moe.router.layer.weight"): v
+            k.replace(".mlp.experts.gate_up_proj", ".block_sparse_moe.input_linear.weight")
+            .replace(".mlp.experts.down", ".block_sparse_moe.output_linear.weight")
+            .replace(".mlp.router.weight", ".block_sparse_moe.router.layer.weight"): v
             for k, v in weights.items()
         }
     model.save_pretrained(root / "dense", max_shard_size="64KB", state_dict=weights, save_original_format=False)
@@ -137,9 +137,9 @@ def test_published_granite_h_tiny_headers():
     shapes, _ = _source_shapes(model)
     assert model.lm_head.weight is model.model.token_embedding.weight
     shapes = {
-        default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
-            ".shared_experts.", ".shared_mlp."
-        ): shape
+        default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        .replace(".mlp.", ".block_sparse_moe.")
+        .replace(".shared_experts.", ".shared_mlp."): shape
         for name, shape in shapes.items()
     }
     shapes.pop("lm_head.weight")  # The release serializes only its tied embedding.

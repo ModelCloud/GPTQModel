@@ -8,7 +8,7 @@ from .granite import StandaloneGranite
 from .granitemoe import (
     _GraniteExperts,
     _SharedExperts,
-    export_granite_shared_experts_key,
+    export_granite_moe_key,
     normalize_granite_expert_index,
 )
 from .hybrid_config import granite_moe_hybrid_config
@@ -29,7 +29,7 @@ class _Layer(nn.Module):
             self.self_attn.scale = c["attention_multiplier"]
         else:
             self.mamba = _Mixer(c["mamba_settings"], index, group)
-        self.block_sparse_moe = _GraniteExperts(c, group, stable_routing=False) if c["local_experts"] else None
+        self.mlp = _GraniteExperts(c, group, stable_routing=False) if c["local_experts"] else None
         self.shared_experts = _SharedExperts(c, group) if c["shared_intermediate_size"] else None
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
@@ -40,7 +40,7 @@ class _Layer(nn.Module):
             update = self.mamba(h, recurrent_mask, cache)
         residual = x + update * self.residual_multiplier
         h = self.post_attention_layernorm(residual)
-        update = self.block_sparse_moe(h) if self.block_sparse_moe is not None else 0
+        update = self.mlp(h) if self.mlp is not None else 0
         if self.shared_experts is not None:
             update = update + self.shared_experts(h)
         return residual + update * self.residual_multiplier
@@ -50,7 +50,7 @@ class StandaloneGraniteMoeHybrid(HybridDecoder, StandaloneGranite):
     family = "granitemoehybrid"
     final_norm_name = "norm"
     layer_class = _Layer
-    checkpoint_export_key = staticmethod(export_granite_shared_experts_key)
+    checkpoint_export_key = staticmethod(export_granite_moe_key)
 
     def __init__(self, config):
         super().__init__(granite_moe_hybrid_config(config))

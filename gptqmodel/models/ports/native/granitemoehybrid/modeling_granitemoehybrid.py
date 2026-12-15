@@ -80,7 +80,7 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
         self.residual_multiplier = config.residual_multiplier
         self.input_layernorm = GraniteMoeHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = GraniteMoeHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.block_sparse_moe = GraniteMoeHybridMoE(config) if config.local_experts else None
+        self.mlp = GraniteMoeHybridMoE(config) if config.local_experts else None
         self.shared_experts = GraniteMoeHybridMLP(config) if config.shared_intermediate_size else None
         if config.layer_types[layer_idx] == "full_attention":
             self.mamba = None
@@ -98,7 +98,7 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
             )
         residual = hidden_states + delta * self.residual_multiplier
         x = self.post_attention_layernorm(residual)
-        update = self.block_sparse_moe(x) if self.block_sparse_moe is not None else 0
+        update = self.mlp(x) if self.mlp is not None else 0
         if self.shared_experts is not None:
             update = update + self.shared_experts(x)
         return residual + update * self.residual_multiplier

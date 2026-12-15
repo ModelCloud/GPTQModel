@@ -113,10 +113,10 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = self.attention_class(config, layer_idx)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
-        self.block_sparse_moe = self.moe_class(config)
+        self.mlp = self.moe_class(config)
 
     def _feed_forward(self, values):
-        return self.block_sparse_moe(values)
+        return self.mlp(values)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         attention, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
