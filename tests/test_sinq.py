@@ -1547,6 +1547,31 @@ def test_sinq_tiled_forward_tracks_input_gradient():
     torch.testing.assert_close(actual, reference_x.grad, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize(("codebook", "in_features"), [("uniform", 32), ("nf4", 40)])
+def test_sinq_tiled_forward_tracks_sinq_scale_gradient(codebook, in_features):
+    """Three or more 2D row tiles must not mutate a view saved for autograd."""
+
+    _, _, module = _quantize_and_pack(
+        in_features=in_features,
+        out_features=33,
+        group_size=8,
+        bits=4,
+        codebook=codebook,
+        tiling_mode="2d",
+    )
+    module.sinq_scale.requires_grad_(True)
+    torch.manual_seed(19)
+    x = torch.randn(2, in_features, dtype=torch.float32)
+    module(x).sum().backward()
+    actual = module.sinq_scale.grad
+    assert actual is not None
+
+    module.sinq_scale.grad = None
+    _dense_wide_reference(module, x).sum().backward()
+    assert module.sinq_scale.grad is not None
+    torch.testing.assert_close(actual, module.sinq_scale.grad, rtol=1e-5, atol=1e-5)
+
+
 def test_sinq_tiled_forward_keeps_wide_precision_for_fp64_input():
     _, _, module = _quantize_and_pack(
         in_features=32,
