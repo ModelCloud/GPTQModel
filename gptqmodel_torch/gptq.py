@@ -28,9 +28,12 @@ def validate_gptq_config(quant):
     return group_size
 
 
-def _unpack_last(words):
-    shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=words.device)
-    return ((words.unsqueeze(-1) >> shifts) & 15).flatten(-2)
+def _unpack_last(words, shifts=None):
+    if shifts is None:
+        shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=words.device)
+    unpacked = words.unsqueeze(-1) >> shifts
+    unpacked.bitwise_and_(15)
+    return unpacked.flatten(-2)
 
 
 def _pack_last(codes):
@@ -116,14 +119,16 @@ class GPTQLinear(nn.Module):
         )
         # Overflowing individual weights can still have a finite dot product.
         operand_dtype = decode_dtype if bound > torch.finfo(x.dtype).max else x.dtype
+        shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=self.qweight.device)
         outputs = []
         for start in range(0, self.out_features, tile):
             end = min(start + tile, self.out_features)
-            codes = _unpack_last(self.qweight[:, start:end].T)
-            zeros = _unpack_last(self.qzeros[:, start // 8 : end // 8])
+            codes = _unpack_last(self.qweight[:, start:end].T, shifts)
+            zeros = _unpack_last(self.qzeros[:, start // 8 : end // 8], shifts)
             if self.checkpoint_format == "gptq":
-                zeros = (zeros + 1) & 15
-            weight = (codes - zeros[groups].T).to(decode_dtype) * self.scales[:, start:end][groups].T
+                zeros.add_(1).bitwise_and_(15)
+            codes.sub_(zeros[groups].T)
+            weight = codes.to(decode_dtype).mul_(self.scales[:, start:end][groups].T)
             weight = weight.to(operand_dtype)
             bias = self.bias[start:end] if self.bias is not None else None
             project = partial(_gptq_linear, weight=weight, bias=bias)
