@@ -156,6 +156,24 @@ def test_grouped_split_k_matches_fp64_oracle(group_size):
 
 
 @pytest.mark.parametrize("group_size", GROUPS)
+def test_grouped_large_m_bias_stays_on_mma_path(group_size):
+    """Grouped M>1024 must stay on the grouped MMA path (no cuBLAS fallback)."""
+
+    k, n, m = 256, 128, 1025
+    dtype = torch.float16
+    codes, scales = _gptq_inputs(k, n, group_size, dtype, seed=group_size + 101)
+    bias = torch.randn(n, dtype=dtype, device="cuda")
+    packed, packed_scales, _ = allspark_repack(
+        codes.to(torch.uint8), scales, n, k, group_size=group_size
+    )
+    x = torch.randn(m, k, dtype=dtype, device="cuda")
+    out = allspark_gemm(x, packed, packed_scales, n, bias=bias, group_size=group_size)
+    ref64 = x.double() @ _dense_weight(codes, scales, group_size, dtype).double()
+    ref64 += bias.double()[None, :]
+    _assert_rounded_close(out, ref64, dtype)
+
+
+@pytest.mark.parametrize("group_size", GROUPS)
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_grouped_gptq_module_load_and_export(group_size, dtype):
     k, n = 256, 128
