@@ -336,6 +336,8 @@ def test_native_parent_fusion_matches_forward_and_integer_weight_oracle(parent_t
             continue
         if name == "attention_mask" and parent_type == "transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention":
             kwargs[name] = torch.arange(x.size(1) + 1, device=x.device, dtype=torch.int64).unsqueeze(0)
+        elif name == "compression_mask":
+            kwargs[name] = torch.ones(x.shape[:2], device=x.device, dtype=torch.bool)
         elif name == "position_embeddings":
             kwargs[name] = _position_embeddings(root, parent, x)
         elif name == "position_ids":
