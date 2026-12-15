@@ -107,7 +107,7 @@ def init_weights_vit_timm(module: nn.Module, name: str = "") -> None:
         trunc_normal_(module.weight, std=0.02)
         if module.bias is not None:
             nn.init.zeros_(module.bias)
-    elif hasattr(module, "init_weights"):
+    elif isinstance(module, AttentionPoolLatent):
         module.init_weights()
 
 

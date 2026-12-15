@@ -164,7 +164,7 @@ class XLNetLMHeadModel(NativePreTrainedModel, GenerationMixin):
         if isinstance(module, _RelativeAttention):
             for parameter in module.parameters(recurse=False):
                 nn.init.normal_(parameter, std=self.config.initializer_range)
-        if hasattr(module, "mask_emb"):
+        if module is self.transformer:
             nn.init.normal_(module.mask_emb, std=self.config.initializer_range)
 
     def get_input_embeddings(self):
