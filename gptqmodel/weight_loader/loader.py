@@ -698,7 +698,17 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
         plan.setdefault(ref.path, []).append(source)
         runtime_names[source] = runtime
 
-    report.missing = sorted(set(state) - set(owners) - skip)
+    # A tied parameter is stored once in the checkpoint, under either member's
+    # name. Loading one member re-ties the group, so the other names are not
+    # missing. If no member was loaded, the group is genuinely missing.
+    planned = set(owners)
+    tied_aliases = {
+        name
+        for group in tied
+        for name in group
+        if any(member in planned for member in group)
+    }
+    report.missing = sorted(set(state) - planned - tied_aliases - skip)
     if strict and (report.missing or report.unexpected):
         raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
 
