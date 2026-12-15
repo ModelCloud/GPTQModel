@@ -52,7 +52,7 @@ def test_gguf_bias_cast_reuses_one_compilation_across_m():
     module.load_state_dict(source.state_dict(), strict=True)
     module = module.to("cuda").eval()
 
-    kernel = gguf_triton._gguf_bias_cast_output_kernel
+    kernel = gguf_triton._gguf_q4_k_bias_repair_kernel
     device = torch.cuda.current_device()
     before = _compiled_variants(kernel, device) if kernel.device_caches else 0
 
