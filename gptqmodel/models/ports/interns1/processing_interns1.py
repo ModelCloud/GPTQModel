@@ -75,7 +75,6 @@ class InternS1Processor(ProcessorMixin):
         from ....utils.hub import cached_file
         from ..native.got_ocr2.image_processing_got_ocr2 import GotOcr2ImageProcessor
         from .configuration_interns1 import InternS1Config
-        from .tokenization_interns1 import InternS1Tokenizer
         from .video_processing_interns1 import InternS1VideoProcessor
 
         kwargs.pop("trust_remote_code", None)
@@ -85,7 +84,14 @@ class InternS1Processor(ProcessorMixin):
             config = InternS1Config.from_pretrained(pretrained_model_name_or_path, **kwargs)
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
-            tokenizer = InternS1Tokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            from ....utils.hf import load_hf_tokenizer
+
+            tokenizer = load_hf_tokenizer(
+                str(pretrained_model_name_or_path),
+                model_config=config,
+                trust_remote_code=False,
+                **kwargs,
+            )
         image_processor = GotOcr2ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
         video_processor = InternS1VideoProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
         template_path = cached_file(pretrained_model_name_or_path, "chat_template.jinja", **{

@@ -48,9 +48,12 @@ class KimiK3Processor(ProcessorMixin):
         tokenizer = kwargs.pop("tokenizer", None)
         image_processor = KimiK3VisionProcessor.from_pretrained(path, **kwargs)
         if tokenizer is None:
+            from gptqmodel_torch.tokenization import Tokenicer
+
             from .tokenization_kimi import TikTokenTokenizer
 
             tokenizer = TikTokenTokenizer.from_pretrained(path, **kwargs)
+            tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
         return cls(image_processor=image_processor, tokenizer=tokenizer)
 
     def __init__(

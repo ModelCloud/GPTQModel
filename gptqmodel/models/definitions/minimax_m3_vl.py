@@ -115,9 +115,13 @@ class MiniMaxM3VLGPTQ(BaseQModel):
         tokenizer = getattr(self, "tokenizer", None)
         tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         if tokenizer is None:
-            from ..ports.native.auto import NativeTokenizer
+            from ...utils.hf import load_hf_tokenizer
 
-            tokenizer = NativeTokenizer.from_pretrained(self.model_local_path)
+            tokenizer = load_hf_tokenizer(
+                self.model_local_path,
+                model_config=getattr(getattr(self, "model", None), "config", None),
+                trust_remote_code=False,
+            )
         return MiniMaxM3VLProcessor(
             image_processor=MiniMaxM3VLImageProcessor.from_pretrained(
                 self.model_local_path
