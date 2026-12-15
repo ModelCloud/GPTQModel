@@ -194,3 +194,36 @@ def test_native_empty_input(shape):
     assert y.shape == shape[:-1] + (n,)
     assert y.dtype == x.dtype
     assert y.device == x.device
+
+
+@pytest.mark.parametrize("chunk", (512, 1024, 2048, 4096))
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32))
+def test_native_rotation_blocks_match_torch(chunk, dtype):
+    """Input rotation and output finish match Torch for every shared-memory block size."""
+
+    ops = _ops()
+    torch.manual_seed(0)
+    m, k = 3, 2 * chunk
+    x = torch.randn(m, k, device="cuda", dtype=dtype)
+    bits = torch.randint(-2**31, 2**31 - 1, (k // 32,), dtype=torch.int32, device="cuda")
+    sign_bits = (bits.to(torch.int64).unsqueeze(1) >> torch.arange(32, device="cuda")) & 1
+    signs = (1 - 2 * sign_bits).reshape(-1).float()
+
+    xr, parts = ops.rotate_in(x, bits, chunk, True)
+    expected_xr = codec.rotate(x.float(), signs, chunk)
+    torch.testing.assert_close(xr, expected_xr, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(
+        parts, expected_xr.reshape(m, -1, chunk).sum(-1), rtol=1e-5, atol=1e-4
+    )
+
+    partial = torch.randn(2, m, k, device="cuda")
+    sum_parts = torch.randn(m, 1, device="cuda")
+    s_row = torch.rand(k, device="cuda").mul_(0.1).add_(0.01).half()
+    bias = torch.randn(k, device="cuda")
+    out = ops.finish(partial, sum_parts, s_row, bits, bias, chunk, True, True, 0.25, 0.75, dtype)
+    summed = (partial.sum(0) - 0.25 * sum_parts) * (0.75 * s_row.float())
+    expected = (codec.hadamard_blocks(summed, chunk) * signs + bias).to(dtype)
+    if dtype == torch.float32:
+        torch.testing.assert_close(out, expected, rtol=1e-5, atol=1e-4)
+    else:
+        torch.testing.assert_close(out, expected, rtol=1e-2, atol=1e-2)

@@ -126,6 +126,8 @@ __device__ __forceinline__ float byte_minus(uint32_t word, int v, float bias) {
 // held 8-per-thread in `v` (thread i owns elements 8i .. 8i+7 of the chunk).
 // Strides 1..4 run in registers, 8..128 through warp shuffles, >= 256 through smem.
 // blockDim.x == max(32, chunk / 8); threads past chunk / 8 carry zeros.
+// Shared stages move two float4s per thread; the final stage folds the smem
+// read-back into the butterfly.
 __device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
 #pragma unroll
   for (int h = 1; h < 8; h <<= 1) {
@@ -150,20 +152,55 @@ __device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
   }
   if (chunk <= 8 * kWarp) return;
   const int t = threadIdx.x;
-#pragma unroll
-  for (int i = 0; i < 8; ++i) smem[8 * t + i] = v[i];
-  __syncthreads();
-  for (int h = 8 * kWarp; h < chunk; h <<= 1) {
-    for (int p = t; p < chunk / 2; p += blockDim.x) {
-      const int lo = (p / h) * 2 * h + (p % h);
-      const float a = smem[lo], b = smem[lo + h];
-      smem[lo] = a + b;
-      smem[lo + h] = a - b;
+  float4* smem4 = reinterpret_cast<float4*>(smem);
+  const int H = chunk >> 3;
+  const bool low = t < (H >> 1);
+  // chunk == 512 has a single shared stage (h = 256); the thread still holds
+  // its own values, so it only loads the partner's pair.
+  if (chunk <= 16 * kWarp) {
+    smem4[2 * t] = make_float4(v[0], v[1], v[2], v[3]);
+    smem4[2 * t + 1] = make_float4(v[4], v[5], v[6], v[7]);
+    __syncthreads();
+    const int pt = t ^ 32;
+    const float4 a = smem4[2 * pt];
+    const float4 b = smem4[2 * pt + 1];
+    if (low) {
+      v[0] = v[0] + a.x; v[1] = v[1] + a.y; v[2] = v[2] + a.z; v[3] = v[3] + a.w;
+      v[4] = v[4] + b.x; v[5] = v[5] + b.y; v[6] = v[6] + b.z; v[7] = v[7] + b.w;
+    } else {
+      v[0] = a.x - v[0]; v[1] = a.y - v[1]; v[2] = a.z - v[2]; v[3] = a.w - v[3];
+      v[4] = b.x - v[4]; v[5] = b.y - v[5]; v[6] = b.z - v[6]; v[7] = b.w - v[7];
     }
+    return;
+  }
+  smem4[2 * t] = make_float4(v[0], v[1], v[2], v[3]);
+  smem4[2 * t + 1] = make_float4(v[4], v[5], v[6], v[7]);
+  __syncthreads();
+  const int p = 4 * t;
+  for (int h = 8 * kWarp; h < chunk / 2; h <<= 1) {
+    const int mask = h - 1;
+    const int q = (((p & ~mask) << 1) | (p & mask)) >> 2;
+    const float4 a = smem4[q];
+    const float4 b = smem4[q + (h >> 2)];
+    smem4[q] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+    smem4[q + (h >> 2)] = make_float4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w);
     __syncthreads();
   }
-#pragma unroll
-  for (int i = 0; i < 8; ++i) v[i] = smem[8 * t + i];
+  // Final stride h = chunk / 2: each thread reads its own pair and its
+  // partner's pair, then keeps the sum or difference in registers.
+  const int own = 2 * t;
+  const int partner = low ? own + H : own - H;
+  const float4 o0 = smem4[own];
+  const float4 o1 = smem4[own + 1];
+  const float4 a = smem4[partner];
+  const float4 b = smem4[partner + 1];
+  if (low) {
+    v[0] = o0.x + a.x; v[1] = o0.y + a.y; v[2] = o0.z + a.z; v[3] = o0.w + a.w;
+    v[4] = o1.x + b.x; v[5] = o1.y + b.y; v[6] = o1.z + b.z; v[7] = o1.w + b.w;
+  } else {
+    v[0] = a.x - o0.x; v[1] = a.y - o0.y; v[2] = a.z - o0.z; v[3] = a.w - o0.w;
+    v[4] = b.x - o1.x; v[5] = b.y - o1.y; v[6] = b.z - o1.z; v[7] = b.w - o1.w;
+  }
 }
 
 template <typename T>
@@ -181,7 +218,7 @@ __device__ __forceinline__ float to_f32<at::BFloat16>(at::BFloat16 v) {
 template <typename T>
 __global__ void rotate_in_kernel(const T* __restrict__ x, const uint32_t* __restrict__ signs, float* __restrict__ xr,
                                  float* __restrict__ sum_parts, int K, int chunk, int rotate) {
-  extern __shared__ float buf[];
+  extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
   const int t = threadIdx.x;
@@ -632,7 +669,7 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
                               int n_sum_parts, const __half* __restrict__ s_row, const uint32_t* __restrict__ signs,
                               const float* __restrict__ bias, T* __restrict__ out, int N, int chunk, int rotate,
                               int raw, float centre_frac, float unit, RotationRepair repair) {
-  extern __shared__ float buf[];
+  extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
   const int t = threadIdx.x;
