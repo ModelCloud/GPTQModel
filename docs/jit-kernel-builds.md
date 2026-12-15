@@ -109,7 +109,7 @@ ignored, and the build retried, when any of these holds:
   `RuntimeConfig.compiler_cache`, or the installed
   `ninja`/`cmake`/compiler/launcher binaries;
 - the record is more than 24 hours old;
-- a rebuild is requested with `GPTQMODEL_KERNEL_REBUILD=1` or the kernel's own
+- a rebuild is requested with `KernelConfig(kernel_rebuild=True)` or the kernel's own
   `*_FORCE_REBUILD` variable (the log line names it).
 
 A successful build deletes the record.

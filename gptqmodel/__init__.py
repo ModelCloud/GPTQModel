@@ -116,6 +116,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     # The direct-to-Torch dense GGUF import redirected Transformers' loader and
     # was removed with every other Transformers patch; it has no replacement.
     "GPTQMODEL_INTERNAL_GGUF_TORCH_LOADER": None,
+    "GPTQMODEL_KERNEL_REBUILD": "KernelConfig.kernel_rebuild",
     "GPTQMODEL_LINEAR_PREWARM": "KernelConfig.linear_prewarm",
     "GPTQMODEL_MARLIN_USE_FP32": "KernelConfig.marlin_fp32",
     "GPTQMODEL_MAX_PACKERS": "RuntimeConfig.max_packers",
@@ -124,6 +125,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     # GPT-QModel never patches third-party libraries, so it has no replacement.
     "GPTQMODEL_NO_ROCM_LLC": None,
     "GPTQMODEL_NPU_CHOLESKY_BLOCK_SIZE": "KernelConfig.npu_cholesky_block_size",
+    "GPTQMODEL_NVCC_COMPILE_LEVEL": "KernelConfig.nvcc_compile_level",
     "GPTQMODEL_OFFLINE": "KernelConfig.machete_offline",
     "GPTQMODEL_PARO_AFFINE_STE_TRITON": "KernelConfig.paro_affine_ste_triton",
     "GPTQMODEL_PARO_AFFINE_STE_TRITON_BACKWARD": "KernelConfig.paro_affine_ste_triton_backward",
@@ -147,6 +149,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_QUANTIZE_PREWARM": "KernelConfig.quantize_prewarm",
     "GPTQMODEL_RESUME": "CheckpointConfig(path=...)",
     "GPTQMODEL_ROCM_QUANT_BLAS": "KernelConfig.rocm_quant_blas",
+    "GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT": "KernelConfig.torch_ops_lock_timeout",
     "GPTQMODEL_TT_COOLDOWN_SECS": "KernelConfig.tt_cooldown_secs",
     "GPTQMODEL_TT_GDDR_MAX_WAIT_SECS": "KernelConfig.tt_gddr_max_wait_secs",
     "GPTQMODEL_TT_GDDR_SOFT_LIMIT_C": "KernelConfig.tt_gddr_soft_limit_c",

@@ -62,6 +62,7 @@ _BOOL_FIELDS = (
     "pool_prewarm",
     "machete_offline",
     "nf12_hip_force_dot_fallback",
+    "kernel_rebuild",
     "exl3_fp16_gemv",
     "exl3_fused_gemm",
     "gguf_native_quantized_loader",
@@ -124,7 +125,10 @@ _OPTIONAL_MIN_FLOAT_FIELDS = {
     "tt_cooldown_secs": 0.0,
     "tt_gddr_soft_limit_c": 0.0,
     "tt_gddr_max_wait_secs": 0.0,
+    "torch_ops_lock_timeout": 0.0,
 }
+
+_NVCC_COMPILE_LEVELS = frozenset({"O0", "O1", "O2", "O3", "NONE", "NOOPT", "NO_OPT", "OFF", "DISABLE", "0"})
 
 _OPTIONAL_CHOICE_FIELDS = {
     "paro_rotate_cta_m": frozenset({4, 8, 16}),
@@ -352,6 +356,12 @@ class KernelConfig:
     image_fetch_max_bytes: Optional[int] = None
     image_fetch_max_pixels: Optional[int] = None
 
+    # JIT extension build policy. Replace ``GPTQMODEL_KERNEL_REBUILD``,
+    # ``GPTQMODEL_NVCC_COMPILE_LEVEL`` and ``GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT``.
+    kernel_rebuild: bool = False
+    nvcc_compile_level: Optional[str] = None
+    torch_ops_lock_timeout: Optional[float] = None
+
     def __post_init__(self) -> None:
         for name in _BOOL_FIELDS:
             value = getattr(self, name)
@@ -477,6 +487,25 @@ class KernelConfig:
                     "KernelConfig.cpu_pack_start_method should be None or one of "
                     f"{sorted(_CPU_PACK_START_METHODS)}; got {method!r}"
                 )
+
+        if self.nvcc_compile_level is not None:
+            if not isinstance(self.nvcc_compile_level, str):
+                raise TypeError(
+                    "KernelConfig.nvcc_compile_level must be a string or None; got "
+                    f"{type(self.nvcc_compile_level).__name__}"
+                )
+            level = self.nvcc_compile_level.strip().upper()
+            if level.startswith("-"):
+                level = level[1:]
+            if not level:
+                self.nvcc_compile_level = None
+            elif level not in _NVCC_COMPILE_LEVELS:
+                raise ValueError(
+                    "KernelConfig.nvcc_compile_level must be one of O0/O1/O2/O3 or "
+                    f"NONE/NOOPT/OFF; got {self.nvcc_compile_level!r}"
+                )
+            else:
+                self.nvcc_compile_level = level
 
         # An explicit empty string is a documented opt-out spelling, so it must
         # stay distinct from ``None`` (which keeps the reproducible default).
