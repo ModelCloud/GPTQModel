@@ -263,6 +263,33 @@ def test_linear_matches_float32_gemm(bits, m, dtype):
 
 
 @pytest.mark.parametrize("bits", [4, 8])
+# One row count per WMMA M block so the K tile width (256, 256, 128, 64) and
+# the N tile width (64, 64, 64, 128) all see a partial last tile.  The shared
+# memory rows are chunk-swizzled, so both the partial-K scalar store and the
+# out-of-range row zero-fill must follow the same permutation as the fragment
+# loads.
+@pytest.mark.parametrize("m", [16, 32, 64, 128])
+def test_linear_wmma_partial_tiles_match_oracle(bits, m):
+    rows, cols = 200, 272  # neither a multiple of the 64/128 tile widths
+    codes = _random_codes(rows, cols, bits, seed=bits + m)
+    exponents = _random_exponents(rows, cols, seed=bits + m)
+    weight = recompose_blockfloat(_unpack_codes(codes, bits, (rows, cols)), exponents, bits=bits)
+
+    gen = torch.Generator(device="cuda").manual_seed(41)
+    x = torch.randn(m, cols, device="cuda", generator=gen).to(torch.bfloat16)
+    bias = torch.randn(rows, device="cuda", generator=gen)
+
+    got = linear(x, codes, exponents, bits, bias)
+    expected = x.float() @ weight.float().T + bias
+
+    assert got.shape == (m, rows)
+    assert got.dtype == torch.bfloat16
+    rounded = expected.to(torch.bfloat16).float()
+    norm_l1 = float((got.float() - rounded).abs().sum() / rounded.abs().sum().clamp_min(1e-6))
+    assert norm_l1 < ATOL, f"norm_l1={norm_l1}"
+
+
+@pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 def test_prefill_gemm_fp16_and_fp32_layout(bits, dtype):
     """The fp32/fp16 prefill kernel (m >= 16) stages both tiles in shared memory.

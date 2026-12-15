@@ -850,11 +850,31 @@ __global__ void selftest_kernel(int32_t* out) {
 using WmmaA = short __attribute__((ext_vector_type(8)));
 using WmmaD = float __attribute__((ext_vector_type(8)));
 
+// 16-byte chunk swizzle inside a shared-memory row.  A row is ``K + 8`` bf16
+// (stride 4 banks modulo 32), which already maps the eight rows of a
+// quarter-wave onto disjoint bank groups for the WMMA fragment loads.  The
+// writers, however, give each thread a contiguous span of chunks, so without a
+// permutation consecutive lanes of the same row land on the same banks.  This
+// bijection on the ``K / 8`` used chunks spreads each row's store lanes over
+// all 32 banks while preserving the fragment-load mapping.
+template <int K>
+__device__ __forceinline__ int ttbf_swizzle_chunk(int chunk) {
+    if constexpr (K == 128) {
+        return (chunk >> 1) + ((chunk & 1) << 3);
+    } else if constexpr (K == 256) {
+        return (chunk >> 2) + ((chunk & 3) << 3);
+    } else {
+        return chunk;
+    }
+}
+
 // Element (row = lane % 16, col = kb + i + 8 * (lane / 16)) of ``base``.
+template <int K>
 __device__ __forceinline__
 WmmaA ttbf_wmma_row_frag(const __hip_bfloat16* __restrict__ base, int64_t ld,
-                         int lane) {
-    const int64_t off = static_cast<int64_t>(lane & 15) * ld + 8 * (lane >> 4);
+                         int kb, int lane) {
+    const int64_t off = static_cast<int64_t>(lane & 15) * ld +
+                        ttbf_swizzle_chunk<K>((kb >> 3) + (lane >> 4)) * 8;
     return *reinterpret_cast<const WmmaA*>(base + off);
 }
 
@@ -914,6 +934,7 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
     static_assert(WTM % 16 == 0 && WTN % 16 == 0, "warp block is whole tiles");
     static_assert(MTILE % WTM == 0 && NTILE % WTN == 0, "CTA block divides");
     static_assert(kActs % 4 == 0, "activation slice must be a whole uint2");
+    static_assert(kActVecs % 2 == 0, "activation stores are whole 16-byte chunks");
     // Codes are little-endian by column: a word holds eight at bf4 density and
     // four at bf8, so a thread's span is a flat word array.
     constexpr int kGroups = kCodes / 16;
@@ -996,23 +1017,59 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
     auto store = [&](const TileRegs& r, int buf, int64_t k0) {
         const int64_t agm = base_m + ar;
         const int64_t agk = k0 + ac;
-        __hip_bfloat16* adst = s_a[buf] + ar * kLd + ac;
-        if (r.a_ok) {
+        __hip_bfloat16* const arow = s_a[buf] + ar * kLd;
+        if constexpr (K == 64) {
+            // The 64-wide tile already maps its stores onto disjoint banks;
+            // keep the original addressing so its codegen is untouched.
+            __hip_bfloat16* const adst = arow + ac;
+            if (r.a_ok) {
 #pragma unroll
-            for (int v = 0; v < kActVecs; ++v) {
-                *reinterpret_cast<uint2*>(adst + v * 4) = r.a_reg[v];
+                for (int v = 0; v < kActVecs; ++v) {
+                    *reinterpret_cast<uint2*>(adst + v * 4) = r.a_reg[v];
+                }
+            } else {
+                for (int j = 0; j < kActs; ++j) {
+                    adst[j] = (agm < m && agk + j < k)
+                                  ? x[agm * k + agk + j]
+                                  : __float2bfloat16(0.0f);
+                }
             }
         } else {
-            for (int j = 0; j < kActs; ++j) {
-                adst[j] = (agm < m && agk + j < k)
-                              ? x[agm * k + agk + j]
-                              : __float2bfloat16(0.0f);
+            if (r.a_ok) {
+                const int a_chunk = ac >> 3;
+#pragma unroll
+                for (int p = 0; p < kActVecs / 2; ++p) {
+                    const int chunk = ttbf_swizzle_chunk<K>(a_chunk + p);
+                    uint4 val;
+                    val.x = r.a_reg[2 * p].x;
+                    val.y = r.a_reg[2 * p].y;
+                    val.z = r.a_reg[2 * p + 1].x;
+                    val.w = r.a_reg[2 * p + 1].y;
+                    *reinterpret_cast<uint4*>(arow + chunk * 8) = val;
+                }
+            } else {
+                for (int j = 0; j < kActs; ++j) {
+                    const int col = ac + j;
+                    const int chunk = ttbf_swizzle_chunk<K>(col >> 3);
+                    arow[chunk * 8 + (col & 7)] =
+                        (agm < m && agk + j < k)
+                            ? x[agm * k + agk + j]
+                            : __float2bfloat16(0.0f);
+                }
             }
         }
 
         const int64_t gn = base_n + wrow;
         const int64_t gk = k0 + wc;
-        __hip_bfloat16* wdst = s_w[buf] + wrow * kLd + wc;
+        __hip_bfloat16* const wrow_ptr = s_w[buf] + wrow * kLd;
+        const int w_chunk = wc >> 3;
+        auto wchunk = [&](int chunk) -> __hip_bfloat16* {
+            if constexpr (K == 64) {
+                return wrow_ptr + wc + chunk * 8;
+            } else {
+                return wrow_ptr + ttbf_swizzle_chunk<K>(w_chunk + chunk) * 8;
+            }
+        };
         if (r.w_ok) {
 #pragma unroll
             for (int g = 0; g < kGroups; ++g) {
@@ -1052,8 +1109,8 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
                 hi.y = out_words[5];
                 hi.z = out_words[6];
                 hi.w = out_words[7];
-                *reinterpret_cast<uint4*>(wdst + g * 16) = lo;
-                *reinterpret_cast<uint4*>(wdst + g * 16 + 8) = hi;
+                *reinterpret_cast<uint4*>(wchunk(2 * g)) = lo;
+                *reinterpret_cast<uint4*>(wchunk(2 * g + 1)) = hi;
             }
         } else if (gn < n) {
             // Partial K span.  The API only promises ``k % 16 == 0``, which is
@@ -1079,7 +1136,13 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
                         ttbf_exp2i(exponents[gn * (k >> 4) + (col >> 4)]);
                     value = static_cast<float>(code - G::kOffset) * factor;
                 }
-                wdst[c] = __float2bfloat16(value);
+                const int wcol = wc + c;
+                if constexpr (K == 64) {
+                    wrow_ptr[wcol] = __float2bfloat16(value);
+                } else {
+                    wrow_ptr[ttbf_swizzle_chunk<K>(wcol >> 3) * 8 +
+                             (wcol & 7)] = __float2bfloat16(value);
+                }
             }
         } else {
             // Row beyond the output width: the tile is padding, so zero it
@@ -1088,7 +1151,7 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
 #pragma unroll
             for (int c = 0; c < kCodes; c += 8) {
                 const uint4 zero{};
-                *reinterpret_cast<uint4*>(wdst + c) = zero;
+                *reinterpret_cast<uint4*>(wchunk(c >> 3)) = zero;
             }
         }
     };
@@ -1141,13 +1204,13 @@ void gemm_wmma_kernel(const __hip_bfloat16* __restrict__ x,
             WmmaA bf[kQuadN];
 #pragma unroll
             for (int i = 0; i < kQuadM; ++i) {
-                af[i] =
-                    ttbf_wmma_row_frag(a_base + i * 16 * kLd + kb, kLd, lane);
+                af[i] = ttbf_wmma_row_frag<K>(a_base + i * 16 * kLd, kLd, kb,
+                                              lane);
             }
 #pragma unroll
             for (int j = 0; j < kQuadN; ++j) {
-                bf[j] =
-                    ttbf_wmma_row_frag(w_base + j * 16 * kLd + kb, kLd, lane);
+                bf[j] = ttbf_wmma_row_frag<K>(w_base + j * 16 * kLd, kLd, kb,
+                                              lane);
             }
 #pragma unroll
             for (int i = 0; i < kQuadM; ++i) {
