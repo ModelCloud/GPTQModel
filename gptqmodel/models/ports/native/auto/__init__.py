@@ -21,6 +21,7 @@ from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
 from ...runtime import PreTrainedConfig, transformers_version
 from ...runtime import SubConfigSpec as _FrameworkSubConfigSpec
+from ...runtime.framework import framework_export_names, resolve_framework_class
 from . import _local_registry as _local
 from . import _registry
 
@@ -282,22 +283,7 @@ def _by_name(name):
             if "processing" not in entry[0]:
                 raise
             return None
-    import transformers
-
-    # Consult the lazy export table first: ``getattr`` on a model-family name
-    # (e.g. a checkpoint's ``tokenizer_class="BertTokenizer"``) would import
-    # that ``transformers.models`` module even though it is then rejected.
-    submodule = getattr(transformers, "_class_to_module", {}).get(name)
-    if not isinstance(submodule, str) or submodule == "models" or submodule.startswith("models."):
-        return None
-    try:
-        value = getattr(transformers, name, None)
-    except ImportError:
-        return None
-    module = getattr(value, "__module__", "")
-    if isinstance(value, type) and module.startswith("transformers.") and not module.startswith("transformers.models."):
-        return value
-    return None
+    return resolve_framework_class(name)
 
 
 def _checkpoint_json(model_id_or_path, filename, **kwargs):
@@ -670,9 +656,7 @@ class NativeTokenizer:
                 return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             auto_map = tokenizer_config.get("auto_map")
             if isinstance(auto_map, (list, tuple)) or (isinstance(auto_map, dict) and "AutoTokenizer" in auto_map):
-                import transformers
-
-                exported = getattr(transformers, "_class_to_module", {})
+                exported = framework_export_names()
                 if hub_class not in exported and hub_class.removesuffix("Fast") not in exported:
                     # Checkpoint-Python tokenizer: tokenizer.json alone cannot
                     # reproduce it. Only the remote-tokenizer path may load it.
