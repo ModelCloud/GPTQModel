@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2025 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""JIT loader for the AllSpark Ampere W8A16 fused GEMM (bits=8, group_size=-1).
+"""JIT loader for the AllSpark Ampere W8A16 fused GEMM (bits=8, grouped CUDA).
 
 Kernel sources are vendored from vLLM (vllm-project/vllm#12931, Apache-2.0) and
 live in ``gptqmodel_ext/allspark``.  Upstream gates the kernel to Ampere
@@ -117,32 +117,45 @@ def allspark_supported(device: torch.device | None = None) -> bool:
 
 
 def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
-                    zeros: torch.Tensor | None = None):
+                    zeros: torch.Tensor | None = None, group_size: int = -1):
     """Rearrange a (K, N) uint8 weight into the kernel's N32K16 order.
 
-    ``zeros`` is the per-output-channel zero-point **code** (AWQ). The kernel
-    subtracts it after its bias-128 conversion, i.e. it computes
-    ``(code - 128) - zero_buffer``, so the caller passes ``zero_awq - 128``.
-    Passing a raw AWQ zero would shift every weight by 128 LSBs.
+    ``scales`` / ``zeros`` may be per-output-channel (shape ``(N,)``) or grouped
+    (shape ``(K/group_size, N)``). ``group_size=-1`` is the per-channel alias
+    for ``K``. ``zeros`` is the zero-point **code** (AWQ) and is adjusted by the
+    kernel's bias-128 conversion (``zero_awq - 128``) by the caller.
+
+    The returned scale/zero arrays keep the existing one-dimensional shape for
+    a single group and use ``(groups, N32)`` for grouped layouts; the kernel
+    reads group-major metadata.
     """
+    if group_size == -1:
+        group_size = k
+    if group_size <= 0 or k % group_size:
+        raise ValueError(
+            f"AllSpark requires group_size to be -1 or a positive divisor of K={k}, "
+            f"got {group_size}"
+        )
+    groups = k // group_size
     n_32align = (n + 32 - 1) // 32 * 32
     qweight_reordered = torch.empty(
         (n_32align // 4, k * 4), dtype=torch.uint8, device=qweight.device
     )
+    scales_2d = scales.reshape(groups, n).to(scales.dtype)
     scales_reordered = torch.empty(
-        (n_32align,), dtype=scales.dtype, device=scales.device
+        (groups, n_32align), dtype=scales.dtype, device=scales.device
     )
     if zeros is not None:
-        zeros_2d = zeros.reshape(n).to(scales.dtype)
+        zeros_2d = zeros.reshape(groups, n).to(scales.dtype)
         zeros_reordered = torch.empty(
-            (n_32align,), dtype=scales.dtype, device=scales.device
+            (groups, n_32align), dtype=scales.dtype, device=scales.device
         )
     else:
         zeros_2d = None
         zeros_reordered = None
     torch.ops.gptqmodel_allspark.rearrange_kn_weight_as_n32k16_order(
         qweight,
-        scales,
+        scales_2d,
         zeros_2d,
         zeros_2d is not None,
         qweight_reordered,
@@ -151,7 +164,12 @@ def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
         k,
         n,
         n_32align,
+        group_size,
     )
+    if groups == 1:
+        scales_reordered = scales_reordered[0]
+        if zeros_reordered is not None:
+            zeros_reordered = zeros_reordered[0]
     return qweight_reordered.view(n_32align, k), scales_reordered, zeros_reordered
 
 
@@ -174,22 +192,30 @@ def allspark_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
         unpack_awq,
     )
 
-    if group_size not in (-1, k):
-        raise ValueError(f"AWQ AllSpark supports group_size=-1 (or K) only, got {group_size}")
+    if group_size == -1:
+        group_size = k
+    if group_size <= 0 or k % group_size:
+        raise ValueError(
+            f"AllSpark AWQ requires group_size to be -1 or a positive divisor of "
+            f"K={k}, got {group_size}"
+        )
+    groups = k // group_size
     iweights, izeros = unpack_awq(qweight, qzeros, 8, n)
     iweights, izeros = reverse_awq_order(iweights, izeros, 8)
     codes = (iweights.to(torch.int64) & 0xFF).to(torch.uint8).contiguous()
     zeros = (izeros.to(torch.int64) & 0xFF).reshape(-1, n)
-    scales_1d = scales.reshape(-1, n)
-    if zeros.shape[0] != 1 or scales_1d.shape[0] != 1:
+    scales_2d = scales.reshape(-1, n)
+    if zeros.shape[0] != groups or scales_2d.shape[0] != groups:
         raise ValueError(
-            "AWQ AllSpark needs one scale/zero row per output channel, got "
-            f"{scales_1d.shape[0]} scale rows and {zeros.shape[0]} zero rows"
+            f"AWQ AllSpark needs {groups} scale/zero row(s) for group_size={group_size}, "
+            f"got {scales_2d.shape[0]} scale rows and {zeros.shape[0]} zero rows"
         )
     # The CUDA kernel subtracts the zero AFTER its bias-128 dequant, so it wants
     # zero_awq - 128 rather than the raw code.
-    zero_adjusted = (zeros.reshape(n).to(torch.float32) - 128.0).to(scales.dtype)
-    return allspark_repack(codes, scales_1d.reshape(n), n, k, zeros=zero_adjusted)
+    zero_adjusted = (zeros.to(torch.float32) - 128.0).to(scales.dtype)
+    return allspark_repack(
+        codes, scales_2d, n, k, zeros=zero_adjusted, group_size=group_size
+    )
 
 
 def _prepare_bias(a: torch.Tensor, bias: torch.Tensor | None, n: int) -> torch.Tensor | None:
@@ -216,7 +242,8 @@ def _prepare_bias(a: torch.Tensor, bias: torch.Tensor | None, n: int) -> torch.T
 
 
 def allspark_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tensor, n: int,
-                  b_qzeros: torch.Tensor | None = None, bias: torch.Tensor | None = None):
+                  b_qzeros: torch.Tensor | None = None, bias: torch.Tensor | None = None,
+                  group_size: int = -1):
     """W8A16 GEMM against weights already in N32K16 order.
 
     ``b_qzeros`` is the repacked ``zero_awq - 128`` buffer (see
@@ -236,7 +263,7 @@ def allspark_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tens
         b_scales,
         b_qzeros,
         n,
-        -1,
+        group_size,
         props.multi_processor_count,
         sm_version,
         ALLSPARK_M_CUBLAS_THRESHOLD,

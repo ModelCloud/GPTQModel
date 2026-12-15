@@ -6,7 +6,7 @@ The AllSpark GEMM already had a zero-point branch (``has_zp``); this module adds
 the missing half: AWQ's on-disk layout. GPTQ-8bit and AWQ-8bit differ only by a
 per-group zero point, so both share one kernel:
 
-* GPTQ 8-bit: codes packed along K, neutral zero point 128, per-channel scale.
+* GPTQ 8-bit: codes packed along K, neutral zero point 128, per-channel or grouped scale.
 * AWQ 8-bit: codes packed along N, arbitrary per-group zero point and scale.
 
 The AWQ tensors are unpacked with the shared AWQ packer helpers, then repacked
@@ -74,8 +74,8 @@ class AllSparkAwqLinear(AWQuantLinear):
     # GPTQ module: the numbers come first, promotion to AUTO later.
     SUPPORTS_FORMATS = {FORMAT.GEMM: 0}
     SUPPORTS_BITS = [8]
-    # Per-channel only: one scale/zero row covers all of K.
-    SUPPORTS_GROUP_SIZE = [-1]
+    # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
+    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
     SUPPORTS_DESC_ACT = [True, False]
     SUPPORTS_SYM = [True, False]
     SUPPORTS_SHARDS = False
@@ -139,6 +139,10 @@ class AllSparkAwqLinear(AWQuantLinear):
     ):
         if bits != 8:
             raise ValueError(f"AWQ AllSpark supports bits=8 only, got {bits}")
+        if group_size not in (-1, 32, 64, 128) and group_size != in_features:
+            raise ValueError(
+                f"AWQ AllSpark supports group_size in {{-1, 32, 64, 128}} (or K), got {group_size}"
+            )
         self.compute_dtype = kwargs.get("dtype") or torch.float16
         super().__init__(
             bits=bits,
@@ -170,6 +174,15 @@ class AllSparkAwqLinear(AWQuantLinear):
         # layouts (WMMA fragments on ROCm, N32K16 on CUDA), and pairing a buffer
         # with the wrong kernel yields garbage rather than an error.
         self._hip = IS_ROCM
+        if in_features % self.group_size:
+            raise ValueError(
+                f"AWQ AllSpark requires in_features ({in_features}) to be divisible by "
+                f"group_size ({self.group_size})."
+            )
+        if self._hip and self.requested_group_size not in (-1, in_features):
+            raise NotImplementedError(
+                "AWQ AllSpark grouped W8A16 is CUDA-only in this draft; the RDNA4 port is pending."
+            )
 
     def _apply(self, fn, recurse=True):
         """Move an FP32 checkpoint bias without narrowing its stored values."""
@@ -217,10 +230,9 @@ class AllSparkAwqLinear(AWQuantLinear):
 
     @property
     def _kernel_group_size(self) -> int:
-        # The kernel keeps one scale/zero row per output channel, so the only
-        # accepted grouping is "all of K". ``group_size == in_features`` is how
-        # the base class spells -1 internally.
-        return -1
+        # Preserve the user's spelling (-1 or K) for the single-group alias;
+        # grouped sizes arrive as their explicit positive value.
+        return self.requested_group_size
 
     def pack(self, linear: torch.nn.Module, scales: torch.Tensor,
              zeros: torch.Tensor, g_idx: torch.Tensor = None):
@@ -237,11 +249,6 @@ class AllSparkAwqLinear(AWQuantLinear):
         del g_idx
         assert scales is not None and zeros is not None
 
-        if self.requested_group_size not in (-1, self.in_features):
-            raise ValueError(
-                "AWQ AllSpark supports group_size=-1 only, got "
-                f"{self.requested_group_size}"
-            )
         scale_dtype = self.scales.dtype if getattr(self, "scales", None) is not None else self.compute_dtype
         # Reject an unrepresentable storage cast before replacing module state.
         stored_scales = scale_to_storage_dtype(scales, scale_dtype)
@@ -330,7 +337,7 @@ class AllSparkAwqLinear(AWQuantLinear):
                 )
         else:
             if not prewarm_allspark_extension():
-                raise RuntimeError("AllSpark CUDA extension failed to build")
+                raise RuntimeError("AllSpark extension failed to build")
             packed, packed_scales, packed_zeros = allspark_repack_awq(
                 self.qweight.data,
                 self.qzeros.data,
@@ -371,5 +378,6 @@ class AllSparkAwqLinear(AWQuantLinear):
                 self.out_features,
                 b_qzeros=self.zeros_packed,
                 bias=bias,
+                group_size=self._kernel_group_size,
             )
         return out.reshape(shape).to(x.dtype)

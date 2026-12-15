@@ -22,6 +22,16 @@ checkpoint owner and treat the other as disposable derived state.
 Both extension layouts are *derived*: they are reproducible from the checkpoint
 tensors, and the shape differs between the CUDA and RDNA4 kernels.
 
+## Grouped CUDA metadata (draft)
+
+For CUDA grouped checkpoints (`group_size` 32, 64, or 128) the checkpoint
+format stays `gptq` / `gemm`; only the existing group axis in `scales` and
+`qzeros` is populated.  The derived kernel metadata is group-major: CUDA
+`scales_packed` / `zeros_packed` have shape `(groups, N32)`, while the
+per-channel (`group_size=-1`) alias keeps the original one-dimensional shape.
+A grouped load is CUDA-only in this draft; the RDNA4 port is a follow-up.
+The HIP/source layout and `group_size=-1` checkpoint bytes are unchanged.
+
 ## Current flow
 
 ```mermaid

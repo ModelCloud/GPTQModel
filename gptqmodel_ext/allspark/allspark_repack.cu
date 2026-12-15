@@ -11,7 +11,7 @@ __global__ void __launch_bounds__(128)
     rearrange_kn_weight_as_n32k16_order_ldg16_kernel(
         const uint8_t* B, const FType* B_scale, const FType* B_zero,
         uint8_t* B_result, FType* B_scale_result, FType* B_zero_result,
-        const int K, const int N, const int N_32align) {
+        const int K, const int N, const int N_32align, const int groups) {
   const int lane_id = threadIdx.x % 32;
   const int warp_id = threadIdx.x / 32;
 
@@ -62,17 +62,25 @@ __global__ void __launch_bounds__(128)
       }
     }
   } else {
-    // Load B_scale and B_zero
-    FType b_scale_reg, b_zero_reg;
-    int src_offset = blockIdx.y * 128 + threadIdx.x;
-    ldg16_cg_0(b_scale_reg, B_scale + src_offset, src_offset < N);
-    if (B_zero != nullptr)
-      ldg16_cg_0(b_zero_reg, B_zero + src_offset, src_offset < N);
+    // The last K-block also reorders the per-group scale/zero vectors.  A
+    // grouped layout is group-major, so group g occupies [g * N_32align,
+    // (g + 1) * N_32align).  Per-channel checkpoints use groups == 1.
     int dst_offset =
         blockIdx.y * 128 + warp_id * 32 + (lane_id % 8) * 4 + lane_id / 8;
     if (dst_offset < N_32align) {
-      B_scale_result[dst_offset] = b_scale_reg;
-      if (B_zero != nullptr) B_zero_result[dst_offset] = b_zero_reg;
+      for (int group = 0; group < groups; ++group) {
+        FType b_scale_reg, b_zero_reg;
+        int src_offset = group * N + blockIdx.y * 128 + threadIdx.x;
+        ldg16_cg_0(b_scale_reg, B_scale + src_offset, src_offset < group * N + N);
+        if (B_zero != nullptr) {
+          ldg16_cg_0(b_zero_reg, B_zero + src_offset,
+                     src_offset < group * N + N);
+        }
+        B_scale_result[group * N_32align + dst_offset] = b_scale_reg;
+        if (B_zero != nullptr) {
+          B_zero_result[group * N_32align + dst_offset] = b_zero_reg;
+        }
+      }
     }
   }
 }
@@ -82,7 +90,7 @@ void rearrange_kn_weight_as_n32k16_order_ldg16(
     const uint8_t* B, const FType* B_scale, const FType* B_zero,
     uint8_t* B_result, FType* B_scale_result, FType* B_zero_result,
     const int64_t K, const int64_t N, const int64_t N_32align,
-    cudaStream_t stream) {
+    const int groups, cudaStream_t stream) {
   if (N % 16 != 0 || K % 16 != 0) {
     std::cerr << "Now only support N and K is multiples of 16" << std::endl;
   }
@@ -93,7 +101,7 @@ void rearrange_kn_weight_as_n32k16_order_ldg16(
 
   rearrange_kn_weight_as_n32k16_order_ldg16_kernel<FType>
       <<<grid, BLOCK, 0, stream>>>(B, B_scale, B_zero, B_result, B_scale_result,
-                                   B_zero_result, K, N, N_32align);
+                                   B_zero_result, K, N, N_32align, groups);
 }
 }  // namespace allspark
 
@@ -102,7 +110,7 @@ void rearrange_kn_weight_as_n32k16_order(
     c10::optional<torch::Tensor> const& b_zeros, bool has_zp,
     torch::Tensor& b_qweight_reorder, torch::Tensor& b_scales_reorder,
     c10::optional<torch::Tensor> const& b_zeros_reorder, const int64_t K,
-    const int64_t N, const int64_t N_32align) {
+    const int64_t N, const int64_t N_32align, const int64_t group_size) {
   // Verify device and strides
   TORCH_CHECK(b_qweight.device().is_cuda(), "b_qweight is not on GPU");
   TORCH_CHECK(b_qweight.is_contiguous(), "b_qweight is not contiguous");
@@ -130,6 +138,9 @@ void rearrange_kn_weight_as_n32k16_order(
                 "b_zeros_reorder is not contiguous");
   }
 
+  TORCH_CHECK(group_size > 0 && K % group_size == 0,
+              "AllSpark requires group_size to be a positive divisor of K");
+  const int groups = static_cast<int>(K / group_size);
   const uint8_t* matB = reinterpret_cast<const uint8_t*>(b_qweight.data_ptr());
   const void* b_scale = b_scales.data_ptr();
   const void* b_zero = has_zp ? b_zeros.value().data_ptr() : nullptr;
@@ -145,14 +156,15 @@ void rearrange_kn_weight_as_n32k16_order(
         matB, reinterpret_cast<const __half*>(b_scale),
         reinterpret_cast<const __half*>(b_zero), matB_reorder,
         reinterpret_cast<__half*>(b_scale_reorder),
-        reinterpret_cast<__half*>(b_zero_reorder), K, N, N_32align, stream);
+        reinterpret_cast<__half*>(b_zero_reorder), K, N, N_32align, groups,
+        stream);
   } else if (b_scales.dtype() == at::ScalarType::BFloat16) {
     allspark::rearrange_kn_weight_as_n32k16_order_ldg16<__nv_bfloat16>(
         matB, reinterpret_cast<const __nv_bfloat16*>(b_scale),
         reinterpret_cast<const __nv_bfloat16*>(b_zero), matB_reorder,
         reinterpret_cast<__nv_bfloat16*>(b_scale_reorder),
         reinterpret_cast<__nv_bfloat16*>(b_zero_reorder), K, N, N_32align,
-        stream);
+        groups, stream);
   }
 }
 
