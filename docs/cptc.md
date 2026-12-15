@@ -443,7 +443,7 @@ flowchart TD
 | Layer batch unavailable | n/a | Per-subset `parallel_prepack`, then the serial path |
 | CPTC, weight on a GPU | Encode on the module's device | Unchanged: both prepack entry points return `0` before encoding |
 | Any non-CPTC direct packer | `pack_module` / `pack_original` | Unchanged: both prepack entry points return `0` |
-| Pool disabled (`GPTQMODEL_CPU_PACK_WORKERS<=1`) or free-threaded build | Serial encode | Unchanged: `cpu_pack_workers()` gate returns `0` |
+| Pool disabled (`KernelConfig.cpu_pack_workers<=1`) or free-threaded build | Serial encode | Unchanged: `cpu_pack_workers()` gate returns `0` |
 | Worker failure | n/a | The batch falls back to the serial path with a warning |
 
 Each worker gets its own intra-op team (`cpu_pack_threads`). A CPTC encode

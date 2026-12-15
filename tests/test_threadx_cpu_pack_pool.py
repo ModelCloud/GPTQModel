@@ -8,6 +8,7 @@ import os
 import pytest
 
 from gptqmodel.utils import threadx
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 from gptqmodel.utils.threadx import (
     CpuProcessPool,
     cpu_pack_enabled,
@@ -41,33 +42,51 @@ def _order_key(value: int) -> tuple:
 
 @pytest.fixture(autouse=True)
 def _clean_pool():
+    saved_kernel = get_kernel_config()
+    configure_kernel(None)
     shutdown_cpu_process_pool(wait=True)
-    yield
-    shutdown_cpu_process_pool(wait=True)
+    try:
+        yield
+    finally:
+        shutdown_cpu_process_pool(wait=True)
+        configure_kernel(saved_kernel)
 
 
-def test_workers_env_override(monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_CPU_PACK_WORKERS", "5")
+def test_workers_config_override():
+    configure_kernel(KernelConfig(cpu_pack_workers=5))
     assert cpu_pack_workers() == 5
     assert cpu_pack_enabled() is True
 
-    monkeypatch.setenv("GPTQMODEL_CPU_PACK_WORKERS", "0")
+    configure_kernel(KernelConfig(cpu_pack_workers=0))
     assert cpu_pack_workers() == 0
     assert cpu_pack_enabled() is False
 
-    monkeypatch.setenv("GPTQMODEL_CPU_PACK_WORKERS", "1")
+    configure_kernel(KernelConfig(cpu_pack_workers=1))
     assert cpu_pack_workers() == 1
     assert cpu_pack_enabled() is False
 
 
+def test_start_method_comes_from_kernel_config():
+    from gptqmodel import _RETIRED_KERNEL_ENV_VARS
+
+    assert "GPTQMODEL_CPU_PACK_WORKERS" in _RETIRED_KERNEL_ENV_VARS
+    assert "GPTQMODEL_CPU_PACK_START_METHOD" in _RETIRED_KERNEL_ENV_VARS
+    assert KernelConfig().cpu_pack_start_method is None
+    configure_kernel(KernelConfig(cpu_pack_start_method="spawn"))
+    assert threadx._cpu_pack_default_start_method() == "spawn"
+    assert threadx._cpu_pack_default_start_method("fork") == "fork"
+    with pytest.raises(ValueError):
+        KernelConfig(cpu_pack_start_method="bogus")
+    with pytest.raises(ValueError):
+        KernelConfig(cpu_pack_workers=-1)
+
+
 def test_workers_default_disabled_without_gil(monkeypatch):
-    monkeypatch.delenv("GPTQMODEL_CPU_PACK_WORKERS", raising=False)
     monkeypatch.setattr(threadx, "has_gil_disabled", lambda: True)
     assert cpu_pack_workers() == 0
 
 
 def test_workers_default_leaves_headroom(monkeypatch):
-    monkeypatch.delenv("GPTQMODEL_CPU_PACK_WORKERS", raising=False)
     monkeypatch.setattr(threadx, "has_gil_disabled", lambda: False)
     assert cpu_pack_workers(total=8) == 2
     assert cpu_pack_workers(total=2) == 0
@@ -76,7 +95,6 @@ def test_workers_default_leaves_headroom(monkeypatch):
 
 
 def test_worker_threads_keep_the_pool_near_the_core_count(monkeypatch):
-    monkeypatch.delenv("GPTQMODEL_CPU_PACK_WORKERS", raising=False)
     monkeypatch.setattr(threadx, "has_gil_disabled", lambda: False)
     for total in (8, 16, 36, 64, 128):
         workers = cpu_pack_workers(total=total)
@@ -116,8 +134,8 @@ def test_parallel_map_runs_in_separate_processes():
     assert 1 < len(pids) <= 3
 
 
-def test_parallel_map_serial_when_disabled(monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_CPU_PACK_WORKERS", "0")
+def test_parallel_map_serial_when_disabled():
+    configure_kernel(KernelConfig(cpu_pack_workers=0))
     assert cpu_parallel_map(_order_key, [1, 2], workers=0) == [(1, os.getpid()), (2, os.getpid())]
 
 
