@@ -21,6 +21,7 @@ from transformers.distributed.mixin import DistributedMixin
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .generation import GenerationConfig
+from .generic import is_flash_attention_requested
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
 
@@ -65,8 +66,9 @@ class PreTrainedModel(nn.Module, DistributedMixin):
         self.kernel_config = None
         self.warnings_issued = {}
 
-        if config._attn_implementation is None:
-            config._attn_implementation = "sdpa" if self._supports_sdpa else "eager"
+        config._attn_implementation = self._check_and_adjust_attn_implementation(
+            config._attn_implementation, is_init_check=True
+        )
         if config._experts_implementation is None:
             config._experts_implementation = "eager"
 
@@ -192,9 +194,27 @@ class PreTrainedModel(nn.Module, DistributedMixin):
     def _check_and_adjust_attn_implementation(
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
-        return attn_implementation if attn_implementation is not None else (
-            "sdpa" if self._supports_sdpa else "eager"
-        )
+        if attn_implementation is None:
+            return "sdpa" if self._supports_sdpa else "eager"
+
+        normalized = attn_implementation
+        if normalized.startswith("paged|") and normalized != "paged|eager":
+            normalized = normalized.removeprefix("paged|")
+
+        if is_flash_attention_requested(requested_attention_implementation=normalized):
+            version = normalized.removeprefix("flash_attention_") if normalized.startswith("flash_attention_") else "2"
+            if not self._supports_flash_attn:
+                raise ValueError(
+                    f"{self.__class__.__name__} does not support Flash Attention {version}. "
+                    'Use `attn_implementation="eager"` or `"sdpa"`.'
+                )
+        elif "flex_attention" in normalized and not self._supports_flex_attn:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support flex_attention. "
+                'Use `attn_implementation="eager"` or `"sdpa"`.'
+            )
+
+        return attn_implementation
 
     def resize_token_embeddings(self, *args, **kwargs):
         from ._framework_io import resize_token_embeddings
