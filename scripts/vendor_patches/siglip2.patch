@@ -1,7 +1,7 @@
 --- a/siglip2/configuration_siglip2.py
 +++ b/siglip2/configuration_siglip2.py
 @@ -20,10 +20,12 @@
- from transformers.configuration_utils import PreTrainedConfig
+ from ...runtime import PreTrainedConfig
  from ...runtime import auto_docstring
  
 +from ...configuration import ModelingConfig

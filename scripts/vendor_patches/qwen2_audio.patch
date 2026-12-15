@@ -2,7 +2,7 @@
 +++ b/qwen2_audio/configuration_qwen2_audio.py
 @@ -18,13 +18,14 @@
  
- from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from ...runtime import PreTrainedConfig, SubConfigSpec
  from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig

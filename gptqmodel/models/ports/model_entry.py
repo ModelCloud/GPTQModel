@@ -4,10 +4,8 @@
 
 from functools import wraps
 
-from transformers.configuration_utils import PreTrainedConfig
-
 from .configuration import ModelingConfig
-from .runtime import PreTrainedModel
+from .runtime import PreTrainedConfig, PreTrainedModel
 
 
 class TypedPreTrainedModel(PreTrainedModel):

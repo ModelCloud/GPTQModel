@@ -53,6 +53,13 @@ from .cache import (
 )
 from .chat_templates import _get_template_variables
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
+from .configuration import (
+    PreTrainedConfig,
+    PretrainedConfig,
+    SubConfigSpec,
+    classproperty,
+    remap_legacy_layer_types,
+)
 from .constants import (
     IMAGE_PROCESSOR_NAME,
     IMAGENET_DEFAULT_MEAN,
@@ -310,6 +317,11 @@ __all__ = [
     "slice_logits_to_keep",
     "PreTrainedAudioTokenizerBase",
     "PreTrainedModel",
+    "PreTrainedConfig",
+    "PretrainedConfig",
+    "SubConfigSpec",
+    "classproperty",
+    "remap_legacy_layer_types",
     "load_checkpoint",
     "FlashAttentionKwargs",
     "TransformersKwargs",

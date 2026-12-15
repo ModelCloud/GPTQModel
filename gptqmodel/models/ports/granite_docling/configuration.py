@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
-
 from ..configuration import ModelingConfig
 from ..native.granite.configuration_granite import GraniteConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
+from ..runtime import PreTrainedConfig
 
 
 class GraniteDoclingTextConfig(GraniteConfig):

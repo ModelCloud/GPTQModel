@@ -14,11 +14,10 @@
 # GPT-QModel adaptation: package-owned loading and Transformers 5 execution.
 # Pinned source and modifications: NOTICE.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 
 from ..configuration import ModelingConfig
 from ..native.lfm2.configuration_lfm2 import Lfm2Config
-from ..runtime import auto_docstring
+from ..runtime import PreTrainedConfig, auto_docstring
 from .configuration_lfm3 import Lfm3Config
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 

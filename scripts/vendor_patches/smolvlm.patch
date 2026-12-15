@@ -3,7 +3,7 @@
 @@ -19,7 +19,9 @@
  from huggingface_hub.dataclasses import strict
  
- from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging

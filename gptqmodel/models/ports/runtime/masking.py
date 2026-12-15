@@ -20,11 +20,11 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
-from transformers.configuration_utils import PreTrainedConfig
 
 from . import logging
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
+from .configuration import PreTrainedConfig
 from .decorators import deprecate_kwarg
 from .generation import PagedAttentionCache
 from .generic import GeneralInterface, is_flash_attention_requested

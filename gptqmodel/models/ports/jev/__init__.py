@@ -7,13 +7,12 @@ from pathlib import Path
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedConfig
 from transformers.decision import DecisionConfig, DecisionMixin, Question
 
 from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
 from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
-from ..runtime import ModelOutput, can_return_tuple
+from ..runtime import ModelOutput, PreTrainedConfig, can_return_tuple
 from .templates import bare_template, readout_template
 
 

@@ -15,7 +15,7 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
+from ...runtime import PreTrainedConfig
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.hunyuan_patch_grid import PatchGridConfig

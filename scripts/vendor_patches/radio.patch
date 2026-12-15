@@ -4,7 +4,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from transformers.configuration_utils import PreTrainedConfig
+-from ...runtime import PreTrainedConfig
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
  from ...runtime import auto_docstring
 +

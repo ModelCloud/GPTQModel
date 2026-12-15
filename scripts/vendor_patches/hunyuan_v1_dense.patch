@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from transformers.configuration_utils import PreTrainedConfig
+-from ...runtime import PreTrainedConfig
 +from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 +
 +from ...configuration import ModelingConfig

@@ -1,9 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
-
 from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
+from ..runtime import PreTrainedConfig
 
 
 class _ByteTransformerConfig(LlamaConfig):

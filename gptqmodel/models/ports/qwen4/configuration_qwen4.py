@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers import PreTrainedConfig
-
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
 from gptqmodel_torch.qwen4_indexer_config import Qwen4IndexerConfig
 from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
@@ -10,6 +8,7 @@ from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpVisionConfig
+from ..runtime import PreTrainedConfig
 
 
 class Qwen4TextConfig(GroupedConfigMixin, ModelingConfig):

@@ -19,7 +19,6 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.configuration_utils import PreTrainedConfig
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -36,6 +35,7 @@ from ..runtime import (
     Cache,
     DynamicCache,
     GradientCheckpointingLayer,
+    PreTrainedConfig,
     TransformersKwargs,
     Unpack,
     auto_docstring,

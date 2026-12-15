@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
+from ...runtime import PreTrainedConfig
 from ...runtime import auto_docstring
 from ...runtime import logging
 

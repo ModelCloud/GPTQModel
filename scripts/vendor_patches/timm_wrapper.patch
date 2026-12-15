@@ -4,7 +4,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from transformers.configuration_utils import PreTrainedConfig
+-from ...runtime import PreTrainedConfig
 -from ...runtime import auto_docstring, is_timm_available, requires_backends
 +from ...runtime import auto_docstring
  

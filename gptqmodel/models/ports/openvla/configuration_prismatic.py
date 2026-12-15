@@ -5,12 +5,11 @@
 
 from typing import Dict, List, Optional
 
-from transformers import PreTrainedConfig
-
 from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.mistral.configuration_mistral import MistralConfig
 from ..native.phi.configuration_phi import PhiConfig
+from ..runtime import PreTrainedConfig
 
 
 # === Utilities for Mapping Prismatic names to HF names ===

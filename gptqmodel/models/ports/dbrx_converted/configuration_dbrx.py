@@ -5,9 +5,8 @@
 
 from copy import deepcopy
 
-from transformers.configuration_utils import SubConfigSpec
-
 from ..configuration import ModelingConfig
+from ..runtime import SubConfigSpec
 
 
 class DbrxAttentionConfig(ModelingConfig):

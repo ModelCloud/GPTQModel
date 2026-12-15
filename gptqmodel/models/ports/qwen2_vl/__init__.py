@@ -6,14 +6,13 @@ The text model is headless. No synthetic language-modeling head is created.
 Checkpoint class names and auto_map are never used as import instructions.
 """
 
-from transformers import PreTrainedConfig
-
 from ..native.auto import NativeProcessor
 from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from ..native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextConfig
 from ..native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration, Qwen2VLTextModel
 from ..native.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor
 from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
+from ..runtime import PreTrainedConfig
 
 
 __all__ = [

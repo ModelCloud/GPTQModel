@@ -5,14 +5,13 @@
 import math
 from copy import deepcopy
 
-from transformers.configuration_utils import PretrainedConfig
-
 from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.phi3.configuration_phi3 import Phi3Config
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
+from ..runtime import PretrainedConfig
 from .configuration_intern_vit import InternVisionConfig
 from .conversation import get_conv_template
 

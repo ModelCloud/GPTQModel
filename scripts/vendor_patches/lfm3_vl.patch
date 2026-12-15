@@ -2,7 +2,7 @@
 +++ b/lfm3_vl/configuration_lfm3_vl.py
 @@ -17,13 +17,16 @@
  
- from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from ...runtime import PreTrainedConfig, SubConfigSpec
  from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig

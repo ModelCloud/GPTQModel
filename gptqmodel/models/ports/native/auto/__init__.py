@@ -14,14 +14,14 @@ from importlib import import_module
 
 from torch import nn
 from transformers import __version__ as _FRAMEWORK_VERSION
-from transformers.configuration_utils import PreTrainedConfig
-from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
+from ...runtime import PreTrainedConfig
+from ...runtime import SubConfigSpec as _FrameworkSubConfigSpec
 from . import _local_registry as _local
 from . import _registry
 

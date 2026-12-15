@@ -23,7 +23,6 @@ from typing import TypedDict
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.configuration_utils import PreTrainedConfig
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -40,6 +39,7 @@ from ..runtime import (
     GenerationMixin,
     MinPLogitsWarper,
     ModelOutput,
+    PreTrainedConfig,
     RepetitionPenaltyLogitsProcessor,
     TemperatureLogitsWarper,
     TensorType,
