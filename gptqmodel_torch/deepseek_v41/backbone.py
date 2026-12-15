@@ -25,7 +25,7 @@ class V41DecoderLayer(nn.Module):
         self.attn_hc = V41HyperConnection(config)
         self.ffn_hc = V41HyperConnection(config)
         self.self_attn = self.attention_class(config, dtype, layer_id, schedule)
-        self.ffn = V41MoE(config, dtype, vision=vision)
+        self.mlp = V41MoE(config, dtype, vision=vision)
         self.engram = None if engram_rows is None else V41Engram(config, engram_rows, dtype)
 
     def forward(self, hidden, pre_mix, positions, history, shared, image_mask):
@@ -34,8 +34,8 @@ class V41DecoderLayer(nn.Module):
         hidden = expand_streams(self.self_attn(attn_input, positions, history, shared), hidden, post, mix)
 
         pre_mix, post, mix = self.ffn_hc(hidden)
-        ffn_input = self.ffn_norm(collapse_streams(hidden, next_pre))
-        return expand_streams(self.ffn(ffn_input, image_mask), hidden, post, mix), pre_mix
+        mlp_input = self.ffn_norm(collapse_streams(hidden, next_pre))
+        return expand_streams(self.mlp(mlp_input, image_mask), hidden, post, mix), pre_mix
 
 
 class V41DraftLayer(V41DecoderLayer):

@@ -20,7 +20,7 @@ from ....utils.backend import BACKEND
 
 
 def is_routed_projection(path):
-    return pcre.fullmatch(r"layers\.\d+\.ffn\.experts\.\d+\.(gate|up|down)", path) is not None
+    return pcre.fullmatch(r"layers\.\d+\.mlp\.experts\.\d+\.(gate|up|down)", path) is not None
 
 
 def make_q4nx_projection(source, path, spec, backend, kernel=None):
