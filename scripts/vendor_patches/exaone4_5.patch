@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from ...runtime import PreTrainedConfig, SubConfigSpec
  from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 -from ..auto import SubConfigSpec  # package-local registry

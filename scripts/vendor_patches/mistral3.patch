@@ -2,7 +2,7 @@
 +++ b/mistral3/configuration_mistral3.py
 @@ -20,13 +20,14 @@
  
- from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from ...runtime import PreTrainedConfig, SubConfigSpec
  from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig

@@ -1,9 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
-
 from ..configuration import ModelingConfig
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
+from ..runtime import PreTrainedConfig
 
 
 class LlavaOnevision15VisionConfig(ModelingConfig):

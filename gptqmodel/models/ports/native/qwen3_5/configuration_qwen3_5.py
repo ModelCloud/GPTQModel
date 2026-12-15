@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
+from ...runtime import PreTrainedConfig
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig

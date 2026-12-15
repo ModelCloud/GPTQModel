@@ -15,14 +15,13 @@
 """Agnes 3.0 Flash model configuration."""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..rope_parameters import RopeParameters
-from ..runtime import auto_docstring
+from ..runtime import PreTrainedConfig, auto_docstring
 
 
 LAYER_GLOBAL = "agnes_global_attention"

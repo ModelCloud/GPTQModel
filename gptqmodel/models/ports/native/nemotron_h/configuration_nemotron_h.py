@@ -18,7 +18,7 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import remap_legacy_layer_types
+from ...runtime import remap_legacy_layer_types
 from ...runtime import auto_docstring
 from ...runtime import logging
 

@@ -9,10 +9,9 @@ Adapted from QwenLM/Qwen-Drive-1.0 at
 
 from copy import deepcopy
 
-from transformers.configuration_utils import SubConfigSpec
-
 from ..configuration import ModelingConfig
 from ..native.qwen3_5.configuration_qwen3_5 import Qwen3_5Config
+from ..runtime import SubConfigSpec
 
 
 class QwenDriveConfig(ModelingConfig):

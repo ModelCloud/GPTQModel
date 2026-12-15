@@ -17,7 +17,7 @@
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import SubConfigSpec
+from ...runtime import SubConfigSpec
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import interval

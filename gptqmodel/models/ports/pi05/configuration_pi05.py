@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PretrainedConfig
-
 from ..configuration import ModelingConfig
 from ..native.gemma.configuration_gemma import GemmaConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
+from ..runtime import PretrainedConfig
 
 
 def _local_config(value, config_class):

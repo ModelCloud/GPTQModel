@@ -2,7 +2,7 @@
 +++ b/glmasr/configuration_glmasr.py
 @@ -19,13 +19,15 @@
  
- from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from ...runtime import PreTrainedConfig, SubConfigSpec
  from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
 +from ..decoder_geometry import InferredHeadDim

@@ -2,11 +2,10 @@
 # Licensed under the Kimi K3 License; see LICENSE.
 from typing import Optional
 
-from transformers.configuration_utils import PreTrainedConfig
-
 from gptqmodel_torch.kda_config import KimiDeltaConfigMixin
 
 from ..configuration import ModelingConfig
+from ..runtime import PreTrainedConfig
 
 
 class KimiLinearConfig(KimiDeltaConfigMixin, ModelingConfig):

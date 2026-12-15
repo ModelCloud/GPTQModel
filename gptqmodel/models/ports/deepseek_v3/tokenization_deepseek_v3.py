@@ -6,14 +6,13 @@ import json
 from importlib import import_module
 from pathlib import Path
 
-from transformers import PreTrainedConfig
-
 from gptqmodel_torch.tokenization import Tokenicer
 from gptqmodel_torch.tokenization.deepseek import load_release_bytelevel
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend
 
 from ....utils.hub import cached_file
 from ..native.auto import _registry
+from ..runtime import PreTrainedConfig
 from .configuration_deepseek_v3 import DeepseekV3Config
 
 

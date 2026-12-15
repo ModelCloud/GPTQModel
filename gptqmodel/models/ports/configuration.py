@@ -7,7 +7,7 @@ from functools import wraps
 from inspect import getattr_static, signature
 from typing import ClassVar
 
-from transformers.configuration_utils import PreTrainedConfig
+from .runtime import PreTrainedConfig
 
 
 log = logging.getLogger(__name__)
