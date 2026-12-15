@@ -20,11 +20,11 @@ import transformers
 from torch import nn
 from torch.nn import Module
 
+from gptqmodel_torch.awq import _awq_round_quotient
 from gptqmodel_torch.awq_quantize import (
     _awq_affine_qparams,
     _awq_bound_affine_codes,
     _awq_round_affine_codes,
-    _awq_round_quotient,
     _quantize_affine_groups,
 )
 from gptqmodel_torch.awq_search import (

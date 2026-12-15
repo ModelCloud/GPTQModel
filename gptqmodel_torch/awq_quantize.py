@@ -6,33 +6,7 @@ from typing import Optional
 
 import torch
 
-from .awq import pack_awq
-
-
-def _awq_round_quotient(numerator: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
-    """Round codes before narrowing can create a false half-step."""
-    dtype = torch.promote_types(torch.promote_types(numerator.dtype, divisor.dtype), torch.float32)
-    if dtype != torch.float32 or torch.float32 not in (numerator.dtype, divisor.dtype):
-        quotient = numerator.to(dtype=dtype, copy=True)
-        return quotient.div_(divisor).round_()
-
-    # FP32 operands can lie sufficiently close to a midpoint that even FP32
-    # division lands on the tie. Keep the wider scratch bounded for full weights.
-    device = numerator.device
-    wide_device = device if device.type in ("cpu", "cuda") else "cpu"
-    tile_elements = 1 << 20
-    if numerator.numel() <= tile_elements:
-        quotient = numerator.to(device=wide_device, dtype=torch.float64)
-        return quotient.div_(divisor.to(wide_device)).round_().to(device=device, dtype=dtype)
-
-    result = torch.empty_like(numerator, dtype=dtype)
-    divisors = divisor.broadcast_to(numerator.shape)
-    tile_rows = max(1, tile_elements // numerator[0].numel())
-    for start in range(0, numerator.shape[0], tile_rows):
-        rows = slice(start, start + tile_rows)
-        quotient = numerator[rows].to(device=wide_device, dtype=torch.float64)
-        result[rows].copy_(quotient.div_(divisors[rows].to(wide_device)).round_())
-    return result
+from .awq import _awq_round_quotient, pack_awq
 
 
 def _awq_affine_qparams(
