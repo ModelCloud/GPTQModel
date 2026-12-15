@@ -10,8 +10,6 @@ generation seams. Modeling code imports from here, never from
 ``transformers.cache_utils`` or ``transformers.generation``.
 """
 
-from transformers.utils import ModelOutput
-
 from . import constants, initialization, logging
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .audio_utils import (
@@ -267,6 +265,7 @@ from .outputs import (
     CausalLMOutputWithPast,
     ImageClassifierOutput,
     MaskedLMOutput,
+    ModelOutput,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     MultimodalBaseModelOutputWithPast,

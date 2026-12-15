@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Transformers adapter for Tokenicer's native ByteLevel decode state."""
 
+import logging
+
 from tokenicer.runtime import (
     _UNSET,
     _CompactDecode,
@@ -14,6 +16,18 @@ from tokenicer.runtime import (
 from tokenicer.runtime import _build_decode_table as _build_released_decode_table
 from tokenicer.runtime import _native_decoder_builder as _tokenicer_native_decoder_builder
 from tokenizers import models
+
+
+logger = logging.getLogger(__name__)
+_warned_bpe_cleanup = False
+
+
+def _warn_bpe_cleanup_once(message):
+    global _warned_bpe_cleanup
+    if _warned_bpe_cleanup:
+        return
+    _warned_bpe_cleanup = True
+    logger.warning(message)
 
 
 __all__ = [
@@ -172,9 +186,7 @@ class OwnedByteLevelDecode:
         return state
 
     def _warn_bpe_cleanup(self):
-        from ._framework import tokenizers_logger as logger
-
-        logger.warning_once(
+        _warn_bpe_cleanup_once(
             "Ignoring clean_up_tokenization_spaces=True for BPE tokenizer"
             f" {self.__class__.__name__}. The clean_up_tokenization post-processing"
             " step is designed for WordPiece tokenizers and is destructive for BPE"

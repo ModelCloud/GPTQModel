@@ -8,11 +8,12 @@ import numpy as np
 import torch
 from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import decoders
-from transformers import tokenization_utils_base, tokenization_utils_tokenizers
+from transformers import tokenization_utils_base
 
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel_torch.tokenization import owned_bytelevel
 
 
 class _NativeDecoder:
@@ -117,7 +118,7 @@ def test_warm_bpe_decode_bypasses_copy_when_cleanup_is_ignored(tmp_path, monkeyp
         return to_py_obj(obj)
 
     monkeypatch.setattr(tokenization_utils_base, "to_py_obj", track)
-    monkeypatch.setattr(tokenization_utils_tokenizers.logger, "warning_once", warnings.append)
+    monkeypatch.setattr(owned_bytelevel, "_warn_bpe_cleanup_once", warnings.append)
     assert tokenizer.decode(ids) == expected
     assert len(normalizing) == 1 and normalizing.pop() is ids
     assert len(warnings) == 1 and "Ignoring clean_up_tokenization_spaces=True for BPE tokenizer" in warnings[0]
