@@ -4,6 +4,7 @@
 import math
 from dataclasses import replace
 
+import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.fitq import FITQCudaLinear
@@ -43,3 +44,166 @@ def test_fitq_cuda_fp16_prefill_keeps_wide_rotated_activations():
             actual = module(x[:rows])
             assert actual.dtype == x.dtype
             torch.testing.assert_close(actual, expected[:rows], rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("input_steps", (1, 8), ids=("rounds-to-zero", "rounds-to-subnormal"))
+@pytest.mark.parametrize(
+    ("dtype", "unit", "x_underflow", "rtol"),
+    (
+        (torch.float16, 2.0**-8, 2.0**-24, 2e-3),
+        (torch.bfloat16, 1e30, 2.0**-133, 1e-2),
+    ),
+)
+def test_fitq_cuda_repairs_underflowed_rotated_activations(dtype, unit, x_underflow, rtol, input_steps):
+    _ops()
+    k = n = 128
+    result = replace(
+        _result("t3", n, k),
+        unit=unit,
+        s_row=torch.full((n,), 65504.0, dtype=torch.float16),
+        sign_in=codec.pack_signs(torch.ones(k)),
+        rot_in=k,
+    )
+    module = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+
+    x = torch.zeros((65, k), dtype=dtype, device="cuda")
+    x[::2, 0] = input_steps * x_underflow
+    x[1::2, 0] = 0.25
+    signs = torch.ones(k, device=x.device)
+    rotated = codec.rotate(x[:1].float(), signs, k)
+    assert bool((rotated != 0).any())
+    narrowed = rotated.to(dtype).float()
+    assert bool((narrowed != 0).any()) == (input_steps > 1)
+    assert bool((narrowed.abs() < torch.finfo(dtype).tiny).all())
+    assert ((narrowed - rotated).double().norm() / rotated.double().norm()).item() > 0.4
+    rotated_control = codec.rotate(x[1:2].float(), signs, k)
+    assert bool((rotated_control.to(dtype) != 0).any())
+
+    dense = codec.dequantize_rotated_rows(
+        result.streams, codec.get_code(result.code), result.unit, result.s_row, n, k, 0, n
+    ).to(device=x.device, dtype=torch.float64)
+    xr = codec.rotate(x.double(), signs.double(), k)
+    expected = codec.unrotate(xr @ dense.t(), module.signs("out").double(), module.rot_out).to(dtype)
+    assert expected.isfinite().all()
+    assert expected[::2].abs().max().item() > 0
+
+    with torch.inference_mode():
+        for rows in (8, 9, 64, 65):
+            actual = module(x[:rows])
+            assert actual.dtype == dtype
+            expected_rows = expected[:rows]
+            assert actual.isfinite().all()
+            # Underflowed rows are repaired from the FP32 rotation.
+            torch.testing.assert_close(actual[::2], expected_rows[::2], rtol=rtol, atol=1e-5)
+            for actual_rows, reference_rows in (
+                (actual[::2], expected_rows[::2]),
+                (actual[1::2], expected_rows[1::2]),
+            ):
+                rel = (actual_rows.double() - reference_rows.double()).norm() / reference_rows.double().norm()
+                assert rel.item() < rtol, (rows, rel.item())
+    assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+def test_fitq_cuda_prefill_adds_bias_before_output_rounding(dtype):
+    _ops()
+    k = n = 16
+    result = replace(
+        _result("t4", n, k), unit=2.0**-8, s_row=torch.ones(n, dtype=torch.float16), rot_in=1, rot_out=1
+    )
+    weight = codec.dequantize_rotated_rows(result.streams, result.code, result.unit, result.s_row, n, k, 0, n)
+    assert torch.equal(weight.to(dtype).float(), weight)
+    activation = 1.0 + torch.finfo(dtype).eps
+    product = activation * weight[:, 0].double()
+    assert not torch.equal(product.to(dtype).double(), product)
+    source = torch.nn.Linear(k, n, bias=True)
+    with torch.no_grad():
+        source.bias.copy_(-product)
+    module = FITQCudaLinear(bits=4, in_features=k, out_features=n, bias=True)
+    module.pack(source, fitq_result=result)
+    module.cuda().eval()
+
+    x = torch.zeros((65, k), dtype=dtype, device="cuda")
+    x[:, 0] = activation
+    with torch.inference_mode():
+        for rows in (8, 64, 65):
+            actual = module(x[:rows])
+            assert actual.dtype == dtype
+            torch.testing.assert_close(actual, torch.zeros_like(actual), rtol=0, atol=0)
+    assert module._native_state is not None and "ops" in module._native_state
+
+
+def test_fitq_cuda_recovers_subnormal_terms_in_a_mixed_activation_row():
+    _ops()
+    n, k = 16, 80
+    result = replace(
+        _result("t4", n, k),
+        unit=1.0,
+        s_row=torch.full((n,), 128.0, dtype=torch.float16),
+        sign_in=codec.pack_signs(torch.ones(k)),
+        rot_in=16,
+        rot_out=1,
+    )
+    weight = codec.dequantize_rotated_rows(result.streams, result.code, result.unit, result.s_row, n, k, 0, n)
+    assert torch.equal(weight.half().float(), weight)
+    source = torch.nn.Linear(k, n, bias=True)
+    with torch.no_grad():
+        source.bias.copy_(-0.25 * weight[:, 0])
+    module = FITQCudaLinear(bits=4, in_features=k, out_features=n, bias=True)
+    module.pack(source, fitq_result=result)
+    module.cuda().eval()
+
+    x = torch.zeros((65, k), dtype=torch.float16)
+    x[:, :16] = 2.0**-4
+    x[::2, 64] = 3.0 * 2.0**-24
+    xr = codec.rotate(x.double(), torch.ones(k, dtype=torch.float64), 16)
+    # The normal DC term cancels with bias. The small coefficients live in the
+    # last half-warp of the packed correction mask.
+    expected = ((xr @ weight.double().t()).float() + source.bias.detach()).half().cuda()
+    assert expected[::2].abs().max().item() > 0
+    assert torch.count_nonzero(expected[1::2]) == 0
+    with torch.inference_mode():
+        for rows in (9, 65):
+            actual = module(x[:rows].cuda())
+            torch.testing.assert_close(actual, expected[:rows], rtol=0, atol=0)
+    assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize(
+    ("dtype", "unit", "activation"),
+    (
+        (torch.float16, 2.0**-32, 2.0**15),
+        (torch.float16, 2.0**13, 2.0**-7),
+        (torch.bfloat16, 2.0**126, 2.0**-126),
+        (torch.bfloat16, 2.0**-126, 2.0**125),
+    ),
+    ids=("fp16-weight-underflow", "fp16-weight-overflow", "bf16-weight-overflow", "bf16-reduction-overflow"),
+)
+def test_fitq_cuda_prefill_preserves_decoded_weight_range(dtype, unit, activation):
+    _ops()
+    n = k = 16
+    result = replace(
+        _result("t4", n, k), unit=unit, s_row=torch.ones(n, dtype=torch.float16), rot_in=1, rot_out=1
+    )
+    unscaled = codec.dequantize_rotated_rows(result.streams, result.code, 1.0, result.s_row, n, k, 0, n)
+    weight = unscaled[:, 0].double() * unit
+    expected = (weight * activation).to(dtype).cuda()
+    assert expected.isfinite().all()
+    assert torch.count_nonzero(expected)
+    narrow_weight_changes = not torch.equal(weight.to(dtype).double(), weight)
+    unscaled_product = unscaled[:, 0].double() * activation
+    assert narrow_weight_changes or unscaled_product.abs().max() > torch.finfo(torch.float32).max
+
+    module = FITQCudaLinear(bits=4, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+    x = torch.zeros((65, k), dtype=dtype, device="cuda")
+    x[::2, 0] = activation
+    with torch.inference_mode():
+        for rows in (8, 64, 65):
+            actual = module(x[:rows])
+            torch.testing.assert_close(actual[::2], expected.expand((rows + 1) // 2, -1), rtol=0, atol=0)
+            torch.testing.assert_close(actual[1::2], torch.zeros_like(actual[1::2]), rtol=0, atol=0)
+    assert module._native_state is not None and "ops" in module._native_state

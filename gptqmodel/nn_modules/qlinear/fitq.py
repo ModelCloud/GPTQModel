@@ -498,11 +498,10 @@ class FITQCudaLinear(FITQLinear):
     use a fused tile-decode + tensor-core GEMM in the activation dtype
     (``mma.sync`` on NVIDIA, WMMA on RDNA4): fp16 activations use fp16 tensor
     cores and bf16 activations use bf16. Neither path materializes the weight.
-    Larger batches decode the tiles to the activation dtype and run one vendor
-    GEMM, amortizing the decode over the batch; fp32 activations keep an fp32
-    GEMM instead of being rounded to bf16. Both paths share the native input
-    rotation and the fused epilogue (centre, row scale, inverse output
-    rotation, bias, cast).
+    Larger FP16/BF16 batches stage exact centered codes in the activation
+    dtype and run a vendor GEMM with FP32 output. FP32 batches decode scaled
+    weights to FP32 for GEMM. The native epilogue scales code products and
+    handles inverse output rotation, bias and the final cast.
     """
 
     SUPPORTS_BACKENDS = [BACKEND.FITQ_CUDA]
