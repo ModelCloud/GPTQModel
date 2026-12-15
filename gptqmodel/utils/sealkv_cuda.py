@@ -1241,7 +1241,7 @@ if tl is not None:
             index = (col * B // 32)[None, :]
             next_word = tl.where(index + 1 < words, index + 1, 0) if B == 3 else (index + 1) % words
             shift = (col * B % 32)[None, :]
-            if DIRECT_WORDS and D == 128 and B != 3:
+            if DIRECT_WORDS and D == 128:
                 # Aligned word loads let adjacent channels share transactions.
                 if STREAM:
                     lo = tl.load(base + index, valid[:, None], 0, eviction_policy="evict_first")
@@ -1420,7 +1420,9 @@ if tl is not None:
             pin_book = KB == 2 or VB == 2
             k = _unseal_tile(
                 KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D,
-                KB == 4 or VB != 2 or (KB == 2 and VB == 2), stream, pin_book, STRIP,
+                # Three-bit keys only win with aligned word loads when values
+                # stay at two bits; wider value presets are faster gathered.
+                KB == 4 or (KB == 3 and VB == 2), stream, pin_book, STRIP,
             )
             v = _unseal_tile(
                 VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4,

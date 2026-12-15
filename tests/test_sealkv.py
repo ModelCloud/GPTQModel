@@ -217,7 +217,7 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (2, 4), (4, 2), (4, 4)])
+@pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (2, 4), (3, 2), (3, 3), (4, 2), (4, 4)])
 @torch.inference_mode()
 def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
     from gptqmodel.utils import sealkv_cuda
