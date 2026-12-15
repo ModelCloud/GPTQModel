@@ -433,7 +433,7 @@ def test_legacy_media_metadata_owns_native_components_and_overrides(tmp_path, pa
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(legacy))
     processor = KimiK25QModel.loader.load_processor(tmp_path, config=config)
     assert type(processor) is PackagedProcessor
-    assert isinstance(processor.tokenizer, TikTokenTokenizer)
+    assert type(processor.tokenizer) is TikTokenTokenizer
     assert type(processor.image_processor) is Kimi_K25ImageProcessor
     assert type(processor.video_processor) is Kimi_K25VideoProcessor
     assert processor.image_processor.patch_size == processor.video_processor.patch_size == patch_size

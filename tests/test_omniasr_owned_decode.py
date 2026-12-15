@@ -144,3 +144,22 @@ def test_native_tokenizer_selects_owned_omniasr_provider(tmp_path, monkeypatch):
     monkeypatch.setattr(tokenization_omniasr, "saved_graph_supported", lambda: True)
     tokenizer = NativeTokenizer.from_pretrained(tmp_path, config=config)
     assert type(tokenizer) is tokenization_omniasr.TokenizersBackend
+
+
+def test_omniasr_processor_tokenizer_enables_native_decode(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.omniasr import OmniASRProcessor
+
+    config = _checkpoint(tmp_path)
+    baseline = RustTokenizer.from_pretrained(tmp_path)
+    calls = []
+    _track_native_table(monkeypatch, calls)
+
+    processor = OmniASRProcessor.from_pretrained(tmp_path, config=config, local_files_only=True)
+    tokenizer = processor.tokenizer
+
+    assert type(tokenizer) is tokenization_omniasr.TokenizersBackend
+    assert tokenizer._owned_decode is not None
+    ids = baseline.encode("ab", add_special_tokens=False) * 128
+    assert tokenizer.decode(ids) == baseline.decode(ids)
+    assert calls.count("build") == 1
+    assert "decode" in calls
