@@ -182,6 +182,9 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
     assert explicit.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
     assert native_calls == [tuple(long_ids)] * 3
 
+    direct = NativeTokenizer.from_pretrained(path, config=config)
+    assert type(direct) is getattr(gpt_bytelevel, class_name)
+
 
 @pytest.mark.parametrize(("model_type", "class_name"), [("gpt2", "GPT2Tokenizer"), ("gpt_neox", "GPTNeoXTokenizer")])
 def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_path, monkeypatch, model_type, class_name):
