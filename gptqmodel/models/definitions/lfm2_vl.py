@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import torch
 
 from gptqmodel.models.ports.runtime import create_causal_mask
-
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
 from ...utils.model import MODALITY, nested_move_to
