@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 // Full wave32 mask: HIP's *_sync builtins take a 64-bit mask, CUDA's a 32-bit one.
@@ -347,6 +348,26 @@ __global__ __launch_bounds__(kDequantTiles * kSteps) void dequant_kernel(
   }
 }
 
+// Narrow the FP32 rotated activation to the 16-bit activation dtype and flag
+// rows where narrowing loses a nonzero value or produces a non-finite one.
+template <typename T>
+__global__ void narrow_rotated_kernel(const float* __restrict__ xr, T* __restrict__ narrowed,
+                                      uint8_t* __restrict__ repair_rows, int K) {
+  const int m = blockIdx.x;
+  const float* src = xr + static_cast<size_t>(m) * K;
+  T* dst = narrowed + static_cast<size_t>(m) * K;
+  bool repair = false;
+  for (int k = threadIdx.x; k < K; k += blockDim.x) {
+    const float v = src[k];
+    const T narrowed_v = static_cast<T>(v);
+    dst[k] = narrowed_v;
+    const float n = static_cast<float>(narrowed_v);
+    repair = repair || !isfinite(n) || (v != 0.f && n == 0.f);
+  }
+  const bool any = __syncthreads_or(repair);
+  if (threadIdx.x == 0) repair_rows[m] = any ? 1 : 0;
+}
+
 // ---------------------------------------------------------------------------
 // MMA: fused tile decode + tensor-core GEMM for M > gemv_max tokens.
 // Each warp owns one 16-row tile row; it decodes a tile once into shared memory
@@ -523,6 +544,7 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
 struct RotationRepair {
   const float* xr = nullptr;
   const uint32_t* streams = nullptr;
+  const uint8_t* repair_rows = nullptr;
   Code code{};
   int family = 0;
   int K = 0;
@@ -560,6 +582,7 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
   const int base = blockIdx.x * chunk;
   const int t = threadIdx.x;
   const bool live = 8 * t < chunk;
+  const bool row_repair = repair.repair_rows != nullptr && repair.repair_rows[m] != 0;
   float sumx = 0.f;
   if (raw) {
     for (int i = 0; i < n_sum_parts; ++i) sumx += sum_parts[static_cast<size_t>(m) * n_sum_parts + i];
@@ -572,12 +595,13 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
       const int n = base + 8 * t + i;
       for (int s = 0; s < splits; ++s) a += partial[(static_cast<size_t>(s) * M + m) * N + n];
       if (raw) a = (a - centre_frac * sumx) * unit * __half2float(s_row[n]);
-      if constexpr (std::is_same_v<T, at::Half>) {
-        // A half MMA operand can overflow while the original FP32 rotation
-        // and final projection are both finite. Repair before inverse rotation.
-        if (!isfinite(a) && repair.xr != nullptr) {
-          a = recover_rotated_product(repair, m, n, unit, __half2float(s_row[n]));
-        }
+      // A 16-bit MMA/GEMM operand can overflow or flush a nonzero rotated
+      // activation to zero while the FP32 projection remains finite. Repair
+      // affected rows, and any non-finite result, before inverse rotation.
+      if (repair.xr != nullptr &&
+          (row_repair ||
+           (!isfinite(a) && (std::is_same_v<T, at::Half> || std::is_same_v<T, at::BFloat16>)))) {
+        a = recover_rotated_product(repair, m, n, unit, __half2float(s_row[n]));
       }
     }
     v[i] = a;
@@ -689,6 +713,29 @@ at::Tensor fitq_gemv(const at::Tensor& xr, const at::Tensor& streams, int64_t N,
   return partial;
 }
 
+static std::pair<at::Tensor, at::Tensor> fitq_narrow_rotated(const at::Tensor& xr, at::ScalarType dtype) {
+  check_cuda(xr, at::kFloat, "xr");
+  TORCH_CHECK(dtype == at::kHalf || dtype == at::kBFloat16, "FITQ narrow: unsupported activation dtype ", dtype);
+  const int64_t M = xr.size(0), K = xr.size(1);
+  const at::cuda::CUDAGuard guard(xr.device());
+  auto narrowed = at::empty(xr.sizes(), xr.options().dtype(dtype));
+  auto repair_rows = at::empty({M}, xr.options().dtype(at::kByte));
+  if (M == 0) return {narrowed, repair_rows};
+  auto stream = at::cuda::getCurrentCUDAStream();
+  const int threads = 256;
+  if (dtype == at::kHalf) {
+    narrow_rotated_kernel<at::Half><<<static_cast<unsigned>(M), threads, 0, stream>>>(
+        xr.data_ptr<float>(), narrowed.data_ptr<at::Half>(), repair_rows.data_ptr<uint8_t>(),
+        static_cast<int>(K));
+  } else {
+    narrow_rotated_kernel<at::BFloat16><<<static_cast<unsigned>(M), threads, 0, stream>>>(
+        xr.data_ptr<float>(), narrowed.data_ptr<at::BFloat16>(), repair_rows.data_ptr<uint8_t>(),
+        static_cast<int>(K));
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return {narrowed, repair_rows};
+}
+
 at::Tensor fitq_dequant_impl(const at::Tensor& streams, const at::Tensor& s_row, int64_t N, int64_t K, int64_t family,
                              int64_t L, int64_t kS, int64_t W, int64_t Wc, int64_t f_bits, int64_t sc,
                              int64_t delta, double centre, double unit, at::ScalarType out_dtype) {
@@ -739,7 +786,8 @@ at::Tensor fitq_dequant(const at::Tensor& streams, const at::Tensor& s_row, int6
 
 at::Tensor fitq_mma_impl(const at::Tensor& xr, const at::Tensor& streams, int64_t N, int64_t family, int64_t L,
                          int64_t kS, int64_t W, int64_t Wc, int64_t f_bits, int64_t sc, int64_t delta,
-                         double centre_int, int64_t splits, at::ScalarType ab_dtype) {
+                         double centre_int, int64_t splits, at::ScalarType ab_dtype,
+                         const at::Tensor* narrowed = nullptr) {
   check_cuda(xr, at::kFloat, "xr");
   check_cuda(streams, at::kInt, "streams");
   TORCH_CHECK(ab_dtype == at::kHalf || ab_dtype == at::kBFloat16,
@@ -749,7 +797,9 @@ at::Tensor fitq_mma_impl(const at::Tensor& xr, const at::Tensor& streams, int64_
   TORCH_CHECK(streams.numel() == (N / kTile) * (K / kTile) * W, "FITQ mma: stream size mismatch");
   const Code c = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
   const at::cuda::CUDAGuard guard(xr.device());
-  auto xb = xr.to(ab_dtype);
+  at::Tensor xb = narrowed != nullptr ? *narrowed : xr.to(ab_dtype);
+  TORCH_CHECK(xb.scalar_type() == ab_dtype && xb.is_contiguous() && xb.sizes() == xr.sizes(),
+              "FITQ mma: narrowed activation mismatch");
   const int tiles_k = static_cast<int>(K / kTile);
   splits = std::max<int64_t>(1, std::min<int64_t>(splits, tiles_k));
   const int tiles_per_split = static_cast<int>((tiles_k + splits - 1) / splits);
@@ -881,6 +931,12 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
   auto rotated = fitq_rotate_in(x2, sign_in, chunk_in, rot_in);
   const at::Tensor& xr = std::get<0>(rotated);
   const at::Tensor& parts = std::get<1>(rotated);
+  const bool narrow_rotated = x_dtype != at::kFloat && M > gemv_max;
+  at::Tensor xr_narrow;
+  at::Tensor repair_rows;
+  if (narrow_rotated) {
+    std::tie(xr_narrow, repair_rows) = fitq_narrow_rotated(xr, x_dtype);
+  }
   at::Tensor partial;
   bool raw;
   if (M <= gemv_max) {
@@ -915,7 +971,7 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
     }
     mma_splits = std::max<int64_t>(1, std::min<int64_t>(mma_splits, std::max<int64_t>(1, tiles_k / 4)));
     partial = fitq_mma_impl(xr, streams, N, family, L, kS, W, Wc, f_bits, sc, delta, centre_int, mma_splits,
-                            x_dtype);
+                            x_dtype, &xr_narrow);
     raw = true;
   } else {
     // Prefill: decode W~ in the activation dtype and run one vendor GEMM. FP32
@@ -925,17 +981,18 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
     // The high-precision result must survive the inverse output rotation
     // and stored bias. A half result can overflow or round before either.
 #if defined(__HIP_PLATFORM_AMD__)
-    partial = at::mm(xr.to(x_dtype), w.t()).to(at::kFloat).unsqueeze(0);
+    partial = at::mm(narrow_rotated ? xr_narrow : xr, w.t()).to(at::kFloat).unsqueeze(0);
 #else
     partial = (x_dtype == at::kFloat ? at::mm(xr, w.t())
-                                    : at::mm(xr.to(x_dtype), w.t(), at::kFloat)).unsqueeze(0);
+                                    : at::mm(xr_narrow, w.t(), at::kFloat)).unsqueeze(0);
 #endif
     raw = false;
   }
   RotationRepair repair;
-  if (x_dtype == at::kHalf && rot_in && M > gemv_max) {
+  if ((x_dtype == at::kHalf || x_dtype == at::kBFloat16) && rot_in && M > gemv_max) {
     repair.xr = xr.data_ptr<float>();
     repair.streams = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
+    repair.repair_rows = repair_rows.data_ptr<uint8_t>();
     repair.code = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
     repair.family = static_cast<int>(family);
     repair.K = static_cast<int>(K);

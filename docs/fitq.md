@@ -495,20 +495,26 @@ solver.
 
 ### Activation range before the native output rotation
 
-Fused MMA and vendor GEMM read the FP32 input rotation through FP16
-operands when the activation dtype is FP16. Before the repair a rotated
-coefficient that exceeded the half range could turn the whole row into NaN,
-even when the final weighted output fit FP16.
+Fused MMA and vendor GEMM read the FP32 input rotation through 16-bit
+operands when the activation dtype is FP16 or BF16. Narrowing a rotated
+coefficient can overflow to infinity or flush a nonzero value to zero; the
+latter still produces a finite projection while dropping its contribution.
+The native forward flags affected rows while narrowing and recomputes only
+those rows from the FP32 rotation and packed tile codes before the inverse
+output rotation, bias and cast.
 
 ```mermaid
 flowchart TD
-    A["fitq_forward rotates FP16 activations in FP32"] --> B["Packed GEMV, fused MMA, or vendor GEMM"]
-    B --> C["fitq_finish_impl reduces native partials"]
-    C --> D{"Prefill used FP16 rotation and the intermediate is nonfinite"}
-    D -->|yes| E["recover_rotated_product reads FP32 x~ and packed tile codes"]
-    D -->|no| F["Existing inverse output rotation, bias and cast"]
-    E --> F
+    A["fitq_forward rotates activations in FP32"] --> B["Narrow x~ and record per-row overflow or underflow flags"]
+    B --> C["Packed GEMV, fused MMA, or vendor GEMM"]
+    C --> D["fitq_finish_impl"]
+    D --> E{"Row flagged or intermediate nonfinite?"}
+    E -->|yes| F["recover_rotated_product reads FP32 x~ and packed tile codes"]
+    E -->|no| G["Use reduced native partials"]
+    F --> H["Inverse output rotation, bias and cast"]
+    G --> H
 ```
 
-Only a nonfinite intermediate reaches the direct packed recovery loop.
-The ordinary native GEMMs keep their existing launch and temporary storage.
+GEMV consumes the FP32 rotation directly; the 16-bit MMA and prefill paths
+use the flagged rows. Ordinary rows keep their existing launch and temporary
+storage.
