@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from transformers.utils.deprecation import deprecate_kwarg as framework_deprecate_kwarg
+from transformers.utils.generic import can_return_tuple as framework_can_return_tuple
 
 from gptqmodel.models.ports.runtime import (
     add_start_docstrings,
@@ -90,6 +92,40 @@ def test_fusion_strips_the_package_decorators():
     from gptqmodel.models.fusion import _parent_template
 
     assert _parent_template(_DecoratedParent.forward, ("q", "k", "v")) is not None
+
+
+class _FrameworkDecoratedParent:
+    @framework_deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, hidden_states, cache=None):
+        return self.q(hidden_states), self.k(hidden_states), self.v(hidden_states)
+
+
+def test_fusion_strips_the_framework_decorators():
+    from gptqmodel.models.fusion import _parent_template
+
+    assert _parent_template(_FrameworkDecoratedParent.forward, ("q", "k", "v")) is not None
+
+
+def test_supported_forward_wrappers_cover_package_and_framework_decorators():
+    from gptqmodel.models.ports.runtime import decorators
+
+    codes = {code for code, _ in decorators.supported_forward_wrappers()}
+    assert deprecate_kwarg("_deprecated", "0")(lambda: None).__code__ in codes
+    assert can_return_tuple(lambda self: None).__code__ in codes
+    assert framework_deprecate_kwarg("_deprecated", "0")(lambda: None).__code__ in codes
+    assert framework_can_return_tuple(lambda self: None).__code__ in codes
+
+
+def test_fusion_does_not_import_transformers():
+    path = Path("gptqmodel/models/fusion.py")
+    tree = ast.parse(path.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("transformers"):
+            raise AssertionError(f"{path}:{node.lineno} imports {node.module}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("transformers"):
+                    raise AssertionError(f"{path}:{node.lineno} imports {alias.name}")
 
 
 class _MergedConfig:

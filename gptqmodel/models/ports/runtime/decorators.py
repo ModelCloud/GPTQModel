@@ -223,3 +223,33 @@ def merge_with_config_defaults(func):
                     del self.config.is_causal
 
     return wrapper
+
+
+def supported_forward_wrappers():
+    """Fingerprint the forward decorators that fusion must strip.
+
+    Package-owned ports decorate ``forward`` with :func:`can_return_tuple` and
+    :func:`deprecate_kwarg`; stock Transformers modules still carry the
+    framework's decorators. Both sets are fingerprinted here so the fusion
+    planner stays free of direct framework imports.
+    """
+    from transformers.integrations import use_kernelized_func as _framework_use_kernelized_func
+    from transformers.utils.deprecation import deprecate_kwarg as _framework_deprecate_kwarg
+    from transformers.utils.generic import can_return_tuple as _framework_can_return_tuple
+
+    class Parent:
+        def forward(self):
+            pass
+
+    kernelized = _framework_use_kernelized_func([])(Parent).forward
+    deprecated = deprecate_kwarg("_deprecated", "0")(lambda: None)
+    framework_deprecated = _framework_deprecate_kwarg("_deprecated", "0")(lambda: None)
+    tuple_output = can_return_tuple(lambda self: None)
+    framework_tuple_output = _framework_can_return_tuple(lambda self: None)
+    return (
+        (kernelized.__code__, "orig_forward"),
+        (deprecated.__code__, "func"),
+        (framework_deprecated.__code__, "func"),
+        (tuple_output.__code__, "func"),
+        (framework_tuple_output.__code__, "func"),
+    )
