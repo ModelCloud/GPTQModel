@@ -628,10 +628,15 @@ def optimize_paro_linear_mlx_to_torch(
     input_rows = inputs.detach().float().reshape(-1, inputs.shape[-1]).contiguous()
     from gptqmodel_torch.linalg._bridge import to_mx as _to_mx
 
+    # Keep the converted operands alive until the outputs have been moved
+    # back: an MLX view over an MPS tensor must outlive its GPU work.
+    weight_mx = _to_mx(weight.detach().float())
+    bias_mx = None if bias is None else _to_mx(bias.detach().float())
+    input_rows_mx = _to_mx(input_rows)
     result = optimize_paro_linear_mlx(
-        _to_mx(weight.detach().float()),
-        None if bias is None else _to_mx(bias.detach().float()),
-        _to_mx(input_rows),
+        weight_mx,
+        bias_mx,
+        input_rows_mx,
         pairs.detach().cpu().numpy(),
         theta_mask.detach().cpu().numpy(),
         **kwargs,

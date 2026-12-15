@@ -538,6 +538,64 @@ def test_foem_processor_mps_bridge_matches_cpu_torch_oracle(monkeypatch):
     assert abs(actual[5] - expected[5]) <= 1e-6
 
 
+def test_foem_mlx_bridge_keeps_inputs_alive_until_outputs_convert(monkeypatch):
+    """MLX views of MPS operands must outlive the conversion of every output.
+
+    Dropping one while its GPU work is still in flight releases the shared
+    buffer mid-kernel, and the following ``mx.synchronize()`` never returns.
+    """
+
+    import gc
+    import weakref
+
+    from gptqmodel.quantization import mlx_foem
+
+    class _View:
+        pass
+
+    weight = torch.zeros((2, 32), dtype=torch.float32)
+    factor = torch.eye(32, dtype=torch.float32)
+    views = []
+
+    def fake_to_mx(tensor):
+        del tensor
+        view = _View()
+        views.append(weakref.ref(view))
+        return view
+
+    def fake_quantize(weight_mx, inverse_mx, **kwargs):
+        del kwargs
+        assert weight_mx is views[0]()
+        assert inverse_mx is views[1]()
+        # The returned arrays carry no reference to their inputs.
+        return (_View(), _View(), _View(), _View())
+
+    def fake_to_torch(value, device):
+        del value, device
+        gc.collect()
+        assert all(ref() is not None for ref in views), (
+            "an MLX input view was released before the outputs were converted"
+        )
+        return torch.zeros((2, 32), dtype=torch.float32)
+
+    monkeypatch.setattr(foem_module, "_to_mx", fake_to_mx)
+    monkeypatch.setattr(foem_module, "_mlx_array_to_torch", fake_to_torch)
+    monkeypatch.setattr(
+        mlx_foem, "foem_quantize_weight_mlx", fake_quantize
+    )
+
+    _, _, _, loss = foem_module._quantize_foem_weight_mlx_to_torch(
+        weight,
+        factor,
+        bits=4,
+        group_size=32,
+        beta=0.2,
+        sym=True,
+    )
+
+    assert loss == 0.0
+
+
 @pytest.mark.parametrize("name,out_features,in_features", QWEN38_27B_PROJECTIONS)
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16], ids=["fp16", "bf16"])
 def test_foem_qwen38_27b_full_projection(name, out_features, in_features, dtype):

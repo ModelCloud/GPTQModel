@@ -64,9 +64,9 @@ def _mlx_foem_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(value, device=device).contiguous()
+    return move_to_torch(value, device=device).contiguous()
 
 
 def _quantize_foem_weight_mlx_to_torch(
@@ -83,9 +83,15 @@ def _quantize_foem_weight_mlx_to_torch(
 
     if weight.device.type == "mps":
         torch.mps.synchronize()
+    # Keep the converted operands alive until the residual copy below has
+    # synchronized the MLX stream. Dropping an MLX array that aliases an MPS
+    # tensor while its GPU work is still in flight releases the shared buffer
+    # mid-kernel and the next ``mx.synchronize()`` never returns.
+    weight_mx = _to_mx(weight)
+    inverse_hessian_mx = _to_mx(inverse_hessian)
     result = foem_quantize_weight_mlx(
-        _to_mx(weight),
-        _to_mx(inverse_hessian),
+        weight_mx,
+        inverse_hessian_mx,
         bits=bits,
         group_size=group_size,
         beta=beta,

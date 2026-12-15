@@ -76,11 +76,17 @@ def exl3_quantize_weight_mlx_to_torch(
         .sign()
         .float()
     )
+    # Keep the converted operands alive until the outputs have been copied
+    # back: an MLX view over an MPS tensor must outlive its in-flight GPU work.
+    weight_mx = _to_mx(weight)
+    hessian_mx = _to_mx(hessian)
+    input_signs_mx = to_mx(input_signs[:, None])
+    output_signs_mx = to_mx(output_signs[None, :])
     result = exl3_quantize_weight_mlx(
-        _to_mx(weight),
-        _to_mx(hessian),
-        to_mx(input_signs[:, None]),
-        to_mx(output_signs[None, :]),
+        weight_mx,
+        hessian_mx,
+        input_signs_mx,
+        output_signs_mx,
         sample_count=sample_count,
         bits=bits,
         codebook=codebook,

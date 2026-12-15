@@ -64,9 +64,9 @@ def _mlx_rtn_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(value, device=device).contiguous()
+    return move_to_torch(value, device=device).contiguous()
 
 
 def _quantize_rtn_weight_mlx_to_torch(
@@ -82,8 +82,11 @@ def _quantize_rtn_weight_mlx_to_torch(
 
     if weight.device.type == "mps":
         torch.mps.synchronize()
+    # Keep the converted operand alive until the results have been copied
+    # back: an MLX view over an MPS tensor must outlive its GPU work.
+    weight_mx = _to_mx(weight)
     result = quantize_rtn_weight_mlx(
-        _to_mx(weight),
+        weight_mx,
         bits=bits,
         group_size=group_size,
         sym=sym,
