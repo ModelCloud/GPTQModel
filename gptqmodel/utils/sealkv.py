@@ -772,7 +772,22 @@ class SealKVLayer(TurboQuantLayer):
             }
             self._validate_update(key, value)
             self._seal({n: tail[n][..., :self.block_size, :] for n in ("k", "v")}, out=slot)
-            tail = {n: torch.cat((tail[n][..., self.block_size:, :], x), -2) for n, x in (("k", key), ("v", value))}
+            if self.batch_size > 1:
+                storage = {
+                    n: tail[n].new_empty((*tail[n].shape[:-2], self.window, tail[n].shape[-1]))
+                    for n in ("k", "v")
+                }
+                for n, x in (("k", key), ("v", value)):
+                    storage[n][..., : self.window - self.block_size, :].copy_(
+                        tail[n][..., self.block_size:, :],
+                    )
+                    storage[n][..., self.window - self.block_size : self.window - self.block_size + 1, :].copy_(x)
+                tail = _DenseTail(storage, self.window - self.block_size + 1)
+            else:
+                tail = {
+                    n: torch.cat((tail[n][..., self.block_size:, :], x), -2)
+                    for n, x in (("k", key), ("v", value))
+                }
             chunks = chunks[:-1] + [_ArenaBlock(self._arena, used), tail]
             arena = self._arena
         else:
