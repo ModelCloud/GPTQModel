@@ -7,6 +7,7 @@ import time
 import pytest
 import torch
 
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel_torch.linalg import fp64_cholesky, fp64_cholesky_supported
 from gptqmodel_torch.linalg.fp64_cholesky import DIRECT_MAX, MIN_DIM
 from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
@@ -116,9 +117,12 @@ def test_fp64_cholesky_raises_on_a_singular_input():
 
 
 @requires_metal
-def test_disabled_switch_leaves_the_mlx_path_off(monkeypatch):
-    monkeypatch.setenv("GPTQMODEL_DISABLE_METAL_LINALG", "1")
-    assert not fp64_cholesky_supported(_damped(2048))
+def test_disabled_switch_leaves_the_mlx_path_off():
+    configure_kernel(KernelConfig(metal_linalg=False))
+    try:
+        assert not fp64_cholesky_supported(_damped(2048))
+    finally:
+        configure_kernel(None)
 
 
 @requires_metal
@@ -142,12 +146,15 @@ def test_fp64_cholesky_is_not_slower_than_torch(n):
 
 
 @requires_metal
-def test_yaqa_block_feedback_uses_the_fp64_kernel(monkeypatch):
+def test_yaqa_block_feedback_uses_the_fp64_kernel():
     from gptqmodel.quantization.cptc_yaqa import _cholesky
 
     matrix = _damped(2048)
     assert fp64_cholesky_supported(matrix)
     assert rel(_cholesky(matrix), torch.linalg.cholesky(matrix)) < 1e-13
 
-    monkeypatch.setenv("GPTQMODEL_DISABLE_METAL_LINALG", "1")
-    assert torch.equal(_cholesky(matrix), torch.linalg.cholesky(matrix))
+    configure_kernel(KernelConfig(metal_linalg=False))
+    try:
+        assert torch.equal(_cholesky(matrix), torch.linalg.cholesky(matrix))
+    finally:
+        configure_kernel(None)

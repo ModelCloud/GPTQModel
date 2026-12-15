@@ -31,10 +31,6 @@ except ImportError:  # pragma: no cover - non-Apple installs
 #: Template name of the kernel; one specialization per block width.
 _KERNEL_NAME = "gptqmodel_gptq_block_update_v2"
 
-#: Env switch to force the eager torch column loop (``1`` disables the kernel).
-DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK"
-
-
 @dataclass(frozen=True)
 class BlockFit:
     """The grid a block segment should fit for itself on Metal.
@@ -392,9 +388,9 @@ def block_update_available() -> bool:
 
     if not torch.backends.mps.is_available():
         return False
-    from ..utils.env import env_flag
+    from ..utils.kernel import get_kernel_config
 
-    return not env_flag(DISABLE_ENV, "0")
+    return get_kernel_config().mlx_gptq_block
 
 
 _INPUT_NAMES = [
@@ -629,7 +625,6 @@ def gptq_block_update_mlx(
 
 
 __all__ = [
-    "DISABLE_ENV",
     "BlockFit",
     "block_update_available",
     "gptq_block_update_mlx",

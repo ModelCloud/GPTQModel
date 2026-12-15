@@ -1106,7 +1106,7 @@ multiple of 32 wide, at least 1024 rows on MPS or 768 rows on the host. Anything
 else -- an asymmetric Hessian, where mirroring would read the other triangle,
 or an unaligned one, which the triangular inverse cannot tile -- falls back to
 the torch sequence, so the factor stays reproducible. Set
-`GPTQMODEL_DISABLE_MLX_LINALG=1` to force the torch path. A factor that turns
+`KernelConfig(metal_linalg=False)` to force the torch path. A factor that turns
 non-finite raises `torch._C._LinAlgError`, exactly like `cholesky_inverse`, so
 the damp-retry walk selects the same `damp` value on both paths.
 

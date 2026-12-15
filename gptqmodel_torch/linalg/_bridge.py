@@ -19,7 +19,6 @@ Python ships.
 from __future__ import annotations
 
 import hashlib
-import os
 import threading
 
 import torch
@@ -38,12 +37,11 @@ except ImportError:  # pragma: no cover - non-Apple installs
     mx = None
 
 
-#: Escape hatches. The first is the new switch; the second is the historical
-#: ``gptqmodel.utils.mlx_linalg`` switch, kept so one setting disables both.
-DISABLE_ENV = "GPTQMODEL_DISABLE_METAL_LINALG"
-LEGACY_DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_LINALG"
-
-_TRUTHY = ("1", "true", "on", "yes")
+#: Process-wide policy for the Metal path. ``gptqmodel`` installs
+#: ``KernelConfig.metal_linalg`` through :func:`set_metal_linalg_enabled`;
+#: standalone ``gptqmodel_torch`` users call the same setter. ``True`` (the
+#: default) lets every supported call take the Metal path.
+_METAL_ENABLED = True
 
 # MLX's compiler is not free-thread safe; serialize cold compiles and cache the
 # resulting kernel object by logical name. A kernel's Metal source is content
@@ -53,8 +51,11 @@ _KERNEL_LOCK = threading.RLock()
 _KERNELS: dict[str, object] = {}
 
 
-def _env_flag(name: str) -> bool:
-    return os.environ.get(name, "0").strip().lower() in _TRUTHY
+def set_metal_linalg_enabled(enabled: bool) -> None:
+    """Enable or disable the Metal linalg path for this process."""
+
+    global _METAL_ENABLED
+    _METAL_ENABLED = bool(enabled)
 
 
 def metal_available() -> bool:
@@ -66,11 +67,7 @@ def metal_available() -> bool:
 def metal_enabled() -> bool:
     """Return whether the Metal linalg path is available and not disabled."""
 
-    if not metal_available():
-        return False
-    if _env_flag(DISABLE_ENV) or _env_flag(LEGACY_DISABLE_ENV):
-        return False
-    return True
+    return _METAL_ENABLED and metal_available()
 
 
 def require_metal() -> None:
@@ -79,7 +76,7 @@ def require_metal() -> None:
     if not metal_enabled():
         raise RuntimeError(
             "Metal linear algebra needs mlx.core and an MPS device, and must not be "
-            f"disabled through {DISABLE_ENV} or {LEGACY_DISABLE_ENV}"
+            "disabled by KernelConfig.metal_linalg"
         )
 
 
@@ -172,8 +169,6 @@ def aligned(value: int, block: int) -> bool:
 
 
 __all__ = [
-    "DISABLE_ENV",
-    "LEGACY_DISABLE_ENV",
     "aligned",
     "array_to_torch",
     "kernel",
@@ -185,6 +180,7 @@ __all__ = [
     "require_metal",
     "same_device",
     "same_float_dtype",
+    "set_metal_linalg_enabled",
     "to_mx",
     "to_torch",
 ]

@@ -18,13 +18,13 @@ Accelerate corrupts the heap on its raw ``uplo='U'`` path for float64
 from __future__ import annotations
 
 import argparse
-import os
 import statistics
 import time
 
 import numpy as np
 import torch
 
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel.utils.torch_linalg import cholesky_upper
 
 
@@ -85,14 +85,14 @@ def main() -> None:
         reference = _reference_factor(damped)
         H = base.float().to(device)
 
-        os.environ["GPTQMODEL_DISABLE_MLX_LINALG"] = "1"
+        configure_kernel(KernelConfig(metal_linalg=False))
         torch_factor = recover_damped_hessian_factor(H, damp_percent=0.01, damp_auto_increment=0.0, name="bench")[0]
         torch_ms = _median_ms(
             lambda: recover_damped_hessian_factor(H, damp_percent=0.01, damp_auto_increment=0.0, name="bench"),
             args.iterations,
         )
 
-        os.environ["GPTQMODEL_DISABLE_MLX_LINALG"] = "0"
+        configure_kernel(KernelConfig(metal_linalg=True))
         metal_factor = recover_damped_hessian_factor(H, damp_percent=0.01, damp_auto_increment=0.0, name="bench")[0]
         metal_ms = _median_ms(
             lambda: recover_damped_hessian_factor(H, damp_percent=0.01, damp_auto_increment=0.0, name="bench"),

@@ -9,8 +9,6 @@ it replaces.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import torch
 from torch import nn
@@ -24,10 +22,19 @@ pytestmark = pytest.mark.skipif(
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.mlx_gptq_block import (
-    DISABLE_ENV,
     block_update_available,
     gptq_block_update_mlx,
 )
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 def _eager_block(weight, hinv, scale, zero, maxq, start, stop):
@@ -89,7 +96,7 @@ def test_block_kernel_matches_the_eager_loop(block, bits, segment):
 
 
 def _solve(size, *, bits, group, block, disable, desc_act=False):
-    os.environ[DISABLE_ENV] = "1" if disable else "0"
+    configure_kernel(KernelConfig(mlx_gptq_block=not disable))
     torch.manual_seed(0)
     device = torch.device("mps")
     layer = nn.Linear(size, size, bias=False, dtype=torch.float16, device=device).eval()
@@ -136,8 +143,8 @@ def test_layer_is_bit_identical_without_the_kernel(bits, group, block, desc_act)
     assert metal[1] == eager[1]
 
 
-def test_ungrouped_layers_stay_on_the_eager_path(monkeypatch):
-    monkeypatch.setenv(DISABLE_ENV, "0")
+def test_ungrouped_layers_stay_on_the_eager_path():
+    configure_kernel(KernelConfig(mlx_gptq_block=True))
     solver = GPTQ(
         nn.Linear(64, 32, bias=False), qcfg=QuantizeConfig(bits=4, group_size=-1)
     )
@@ -254,10 +261,10 @@ def test_returned_tensors_survive_later_launches():
         assert torch.equal(kept, expected)
 
 
-def test_disable_switch_forces_the_eager_path(monkeypatch):
-    monkeypatch.setenv(DISABLE_ENV, "1")
+def test_disable_switch_forces_the_eager_path():
+    configure_kernel(KernelConfig(mlx_gptq_block=False))
     assert block_update_available() is False
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(mlx_gptq_block=True))
     assert block_update_available() is True
 
 
@@ -301,14 +308,11 @@ def _gptaq_solver(size, *, alpha=0.25, samples=32):
 
 
 def _solve_gptaq(size, *, disable):
-    os.environ[DISABLE_ENV] = "1" if disable else "0"
-    try:
-        solver = _gptaq_solver(size)
-        weight, _scale, _zero, _g_idx, _elapsed, avg_loss, *_ = solver.quantize(
-            blocksize=128
-        )
-    finally:
-        os.environ.pop(DISABLE_ENV, None)
+    configure_kernel(KernelConfig(mlx_gptq_block=not disable))
+    solver = _gptaq_solver(size)
+    weight, _scale, _zero, _g_idx, _elapsed, avg_loss, *_ = solver.quantize(
+        blocksize=128
+    )
     return weight.clone(), avg_loss
 
 

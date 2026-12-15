@@ -16,7 +16,6 @@ is the toggle.
 from __future__ import annotations
 
 import argparse
-import os
 import statistics
 import time
 
@@ -25,8 +24,8 @@ from torch import nn
 
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
-from gptqmodel.quantization.mlx_gptq_block import DISABLE_ENV
 from gptqmodel.quantization.quantizer import Quantizer, _replace_zero_scale
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 
 
 def _uncached_prepared_grid(self):
@@ -60,14 +59,14 @@ def _grid_cache_rows(size: int, samples: int, iterations: int):
     original = Quantizer._prepared_grid
     rows = []
     try:
-        os.environ[DISABLE_ENV] = "1"
+        configure_kernel(KernelConfig(mlx_gptq_block=False))
         for label, uncached in (("cached grid", False), ("per-column rebuild", True)):
             Quantizer._prepared_grid = _uncached_prepared_grid if uncached else original
             runs = [_quantize_layer(size, samples)[0] for _ in range(iterations)]
             rows.append((label, statistics.median(runs)))
     finally:
         Quantizer._prepared_grid = original
-        os.environ.pop(DISABLE_ENV, None)
+        configure_kernel(None)
     return rows, None
 
 
@@ -115,7 +114,7 @@ def _gptaq_rows(size: int, samples: int, iterations: int):
     results = []
     try:
         for label, disabled in (("Metal block update", False), ("eager column loop", True)):
-            os.environ[DISABLE_ENV] = "1" if disabled else "0"
+            configure_kernel(KernelConfig(mlx_gptq_block=not disabled))
             runs = []
             for _ in range(iterations):
                 solver = _gptaq_solver(size, samples)
@@ -128,7 +127,7 @@ def _gptaq_rows(size: int, samples: int, iterations: int):
             rows.append((label, statistics.median(runs)))
             results.append((last[0].clone(), last[5]))
     finally:
-        os.environ.pop(DISABLE_ENV, None)
+        configure_kernel(None)
     identical = bool(torch.equal(results[0][0], results[1][0]))
     return rows, (identical, results[0][1] == results[1][1])
 
@@ -138,7 +137,7 @@ def _kernel_rows(size: int, samples: int, iterations: int, bits: int):
     results = []
     try:
         for label, disabled in (("Metal block update", False), ("eager column loop", True)):
-            os.environ[DISABLE_ENV] = "1" if disabled else "0"
+            configure_kernel(KernelConfig(mlx_gptq_block=not disabled))
             runs = []
             for _ in range(iterations):
                 ms, weight, loss = _quantize_layer(size, samples, bits=bits)
@@ -146,7 +145,7 @@ def _kernel_rows(size: int, samples: int, iterations: int, bits: int):
             rows.append((label, statistics.median(runs)))
             results.append((weight, loss))
     finally:
-        os.environ.pop(DISABLE_ENV, None)
+        configure_kernel(None)
     identical = bool(torch.equal(results[0][0], results[1][0]))
     loss_identical = results[0][1] == results[1][1]
     return rows, (identical, loss_identical)

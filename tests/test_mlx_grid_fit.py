@@ -9,8 +9,6 @@ every one of those has to come out bit-identical or the grid silently changes.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import torch
 from torch import nn
@@ -23,8 +21,18 @@ pytestmark = pytest.mark.skipif(
 
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
-from gptqmodel.quantization.mlx_grid_fit import DISABLE_ENV, grid_fit_available
+from gptqmodel.quantization.mlx_grid_fit import grid_fit_available
 from gptqmodel.quantization.quantizer import Quantizer
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 SCALE_FLOOR = 1e-8
@@ -42,21 +50,18 @@ def _identical(left, right) -> bool:
 
 
 def _fit(bits, sym, group, x, *, scale_min=SCALE_FLOOR, value_limit=VALUE_LIMIT, disable):
-    os.environ[DISABLE_ENV] = disable
-    try:
-        quantizer = Quantizer(QuantizeConfig(bits=bits, group_size=group, sym=sym))
-        quantizer.configure(perchannel=True)
-        quantizer.find_params(
-            x, weight=True, scale_min=scale_min, value_limit=value_limit
-        )
-        return (
-            quantizer.scale.clone(),
-            quantizer.zero.clone(),
-            quantizer.code_lo.clone() if quantizer.code_lo is not None else None,
-            quantizer.code_hi.clone() if quantizer.code_hi is not None else None,
-        )
-    finally:
-        os.environ.pop(DISABLE_ENV, None)
+    configure_kernel(KernelConfig(mlx_grid_fit=disable != "1"))
+    quantizer = Quantizer(QuantizeConfig(bits=bits, group_size=group, sym=sym))
+    quantizer.configure(perchannel=True)
+    quantizer.find_params(
+        x, weight=True, scale_min=scale_min, value_limit=value_limit
+    )
+    return (
+        quantizer.scale.clone(),
+        quantizer.zero.clone(),
+        quantizer.code_lo.clone() if quantizer.code_lo is not None else None,
+        quantizer.code_hi.clone() if quantizer.code_hi is not None else None,
+    )
 
 
 @pytest.mark.parametrize("bits", (2, 3, 4, 8))
@@ -124,8 +129,8 @@ def test_grid_without_a_limit_returns_no_code_bounds():
     assert torch.equal(expected[1], actual[1])
 
 
-def test_gate_leaves_small_and_activation_fits_on_torch(monkeypatch):
-    monkeypatch.setenv(DISABLE_ENV, "0")
+def test_gate_leaves_small_and_activation_fits_on_torch():
+    configure_kernel(KernelConfig(mlx_grid_fit=True))
     quantizer = Quantizer(QuantizeConfig(bits=4, group_size=128))
     quantizer.configure(perchannel=True)
 
@@ -137,33 +142,30 @@ def test_gate_leaves_small_and_activation_fits_on_torch(monkeypatch):
     # Activation fits transpose and reshape differently, so they stay eager.
     assert quantizer._mlx_grid_fit_supported(large, False) is False
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(mlx_grid_fit=False))
     assert grid_fit_available() is False
     assert quantizer._mlx_grid_fit_supported(large, True) is False
 
 
 def _solve(size, *, disable, iters=1):
-    os.environ[DISABLE_ENV] = disable
-    try:
-        torch.manual_seed(0)
-        device = torch.device("mps")
-        layer = nn.Linear(size, size, bias=False, dtype=torch.float16, device=device).eval()
-        layer.weight.data.copy_(
-            torch.randn(
-                size, size, dtype=torch.float16, generator=torch.Generator().manual_seed(1)
-            )
+    configure_kernel(KernelConfig(mlx_grid_fit=disable != "1"))
+    torch.manual_seed(0)
+    device = torch.device("mps")
+    layer = nn.Linear(size, size, bias=False, dtype=torch.float16, device=device).eval()
+    layer.weight.data.copy_(
+        torch.randn(
+            size, size, dtype=torch.float16, generator=torch.Generator().manual_seed(1)
         )
-        x = torch.randn(
-            32, size, dtype=torch.float16, generator=torch.Generator().manual_seed(2)
-        ).to(device)
-        x[:, 0] *= 30.0
-        solver = GPTQ(layer, qcfg=QuantizeConfig(bits=4, group_size=128))
-        solver.quantizer.configure(perchannel=True)
-        solver.add_batch(x, None)
-        weight, _s, _z, _g, _e, avg_loss, *_ = solver.quantize()
-        return weight.clone(), avg_loss
-    finally:
-        os.environ.pop(DISABLE_ENV, None)
+    )
+    x = torch.randn(
+        32, size, dtype=torch.float16, generator=torch.Generator().manual_seed(2)
+    ).to(device)
+    x[:, 0] *= 30.0
+    solver = GPTQ(layer, qcfg=QuantizeConfig(bits=4, group_size=128))
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+    weight, _s, _z, _g, _e, avg_loss, *_ = solver.quantize()
+    return weight.clone(), avg_loss
 
 
 def test_layer_is_bit_identical_without_the_fused_fit():

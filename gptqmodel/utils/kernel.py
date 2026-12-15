@@ -54,6 +54,9 @@ _BOOL_FIELDS = (
     "bitsandbytes_cpu_int8_dense",
     "bitsandbytes_triton",
     "disable_bitblas",
+    "metal_linalg",
+    "mlx_grid_fit",
+    "mlx_gptq_block",
     "exl3_fp16_gemv",
     "exl3_fused_gemm",
     "gguf_native_quantized_loader",
@@ -272,6 +275,14 @@ class KernelConfig:
     # ROCm quantization BLAS. Replaces ``GPTQMODEL_ROCM_QUANT_BLAS``.
     rocm_quant_blas: Optional[str] = None
 
+    # Apple Metal/MLX accelerators. Replace ``GPTQMODEL_DISABLE_METAL_LINALG``,
+    # ``GPTQMODEL_DISABLE_MLX_LINALG``, ``GPTQMODEL_DISABLE_MLX_GRID_FIT`` and
+    # ``GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK`` (all inverse switches). ``True``
+    # allows the native path; ``False`` forces the torch implementation.
+    metal_linalg: bool = True
+    mlx_grid_fit: bool = True
+    mlx_gptq_block: bool = True
+
     # Carrier for ``RuntimeConfig.compiler_cache``, the one public
     # setting (documented there); every RuntimeConfig field reaches its
     # consumers through this adapter.
@@ -443,7 +454,18 @@ def configure_kernel(config: KernelConfig | Mapping[str, Any] | None) -> KernelC
     resolved = _coerce_kernel_config(config)
     with _CONFIG_LOCK:
         _ACTIVE_CONFIG = resolved
+    _apply_metal_linalg_policy(resolved.metal_linalg)
     return resolved
+
+
+def _apply_metal_linalg_policy(enabled: bool) -> None:
+    """Install the Metal linalg switch in the shared ``gptqmodel_torch`` bridge."""
+
+    try:
+        from gptqmodel_torch.linalg._bridge import set_metal_linalg_enabled
+    except ImportError:  # pragma: no cover - non-Apple host without gptqmodel_torch
+        return
+    set_metal_linalg_enabled(enabled)
 
 
 def get_kernel_config() -> KernelConfig:

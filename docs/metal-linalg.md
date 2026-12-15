@@ -294,8 +294,8 @@ advertised envelope. An op that cannot clear that gate opts out by returning
   back to the matching `torch.linalg` call. It also bypasses Metal while
   `torch.compile` is tracing.
 - `gptqmodel_torch.linalg.metal_available()` reports whether MLX and MPS are
-  present; `metal_enabled()` also honors `GPTQMODEL_DISABLE_METAL_LINALG` and
-  the legacy `GPTQMODEL_DISABLE_MLX_LINALG`.
+  present; `metal_enabled()` also honors `KernelConfig.metal_linalg` (applied
+  through `gptqmodel_torch.linalg.set_metal_linalg_enabled`).
 
 ## Dispatch flow
 

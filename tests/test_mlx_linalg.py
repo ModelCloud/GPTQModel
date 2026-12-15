@@ -22,14 +22,23 @@ from gptqmodel.quantization.gptq import recover_damped_hessian_factor
 from gptqmodel.quantization.nvfp4 import _damped_inverse_factor
 from gptqmodel.quantization.vptq import VPTQ
 from gptqmodel.utils import mlx_linalg
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel.utils.mlx_linalg import (
-    DISABLE_ENV,
     fp32_gemm,
     inverse_cholesky_factor,
     inverse_diagonal_blocks,
     inverse_lower,
     metal_factor_supported,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kernel_policy():
+    configure_kernel(None)
+    try:
+        yield
+    finally:
+        configure_kernel(None)
 
 
 def _spd(n: int, *, seed: int = 0, dtype=torch.float64) -> torch.Tensor:
@@ -324,7 +333,7 @@ def test_inverse_cholesky_factor_rejects_singular_input():
 
 
 def test_metal_factor_supported_gates(monkeypatch):
-    monkeypatch.delenv(DISABLE_ENV, raising=False)
+    configure_kernel(KernelConfig(metal_linalg=True))
     H = _spd(1024, seed=5).float()
     host = _spd(2048, seed=5).float()
 
@@ -344,7 +353,7 @@ def test_metal_factor_supported_gates(monkeypatch):
     asymmetric_host[0, 1] += 1e-3
     assert metal_factor_supported(asymmetric_host) is False
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     assert metal_factor_supported(H.to("mps")) is False
 
 
@@ -357,12 +366,12 @@ def test_recover_damped_hessian_factor_matches_torch_sequence(monkeypatch):
     n = 1024
     H = (_spd(n, seed=6).float()).to("mps")
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     torch_factor, torch_damp = recover_damped_hessian_factor(
         H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
     )
 
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     metal_factor, metal_damp = recover_damped_hessian_factor(
         H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
     )
@@ -378,12 +387,12 @@ def test_recover_damped_hessian_factor_stages_a_host_hessian(monkeypatch):
     n = 2048
     H = _spd(n, seed=10).float()
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     torch_factor, torch_damp = recover_damped_hessian_factor(
         H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
     )
 
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     assert metal_factor_supported(H) is True
     metal_factor, metal_damp = recover_damped_hessian_factor(
         H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
@@ -402,12 +411,12 @@ def test_moe_expert_width_takes_the_metal_path(monkeypatch):
     H = _spd(n, seed=12).float()
     assert metal_factor_supported(H) is True
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     torch_factor, torch_damp = recover_damped_hessian_factor(
         H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
     )
 
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     metal_factor, metal_damp = recover_damped_hessian_factor(
         H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
     )
@@ -421,7 +430,7 @@ def test_moe_expert_width_takes_the_metal_path(monkeypatch):
 def test_unaligned_host_hessian_stays_on_torch(monkeypatch):
     """The triangular inverse needs BLOCK alignment; the gate must refuse it."""
 
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     aligned = _spd(1024, seed=13).float()
     unaligned = _spd(808, seed=13).float()  # 808 % 32 != 0
     assert metal_factor_supported(aligned) is True
@@ -441,9 +450,9 @@ def test_blockfloat_inverse_upper_factor_matches_the_torch_sequence(monkeypatch)
 
     H = _spd(2048, seed=11).float()
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     expected = _inverse_upper_factor(H)
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     assert metal_factor_supported(H) is True
     actual = _inverse_upper_factor(H)
 
@@ -459,11 +468,11 @@ def test_recover_damped_hessian_factor_keeps_the_retry_walk(monkeypatch):
     a = torch.randn(n, n // 4)
     singular = (a @ a.T).to("mps")
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     torch_factor, torch_damp = recover_damped_hessian_factor(
         singular.clone(), damp_percent=0.0, damp_auto_increment=0.01, name="test"
     )
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     metal_factor, metal_damp = recover_damped_hessian_factor(
         singular.clone(), damp_percent=0.0, damp_auto_increment=0.01, name="test"
     )
@@ -478,9 +487,9 @@ def test_nvfp4_damped_inverse_factor_matches_torch_sequence(monkeypatch):
     n = 1024
     H = _spd(n, seed=7).float().to("mps")
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     expected = _damped_inverse_factor(H, 0.01)
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     actual = _damped_inverse_factor(H, 0.01)
 
     assert torch.equal(actual, torch.triu(actual))
@@ -492,9 +501,9 @@ def test_vptq_inverse_hessian_cholesky_matches_torch_sequence(monkeypatch):
     H = _spd(n, seed=8).float().to("mps")
     quantizer = SimpleNamespace(qcfg=SimpleNamespace(percdamp=0.01), name="test")
 
-    monkeypatch.setenv(DISABLE_ENV, "1")
+    configure_kernel(KernelConfig(metal_linalg=False))
     expected = VPTQ._inverse_hessian_cholesky(quantizer, H)
-    monkeypatch.setenv(DISABLE_ENV, "0")
+    configure_kernel(KernelConfig(metal_linalg=True))
     actual = VPTQ._inverse_hessian_cholesky(quantizer, H)
 
     assert torch.equal(actual, torch.triu(actual))
