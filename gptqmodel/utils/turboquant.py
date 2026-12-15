@@ -33,7 +33,8 @@ from typing import Optional
 
 import torch
 import torch.nn.functional as F
-from transformers.cache_utils import (
+
+from ..models.ports.runtime import (
     CacheLayerMixin,
     DummyLayer,
     DynamicCache,

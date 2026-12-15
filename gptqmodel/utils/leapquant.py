@@ -18,10 +18,8 @@ from typing import Any, Dict, Optional
 
 import torch
 import torch.nn.functional as F
-from transformers.cache_utils import DynamicCache, LinearAttentionLayer
-from transformers.generation import GenerationMixin
-from transformers.generation.configuration_utils import GenerationMode
 
+from ..models.ports.runtime import DynamicCache, GenerationMixin, GenerationMode, LinearAttentionLayer
 from .metal_linalg import cholesky as _metal_cholesky
 from .metal_linalg import eigh as _metal_eigh
 from .metal_linalg import svd as _metal_svd
