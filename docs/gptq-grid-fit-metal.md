@@ -61,7 +61,7 @@ pass. Reproduce with:
 .venv/bin/python -m tests.benchmark_gptq_layer_mps --size 2048 --kernels
 ```
 
-with `GPTQMODEL_DISABLE_MLX_GRID_FIT` set to `1` and `0`.
+with `KernelConfig(mlx_grid_fit=False)` and `KernelConfig(mlx_grid_fit=True)`.
 
 ## Where it runs
 
@@ -70,7 +70,7 @@ the result differently, and they are not the dispatch-bound case this exists
 for. The kernel also needs a contiguous FP32 rank-2 group on MPS with at least
 256 Ki elements and at most 1024 columns.
 
-Set `GPTQMODEL_DISABLE_MLX_GRID_FIT=1` to force the torch sequence.
+Set `KernelConfig(mlx_grid_fit=False)` to force the torch sequence.
 
 One implementation note worth keeping: `torch.as_tensor(1e-8, device="mps")`
 costs about 0.2 ms on its own -- more than the kernel -- because it is a

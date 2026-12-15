@@ -28,9 +28,6 @@ except ImportError:  # pragma: no cover - non-Apple installs
 #: Below this many elements the dispatch overhead is not worth the hand-off.
 MIN_ELEMENTS = 256 * 1024
 
-#: Env switch to force the torch fit (``1`` disables the kernel).
-DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_GRID_FIT"
-
 _SOURCE = r"""
     uint row = thread_position_in_grid.x;
     uint base = row * G;
@@ -103,9 +100,9 @@ def grid_fit_available() -> bool:
 
     if not torch.backends.mps.is_available():
         return False
-    from ..utils.env import env_flag
+    from ..utils.kernel import get_kernel_config
 
-    return not env_flag(DISABLE_ENV, "0")
+    return get_kernel_config().mlx_grid_fit
 
 
 @lru_cache(maxsize=32)
@@ -225,7 +222,6 @@ def fit_grid_mlx(
 
 
 __all__ = [
-    "DISABLE_ENV",
     "MIN_ELEMENTS",
     "fit_grid_mlx",
     "grid_fit_available",

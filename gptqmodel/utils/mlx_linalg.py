@@ -101,9 +101,6 @@ MIN_METAL_DIM = 1024
 #: on the native kernels instead of LAPACK.
 MIN_HOST_METAL_DIM = 768
 
-#: Env switch to force the pure-torch sequence (``1`` disables the Metal path).
-DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_LINALG"
-
 # ``BLOCK`` and ``INVERSE_BLOCK`` are imported from the shared GEMM module.  The
 # recursion below reads these module-level names, so patching them here (as the
 # tests do) still changes the base case exactly as it did before.
@@ -502,9 +499,9 @@ def metal_factor_supported(H, *, min_dim: int | None = None) -> bool:
         return False
     if H.shape[0] % BLOCK:
         return False
-    from ..utils.env import env_flag
+    from .kernel import get_kernel_config
 
-    if env_flag(DISABLE_ENV, "0"):
+    if not get_kernel_config().metal_linalg:
         return False
     return bool(torch.equal(H, H.mT))
 
@@ -553,7 +550,6 @@ def inverse_cholesky_factor(H):
 
 __all__ = [
     "BLOCK",
-    "DISABLE_ENV",
     "INVERSE_BLOCK",
     "MIN_METAL_DIM",
     "MIN_HOST_METAL_DIM",

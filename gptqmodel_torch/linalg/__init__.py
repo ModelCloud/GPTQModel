@@ -20,10 +20,9 @@ import sys
 import types
 
 from ._bridge import (
-    DISABLE_ENV,
-    LEGACY_DISABLE_ENV,
     metal_available,
     metal_enabled,
+    set_metal_linalg_enabled,
 )
 from .cholesky import cholesky, cholesky_ex, cholesky_supported
 from .cholesky_inverse import (
@@ -97,10 +96,9 @@ sys.modules[__name__].__class__ = _LinalgPackage
 
 __all__ = sorted(
     {
-        "DISABLE_ENV",
-        "LEGACY_DISABLE_ENV",
         "metal_available",
         "metal_enabled",
+        "set_metal_linalg_enabled",
     }
     | set(_CALLABLES)
 )

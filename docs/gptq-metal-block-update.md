@@ -116,7 +116,7 @@ the block size (equal, or one divides the other). Static groups, QQQ's
 groupwise grid, bounded grids and the mock-quantization retry keep the eager
 loop, as does CUDA, which has its own fused kernel.
 
-Set `GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK=1` to force the eager loop. The switch is
+Set `KernelConfig(mlx_gptq_block=False)` to force the eager loop. The switch is
 checked per layer, so a run can mix both paths without changing results.
 
 Reaching it at all needs `device="mps"` to survive the device thread pool. The
