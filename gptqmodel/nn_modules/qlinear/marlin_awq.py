@@ -410,11 +410,12 @@ class AwqMarlinLinear(AWQuantLinear):
         super()._save_to_state_dict(destination, prefix, keep_vars)
 
     def _kernel_bias(self, x: torch.Tensor) -> Optional[torch.Tensor]:
-        """Return the checkpoint-order FP32 bias for this call.
+        """Return the checkpoint-order bias operand for this call.
 
         ``self.bias`` keeps the checkpoint width and order. The native bias
-        stage applies the fixed Marlin tile permutation and supplies zero for
-        the padded tail, so no padded/permuted operand is rebuilt per call.
+        stage applies the fixed Marlin tile permutation, widens an
+        activation-dtype operand to FP32, and supplies zero for the padded
+        tail, so no padded/permuted operand is rebuilt per call.
         """
 
         bias = self.bias
@@ -422,14 +423,16 @@ class AwqMarlinLinear(AWQuantLinear):
             return None
         if bias.device != x.device:
             bias = bias.to(device=x.device)
-        if bias.dtype != torch.float32:
+        # The kernel stages an activation-dtype bias in FP32 while it loads
+        # the tile, so only a foreign dtype needs a host-side widening here.
+        if bias.dtype != torch.float32 and bias.dtype != x.dtype:
             bias = bias.to(dtype=torch.float32)
         return bias.reshape(-1)
 
     def forward(self, x: torch.Tensor):
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
-        if getattr(self, "_marlin_scale_fallback", False):
+        if self.__dict__.get("_marlin_scale_fallback", False):
             if (
                 awq_dequantize_triton is not None
                 and self.bits == 4
