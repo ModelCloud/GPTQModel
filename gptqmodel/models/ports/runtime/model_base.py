@@ -100,6 +100,10 @@ class PreTrainedModel(nn.Module, DistributedMixin):
         return True
 
     @classmethod
+    def is_backend_compatible(cls) -> bool:
+        return cls._supports_attention_backend
+
+    @classmethod
     def _can_set_experts_implementation(cls) -> bool:
         cached = getattr(cls, "_can_set_experts_implementation_cached_value", None)
         return cached if isinstance(cached, bool) else True
