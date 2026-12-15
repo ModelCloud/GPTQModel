@@ -672,6 +672,121 @@ def test_cuda_paired_center_encode_matches_single_path_across_chunks(bits):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
+def test_cuda_paired_rotation_prefix_matches_sliced_rows():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(31)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    rows = torch.randn(2, 4, 256, 128, device="cuda", dtype=torch.bfloat16)
+    values = torch.randn_like(rows)
+    if not sealkv_cuda.supported(rows):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(rows[:, :, :1], values[:, :, :1])
+    expected = sealkv_cuda.rotate_pair_for_sealing_stacked(
+        rows[..., :16, :], values[..., :16, :], layer.signs,
+    )
+    actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows, values, layer.signs, tokens=16)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(("bits", "fit_scale"), [(2, False), (4, True)])
+@torch.inference_mode()
+def test_cuda_paired_center_encode_arena_slot_matches_views(bits, fit_scale):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(37)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(bits, bits))).layers[0]
+    rotated_k = torch.randn(2, 4, 16, 128, device="cuda", dtype=torch.float32)
+    rotated_v = torch.randn(2, 4, 16, 128, device="cuda", dtype=torch.float32)
+    if not sealkv_cuda.supported(rotated_k):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(rotated_k, rotated_v)
+    mean_k = rotated_k.mean(-2, keepdim=True)
+    mean_v = rotated_v.mean(-2, keepdim=True)
+    capacity, slot = 3, 1
+    nbytes = 128 * bits // 8
+
+    def arena():
+        fields = {}
+        for name in ("k", "v"):
+            fields[name + "_codes"] = torch.zeros(
+                capacity, 2, 4, 16, nbytes, device="cuda", dtype=torch.uint8,
+            )
+            fields[name + "_mean"] = torch.zeros(
+                capacity, 2, 4, 1, 64, device="cuda", dtype=torch.uint8,
+            )
+            fields[name + "_step"] = torch.zeros(
+                capacity, 2, 4, 1, 1, device="cuda", dtype=torch.bfloat16,
+            )
+            fields[name + "_scale"] = torch.zeros(
+                capacity, 2, 4, 16, 1, device="cuda", dtype=torch.bfloat16,
+            )
+        return fields
+
+    expected_arena = arena()
+    out = tuple(
+        tuple(expected_arena[name + suffix][slot] for suffix in ("_codes", "_mean", "_step", "_scale"))
+        for name in ("k", "v")
+    )
+    sealkv_cuda.center_encode_pair(
+        rotated_k, rotated_v, mean_k, mean_v, bits, bits, layer.book,
+        out=out, fit_scale=fit_scale,
+    )
+    actual_arena = arena()
+    sealkv_cuda.center_encode_pair(
+        rotated_k, rotated_v, mean_k, mean_v, bits, bits, layer.book,
+        arena=actual_arena, slot=slot, fit_scale=fit_scale,
+    )
+    for name, value in actual_arena.items():
+        torch.testing.assert_close(value[slot], expected_arena[name][slot], rtol=0, atol=0)
+        assert not value[:slot].any() and not value[slot + 1 :].any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(("heads", "bits", "fit_scale"), [(8, 2, False), (8, 4, True), (300, 2, True)])
+@torch.inference_mode()
+def test_cuda_center_encode_arena_slot_matches_views(heads, bits, fit_scale):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(41)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(bits, bits))).layers[0]
+    rotated = torch.randn(1, heads, 16, 128, device="cuda", dtype=torch.float32)
+    if not sealkv_cuda.supported(rotated):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(rotated, rotated)
+    mean = rotated.mean(-2, keepdim=True)
+    capacity, slot = 2, 1
+    nbytes = 128 * bits // 8
+
+    def arena():
+        return {
+            "k_codes": torch.zeros(capacity, 1, heads, 16, nbytes, device="cuda", dtype=torch.uint8),
+            "k_mean": torch.zeros(capacity, 1, heads, 1, 64, device="cuda", dtype=torch.uint8),
+            "k_step": torch.zeros(capacity, 1, heads, 1, 1, device="cuda", dtype=torch.bfloat16),
+            "k_scale": torch.zeros(capacity, 1, heads, 16, 1, device="cuda", dtype=torch.bfloat16),
+        }
+
+    expected = arena()
+    out = tuple(expected[name][slot] for name in ("k_codes", "k_mean", "k_step", "k_scale"))
+    sealkv_cuda.center_encode(
+        rotated, mean, bits, layer.book, out=out, fit_scale=fit_scale,
+    )
+    actual = arena()
+    sealkv_cuda.center_encode(
+        rotated, mean, bits, layer.book,
+        arena=actual, slot=slot, name="k", fit_scale=fit_scale,
+    )
+    for name in actual:
+        torch.testing.assert_close(actual[name][slot], expected[name][slot], rtol=0, atol=0)
+        assert not actual[name][:slot].any() and not actual[name][slot + 1 :].any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
 def test_cuda_seal_cached_launches_respect_specializations(monkeypatch):
     from gptqmodel.utils import sealkv_cuda
 
@@ -1378,14 +1493,15 @@ def test_full_tail_seals_straight_into_the_arena(monkeypatch):
     tokens = (torch.randn(2, 4, 1, 128, **options) * 0.125 for _ in range(64))
 
     direct = []
-    original = layer._seal
+    original = layer._seal_arena_prefix
 
-    def counting(block, out=None):
-        if out is not None:
-            direct.append(out)
-        return original(block, out=out)
+    def counting(tail, arena, slot):
+        sealed = original(tail, arena, slot)
+        if sealed:
+            direct.append(slot)
+        return sealed
 
-    monkeypatch.setattr(layer, "_seal", counting)
+    monkeypatch.setattr(layer, "_seal_arena_prefix", counting)
     result = None
     for token in tokens:
         result = layer._decode_attention(query, token, -token, None, 128**-0.5)
