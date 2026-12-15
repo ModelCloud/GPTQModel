@@ -419,6 +419,28 @@ def test_paro_mlx_bridge_preserves_mps_results():
         torch.testing.assert_close(getattr(actual, name).cpu(), getattr(expected, name), rtol=0, atol=0)
 
 
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is unavailable")
+def test_paro_mlx_mps_outputs_stay_on_metal(monkeypatch):
+    from gptqmodel_torch.linalg import _bridge
+
+    def fail(*args, **kwargs):
+        raise AssertionError("MPS Paro outputs must not be copied through the host")
+
+    monkeypatch.setattr(_bridge, "array_to_torch", fail)
+    weight, bias, inputs = _inputs()
+    pairs, mask = _pairs()
+    result = optimize_paro_linear_mlx_to_torch(
+        weight=weight.to("mps"),
+        bias=bias.to("mps"),
+        inputs=inputs.to("mps"),
+        pairs=pairs,
+        theta_mask=mask,
+        symmetric=False,
+        **_kwargs(),
+    )
+    assert result.pseudo_weight.device.type == "mps"
+
+
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16), ids=("fp16", "bf16"))
 @pytest.mark.parametrize("name,out_features,in_features", QWEN38_27B_PROJECTIONS)
 def test_paro_mlx_qwen38_export_matches_torch_codes(
