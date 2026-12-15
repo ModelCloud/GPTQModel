@@ -18,7 +18,7 @@ Image/Text processor class for SigLIP.
 """
 
 from transformers.processing_utils import ProcessorMixin
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 
 @auto_docstring

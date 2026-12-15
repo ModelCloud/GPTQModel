@@ -4,12 +4,12 @@
  """Pixtral model configuration"""
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="mistral-labs/pixtral-12b")
@@ -18,4 +18,40 @@
 +class PixtralVisionConfig(ModelingConfig):
      r"""
      Example:
+ 
+--- a/pixtral/image_processing_pil_pixtral.py
++++ b/pixtral/image_processing_pil_pixtral.py
+@@ -30,7 +30,8 @@
+     get_image_size,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.pixtral.image_processing_pixtral.PixtralImageProcessorKwargs
+--- a/pixtral/image_processing_pixtral.py
++++ b/pixtral/image_processing_pixtral.py
+@@ -25,7 +25,8 @@
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import ChannelDimension, ImageInput, PILImageResampling, SizeDict, get_image_size
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def _num_image_tokens(image_size: tuple[int, int], patch_size: tuple[int, int]) -> int:
+--- a/pixtral/processing_pixtral.py
++++ b/pixtral/processing_pixtral.py
+@@ -25,7 +25,8 @@
+     ProcessorMixin,
+ )
+ from transformers.utils import is_vision_available
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ from transformers.utils.import_utils import requires
  

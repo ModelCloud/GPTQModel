@@ -18,8 +18,9 @@ from transformers.audio_utils import AudioInput
 from transformers.image_utils import ImageInput
 from transformers.processing_utils import MultiModalData, ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import auto_docstring
 from transformers.utils.import_utils import requires
+
+from ..runtime import auto_docstring
 
 
 @auto_docstring(custom_intro="Constructs an Apertus 1.5 processor for text, images, and audio.")

@@ -27,7 +27,6 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import auto_docstring
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -55,6 +54,7 @@ from ..runtime import (
     TransformersKwargs,
     Unpack,
     accepts_precomputed_kwargs,
+    auto_docstring,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

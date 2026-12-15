@@ -24,7 +24,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -48,6 +47,7 @@ from ..runtime import (
     TopPLogitsWarper,
     TransformersKwargs,
     Unpack,
+    auto_docstring,
     can_return_tuple,
     create_sliding_window_causal_mask,
     deprecate_kwarg,

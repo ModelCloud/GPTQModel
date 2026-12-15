@@ -20,7 +20,8 @@ from transformers.image_processing_backends import TorchvisionBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import ChannelDimension, ImageInput, ImageType, SizeDict, get_image_type
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import auto_docstring
+
+from ..runtime import auto_docstring
 
 
 @auto_docstring(custom_intro="Constructs an Inkling2 image processor.")

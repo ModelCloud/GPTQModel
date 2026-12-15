@@ -16,7 +16,7 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
 

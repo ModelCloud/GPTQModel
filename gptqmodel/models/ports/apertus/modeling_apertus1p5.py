@@ -17,7 +17,6 @@ from typing import Any
 
 import torch
 from torch import nn
-from transformers.utils import auto_docstring
 
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 
@@ -32,6 +31,7 @@ from ..runtime import (
     ModelOutput,
     TransformersKwargs,
     Unpack,
+    auto_docstring,
     can_return_tuple,
     deprecate_kwarg,
     slice_logits_to_keep,

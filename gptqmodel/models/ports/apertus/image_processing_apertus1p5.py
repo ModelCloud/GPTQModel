@@ -21,9 +21,9 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import group_images_by_shape, reorder_images
 from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, auto_docstring
+from transformers.utils import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
 
-from ..runtime import TensorType
+from ..runtime import TensorType, auto_docstring
 
 
 class Apertus1p5ImageProcessorKwargs(ImagesKwargs, total=False):

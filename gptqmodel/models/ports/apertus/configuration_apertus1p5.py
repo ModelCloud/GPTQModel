@@ -13,11 +13,11 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring
 
 from ..configuration import ModelingConfig
 from ..native.decoder_geometry import InferredHeadDim
 from ..rope_parameters import RopeParameters
+from ..runtime import auto_docstring
 from .configuration_wavtokenizer import WavTokenizerEncoderConfig
 
 

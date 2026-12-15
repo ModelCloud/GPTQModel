@@ -35,7 +35,7 @@ from .cache import (
     StaticSlidingWindowLayer,
 )
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
-from .decorators import can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
+from .decorators import auto_docstring, can_return_tuple, deprecate_attr, deprecate_kwarg, merge_with_config_defaults
 from .generation import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -155,6 +155,7 @@ __all__ = [
     "TransformersKwargs",
     "Unpack",
     "accepts_precomputed_kwargs",
+    "auto_docstring",
     "can_return_tuple",
     "deprecate_attr",
     "deprecate_kwarg",

@@ -142,7 +142,7 @@ Modeling code imports framework primitives from
 | Module | Provides |
 | --- | --- |
 | `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, output dataclasses, the generic task heads |
-| `runtime.decorators` | `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr` |
+| `runtime.decorators` | `auto_docstring`, `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr` |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
 | `runtime.generic` | `ExplicitEnum`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast` |
 | `runtime.compiler` | `is_torchdynamo_compiling`, `is_tracing`, `torch_int`, `torch_compilable_check` |

@@ -16,7 +16,7 @@
 
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import is_flash_attention_requested
 from transformers.utils.type_validators import interval
 

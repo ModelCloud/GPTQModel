@@ -3,7 +3,7 @@
 @@ -17,13 +17,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -45,3 +45,39 @@
  
  
  __all__ = ["Kimi_K25Config", "Kimi_K25VisionConfig"]
+--- a/kimi_k25/image_processing_kimi_k25.py
++++ b/kimi_k25/image_processing_kimi_k25.py
+@@ -31,7 +31,8 @@
+     SizeDict,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Kimi_K25ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/kimi_k25/processing_kimi_k25.py
++++ b/kimi_k25/processing_kimi_k25.py
+@@ -19,7 +19,8 @@
+ import numpy as np
+ 
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/kimi_k25/video_processing_kimi_k25.py
++++ b/kimi_k25/video_processing_kimi_k25.py
+@@ -30,7 +30,8 @@
+     get_image_size,
+ )
+ from transformers.processing_utils import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from transformers.video_processing_utils import BaseVideoProcessor
+ from transformers.video_utils import group_videos_by_shape, reorder_videos
+ 

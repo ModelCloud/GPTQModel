@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from transformers.processing_utils import MultiModalData, ProcessorMixin
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import logging
 
 

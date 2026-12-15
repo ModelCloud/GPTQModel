@@ -16,7 +16,8 @@
 
 
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
-from transformers.utils import auto_docstring, is_torch_available
+from transformers.utils import is_torch_available
+from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr
 from transformers.utils.import_utils import requires

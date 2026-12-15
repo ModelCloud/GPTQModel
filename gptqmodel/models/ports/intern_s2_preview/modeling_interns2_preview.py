@@ -22,7 +22,6 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -48,6 +47,7 @@ from ..runtime import (
     ModelOutput,
     TransformersKwargs,
     Unpack,
+    auto_docstring,
     can_return_tuple,
     create_causal_mask,
     deprecate_kwarg,

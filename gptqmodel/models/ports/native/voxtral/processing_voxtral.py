@@ -17,12 +17,12 @@
 import io
 
 from transformers.utils import (
-    auto_docstring,
     is_mistral_common_available,
     is_soundfile_available,
     is_torch_available,
     requires_backends,
 )
+from ...runtime import auto_docstring
 from ...runtime import logging
 from transformers.utils.import_utils import requires
 

@@ -1,14 +1,18 @@
 --- a/siglip/configuration_siglip.py
 +++ b/siglip/configuration_siglip.py
-@@ -21,13 +21,15 @@
- from transformers.utils import auto_docstring
- from ...runtime import logging
+@@ -18,7 +18,10 @@
+ from huggingface_hub.dataclasses import strict
  
-+from ...configuration import ModelingConfig
+ from transformers.configuration_utils import PreTrainedConfig
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
 +
++from ...configuration import ModelingConfig
+ 
  
  logger = logging.get_logger(__name__)
- 
+@@ -26,7 +29,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
@@ -17,7 +21,7 @@
      r"""
      Example:
  
-@@ -70,7 +72,7 @@
+@@ -69,7 +72,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
@@ -26,7 +30,7 @@
      r"""
      vision_use_head ('bool', *optional*):
          Whether to use a vision head module or not.
-@@ -108,7 +110,7 @@
+@@ -107,7 +110,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict

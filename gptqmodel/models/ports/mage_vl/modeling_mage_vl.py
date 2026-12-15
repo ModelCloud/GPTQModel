@@ -9,7 +9,6 @@ from typing import Any, Optional, Union
 import torch
 import torch.nn as nn
 from torch.nn import LayerNorm
-from transformers.utils.auto_docstring import auto_docstring
 
 from gptqmodel_torch.attention import eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
@@ -25,6 +24,7 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
+    auto_docstring,
     can_return_tuple,
     capture_outputs,
     deprecate_kwarg,

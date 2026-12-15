@@ -3,7 +3,7 @@
 @@ -19,13 +19,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -16,3 +16,27 @@
      r"""
      Example:
  
+--- a/deepseek_vl/image_processing_deepseek_vl.py
++++ b/deepseek_vl/image_processing_deepseek_vl.py
+@@ -23,7 +23,8 @@
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/deepseek_vl/image_processing_pil_deepseek_vl.py
++++ b/deepseek_vl/image_processing_pil_deepseek_vl.py
+@@ -29,7 +29,8 @@
+     SizeDict,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class DeepseekVLImageProcessorKwargs(ImagesKwargs, total=False):

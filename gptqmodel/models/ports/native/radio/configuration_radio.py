@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
 

@@ -4,12 +4,12 @@
  
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="MiniMaxAI/MiniMax-Text-01-hf")

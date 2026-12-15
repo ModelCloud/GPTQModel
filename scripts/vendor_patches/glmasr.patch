@@ -3,7 +3,7 @@
 @@ -19,13 +19,15 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
 +from ..decoder_geometry import InferredHeadDim
  from ..auto import AutoConfig
@@ -33,4 +33,16 @@
 +class GlmAsrConfig(ModelingConfig):
      r"""
      Example:
+ 
+--- a/glmasr/processing_glmasr.py
++++ b/glmasr/processing_glmasr.py
+@@ -22,7 +22,8 @@
+ from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
+ from transformers.tokenization_utils_base import TextInput
+ from transformers.utils import is_torch_available
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ from transformers.utils.import_utils import requires
  
