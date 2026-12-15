@@ -208,6 +208,10 @@ class TwlaProcessor(GPTQProcessor):
     :class:`TwlaTorchLinear` during finalization.
     """
 
+    # TWLA (refused earlier by method) has its own solver, and
+    # CalibrationConfig.attention_sink_weight is not validated for it.
+    supports_attention_sink_weight = False
+
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
         resolved_cfg = self.qcfg.resolve_module_config(module.full_name)
         qcfg_clone = clone_gptq_config_for_module(

@@ -18,6 +18,7 @@ model.quantize(
         min_length=10,              # drop rows with <= 10 non-padding tokens
         concat_separator=None,
         exclude_attention_sinks=None,  # model default; True / False override it
+        attention_sink_weight=None,    # GPTQ: weight the BOS sink rows instead
     ),
     backend=BACKEND.AUTO,
 )
@@ -32,6 +33,7 @@ model.quantize(
 | `min_length` | `10` | non-negative `int` (not `bool`) |
 | `concat_separator` | `None` | `None` or `str` |
 | `exclude_attention_sinks` | `None` (model default: on for Llama 3 GPTQ, off otherwise) | `None` or `bool` ([attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498)) |
+| `attention_sink_weight` | `None` (off) | `None` or a finite number `> 0`, not `bool`; GPTQ only; not with `exclude_attention_sinks=True` ([weighting the sinks](calibration-attention-sinks.md#weighting-the-sinks-instead-attention_sink_weight)) |
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
 | `spill_path` | `None` | `None` or a path ([spilling layer inputs](#spilling-layer-inputs-to-disk)) |
 

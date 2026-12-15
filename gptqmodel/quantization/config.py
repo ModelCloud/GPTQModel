@@ -132,6 +132,9 @@ META_FIELD_ACT_GROUP_AWARE = "act_group_aware"
 # Provenance of `CalibrationConfig(exclude_attention_sinks=True)`. Written
 # only when the option was on, so a default run's config stays byte-identical.
 META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS = "calibration_exclude_attention_sinks"
+# Provenance of `CalibrationConfig(attention_sink_weight=w)`: the weight, written
+# only when the option was set.
+META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT = "calibration_attention_sink_weight"
 
 META_FIELD_GPTAQ_ENABLED = "gptaq"
 
@@ -445,6 +448,14 @@ class CalibrationConfig:
     # unless its definition opts in for the quantization method (Llama + GPTQ,
     # issue #6498). ``True`` / ``False`` always win over the model default.
     exclude_attention_sinks: Optional[bool] = None
+    # Keep every attended BOS position (the rows ``exclude_attention_sinks``
+    # drops) in the GPTQ Hessian with this row weight instead of 1, so the
+    # solver reproduces the outputs of the sink token more closely; every later
+    # token attends to it. ``None`` (default) leaves every row at weight 1.
+    # Plain GPTQ only, and never together with ``exclude_attention_sinks=True``
+    # (that option drops the same rows). With a weight set, a ``None``
+    # exclusion resolves to ``False``, also for models that exclude by default.
+    attention_sink_weight: Optional[float] = None
     # EoRA adapter samples, prepared with this same policy. ``None`` reuses
     # ``dataset``. Only valid with a ``Lora`` adapter.
     adapter_dataset: Any = None
@@ -499,6 +510,22 @@ class CalibrationConfig:
                 "CalibrationConfig.exclude_attention_sinks must be a bool or None, "
                 f"got {type(self.exclude_attention_sinks).__name__} ({self.exclude_attention_sinks!r})."
             )
+        if self.attention_sink_weight is not None:
+            weight = self.attention_sink_weight
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+                raise TypeError(
+                    "CalibrationConfig.attention_sink_weight must be a float or None, "
+                    f"got {type(weight).__name__} ({weight!r})."
+                )
+            if not math.isfinite(weight) or weight <= 0:
+                raise ValueError(
+                    f"CalibrationConfig.attention_sink_weight must be finite and positive, got {weight!r}."
+                )
+            if self.exclude_attention_sinks:
+                raise ValueError(
+                    "CalibrationConfig.attention_sink_weight cannot be combined with "
+                    "exclude_attention_sinks=True: the exclusion drops the rows the weight applies to."
+                )
         if self.spill_path is not None and not isinstance(self.spill_path, (str, os.PathLike)):
             raise TypeError(
                 "CalibrationConfig.spill_path must be a path or None, "

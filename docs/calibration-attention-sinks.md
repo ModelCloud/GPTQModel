@@ -154,6 +154,60 @@ model default turned it on); a run that resolves to off writes nothing.
   keeps its default mask (`exclude_attention_sinks` shape check).
 * **NVFP4 activation ranges** keep the sink rows: inference sees them.
 
+## Weighting the sinks instead (`attention_sink_weight`)
+
+`quantize(CalibrationConfig(dataset=..., attention_sink_weight=w))` keeps every
+attended BOS row in the GPTQ Hessian and multiplies its contribution by `w`:
+`H = 2 X^T diag(r) X / n`, with `r = w` on the BOS rows and `1` on every other
+row. `n` still counts rows, so the padding mask, the token totals and the
+zero-sample threshold do not change. The positions are the ones that
+[exclusion](#which-tokens-are-sinks) would drop.
+
+Exclusion and weighting treat the same rows in opposite directions. Every later
+token attends to the sink, so the sink's projections reach every output.
+Exclusion leaves the quantized sink outputs unconstrained; a weight `w > 1` asks
+GPTQ to keep them close to the original. This is the token-weighted layer
+objective of [RSQ](https://arxiv.org/abs/2503.01820) applied to the sink tokens;
+[IntactKV](https://arxiv.org/abs/2403.01241) shows that keeping the pivot
+tokens' KV cache lossless helps quantized models.
+
+* **Plain GPTQ only.** `resolve_calibration_attention_sinks` raises a
+  `ValueError` for any other method (ADMM-Q and TWLA included), a weight-only
+  run and staged GSQ. A GPTQ run with GPTAQ, FOEM, JointQ, G2PTQ or MoEQuant
+  AGQ raises too: the option is validated for the plain GPTQ Hessian only.
+* **Not with exclusion.** `exclude_attention_sinks=True` and a weight raise a
+  `ValueError`. A weight resolves the model default (`None`) to `False`, so the
+  Llama 3 default exclusion is off for that run.
+* **Every row-aligned capture is weighted.** A batch without padding gets an
+  all-`True` keep mask over its grid, so `[B, S, H]` inputs, flattened
+  `[B*S, H]` rows (all-expert MoE bypass, shared experts) and MLA latents get
+  the same weights as in a padded batch.
+* **Rows that cannot be placed keep weight 1**: natively routed MoE expert rows
+  (one warning per run), embedding captures and VLM batches whose layer
+  sequence is longer than `input_ids`. With `desc_act=True` the sink-row norm
+  cap applies first.
+* **Provenance.** The checkpoint records `meta.calibration_attention_sink_weight`.
+
+```mermaid
+flowchart TD
+    A["CalibrationConfig(attention_sink_weight=w)"] --> B{"__post_init__: finite, > 0, not bool,<br/>exclude_attention_sinks is not True?"}
+    B -- no --> X1["TypeError / ValueError"]
+    B -- yes --> C{"resolve_calibration_attention_sinks:<br/>calibrated METHOD.GPTQ, not staged GSQ?"}
+    C -- no --> X2["ValueError"]
+    C -- yes --> D["exclude_attention_sinks: None resolves to False"]
+    D --> E{"processor.supports_attention_sink_weight?<br/>(GPTQProcessor only; not MoEQuant AGQ)"}
+    E -- no --> X3["ValueError at construction"]
+    E -- yes --> P{"GPTQProcessor.preprocess:<br/>task is plain GPTQ?"}
+    P -- no --> X4["ValueError (GPTAQ, FOEM, JointQ)"]
+    P -- yes --> F["LoopProcessor.calibration_row_weights(batch)<br/>[B, S]: w at attended BOS, 1 elsewhere"]
+    F --> K["LoopProcessor.calibration_keep_mask:<br/>no padding mask: all-True grid mask"]
+    K --> G{"GPTQProcessor._sink_row_weights:<br/>grid matches the keep mask?"}
+    G -- "no, or routed experts" --> W1["weight 1 (routed experts: one warning)"]
+    G -- yes --> I["GPTQ.add_batch(row_weights=r)<br/>H = 2 X^T diag(r) X / n"]
+    classDef fail fill:#fde2e2,stroke:#b42318,color:#000
+    class X1,X2,X3,X4 fail
+```
+
 ## Measured effect
 
 Wikitext-2 perplexity (80 windows of BOS + 511 tokens), 128 C4 calibration

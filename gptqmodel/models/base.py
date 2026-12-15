@@ -64,6 +64,7 @@ from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.awq.utils.module import get_op_name
 from ..quantization.config import (
     FORMAT,
+    META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT,
     META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
     METHOD,
     QUANTIZE_BLACK_LIST,
@@ -1726,12 +1727,33 @@ def resolve_calibration_attention_sinks(
     (issue #6498). An explicit ``True`` / ``False`` always wins. Weight-only
     runs (no calibration rows) and staged GSQ (which does not support the
     option) resolve to ``False``.
+
+    ``attention_sink_weight`` is accepted only for a calibrated GPTQ run that
+    is not staged GSQ, and resolves a ``None`` exclusion to ``False``: the two
+    options treat the same rows.
     """
 
+    staged_gsq = getattr(quantize_config, "gsq_training", None)
+    if calibration.attention_sink_weight is not None:
+        method = getattr(quantize_config, "method", None)
+        if method != METHOD.GPTQ:
+            unsupported = f"method `{getattr(method, 'value', method)}`"
+        elif not quantize_config.requires_calibration_dataset():
+            unsupported = "a weight-only run"
+        elif staged_gsq is not None and getattr(staged_gsq, "enabled", False):
+            unsupported = "staged GSQ"
+        else:
+            unsupported = None
+        if unsupported is not None:
+            raise ValueError(
+                "CalibrationConfig.attention_sink_weight applies to calibrated GPTQ only; "
+                f"it is not supported with {unsupported}."
+            )
+        if calibration.exclude_attention_sinks is None:
+            return dataclasses.replace(calibration, exclude_attention_sinks=False)
     if calibration.exclude_attention_sinks is not None:
         return calibration
     methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
-    staged_gsq = getattr(quantize_config, "gsq_training", None)
     enabled = bool(
         getattr(quantize_config, "method", None) in methods
         and quantize_config.requires_calibration_dataset()
@@ -3976,6 +3998,15 @@ class BaseQModel(nn.Module):
                     self.quantize_config.meta.pop(
                         META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, None
                     )
+                if calibration.attention_sink_weight is not None:
+                    self.quantize_config.meta_set(
+                        key=META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT,
+                        value=float(calibration.attention_sink_weight),
+                    )
+                elif isinstance(self.quantize_config.meta, dict):
+                    self.quantize_config.meta.pop(
+                        META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT, None
+                    )
                 result = self._quantize_with_calibration(
                     run_plan=run_plan,
                     calibration=calibration,
@@ -4213,12 +4244,16 @@ class BaseQModel(nn.Module):
         validate_tuning_model(self.model)
         if calibration.dataset is None:
             raise ValueError("Norm tuning requires CalibrationConfig.dataset.")
-        if calibration.exclude_attention_sinks or calibration.adapter_dataset is not None:
+        if (
+            calibration.exclude_attention_sinks
+            or calibration.attention_sink_weight is not None
+            or calibration.adapter_dataset is not None
+        ):
             # Norm tuning distills whole-sequence logits; it has no per-row
             # calibration statistics and no adapter pass.
             raise ValueError(
-                "Norm tuning does not support CalibrationConfig.exclude_attention_sinks "
-                "or CalibrationConfig.adapter_dataset."
+                "Norm tuning does not support CalibrationConfig.exclude_attention_sinks, "
+                "CalibrationConfig.attention_sink_weight or CalibrationConfig.adapter_dataset."
             )
 
         names = self.norm_module_names(norm.types, norm.skip)
@@ -4756,6 +4791,7 @@ class BaseQModel(nn.Module):
                         ),
                         batch_size=adapter_batch_size or run_plan.batch_size,
                         exclude_attention_sinks=False,
+                        attention_sink_weight=None,
                     )
                     processors.append(factory(
                         tokenizer=self.tokenizer,
@@ -5046,12 +5082,16 @@ class BaseQModel(nn.Module):
             )
         if calibration.dataset is None:
             raise ValueError("EoRA generation requires CalibrationConfig.dataset.")
-        if calibration.exclude_attention_sinks or calibration.adapter_dataset is not None:
+        if (
+            calibration.exclude_attention_sinks
+            or calibration.attention_sink_weight is not None
+            or calibration.adapter_dataset is not None
+        ):
             # Post-quantization generation has a single calibration pass and
             # accumulates no quantizer statistics.
             raise ValueError(
                 "EoRA generation uses CalibrationConfig.dataset only; "
-                "exclude_attention_sinks and adapter_dataset do not apply."
+                "exclude_attention_sinks, attention_sink_weight and adapter_dataset do not apply."
             )
         if self.quantized:
             raise EnvironmentError("eora_generate() is called a model that is already quantized")

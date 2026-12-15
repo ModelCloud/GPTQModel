@@ -255,6 +255,10 @@ class G2PTQProcessor(GPTQProcessor):
       clean reference output, the live block module, and the activations.
     """
 
+    # The block-wise gradient refresh changes the statistics, and
+    # CalibrationConfig.attention_sink_weight is not validated for it.
+    supports_attention_sink_weight = False
+
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
             required=True,
