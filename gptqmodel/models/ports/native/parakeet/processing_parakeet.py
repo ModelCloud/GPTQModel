@@ -18,7 +18,8 @@
 from tokenizers.decoders import DecodeStream
 
 from transformers.audio_utils import AudioInput, make_list_of_audio
-from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
+from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
+from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging

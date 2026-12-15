@@ -18,10 +18,10 @@
          Whether to use layernorm in the multimodal projector.
 --- a/lfm2_vl/image_processing_lfm2_vl.py
 +++ b/lfm2_vl/image_processing_lfm2_vl.py
-@@ -25,7 +25,9 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -26,7 +26,9 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -29,7 +29,7 @@
  
  
  logger = logging.get_logger(__name__)
-@@ -467,6 +469,16 @@
+@@ -468,6 +470,16 @@
          image_sizes = [[new_height, new_width]] * batch_size
          return images, num_rows, num_cols, image_sizes
  
@@ -46,7 +46,7 @@
      def _preprocess(
          self,
          images: list["torch.Tensor"],
-@@ -493,7 +505,7 @@
+@@ -494,7 +506,7 @@
          disable_grouping: bool | None,
          **kwargs,
      ) -> BatchFeature:
@@ -55,7 +55,7 @@
              min_tiles = 1
              max_tiles = 1
              logger.debug(
-@@ -519,8 +531,6 @@
+@@ -520,8 +532,6 @@
              num_cols = [1] * stacked_images.shape[0]
              height, width = stacked_images.shape[-2:]
              image_sizes = [[height, width]] * stacked_images.shape[0]
@@ -64,7 +64,7 @@
              if do_resize:
                  stacked_images, num_rows, num_cols, image_sizes = self.resize_and_split(
                      stacked_images,
-@@ -535,6 +545,10 @@
+@@ -536,6 +546,10 @@
                      max_pixels_tolerance=max_pixels_tolerance,
                      resample=resample,
                  )
@@ -78,8 +78,8 @@
 --- a/lfm2_vl/processing_lfm2_vl.py
 +++ b/lfm2_vl/processing_lfm2_vl.py
 @@ -25,7 +25,8 @@
-     Unpack,
  )
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring

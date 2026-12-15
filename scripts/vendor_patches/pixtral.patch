@@ -21,10 +21,10 @@
  
 --- a/pixtral/image_processing_pil_pixtral.py
 +++ b/pixtral/image_processing_pil_pixtral.py
-@@ -30,7 +30,8 @@
-     get_image_size,
+@@ -31,7 +31,8 @@
  )
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -33,10 +33,10 @@
  # Adapted from gptqmodel.models.ports.native.pixtral.image_processing_pixtral.PixtralImageProcessorKwargs
 --- a/pixtral/image_processing_pixtral.py
 +++ b/pixtral/image_processing_pixtral.py
-@@ -25,7 +25,8 @@
- from transformers.image_transforms import group_images_by_shape, reorder_images
+@@ -26,7 +26,8 @@
  from transformers.image_utils import ChannelDimension, ImageInput, PILImageResampling, SizeDict, get_image_size
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType

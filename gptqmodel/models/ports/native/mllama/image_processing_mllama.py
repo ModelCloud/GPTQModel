@@ -27,7 +27,8 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_transforms import group_images_by_shape, reorder_images, split_to_tiles
 from transformers.image_utils import ImageInput, PILImageResampling, SizeDict, make_nested_list_of_images
 from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
-from transformers.processing_utils import ImagesKwargs, Unpack
+from transformers.processing_utils import ImagesKwargs
+from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 

@@ -47,10 +47,10 @@
  __all__ = ["Kimi_K25Config", "Kimi_K25VisionConfig"]
 --- a/kimi_k25/image_processing_kimi_k25.py
 +++ b/kimi_k25/image_processing_kimi_k25.py
-@@ -26,7 +26,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+@@ -27,7 +27,8 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -71,10 +71,10 @@
  
 --- a/kimi_k25/video_processing_kimi_k25.py
 +++ b/kimi_k25/video_processing_kimi_k25.py
-@@ -24,7 +24,8 @@
- from transformers.image_utils import ChannelDimension, PILImageResampling, SizeDict, get_image_size
+@@ -25,7 +25,8 @@
  from ...runtime import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD
- from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType

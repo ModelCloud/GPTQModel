@@ -272,8 +272,8 @@
 --- a/qwen3_omni_moe/processing_qwen3_omni_moe.py
 +++ b/qwen3_omni_moe/processing_qwen3_omni_moe.py
 @@ -29,7 +29,8 @@
-     VideosKwargs,
  )
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring

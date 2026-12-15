@@ -75,10 +75,10 @@
  
 --- a/qwen2_vl/image_processing_pil_qwen2_vl.py
 +++ b/qwen2_vl/image_processing_pil_qwen2_vl.py
-@@ -26,7 +26,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+@@ -27,7 +27,8 @@
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -87,10 +87,10 @@
  # Adapted from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl.Qwen2VLImageProcessorKwargs
 --- a/qwen2_vl/image_processing_qwen2_vl.py
 +++ b/qwen2_vl/image_processing_qwen2_vl.py
-@@ -33,7 +33,8 @@
- from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+@@ -34,7 +34,8 @@
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import ImagesKwargs, Unpack
+ from transformers.processing_utils import ImagesKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring
 +from ...runtime import auto_docstring
 +from ...runtime import TensorType
@@ -111,10 +111,10 @@
  
 --- a/qwen2_vl/video_processing_qwen2_vl.py
 +++ b/qwen2_vl/video_processing_qwen2_vl.py
-@@ -30,7 +30,9 @@
- from transformers.image_utils import PILImageResampling, SizeDict
+@@ -31,7 +31,9 @@
  from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
- from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.processing_utils import VideosKwargs
+ from ...runtime import Unpack
 -from ...runtime import TensorType, auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging

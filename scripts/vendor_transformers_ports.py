@@ -378,6 +378,7 @@ RUNTIME_MOVES = {
     ),
     "transformers.integrations.moe": (None, "runtime"),
     "transformers.integrations": ({"use_experts_implementation"}, "runtime"),
+    "transformers.processing_utils": ({"Unpack"}, "runtime"),
     "transformers.cache_utils": (None, "runtime"),
     "transformers.generation": (None, "runtime"),
     "transformers.generation.configuration_utils": (None, "runtime"),
@@ -430,7 +431,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|processing_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

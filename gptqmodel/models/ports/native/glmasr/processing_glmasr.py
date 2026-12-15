@@ -19,7 +19,8 @@ import numpy as np
 
 from transformers.audio_utils import AudioInput, make_audio_chat_template_content, make_list_of_audio_chat_template
 from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
+from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
+from ...runtime import Unpack
 from transformers.tokenization_utils_base import TextInput
 from ...runtime import is_torch_available
 from ...runtime import auto_docstring

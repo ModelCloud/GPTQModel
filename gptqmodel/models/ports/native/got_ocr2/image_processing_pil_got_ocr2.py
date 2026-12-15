@@ -30,7 +30,8 @@ from transformers.image_utils import (
     infer_channel_dimension_format,
 )
 from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
-from transformers.processing_utils import ImagesKwargs, Unpack
+from transformers.processing_utils import ImagesKwargs
+from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 

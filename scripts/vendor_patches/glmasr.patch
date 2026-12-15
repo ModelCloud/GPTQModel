@@ -36,9 +36,9 @@
  
 --- a/glmasr/processing_glmasr.py
 +++ b/glmasr/processing_glmasr.py
-@@ -21,7 +21,9 @@
- from transformers.feature_extraction_utils import BatchFeature
- from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, Unpack
+@@ -22,7 +22,9 @@
+ from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
+ from ...runtime import Unpack
  from transformers.tokenization_utils_base import TextInput
 -from ...runtime import auto_docstring, is_torch_available, logging
 +from ...runtime import is_torch_available
