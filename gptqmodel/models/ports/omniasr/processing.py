@@ -6,7 +6,7 @@ from transformers.feature_extraction_sequence_utils import SequenceFeatureExtrac
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import ProcessorMixin
 
-from ..native.parakeet.tokenization_parakeet import ParakeetTokenizer
+from ..owned_serialized_providers import ParakeetTokenizer
 from .languages import LANGUAGE_HINTS
 from .tokenization_omniasr import TokenizersBackend
 
@@ -57,7 +57,12 @@ class _SpeechProcessor(ProcessorMixin):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         tokenizer = kwargs.pop("tokenizer", None)
-        processor_dict["tokenizer"] = tokenizer or cls.tokenizer_type.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        if tokenizer is None:
+            from gptqmodel_torch.tokenization import Tokenicer
+
+            tokenizer = cls.tokenizer_type.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
+        processor_dict["tokenizer"] = tokenizer
         feature_config = processor_dict.get("feature_extractor", {})
         processor_dict["feature_extractor"] = OmniASRFeatureExtractor.from_dict(feature_config)
         return processor_dict, kwargs

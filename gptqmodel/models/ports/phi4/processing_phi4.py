@@ -381,7 +381,10 @@ class Phi4MMProcessor(ProcessorMixin):
         with open(path, encoding="utf-8") as handle:
             settings = json.load(handle)
         if tokenizer is None:
+            from gptqmodel_torch.tokenization import Tokenicer
+
             tokenizer = Phi4MMTokenizer.from_pretrained(model_id_or_path, **asset_kwargs)
+            tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
             tokenizer = enable_owned_phi4mm_decode(tokenizer, kwargs)
         return cls(
             Phi4MMImageProcessor(dynamic_hd=settings.get("dynamic_hd", 36)),

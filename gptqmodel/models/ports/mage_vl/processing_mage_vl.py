@@ -129,7 +129,14 @@ class MageVLProcessor:
         codec_override = kwargs.pop("codec_config", None)
         image_processor = Qwen2VLImageProcessorPil.from_pretrained(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
-            tokenizer = Qwen2Tokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            from gptqmodel_torch.tokenization import Tokenicer
+
+            from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
+
+            tokenizer = load_owned_qwen2_provider(
+                Qwen2Tokenizer, pretrained_model_name_or_path, **kwargs
+            )
+            tokenizer = Tokenicer.load(tokenizer, trust_remote_code=False).tokenizer
         hub_kwargs = {k: v for k, v in kwargs.items()
                       if k in {"cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download"}}
         config_path = cached_file(pretrained_model_name_or_path, "preprocessor_config.json", **hub_kwargs)
