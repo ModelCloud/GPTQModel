@@ -10,11 +10,13 @@ import torch
 
 try:
     import triton.language as tl
+    from triton import knobs as _triton_knobs
     from triton.language.extra.cuda import libdevice
 
     from .triton_jit import jit
 except ImportError:
     tl = None
+    _triton_knobs = None
 
 
 def supported(tensor):
@@ -1549,6 +1551,48 @@ _LAUNCH_CACHE = {}
 _LAUNCH_CACHE_LIMIT = 256
 
 
+def _launch_hook_active(hook):
+    if hook is None:
+        return False
+    calls = getattr(hook, "calls", None)
+    return calls is None or bool(calls)
+
+
+def _direct_launch_ready():
+    runtime = None if _triton_knobs is None else _triton_knobs.runtime
+    return runtime is not None and not (
+        _launch_hook_active(runtime.launch_enter_hook)
+        or _launch_hook_active(runtime.launch_exit_hook)
+    )
+
+
+def _direct_launcher(compiled):
+    # Triton's ``CompiledKernel.__getitem__`` runner re-checks hooks and builds
+    # launch metadata for every call. Our kernels allocate no scratch and are
+    # launched without active hooks, so keep the resolved launcher pieces and
+    # call the C launcher directly. Any different Triton layout falls back to
+    # the normal runner.
+    try:
+        run = compiled.run
+        if (
+            run.gsan_enabled
+            or run.global_scratch_size
+            or run.profile_scratch_size
+        ):
+            return None
+        return (
+            run.launch,
+            compiled.function,
+            compiled.packed_metadata,
+            run.launch_cooperative_grid,
+            run.launch_pdl,
+            run.arg_annotations,
+            run.kernel_signature,
+        )
+    except Exception:
+        return None
+
+
 def _specialization(value):
     # Triton specializes integer arguments that equal one or are divisible by
     # sixteen. Match that classification so a cached launch always uses the
@@ -1605,18 +1649,38 @@ def _launch(kernel, grid, args, key, stream, device, **options):
             compiled = False
         if len(_LAUNCH_CACHE) >= _LAUNCH_CACHE_LIMIT:
             _LAUNCH_CACHE.clear()
-        entry = (compiled, {})
+        entry = (compiled, {}, None if compiled is False else _direct_launcher(compiled))
         _LAUNCH_CACHE[cache_key] = entry
-    compiled, runners = entry
+    compiled, runners, direct = entry
     if compiled is False:
         return kernel[grid](*args, **options)
+    if direct is not None and _direct_launch_ready():
+        launch, function, metadata, cooperative, pdl, annotations, signature = direct
+        return launch(
+            grid[0],
+            grid[1] if len(grid) > 1 else 1,
+            grid[2] if len(grid) > 2 else 1,
+            stream,
+            function,
+            cooperative,
+            pdl,
+            metadata,
+            None,
+            None,
+            None,
+            None,
+            None,
+            annotations,
+            signature,
+            args,
+        )
     shape = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
     runner = runners.get(shape)
     if runner is None:
         try:
             runner = compiled[shape]
         except Exception:
-            _LAUNCH_CACHE[cache_key] = (False, {})
+            _LAUNCH_CACHE[cache_key] = (False, {}, None)
             return kernel[grid](*args, **options)
         if len(runners) >= 32:
             runners.clear()
