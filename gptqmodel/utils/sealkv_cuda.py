@@ -263,10 +263,12 @@ def encode(rows, bits, book):
 
 
 _ENCODE_SCRATCH = threading.local()
+_NULL_CONTEXT = nullcontext()
+_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 
 
 def _device_context(device):
-    return torch.cuda.device(device) if torch.cuda.current_device() != device else nullcontext()
+    return torch.cuda.device(device) if torch.cuda.current_device() != device else _NULL_CONTEXT
 
 
 def _check_encode_out(tensor, numel):
@@ -1583,9 +1585,8 @@ _ARENA_SIGNATURE = (
 
 
 def _current_stream(device):
-    raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
-    if raw_stream is not None:
-        return raw_stream(device)
+    if _RAW_STREAM is not None:
+        return _RAW_STREAM(device)
     return torch.cuda.current_stream(device).cuda_stream
 
 
@@ -1644,7 +1645,7 @@ def _packed_attention(
     )
     device = query.device.index
     current_device = torch.cuda.current_device()
-    device_context = torch.cuda.device(device) if current_device != device else nullcontext()
+    device_context = torch.cuda.device(device) if current_device != device else _NULL_CONTEXT
     with device_context:
         stream = _current_stream(device)
         # Scratch is shared only by ordered launches on the owning stream.
