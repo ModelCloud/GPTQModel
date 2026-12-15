@@ -10,7 +10,7 @@ from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, proce
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
 from gptqmodel.utils.hf import load_hf_tokenizer
-from gptqmodel_torch.tokenization import deepseek
+from gptqmodel_torch.tokenization import deepseek, owned_bytelevel
 
 
 @pytest.mark.parametrize("config_class", [DeepseekV2Config, DeepseekV3Config])
@@ -79,6 +79,7 @@ def test_deepseek_release_bytelevel_bos_defaults(tmp_path, config_class, monkeyp
     # The saved-graph encoder does not need the native decoder, so the owned
     # provider still wins when the decoder is unavailable.
     monkeypatch.setattr(deepseek, "_native_decoder_builder", lambda: None)
+    monkeypatch.setattr(owned_bytelevel, "_native_decoder_builder", lambda: None)
     monkeypatch.setattr(deepseek, "saved_graph_supported", lambda: True)
     saved_graph = load()
     assert type(saved_graph) is deepseek.TokenizersBackend
