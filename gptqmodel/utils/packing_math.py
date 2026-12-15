@@ -80,20 +80,43 @@ def validate_narrow_affine_products(
     """
     if group_size <= 0:
         raise ValueError(f"group_size must be positive, got {group_size}.")
-    for group in range(zeros.shape[0]):
-        start = group * group_size
-        if start >= codes.shape[0]:
-            break
-        block = codes[start:start + group_size]
+    rows = min(codes.shape[0], zeros.shape[0] * group_size)
+    if rows == 0:
+        return
+
+    full_groups, remainder = divmod(rows, group_size)
+    finite = None
+    if full_groups:
         # Codes and zero points are small integers: the difference is exact in
         # the narrow scale dtype, and the multiply below is the only rounding.
-        max_difference = (block - zeros[group]).abs().amax(dim=0)
-        products = max_difference.to(scales.dtype) * scales[group]
-        if not bool(torch.isfinite(products).all()):
-            raise ValueError(
-                f"Scaled zero-point product is not finite in {scales.dtype}; "
-                "the dequantized weight cannot be represented by the kernel."
-            )
+        grouped = codes[:full_groups * group_size].reshape(
+            full_groups, group_size, *codes.shape[1:]
+        )
+        zero_blocks = zeros[:full_groups].reshape(
+            full_groups,
+            *([1] * (codes.ndim - zeros.ndim + 1)),
+            *zeros.shape[1:],
+        )
+        group_scales = scales[:full_groups].reshape(
+            full_groups,
+            *([1] * (codes.ndim - scales.ndim)),
+            *scales.shape[1:],
+        )
+        difference = grouped - zero_blocks
+        max_difference = difference.abs_().amax(dim=1)
+        products = max_difference.to(scales.dtype) * group_scales
+        finite = torch.isfinite(products).all()
+    if remainder:
+        block = codes[full_groups * group_size:rows]
+        max_difference = (block - zeros[full_groups]).abs().amax(dim=0)
+        products = max_difference.to(scales.dtype) * scales[full_groups]
+        remainder_finite = torch.isfinite(products).all()
+        finite = remainder_finite if finite is None else finite & remainder_finite
+    if not bool(finite):
+        raise ValueError(
+            f"Scaled zero-point product is not finite in {scales.dtype}; "
+            "the dequantized weight cannot be represented by the kernel."
+        )
 
 
 def awq_storage_dtype(scale_dtype: torch.dtype, *, gemm: bool) -> torch.dtype:
