@@ -203,9 +203,13 @@ class ModelingConfig(PreTrainedConfig):
         super().__delattr__(target if target in self._checkpoint_fields else key)
 
     @classmethod
+    def _read_pretrained_config_dict(cls, model_id_or_path, **kwargs):
+        return read_pretrained_config_dict(model_id_or_path, **kwargs)
+
+    @classmethod
     def from_pretrained(cls, model_id_or_path, **kwargs):
         """Construct from GPT-QModel's validated checkpoint metadata reader."""
-        config_dict, remaining = read_pretrained_config_dict(model_id_or_path, **kwargs)
+        config_dict, remaining = cls._read_pretrained_config_dict(model_id_or_path, **kwargs)
         if cls.base_config_key and cls.base_config_key in config_dict:
             config_dict = config_dict[cls.base_config_key]
         if "model_type" in config_dict and config_dict["model_type"] != cls.model_type:
