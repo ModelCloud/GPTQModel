@@ -38,6 +38,7 @@ from ..utils.kernel import resolve_kernel_config
 from ..utils.mlx_runtime import to_mx as _to_mx
 from ..utils.p2p import safe_move_to
 from .conv_padding import conv_padding_pairs, pad_mode
+from .device_order import device_reduction_key as _device_reduction_key
 from .fallback_smooth import (
     affine_fallback_quantize,
     element_saliency_weights,
@@ -859,8 +860,8 @@ class QQQ:
         else:
             self._materialized_samples = 0
             result = torch.zeros((self.columns, self.columns), dtype=torch.float32, device=target_device)
-        while self._device_hessian_partials:
-            dev, partial = self._device_hessian_partials.popitem()
+        for dev in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            partial = self._device_hessian_partials.pop(dev)
             if partial.device == target_device and partial.dtype == torch.float32:
                 result.add_(partial)
             else:

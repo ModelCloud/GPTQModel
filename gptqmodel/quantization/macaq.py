@@ -53,6 +53,7 @@ from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from ..utils.quant_metrics import relative_error_from_energies
 from ..utils.rocm import IS_ROCM
+from .device_order import device_reduction_key as _device_reduction_key
 
 
 log = setup_logger()
@@ -944,8 +945,8 @@ class Macaq:
             return self.H2
 
         merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device)
-        while self._device_hessian_partials:
-            device, partial = self._device_hessian_partials.popitem()
+        for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            partial = self._device_hessian_partials.pop(device)
             if partial.device == target_device:
                 merged.add_(partial)
             else:
