@@ -18,10 +18,10 @@ import pcre
 import torch
 from torch import nn
 from transformers.distributed.mixin import DistributedMixin
-from transformers.loss.loss_utils import LOSS_MAPPING
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .generation import GenerationConfig
+from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
 
 
