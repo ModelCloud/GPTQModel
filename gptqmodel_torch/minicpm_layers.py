@@ -108,12 +108,12 @@ class MiniCPMMoE(nn.Module):
         self.experts = nn.ModuleList(
             [MiniCPMMLP(config, expert=True, linear=linear) for _ in range(config.experts)]
         )
-        self.gate = nn.Linear(config.hidden_size, config.experts, bias=False)
+        self.router = nn.Linear(config.hidden_size, config.experts, bias=False)
 
     def forward(self, hidden_states):
         shape = hidden_states.shape
         x = hidden_states.reshape(-1, shape[-1])
-        scores = F.softmax(self.gate(x), dim=-1, dtype=torch.float32)
+        scores = F.softmax(self.router(x), dim=-1, dtype=torch.float32)
         weights, indices = scores.topk(self.num_experts_per_tok, dim=-1)
         weights = (weights / weights.sum(-1, keepdim=True)).to(x.dtype)
         output = torch.zeros_like(x)

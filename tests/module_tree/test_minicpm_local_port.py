@@ -51,17 +51,16 @@ def test_released_minicpm4_longrope_configs_load(checkpoint):
 @pytest.mark.parametrize("checkpoint", sorted(INVENTORIES))
 def test_pinned_real_checkpoint_keys_and_all_shapes_equal_meta_model(checkpoint):
     from gptqmodel_torch.attention_keys import canonicalize_attention_key
-    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
 
     inventory = INVENTORIES[checkpoint]
     config = MiniCPMConfig(**inventory["config"])
     with torch.device("meta"):
         model = MiniCPMForCausalLM(config)
-    # This port keeps the released ``mlp.gate`` router name and the routed
-    # experts' ``w1``/``w3``/``w2`` leaves, so the leaf table applies only
-    # outside the expert blocks.
+    # The runtime uses the canonical ``mlp.router`` name and keeps the routed
+    # experts' released ``w1``/``w3``/``w2`` leaves.
     def canonical(name):
-        name = canonicalize_attention_key(name)
+        name = canonicalize_moe_router(canonicalize_attention_key(name))
         if ".mlp.experts." in name:
             return name
         return canonicalize_checkpoint_leaf(name)
@@ -99,10 +98,9 @@ def test_every_checkpoint_tensor_has_deepest_live_plan_owner(moe, kv, bias):
     assert declared == expected
     for layer in model.model.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
-        assert owners == expected | {"input_layernorm", "post_attention_layernorm"} | ({"mlp.gate"} if moe else set())
+        assert owners == expected | {"input_layernorm", "post_attention_layernorm"} | ({"mlp.router"} if moe else set())
         for owner in owners:
-            # The live port keeps the released ``mlp.gate`` router spelling.
-            spec = plan.find("mlp.router" if moe and owner == "mlp.gate" else owner)
+            spec = plan.find(owner)
             assert spec is not None
             assert spec.quantize == (owner in declared)
             if not spec.quantize:
@@ -163,7 +161,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_output(moe, kv, bias):
     if moe:
         # The unquantized router reads the same normed tensor and is compensated.
         expected.append(("post_attention_layernorm",
-                         [f"mlp.experts.{i}.{name}" for i in range(3) for name in ("w1", "w3")], ["mlp.gate"]))
+                         [f"mlp.experts.{i}.{name}" for i in range(3) for name in ("w1", "w3")], ["mlp.router"]))
         expected += [(f"mlp.experts.{i}.w3", [f"mlp.experts.{i}.w2"], []) for i in range(3)]
     else:
         expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
