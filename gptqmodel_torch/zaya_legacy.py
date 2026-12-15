@@ -119,7 +119,7 @@ def _legacy_key(name, depth):
     router = "zaya_block.router."
     if expert_layer and leaf.startswith(router):
         field = leaf.removeprefix(router)
-        return prefix + "mlp.gate." + _ROUTER_NAMES.get(field, field)
+        return prefix + "mlp.router." + _ROUTER_NAMES.get(field, field)
     experts = "zaya_block.experts.local_experts."
     if expert_layer and leaf.startswith(experts):
         field = leaf.removeprefix(experts)

@@ -71,8 +71,8 @@ def test_zaya_mixed_cache_and_router_parity(checkpoint, device, tmp_path):
     [
         # Canonical runtime layout (`fused_qkv.q`, `mlp.experts.N.down`, ...)
         # after the #7759 vocabulary sweep.
-        (2048, 8, 16, 40, 2120, "908d40b5fc1caf917990800c035394fc103110d1061aae50e905ab286ec0b3ed"),
-        (4096, 16, 24, 60, 4620, "117a518b3131e1efef4109d3852c7bfc446c06f8cb7e4bcadd57095f69e88f59"),
+        (2048, 8, 16, 40, 2120, "7663ec4c038bc09c9c73e968eafc12b62e45bb4cc3b497ba056d9d1a8c5ac786"),
+        (4096, 16, 24, 60, 4620, "474c32cc0571c13d3a1a8c06d5425bbda6fa2fd6e3bbb481c72b74c1d858a954"),
     ],
 )
 def test_zaya_released_projection_inventory(width, heads, experts, depth, expected_count, digest):
