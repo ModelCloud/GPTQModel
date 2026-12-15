@@ -15,6 +15,7 @@ from gptqmodel.models.ports.runtime import generic, import_utils
 
 
 AVAILABILITY_CHECKS = (
+    "is_flash_attn_2_available",
     "is_torch_available",
     "is_vision_available",
     "is_torchvision_available",

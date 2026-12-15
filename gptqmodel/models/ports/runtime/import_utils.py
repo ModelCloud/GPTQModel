@@ -116,6 +116,29 @@ def is_torch_flex_attn_available() -> bool:
     return is_torch_available() and _current_accelerator_type() != "tpu"
 
 
+@lru_cache
+def is_flash_attn_2_available() -> bool:
+    """Whether a supported flash-attn 2 package is installed on an accelerator."""
+    if not _package_available("flash_attn"):
+        return False
+    version = _package_version("flash_attn")
+    if version is None:
+        return False
+    try:
+        if Version(version) < Version("2.3.3"):
+            return False
+    except InvalidVersion:
+        return False
+    import torch
+
+    for backend in ("cuda", "mlu", "musa"):
+        device = getattr(torch, backend, None)
+        is_available = getattr(device, "is_available", None)
+        if callable(is_available) and is_available():
+            return True
+    return False
+
+
 def is_torchdynamo_exporting() -> bool:
     try:
         import torch
@@ -272,6 +295,7 @@ def requires(*, backends=()):
 
 
 __all__ = [
+    "is_flash_attn_2_available",
     "is_mistral_common_available",
     "is_num2words_available",
     "is_soundfile_available",
