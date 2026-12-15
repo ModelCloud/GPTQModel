@@ -372,6 +372,7 @@ class SealKVLayer(TurboQuantLayer):
         self._arena = None
         self._arena_used = 0
         self._attention_workspace = state.attention_workspace
+        self._attention_ptrs = [None, None, None]
         self._grouped_query_key = None
         self._grouped_query = False
         self._attention_plan_key = None
@@ -724,12 +725,14 @@ class SealKVLayer(TurboQuantLayer):
                 ):
                     # The entire prefill group already has the arena layout.
                     chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
+                    self._attention_ptrs = [None, None, None]
                     return packed
             grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
             if used:
                 for n, t in grown.items():
                     t[:used].copy_(arena[n][:used])
             arena = grown
+            self._attention_ptrs = [None, None, None]
             start = 0
         else:
             start = used
@@ -765,6 +768,7 @@ class SealKVLayer(TurboQuantLayer):
         self._arena = None
         self._arena_used = 0
         self._attention_workspace.clear()
+        self._attention_ptrs = [None, None, None]
         super().reset()
 
     def _transform_packed_batch(self, transform, batch_size):
@@ -811,6 +815,7 @@ class SealKVLayer(TurboQuantLayer):
         if self._mu_k is not None:
             self._mu_k = transform(self._mu_k, 0)
         self._arena = arena
+        self._attention_ptrs = [None, None, None]
         self._chunks = chunks
         self.batch_size = batch_size
 
@@ -973,6 +978,7 @@ class SealKVLayer(TurboQuantLayer):
             tail_storage=tail_storage,
             tail_length=tail_rows,
             plan=plan,
+            pointer_cache=self._attention_ptrs,
         )
         if append:
             # Publish only after attention has successfully dispatched.

@@ -1950,7 +1950,7 @@ def _current_stream(device):
     return torch.cuda.current_stream(device).cuda_stream
 
 
-def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **options):
+def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, direct_args=None, **options):
     # Short-context decode is launch-bound, and Triton's per-call argument
     # binder costs more than the launch itself. Reuse the compiled runner for
     # the same specializations; ``key`` must cover every constexpr value and
@@ -1984,6 +1984,7 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **opt
         return kernel[grid](*args, **options)
     if direct is not None and (direct_ready if direct_ready is not None else _direct_launch_ready()):
         launch, function, metadata, cooperative, pdl, annotations, signature = direct
+        launch_args = args if direct_args is None else direct_args
         return launch(
             grid[0],
             grid[1] if len(grid) > 1 else 1,
@@ -2000,7 +2001,7 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **opt
             None,
             annotations,
             signature,
-            args,
+            launch_args,
         )
     shape = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
     runner = runners.get(shape)
@@ -2055,7 +2056,7 @@ def _attention_plan(query, sink, blocks, kb, vb):
 def _packed_attention(
     query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *,
     workspace=None, strip=None, append=(), internal_aligned=False,
-    tail_storage=None, tail_length=None, plan=None,
+    tail_storage=None, tail_length=None, plan=None, pointer_cache=None,
 ):
     batch, qheads, _, dim = query.shape
     sink_k = sink["k"]
@@ -2066,6 +2067,14 @@ def _packed_attention(
     else:
         tail_k = tail["k"]
         tail_v = tail["v"]
+    arena_k_codes = arena["k_codes"]
+    arena_k_mean = arena["k_mean"]
+    arena_k_scale = arena["k_scale"]
+    arena_k_step = arena["k_step"]
+    arena_v_codes = arena["v_codes"]
+    arena_v_mean = arena["v_mean"]
+    arena_v_scale = arena["v_scale"]
+    arena_v_step = arena["v_step"]
     heads = sink_k.shape[1]
     group = qheads // heads
     if (
@@ -2164,6 +2173,76 @@ def _packed_attention(
             book_sig = _tensor_sig(book)
             signs_sig = _tensor_sig(signs)
         direct_ready = _direct_launch_ready()
+        stable_ptrs = None
+        tail_k_ptr = tail_v_ptr = None
+        if direct_ready:
+            cached = pointer_cache[0] if pointer_cache is not None else None
+            if (
+                cached is not None
+                and cached[0] is arena_k_codes
+                and cached[1] is arena_k_mean
+                and cached[2] is arena_k_scale
+                and cached[3] is arena_k_step
+                and cached[4] is arena_v_codes
+                and cached[5] is arena_v_mean
+                and cached[6] is arena_v_scale
+                and cached[7] is arena_v_step
+                and cached[8] is sink_k
+                and cached[9] is sink_v
+                and cached[10] is book
+                and cached[11] is signs
+                and cached[12] is partials
+                and cached[13] is lse
+            ):
+                stable_ptrs = pointer_cache[1]
+            if stable_ptrs is None:
+                stable_ptrs = (
+                    arena_k_codes.data_ptr(),
+                    arena_k_mean.data_ptr(),
+                    arena_k_scale.data_ptr(),
+                    arena_k_step.data_ptr(),
+                    arena_v_codes.data_ptr(),
+                    arena_v_mean.data_ptr(),
+                    arena_v_scale.data_ptr(),
+                    arena_v_step.data_ptr(),
+                    sink_k.data_ptr(),
+                    sink_v.data_ptr(),
+                    book.data_ptr(),
+                    signs.data_ptr(),
+                    partials.data_ptr(),
+                    lse.data_ptr(),
+                )
+                if pointer_cache is not None:
+                    pointer_cache[0] = (
+                        arena_k_codes,
+                        arena_k_mean,
+                        arena_k_scale,
+                        arena_k_step,
+                        arena_v_codes,
+                        arena_v_mean,
+                        arena_v_scale,
+                        arena_v_step,
+                        sink_k,
+                        sink_v,
+                        book,
+                        signs,
+                        partials,
+                        lse,
+                    )
+                    pointer_cache[1] = stable_ptrs
+            tail_cached = pointer_cache[2] if pointer_cache is not None else None
+            if tail_cached is not None and tail_cached[0] is tail_k and tail_cached[1] is tail_v:
+                tail_k_ptr, tail_v_ptr = tail_cached[2], tail_cached[3]
+            else:
+                tail_k_ptr = tail_k.data_ptr()
+                tail_v_ptr = tail_v.data_ptr()
+                if pointer_cache is not None:
+                    pointer_cache[2] = (tail_k, tail_v, tail_k_ptr, tail_v_ptr)
+            q_ptr = q.data_ptr()
+            qr_ptr = qr.data_ptr() if rotated else q_ptr
+            out_ptr = out.data_ptr()
+        else:
+            q_ptr = qr_ptr = out_ptr = None
         if rotated:
             _launch(
                 _rotate_rows,
@@ -2173,6 +2252,11 @@ def _packed_attention(
                 stream,
                 device,
                 direct_ready=direct_ready,
+                direct_args=(
+                    (q_ptr, stable_ptrs[11], qr_ptr, dim, log_dim, False, (), 0, 0)
+                    if stable_ptrs is not None
+                    else None
+                ),
             )
         tail_rows = tail_length if tail_length is not None else tail_k.shape[-2]
         if append and len(append) > 2:
@@ -2217,6 +2301,31 @@ def _packed_attention(
         else:
             append_sig = ()
             append_spec = ()
+        append_ptr = ()
+        if stable_ptrs is not None and append:
+            if len(append) == 2:
+                append_ptr = (append[0].data_ptr(), append[1].data_ptr())
+            else:
+                out_k_ptr = tail_k_ptr if append[2] is tail_k else append[2].data_ptr()
+                out_v_ptr = tail_v_ptr if append[3] is tail_v else append[3].data_ptr()
+                if len(append) == 7:
+                    append_ptr = (
+                        append[0].data_ptr(),
+                        append[1].data_ptr(),
+                        out_k_ptr,
+                        out_v_ptr,
+                        append[4],
+                        append[5],
+                        append[6],
+                    )
+                else:
+                    append_ptr = (
+                        append[0].data_ptr(),
+                        append[1].data_ptr(),
+                        out_k_ptr,
+                        out_v_ptr,
+                        *append[4:],
+                    )
         group_arg = 16 if grouped else 1
         if mask is None:
             split_signature = (
@@ -2240,14 +2349,14 @@ def _packed_attention(
                 sink_v,
                 tail_k,
                 tail_v,
-                arena["k_codes"],
-                arena["k_mean"],
-                arena["k_scale"],
-                arena["k_step"],
-                arena["v_codes"],
-                arena["v_mean"],
-                arena["v_scale"],
-                arena["v_step"],
+                arena_k_codes,
+                arena_k_mean,
+                arena_k_scale,
+                arena_k_step,
+                arena_v_codes,
+                arena_v_mean,
+                arena_v_scale,
+                arena_v_step,
                 book,
                 signs,
                 partials,
@@ -2271,6 +2380,46 @@ def _packed_attention(
                 strip,
                 append,
             )
+            split_ptr_args = None
+            if stable_ptrs is not None:
+                split_ptr_args = (
+                    q_ptr,
+                    qr_ptr,
+                    stable_ptrs[8],
+                    stable_ptrs[9],
+                    tail_k_ptr,
+                    tail_v_ptr,
+                    stable_ptrs[0],
+                    stable_ptrs[1],
+                    stable_ptrs[2],
+                    stable_ptrs[3],
+                    stable_ptrs[4],
+                    stable_ptrs[5],
+                    stable_ptrs[6],
+                    stable_ptrs[7],
+                    stable_ptrs[10],
+                    stable_ptrs[11],
+                    stable_ptrs[12],
+                    stable_ptrs[13],
+                    blocks,
+                    tail_len,
+                    tail_stride,
+                    batch * heads,
+                    qheads,
+                    group,
+                    dim,
+                    log_dim,
+                    kb,
+                    vb,
+                    scale,
+                    64,
+                    group_arg,
+                    rotated,
+                    rotated or merge_rotates,
+                    wide_dot,
+                    strip,
+                    append_ptr,
+                )
             split_kernel = _attention_split_nomask
             split_key = (
                 "split",
@@ -2316,14 +2465,14 @@ def _packed_attention(
                 sink_v,
                 tail_k,
                 tail_v,
-                arena["k_codes"],
-                arena["k_mean"],
-                arena["k_scale"],
-                arena["k_step"],
-                arena["v_codes"],
-                arena["v_mean"],
-                arena["v_scale"],
-                arena["v_step"],
+                arena_k_codes,
+                arena_k_mean,
+                arena_k_scale,
+                arena_k_step,
+                arena_v_codes,
+                arena_v_mean,
+                arena_v_scale,
+                arena_v_step,
                 book,
                 signs,
                 mask,
@@ -2350,6 +2499,49 @@ def _packed_attention(
                 strip,
                 append,
             )
+            split_ptr_args = None
+            if stable_ptrs is not None:
+                split_ptr_args = (
+                    q_ptr,
+                    qr_ptr,
+                    stable_ptrs[8],
+                    stable_ptrs[9],
+                    tail_k_ptr,
+                    tail_v_ptr,
+                    stable_ptrs[0],
+                    stable_ptrs[1],
+                    stable_ptrs[2],
+                    stable_ptrs[3],
+                    stable_ptrs[4],
+                    stable_ptrs[5],
+                    stable_ptrs[6],
+                    stable_ptrs[7],
+                    stable_ptrs[10],
+                    stable_ptrs[11],
+                    mask.data_ptr(),
+                    stable_ptrs[12],
+                    stable_ptrs[13],
+                    blocks,
+                    tail_len,
+                    tail_stride,
+                    batch * heads,
+                    qheads,
+                    group,
+                    dim,
+                    log_dim,
+                    kb,
+                    vb,
+                    *strides,
+                    mask_kind,
+                    scale,
+                    64,
+                    group_arg,
+                    rotated,
+                    rotated or merge_rotates,
+                    wide_dot,
+                    strip,
+                    append_ptr,
+                )
             split_kernel = _attention_split
             split_key = (
                 "split",
@@ -2383,7 +2575,25 @@ def _packed_attention(
             stream,
             device,
             direct_ready=direct_ready,
+            direct_args=split_ptr_args,
         )
+        if stable_ptrs is not None:
+            merged_ptr = out_ptr if merged is out else merged.data_ptr()
+            merge_ptr_args = (
+                stable_ptrs[12],
+                stable_ptrs[13],
+                merged_ptr,
+                stable_ptrs[11],
+                splits,
+                dim,
+                split_width,
+                columns,
+                log_dim,
+                merge_rotates,
+            )
+        else:
+            merged_ptr = None
+            merge_ptr_args = None
         _launch(
             _attention_merge,
             (batch * qheads, dim // columns),
@@ -2400,6 +2610,7 @@ def _packed_attention(
             stream,
             device,
             direct_ready=direct_ready,
+            direct_args=merge_ptr_args,
         )
         if rotated and not merge_rotates:
             _launch(
@@ -2410,5 +2621,10 @@ def _packed_attention(
                 stream,
                 device,
                 direct_ready=direct_ready,
+                direct_args=(
+                    (merged_ptr, stable_ptrs[11], out_ptr, dim, log_dim, True, (), 0, 0)
+                    if stable_ptrs is not None
+                    else None
+                ),
             )
     return out

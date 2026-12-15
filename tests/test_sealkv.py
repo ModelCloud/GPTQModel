@@ -1721,6 +1721,39 @@ def test_single_batch_decode_reserves_and_reuses_its_tail():
 
 @pytest.mark.cuda
 @torch.inference_mode()
+def test_decode_pointer_cache_matches_uncached_launches():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(52)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    query = torch.randn(1, 16, 1, 128, **options) * 0.125
+    if not sealkv_cuda.supported(query):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    cached = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    uncached = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    initial = torch.randn(1, 4, 640, 128, **options) * 0.125
+    cached.update(initial, -initial)
+    uncached.update(initial, -initial)
+    key, value = (torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(2))
+
+    for step in range(40):
+        expected = cached._decode_attention(query, key, value, None, 128**-0.5)
+        assert cached._attention_ptrs[0] is not None
+        # Drop the cached pointers to force a rebuild every step.
+        uncached._attention_ptrs = [None, None, None]
+        actual = uncached._decode_attention(query, key, value, None, 128**-0.5)
+        assert torch.equal(expected, actual)
+        if step == 20:
+            # Packed batch transforms replace the arena and must invalidate
+            # cached device pointers.
+            cached.reorder_cache(torch.tensor([0], device="cuda"))
+            uncached.reorder_cache(torch.tensor([0], device="cuda"))
+            assert cached._attention_ptrs == [None, None, None]
+
+
+@pytest.mark.cuda
+@torch.inference_mode()
 def test_sealkv_decode_reuses_attention_plan_across_steps():
     from types import SimpleNamespace
 
