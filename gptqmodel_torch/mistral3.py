@@ -8,9 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .checkpoint import rename_checkpoint_keys
 from .llama import StandaloneMistral
 from .llama_layers import LlamaRMSNorm
-from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
+from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_prefixes
 from .nn import apply_rotary
 from .pixtral_layers import Mistral3MultiModalProjector, PixtralMLP, PixtralVisionRotaryEmbedding
 
@@ -25,7 +26,7 @@ class _PixtralBlock(nn.Module):
         self.self_attn = nn.ModuleDict(
             {name: nn.Linear(width, width, bias=False) for name in ("q", "k", "v", "out")}
         )
-        self.feed_forward = PixtralMLP(config)
+        self.mlp = PixtralMLP(config)
 
     def forward(self, x, rotation):
         norm = self.attention_norm(x)
@@ -39,7 +40,7 @@ class _PixtralBlock(nn.Module):
 
         output = F.scaled_dot_product_attention(project("q"), project("k"), project("v"))
         x = x + self.self_attn.out(output.transpose(1, 2).reshape_as(x))
-        return x + self.feed_forward(self.ffn_norm(x))
+        return x + self.mlp(self.ffn_norm(x))
 
 
 class _PixtralVision(nn.Module):
@@ -108,7 +109,13 @@ def _pixtral_image_features(vision, projector, pixel_values, sizes, layer):
 
 class StandaloneMistral3(_ImageTokenDecoder):
     vision_options = frozenset({"image_sizes", "vision_feature_layer"})
-    normalize_checkpoint_index = staticmethod(_normalize_image_checkpoint_index)
+
+    @staticmethod
+    def normalize_checkpoint_index(index):
+        index = rename_checkpoint_keys(
+            index, lambda name: name.replace(".feed_forward.", ".mlp."), "Mistral3",
+        )
+        return _normalize_image_checkpoint_prefixes(index)
 
     def __init__(self, config):
         super().__init__()
