@@ -542,20 +542,32 @@ def _flip_sweep(
     # refined codes are bit-identical.
     local_rows = torch.arange(rows.shape[0], device=signed_index.device)
     up_selected = up_better[local_rows, best_column]
-    up_mask = up_selected & improving
-    down_mask = (~up_selected) & improving
     delta_selected = torch.where(up_selected, c_up[local_rows, best_column], c_down[local_rows, best_column])
 
     if active:
-        signed_index[rows[up_mask], best_column[up_mask]] += 1
-        signed_index[rows[down_mask], best_column[down_mask]] -= 1
-        improved_rows = rows[improving]
+        # Compact the active set with the shared ``improving`` predicate
+        # instead of one boolean index per direction and per field. On CUDA
+        # each boolean index performs an ``aten::nonzero`` plus a
+        # device-to-host synchronization (issue #9787). Packing the row and
+        # column compacts both in one index. The selected level change also
+        # carries the direction: the grid is increasing and the scale is
+        # positive, so an up move has ``c > 0`` and a down move ``c < 0``.
+        # The greedy update order and the refined codes stay bit-identical.
+        packed = torch.stack((rows, best_column.to(rows.dtype)), dim=1)
+        improved = packed[improving]
+        improved_rows = improved[:, 0]
+        improved_columns = improved[:, 1].to(signed_index.dtype)
+        improved_delta = delta_selected[improving]
+        sign = torch.where(improved_delta > 0, 1, -1).to(signed_index.dtype)
+        signed_index[improved_rows, improved_columns] += sign
         hessian_weight_current[:, improved_rows] = (
             hessian_weight_current[:, improved_rows]
-            + hessian.index_select(1, best_column[improving]) * delta_selected[improving].unsqueeze(0)
+            + hessian.index_select(1, improved_columns) * improved_delta.unsqueeze(0)
         )
         return improved_rows
 
+    up_mask = up_selected & improving
+    down_mask = (~up_selected) & improving
     signed_index[rows[up_mask], best_column[up_mask]] += 1
     signed_index[rows[down_mask], best_column[down_mask]] -= 1
     delta_selected = torch.where(improving, delta_selected, torch.zeros_like(delta_selected))
