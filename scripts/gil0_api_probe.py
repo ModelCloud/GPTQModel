@@ -1175,7 +1175,8 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             small = matrix[:22, :22].float().contiguous()
             small_batch = matrix[:7, :7].expand(9, -1, -1).contiguous()
             medium_batch = matrix[:39, :39].expand(5, -1, -1).contiguous()
-            for source in (small_batch, medium_batch):
+            large_batch = matrix[:64, :64].expand(65, -1, -1).contiguous()
+            for source in (small_batch, medium_batch, large_batch):
                 width = source.shape[-1]
                 expected = lower[:width, :width].expand_as(source)
                 result = cholesky_ex(source, check_errors=cholesky_ex_supported(source, check_errors=True))
@@ -1192,6 +1193,17 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 assert status.item() == 0
             torch.testing.assert_close(cholesky_ex(tiny, check_errors=True).L, lower[:16, :16], atol=1e-14, rtol=1e-14)
             torch.testing.assert_close(cholesky_ex(small, check_errors=True).L, lower[:22, :22].float(), atol=0, rtol=0)
+            tile40 = matrix[:40, :40].float().contiguous()
+            tile56 = matrix[:56, :56].float().contiguous()
+            torch.testing.assert_close(
+                cholesky_ex(tile40, check_errors=True).L, lower[:40, :40].float(), atol=0, rtol=0
+            )
+            torch.testing.assert_close(
+                cholesky_ex(tile56, upper=True, check_errors=True).L,
+                lower[:56, :56].mT.float(),
+                atol=0,
+                rtol=0,
+            )
         stream.synchronize()
 
     awq_tiled_thread = threading.local()

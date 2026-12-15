@@ -7,6 +7,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAStream.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
@@ -40,8 +41,17 @@ __device__ void factor_staged(
     int batch) {
     __shared__ int32_t failures[2];
     __shared__ scalar_t reciprocal[DeferScale ? Tile : 1];
+    __shared__ uint16_t pairs[Tile * (Tile + 1) / 2];
     const int tid = threadIdx.x;
     const int base = batch * n * n;
+    const int total = width * (width + 1) / 2;
+    for (int col = tid; col < width; col += blockDim.x) {
+        const int start = col * width - col * (col - 1) / 2;
+        for (int row = col; row < width; ++row) {
+            pairs[start + row - col] = static_cast<uint16_t>((row << 8) | col);
+        }
+    }
+    __syncthreads();
     if (tid == 0) {
         const scalar_t pivot = tile[0][0];
         failures[0] = pivot > 0 ? 0 : offset + 1;
@@ -64,29 +74,29 @@ __device__ void factor_staged(
             }
             __syncthreads();
         }
-        for (int item = tid; item < Tile * Tile; item += blockDim.x) {
-            const int row = item / Tile;
-            const int col = item % Tile;
-            if (row < width && row >= col && col >= next) {
-                scalar_t left = tile[row][pivot];
-                scalar_t right = tile[col][pivot];
-                // For small FP32 factors, scale both operands in registers
-                // instead of synchronizing a shared-memory column write.
-                if constexpr (DeferScale) {
-                    left *= inverse_pivot;
-                    right *= inverse_pivot;
-                }
-                scalar_t updated = subtract_product(tile[row][col], left, right);
-                if (row == next && col == next) {
-                    const bool success = updated > 0;
-                    failures[next % 2] = success ? 0 : offset + next + 1;
-                    if (success) {
-                        updated = root(updated);
-                        reciprocal[DeferScale ? next : 0] = scalar_t(1) / updated;
-                    }
-                }
-                tile[row][col] = updated;
+        const int begin = next * width - next * (next - 1) / 2;
+        for (int item = begin + tid; item < total; item += blockDim.x) {
+            const int packed = pairs[item];
+            const int row = packed >> 8;
+            const int col = packed & 0xff;
+            scalar_t left = tile[row][pivot];
+            scalar_t right = tile[col][pivot];
+            // For small FP32 factors, scale both operands in registers
+            // instead of synchronizing a shared-memory column write.
+            if constexpr (DeferScale) {
+                left *= inverse_pivot;
+                right *= inverse_pivot;
             }
+            scalar_t updated = subtract_product(tile[row][col], left, right);
+            if (row == next && col == next) {
+                const bool success = updated > 0;
+                failures[next % 2] = success ? 0 : offset + next + 1;
+                if (success) {
+                    updated = root(updated);
+                    reciprocal[DeferScale ? next : 0] = scalar_t(1) / updated;
+                }
+            }
+            tile[row][col] = updated;
         }
         __syncthreads();
         failed_pivot = failures[next % 2];
@@ -380,7 +390,32 @@ __global__ void update_trailing(
     }
 }
 
-std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) {
+struct PinnedStatus {
+    int32_t* ptr = nullptr;
+    int64_t capacity = 0;
+
+    ~PinnedStatus() {
+        if (ptr != nullptr) {
+            cudaFreeHost(ptr);
+        }
+    }
+
+    void ensure(int64_t count) {
+        if (count <= capacity) {
+            return;
+        }
+        if (ptr != nullptr) {
+            C10_CUDA_CHECK(cudaFreeHost(ptr));
+            ptr = nullptr;
+        }
+        C10_CUDA_CHECK(cudaHostAlloc(
+            reinterpret_cast<void**>(&ptr), count * sizeof(int32_t), cudaHostAllocDefault));
+        capacity = count;
+    }
+};
+
+std::tuple<at::Tensor, at::Tensor> factor_impl(
+    const at::Tensor& matrix, bool upper, bool* failed = nullptr) {
     TORCH_CHECK(matrix.is_cuda() && (matrix.scalar_type() == at::kFloat ||
                                    matrix.scalar_type() == at::kDouble),
                 "expected an FP32 or FP64 CUDA/ROCm matrix");
@@ -390,7 +425,7 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
                 "expected square matrices of order 1 through 2048");
     const int n = static_cast<int>(n64);
     const int64_t batch64 = matrix.numel() / (n64 * n64);
-    TORCH_CHECK(batch64 > 0 && batch64 <= 128, "expected a nonempty batch of up to 128 matrices");
+    TORCH_CHECK(batch64 > 0 && batch64 <= 65536, "expected a nonempty batch of up to 65536 matrices");
     TORCH_CHECK(matrix.dim() == 2 || n <= 64, "orders above 64 must be unbatched");
     const bool contiguous = matrix.is_contiguous();
     TORCH_CHECK(contiguous || (matrix.dim() == 2 && matrix.stride(-2) == 1 &&
@@ -431,11 +466,20 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
         } else if (n <= 16) {
             factor_diagonal<scalar_t, 16><<<batch, 128, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
+        } else if (n <= 24) {
+            factor_diagonal<scalar_t, 24><<<batch, kThreads, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride);
         } else if (n <= kTile) {
             factor_diagonal<scalar_t, kTile><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
+        } else if (n <= 40) {
+            factor_diagonal<scalar_t, 40><<<batch, kThreads, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride);
         } else if (n <= 48) {
             factor_diagonal<scalar_t, 48><<<batch, kThreads, 0, stream>>>(
+                source, destination, status, n, row_stride, col_stride);
+        } else if (n <= 56) {
+            factor_diagonal<scalar_t, 56><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= 64) {
             factor_diagonal<scalar_t, 64><<<batch, kThreads, 0, stream>>>(
@@ -455,10 +499,32 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
         }
     });
     C10_CUDA_KERNEL_LAUNCH_CHECK();
-    return {upper ? output.transpose(-1, -2) : output, blocked ? info.select(0, levels - 1) : info};
+    auto factor = upper ? output.transpose(-1, -2) : output;
+    auto status = blocked ? info.select(0, levels - 1) : info;
+    if (failed != nullptr) {
+        const int64_t count = status.numel();
+        static thread_local PinnedStatus host;
+        host.ensure(count);
+        c10::cuda::memcpy_and_sync(
+            host.ptr, status.const_data_ptr<int32_t>(), count * sizeof(int32_t),
+            cudaMemcpyDeviceToHost, stream);
+        *failed = std::any_of(host.ptr, host.ptr + count, [](int32_t value) { return value != 0; });
+    }
+    return {factor, status};
+}
+
+std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) {
+    return factor_impl(matrix, upper);
+}
+
+std::tuple<at::Tensor, at::Tensor, bool> factor_checked(const at::Tensor& matrix, bool upper) {
+    bool failed = false;
+    auto [result, info] = factor_impl(matrix, upper, &failed);
+    return {result, info, failed};
 }
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module, pybind11::mod_gil_not_used()) {
     module.def("factor", &factor, pybind11::call_guard<pybind11::gil_scoped_release>());
+    module.def("factor_checked", &factor_checked, pybind11::call_guard<pybind11::gil_scoped_release>());
 }
