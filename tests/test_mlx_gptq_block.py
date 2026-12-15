@@ -261,6 +261,28 @@ def test_returned_tensors_survive_later_launches():
         assert torch.equal(kept, expected)
 
 
+def test_mps_results_do_not_round_trip_through_the_host(monkeypatch):
+    """Metal-resident outputs stay on Metal instead of a host copy."""
+
+    from gptqmodel_torch.linalg import _bridge
+
+    def fail(*args, **kwargs):
+        raise AssertionError("MPS block outputs must not be copied through the host")
+
+    monkeypatch.setattr(_bridge, "array_to_torch", fail)
+    block, rows = 128, 64
+    weight = (torch.randn(rows, block) * 0.02).to("mps")
+    hinv = _spd(block)
+    scale = (weight.abs().amax(dim=1) / 15).clamp_min(1e-30)
+    zero = torch.full_like(scale, 8.0)
+
+    outputs = gptq_block_update_mlx(
+        weight, hinv, scale, zero, start=0, stop=block, maxq=15
+    )
+
+    assert all(tensor.device.type == "mps" for tensor in outputs)
+
+
 def test_disable_switch_forces_the_eager_path():
     configure_kernel(KernelConfig(mlx_gptq_block=False))
     assert block_update_available() is False

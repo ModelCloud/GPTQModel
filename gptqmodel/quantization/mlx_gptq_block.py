@@ -475,12 +475,12 @@ def _to_mx(tensors):
 
 
 def _to_torch(arrays, like):
-    """Copy evaluated MLX arrays back to ``like``'s device and dtype."""
+    """Move evaluated MLX arrays back to ``like``'s device and dtype."""
 
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
     return [
-        array_to_torch(array, device=like.device, dtype=like.dtype)
+        move_to_torch(array, device=like.device, dtype=like.dtype)
         for array in arrays
     ]
 
