@@ -90,7 +90,7 @@
 +++ b/cohere_compass/image_processing_cohere_compass.py
 @@ -25,10 +25,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
 +from ...runtime import ImageInput, PILImageResampling

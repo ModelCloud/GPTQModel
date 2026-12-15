@@ -24,7 +24,7 @@
 +++ b/nemotron_h_omni/image_processing_nemotron_h_omni.py
 @@ -24,10 +24,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling
 +from ...runtime import PILImageResampling

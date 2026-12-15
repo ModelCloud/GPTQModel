@@ -23,7 +23,6 @@ import pcre
 import torch
 from PIL import Image
 from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
-from transformers.image_transforms import to_channel_dimension_format
 from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
@@ -38,6 +37,7 @@ from ..runtime import (
     is_torch_tensor,
     requires_backends,
     spectrogram,
+    to_channel_dimension_format,
     to_numpy_array,
     valid_images,
     window_function,

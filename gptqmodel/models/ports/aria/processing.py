@@ -3,12 +3,11 @@ import torch
 from torch.nn import functional as F
 from transformers.image_processing_backends import TorchvisionBackend
 from transformers.image_processing_utils import BatchFeature, get_patch_output_size, select_best_resolution
-from transformers.image_transforms import divide_to_patches
 from transformers.image_utils import SizeDict
 from transformers.processing_utils import ImagesKwargs, ProcessorMixin
 
 from ..native.auto import NativeTokenizer
-from ..runtime import ChannelDimension, PILImageResampling
+from ..runtime import ChannelDimension, PILImageResampling, divide_to_patches
 
 
 class _ImageKwargs(ImagesKwargs, total=False):

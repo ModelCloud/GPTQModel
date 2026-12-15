@@ -29,7 +29,7 @@
 +++ b/ovis2/image_processing_ovis2.py
 @@ -24,10 +24,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling
 +from ...runtime import ImageInput, PILImageResampling
@@ -46,7 +46,7 @@
 +++ b/ovis2/image_processing_pil_ovis2.py
 @@ -23,17 +23,13 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import to_channel_dimension_format
+ from ...runtime import to_channel_dimension_format
  from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    OPENAI_CLIP_MEAN,

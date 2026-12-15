@@ -23,7 +23,7 @@
 +++ b/pixtral/image_processing_pil_pixtral.py
 @@ -23,10 +23,12 @@
  from transformers.image_processing_utils import BatchFeature, get_size_dict
- from transformers.image_transforms import PaddingMode, pad
+ from ...runtime import PaddingMode, pad
  from transformers.image_utils import SizeDict
 -from ...runtime import ChannelDimension, ImageInput, PILImageResampling, get_image_size
 +from ...runtime import ChannelDimension
@@ -40,7 +40,7 @@
 +++ b/pixtral/image_processing_pixtral.py
 @@ -24,10 +24,12 @@
  from transformers.image_processing_utils import BatchFeature, get_size_dict
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import ChannelDimension, ImageInput, PILImageResampling, get_image_size
 +from ...runtime import ChannelDimension

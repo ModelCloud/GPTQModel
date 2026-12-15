@@ -423,6 +423,24 @@ RUNTIME_MOVES = {
         },
         "runtime",
     ),
+    "transformers.image_transforms": (
+        {
+            "PaddingMode",
+            "divide_to_patches",
+            "get_image_size",
+            "get_resize_output_image_size",
+            "get_size_with_aspect_ratio",
+            "group_images_by_shape",
+            "pad",
+            "reorder_images",
+            "rescale",
+            "resize",
+            "split_to_tiles",
+            "to_channel_dimension_format",
+            "to_pil_image",
+        },
+        "runtime",
+    ),
     "transformers.video_utils": (None, "runtime"),
     "transformers.audio_utils": (None, "runtime"),
     "transformers.utils.constants": (None, "runtime"),
@@ -456,7 +474,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|video_utils|audio_utils|processing_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|image_transforms|video_utils|audio_utils|processing_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

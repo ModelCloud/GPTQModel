@@ -20,7 +20,7 @@ import numpy as np
 
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
-from transformers.image_transforms import resize
+from ...runtime import resize
 from ...runtime import ImageInput
 from transformers.processing_utils import ImagesKwargs
 from ...runtime import Unpack

@@ -21,7 +21,7 @@ import numpy as np
 
 from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature, get_size_dict
-from transformers.image_transforms import PaddingMode, pad
+from ...runtime import PaddingMode, pad
 from transformers.image_utils import SizeDict
 from ...runtime import ChannelDimension
 from ...runtime import ImageInput, PILImageResampling, get_image_size

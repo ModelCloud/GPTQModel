@@ -33,7 +33,7 @@
 +++ b/smolvlm/image_processing_pil_smolvlm.py
 @@ -24,16 +24,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import PaddingMode, pad
+ from ...runtime import PaddingMode, pad
  from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    IMAGENET_STANDARD_MEAN,
@@ -56,7 +56,7 @@
 +++ b/smolvlm/image_processing_smolvlm.py
 @@ -26,16 +26,12 @@
  from transformers.image_processing_utils import BatchFeature
- from transformers.image_transforms import group_images_by_shape, reorder_images
+ from ...runtime import group_images_by_shape, reorder_images
  from transformers.image_utils import SizeDict
 -from ...runtime import (
 -    IMAGENET_STANDARD_MEAN,
