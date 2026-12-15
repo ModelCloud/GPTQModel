@@ -432,6 +432,8 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
     assert explicit.decode(ids) == reference.decode(ids)
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
+    # Without either capability the vendored provider keeps the path.
+    monkeypatch.setattr(tokenization_qwen2, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(path, model_config=load_model_config(path))
     assert type(fallback) is VendoredQwen2Tokenizer
     assert fallback.decode(ids) == reference.decode(ids)

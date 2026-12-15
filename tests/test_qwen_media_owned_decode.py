@@ -50,6 +50,8 @@ def test_released_qwen_media_aliases_use_owned_decode(tmp_path, monkeypatch, mod
     explicit = load_hf_tokenizer(path, model_config=load_model_config(path), tokenizer_file=tmp_path / "tokenizer" / "tokenizer.json")
     assert type(explicit) is VendoredQwen2Tokenizer
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
+    # Without either capability the vendored provider keeps the path.
+    monkeypatch.setattr(tokenization_qwen2, "saved_graph_supported", lambda: False)
     fallback = load_hf_tokenizer(path, model_config=load_model_config(path))
     assert type(fallback) is VendoredQwen2Tokenizer
     assert fallback.decode(ids) == reference.decode(ids)

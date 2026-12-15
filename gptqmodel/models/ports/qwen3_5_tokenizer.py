@@ -6,6 +6,7 @@
 from gptqmodel_torch.tokenization import Tokenicer, owned_bytelevel
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
 from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
+from gptqmodel_torch.tokenization.saved_graph_encode import saved_graph_supported
 
 from .native.auto import NativeTokenizer
 from .native.qwen3_5.tokenization_qwen3_5 import Qwen3_5Tokenizer as _VendoredQwen3_5Tokenizer
@@ -34,7 +35,7 @@ class Qwen3_5TokenizerLoader:
             and kwargs.get("use_fast") is not False
         ):
             builder = owned_bytelevel._native_decoder_builder()
-            if builder is not None:
+            if builder is not None or saved_graph_supported():
                 provider = Qwen3_5Tokenizer
         tokenizer = Tokenicer.load_provider(provider, path, **kwargs)
         if builder is not None and type(tokenizer) is provider:

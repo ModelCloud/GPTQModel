@@ -11,6 +11,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     _native_decoder_builder,
 )
 from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
+from gptqmodel_torch.tokenization.saved_graph_encode import saved_graph_supported
 
 from ..native.auto import get_tokenizer_config
 
@@ -31,9 +32,13 @@ class Qwen4Tokenizer:
                 not _EXPLICIT_PIPELINE.intersection(kwargs)
                 and kwargs.get("gguf_file") is None
                 and kwargs.get("use_fast") is not False
-                and (builder := _native_decoder_builder()) is not None
             ):
-                tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
-                tokenizer._enable_owned_decode(builder)
-                return tokenizer
+                builder = _native_decoder_builder()
+                # The saved-graph encoder does not depend on the native decoder,
+                # so the owned class still wins on interpreters without one.
+                if builder is not None or saved_graph_supported():
+                    tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
+                    if builder is not None:
+                        tokenizer._enable_owned_decode(builder)
+                    return tokenizer
         return _RustTokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
