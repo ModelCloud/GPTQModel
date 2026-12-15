@@ -255,6 +255,14 @@ GEMV can consume a scaled operand in FP32 while GEMM stages the folded weight
 in FP16. Derive each path's range checks from that operand and compare both
 for the [same packed weights and repeated input row](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds).
 
+Every fused or specialized fast path must also gate on autograd. When
+`torch.is_grad_enabled()` and any differentiable operand (activation, scale,
+bias, adapter, or rotation parameter) requires grad, either register a correct
+backward or fall back to the differentiable path. A cached dispatch verdict
+must include grad mode and the relevant `requires_grad` flags in its key, and
+its regression must warm the cache under `torch.no_grad()`, then assert the
+grad-enabled forward produces the expected gradients on every operand.
+
 For a graph-capture claim, warm up the actual format on device, capture, then
 replay with changed input and compare with eager output. A compile trace alone
 is not capture evidence. Check the negative dispatch case too: a per-format

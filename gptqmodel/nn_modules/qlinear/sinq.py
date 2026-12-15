@@ -553,11 +553,19 @@ class SinqLinear(TorchLinear):
         # activation dtype for the dot product.
         return self._decoded_weight_fits(activation_dtype if for_gemm else torch.float32)
 
+    def _scale_operands_requires_grad(self) -> bool:
+        if super()._scale_operands_requires_grad():
+            return True
+        scale = getattr(self, "sinq_scale", None)
+        return scale is not None and scale.requires_grad
+
     def _extra_dispatch_state(self):
         # The scaled range answer depends on both stored scale tensors.
+        scale = getattr(self, "sinq_scale", None)
         return (
             self.codebook,
-            tensor_cache_key(getattr(self, "sinq_scale", None)),
+            tensor_cache_key(scale),
+            None if scale is None else scale.requires_grad,
         )
 
     def _fused_dispatch(self, x: torch.Tensor) -> tuple[bool, bool]:

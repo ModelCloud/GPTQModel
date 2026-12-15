@@ -1184,6 +1184,11 @@ class TorchLinear(PackableQuantLinear):
             self._gemm_dispatch_cache = (key, result)
         return result
 
+    def _scale_operands_requires_grad(self) -> bool:
+        """Whether a scale folded into the kernel needs autograd."""
+        scales = self.scales
+        return scales is not None and scales.requires_grad
+
     def _can_use_rocm_fused(
         self, x: torch.Tensor, *, for_gemm: bool = False
     ) -> bool:
@@ -1239,6 +1244,7 @@ class TorchLinear(PackableQuantLinear):
             and self.g_idx.numel() == self.in_features
             and x.is_contiguous()
             and not x.requires_grad
+            and not (torch.is_grad_enabled() and self._scale_operands_requires_grad())
             and fused_scale_pair_supported(self.scales.dtype, x.dtype)
             and self._fused_weight_fits(x.dtype, for_gemm=for_gemm)
             and self.qweight.device == x.device
@@ -1548,7 +1554,9 @@ class TorchLinear(PackableQuantLinear):
         if self.g_idx.shape[0] // x.shape[-1] != 1:
             return False
         if torch.is_grad_enabled() and (
-            x.requires_grad or self.scales.requires_grad or (self.bias is not None and self.bias.requires_grad)
+            x.requires_grad
+            or self._scale_operands_requires_grad()
+            or (self.bias is not None and self.bias.requires_grad)
         ):
             return False
         if not self._decoded_weight_fits(x.dtype):
@@ -1644,6 +1652,7 @@ class TorchLinear(PackableQuantLinear):
 
         qweight, qzeros, g_idx, scales = self._dispatch_tensors()
         return (
+            torch.is_grad_enabled(),
             self.training,
             self.bits,
             self.maxq,
@@ -1666,7 +1675,9 @@ class TorchLinear(PackableQuantLinear):
             None if qweight is None else (qweight.device, qweight.is_contiguous()),
             None if qzeros is None else qzeros.is_contiguous(),
             None if g_idx is None else (g_idx.device, g_idx.shape),
-            None if scales is None else (tensor_cache_key(scales), scales.is_contiguous()),
+            None
+            if scales is None
+            else (tensor_cache_key(scales), scales.requires_grad, scales.is_contiguous()),
             self._extra_dispatch_state(),
         )
 
@@ -1675,6 +1686,7 @@ class TorchLinear(PackableQuantLinear):
 
         qweight, qzeros, g_idx, scales = self._dispatch_tensors()
         return (
+            torch.is_grad_enabled(),
             _TRITON_DEQUANT_AVAILABLE,
             self.training,
             self.bits,
@@ -1684,7 +1696,7 @@ class TorchLinear(PackableQuantLinear):
             self.out_features,
             None if qweight is None else (qweight.device, qweight.is_contiguous()),
             None if qzeros is None else qzeros.is_contiguous(),
-            None if scales is None else scales.is_contiguous(),
+            None if scales is None else (scales.is_contiguous(), scales.requires_grad),
             None if g_idx is None else g_idx.device,
         )
 
@@ -1779,6 +1791,8 @@ class TorchLinear(PackableQuantLinear):
         if self.training:
             return False
         if self.qweight is None or self.qzeros is None or self.scales is None or self.g_idx is None:
+            return False
+        if torch.is_grad_enabled() and self.scales.requires_grad:
             return False
         if self.qweight.device.type != "cuda":
             return False

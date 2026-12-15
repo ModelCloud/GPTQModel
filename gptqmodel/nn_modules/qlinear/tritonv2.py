@@ -184,6 +184,11 @@ class TritonV2Linear(TorchLinear):
                 out = out + self.bias.to(dtype=out.dtype)
             return out
 
+        if torch.is_grad_enabled() and self.scales is not None and self.scales.requires_grad:
+            # QuantLinearFunction differentiates only the input and bias. Keep
+            # scale gradients on the differentiable Torch decode path.
+            return super().forward(x)
+
         from ..triton_utils.dequant import QuantLinearFunction
 
         out_shape = x.shape[:-1] + (self.out_features,)
