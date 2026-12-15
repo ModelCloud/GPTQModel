@@ -23,6 +23,7 @@ from ...nn_modules.qlinear import (
     require_no_forward,
 )
 from ...quantization import FORMAT, METHOD
+from ...utils.arch import arch_cache_generation as _arch_cache_generation
 from ...utils.arch import cuda_arch as _arch_cuda_arch
 from ...utils.arch import gemm_fused_dtypes as _arch_gemm_fused_dtypes
 from ...utils.arch import gemm_fused_max_out_features as _arch_gemm_max_out_features
@@ -207,6 +208,12 @@ def _log_fallback_once(reason: str, message: str) -> None:
         return
     _LOGGED_FALLBACKS.add(reason)
     log.debug(message)
+
+
+def _cuda_stream_capturing() -> bool:
+    """Return whether the current CUDA stream is capturing, safely off CUDA."""
+
+    return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
 
 
 def fused_scale_pair_supported(
@@ -642,6 +649,12 @@ class TorchLinear(PackableQuantLinear):
         module._lookahead_enabled = False
         module._rocm_gemv_enabled = kernel.torch_rocm_gemv
         module._rocm_gemm_enabled = kernel.torch_rocm_gemm
+        # Dispatch verdicts are keyed by the activation signature and the live
+        # module state. No tensor values are retained by these caches.
+        module._fused_dispatch_cache = None
+        module._gemm_dispatch_cache = None
+        module._gemm_profile_cache = None
+        module._triton_dispatch_cache = None
         # Keyed by g_idx identity and version so a checkpoint load, move,
         # deepcopy, or in-place write cannot leave a stale dispatch choice.
         module._gptq_gemm_uniform_value = False
@@ -692,6 +705,9 @@ class TorchLinear(PackableQuantLinear):
         #     self.g_idx = torch.tensor([i // self.group_size for i in range(self.padded_infeatures)], dtype=torch.int32,
         #                               device=self.g_idx.device)
 
+        # A post-init payload may replace the packed operands; never reuse a
+        # dispatch verdict computed before the hook (even if it raises).
+        self._clear_dispatch_caches()
         super().post_init()
 
         # Packing often runs under InferenceMode, whose tensors have no version
@@ -805,6 +821,10 @@ class TorchLinear(PackableQuantLinear):
         state = super().__getstate__()
         state.pop("dequantize_weight", None)
         state.pop("_weight_metadata", None)
+        state.pop("_fused_dispatch_cache", None)
+        state.pop("_gemm_dispatch_cache", None)
+        state.pop("_gemm_profile_cache", None)
+        state.pop("_triton_dispatch_cache", None)
         return state
 
     def train(self, mode: bool = True):
@@ -1045,11 +1065,11 @@ class TorchLinear(PackableQuantLinear):
         return (out + fp32_bias_operand(bias)).to(x.dtype)
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
-        return (
-            self._rocm_gemv_enabled
-            and x.shape == (1, self.in_features)
-            and self._can_use_rocm_fused(x)
-        )
+        if not self._rocm_gemv_enabled:
+            return False
+        if x.shape != (1, self.in_features):
+            return False
+        return self._can_use_rocm_fused(x)
 
     def _rocm_gemm_gate(self, x: torch.Tensor) -> tuple[int, int]:
         """Return ``(small_m_max, max_in_features)`` for this device's arch.
@@ -1083,22 +1103,112 @@ class TorchLinear(PackableQuantLinear):
         cap = _arch_gemm_max_out_features(_fused_arch_key(x.device))
         return cap <= 0 or self.out_features <= cap
 
-    def _can_use_rocm_gemm(self, x: torch.Tensor) -> bool:
+    def _rocm_gemm_gate_profile(self, x: torch.Tensor):
+        """Cache the arch/shape/dtype part of the fused GEMM gate.
+
+        A non-eligible batch size (for example a prefill ``M=128``) must not
+        pay the full module-state signature on every forward. This profile
+        depends only on the device architecture, the activation dtype and the
+        projection geometry, so it is invalidated by an arch cache clear or a
+        configuration change rather than by packed-weight state.
+        """
+
+        key = (
+            x.device,
+            x.dtype,
+            self.in_features,
+            self.out_features,
+            IS_ROCM,
+            _arch_cache_generation(),
+            _fused_arch_key,
+            _rocm_arch_name,
+            _arch_cuda_arch,
+            _arch_gemm_fused_dtypes,
+            _arch_gemm_max_out_features,
+            _ROCM_GEMM_GATE_LIMITS,
+            _ROCM_GEMM_SMALL_M_MAX,
+            _ROCM_GEMM_MAX_IN_FEATURES,
+        )
+        cached = getattr(self, "_gemm_profile_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
         small_m_max, max_in_features = self._rocm_gemm_gate(x)
-        in_features_supported = (
-            max_in_features <= 0 or self.in_features <= max_in_features
+        profile = (
+            small_m_max,
+            max_in_features <= 0 or self.in_features <= max_in_features,
+            self._rocm_gemm_out_features_supported(x),
+            self._rocm_gemm_dtype_supported(x),
         )
-        return (
-            self._rocm_gemm_enabled
-            and 2 <= x.shape[0] <= small_m_max
-            and x.shape[1] == self.in_features
-            and in_features_supported
-            and self._rocm_gemm_out_features_supported(x)
-            and self._rocm_gemm_dtype_supported(x)
-            and self._can_use_rocm_fused(x, for_gemm=True)
+        self._gemm_profile_cache = (key, profile)
+        return profile
+
+    def _can_use_rocm_gemm(self, x: torch.Tensor) -> bool:
+        if not self._rocm_gemm_enabled:
+            return False
+        if x.shape[0] < 2 or x.shape[1] != self.in_features:
+            return False
+        if not IS_ROCM and x.device.type != "cuda":
+            return False
+        if dynamo_is_compiling():
+            small_m_max, max_in_features = self._rocm_gemm_gate(x)
+            return (
+                2 <= x.shape[0] <= small_m_max
+                and (max_in_features <= 0 or self.in_features <= max_in_features)
+                and self._rocm_gemm_out_features_supported(x)
+                and self._rocm_gemm_dtype_supported(x)
+                and self._can_use_rocm_fused(x, for_gemm=True)
+            )
+        small_m_max, in_features_ok, out_features_ok, dtype_ok = (
+            self._rocm_gemm_gate_profile(x)
         )
+        if (
+            x.shape[0] > small_m_max
+            or not in_features_ok
+            or not out_features_ok
+            or not dtype_ok
+        ):
+            return False
+        key = (
+            x.shape,
+            x.dtype,
+            x.device,
+            x.is_contiguous(),
+            x.requires_grad,
+            self._fused_dispatch_state(),
+        )
+        cached = getattr(self, "_gemm_dispatch_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = self._can_use_rocm_fused(x, for_gemm=True)
+        if not _cuda_stream_capturing():
+            self._gemm_dispatch_cache = (key, result)
+        return result
 
     def _can_use_rocm_fused(
+        self, x: torch.Tensor, *, for_gemm: bool = False
+    ) -> bool:
+        if not IS_ROCM and x.device.type != "cuda":
+            return False
+        if dynamo_is_compiling():
+            return self._can_use_rocm_fused_uncached(x, for_gemm=for_gemm)
+        key = (
+            for_gemm,
+            x.shape,
+            x.dtype,
+            x.device,
+            x.is_contiguous(),
+            x.requires_grad,
+            self._fused_dispatch_state(),
+        )
+        cached = getattr(self, "_fused_dispatch_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = self._can_use_rocm_fused_uncached(x, for_gemm=for_gemm)
+        if not _cuda_stream_capturing():
+            self._fused_dispatch_cache = (key, result)
+        return result
+
+    def _can_use_rocm_fused_uncached(
         self, x: torch.Tensor, *, for_gemm: bool = False
     ) -> bool:
         """Preconditions shared by the fused GPTQ GEMV / small-M GEMM kernels.
@@ -1468,11 +1578,115 @@ class TorchLinear(PackableQuantLinear):
 
     def clear_weight_cache(self):
         """Invalidate permitted zero-point and group-index metadata caches."""
+        self._clear_dispatch_caches()
         self._gptq_gemm_uniform_value = False
         self._gptq_gemm_uniform_id = None
         self._gptq_gemm_uniform_version = None
         self._stream_reset_cache()
         self._refresh_decode_dtypes()
+
+    def _clear_dispatch_caches(self) -> None:
+        self._fused_dispatch_cache = None
+        self._gemm_dispatch_cache = None
+        self._gemm_profile_cache = None
+        self._triton_dispatch_cache = None
+
+    def _dispatch_tensors(self):
+        """Return ``(qweight, qzeros, g_idx, scales)`` without ``Module.__getattr__``.
+
+        Packed operands are normally registered buffers, but kernels and tests
+        also bind them as parameters or plain attributes. Reading the fast
+        ``_buffers`` mapping first keeps the dispatch key cheap while the
+        fallback preserves those layouts.
+        """
+
+        buffers = self._buffers
+        qweight = buffers.get("qweight")
+        qzeros = buffers.get("qzeros")
+        g_idx = buffers.get("g_idx")
+        scales = buffers.get("scales")
+        if qweight is None or qzeros is None or g_idx is None or scales is None:
+            parameters = self._parameters
+            attrs = self.__dict__
+            if qweight is None:
+                qweight = parameters.get("qweight")
+                if qweight is None:
+                    qweight = attrs.get("qweight")
+            if qzeros is None:
+                qzeros = parameters.get("qzeros")
+                if qzeros is None:
+                    qzeros = attrs.get("qzeros")
+            if g_idx is None:
+                g_idx = parameters.get("g_idx")
+                if g_idx is None:
+                    g_idx = attrs.get("g_idx")
+            if scales is None:
+                scales = parameters.get("scales")
+                if scales is None:
+                    scales = attrs.get("scales")
+        return qweight, qzeros, g_idx, scales
+
+    def _extra_dispatch_state(self):
+        """Subclass hook for module state that changes dispatch eligibility."""
+
+        return ()
+
+    def _fused_dispatch_state(self):
+        """Cheap state signature for the fused GPTQ/Triton dispatch gates.
+
+        The signature covers every module attribute the cached gate reads:
+        training/packing flags, the architecture generation, and the shape /
+        device / contiguity / identity of the packed buffers. The GEMV/GEMM
+        enable flags are checked before the cache lookup. ``scales`` uses
+        :func:`tensor_cache_key` so an in-place value write (version bump) or a
+        replacement buffer invalidates the range-fit answer.
+        """
+
+        qweight, qzeros, g_idx, scales = self._dispatch_tensors()
+        return (
+            self.training,
+            self.bits,
+            self.maxq,
+            self.pack_dtype,
+            self.pack_factor,
+            self.planar,
+            self.in_features,
+            self.out_features,
+            getattr(self, "_qzeros_format", 1),
+            self._triton_dequant_enabled,
+            _TRITON_DEQUANT_AVAILABLE,
+            IS_ROCM,
+            _arch_cache_generation(),
+            _arch_is_cuda_fused,
+            _rocm_arch_name,
+            is_rocm_fused_arch,
+            _arch_gemm_fused_dtypes,
+            _arch_gemm_max_out_features,
+            _ROCM_GEMM_GATE_LIMITS,
+            None if qweight is None else (qweight.device, qweight.is_contiguous()),
+            None if qzeros is None else qzeros.is_contiguous(),
+            None if g_idx is None else (g_idx.device, g_idx.shape),
+            None if scales is None else (tensor_cache_key(scales), scales.is_contiguous()),
+            self._extra_dispatch_state(),
+        )
+
+    def _triton_dispatch_state(self):
+        """Cheap state signature for ``_can_use_triton_dequant``."""
+
+        qweight, qzeros, g_idx, scales = self._dispatch_tensors()
+        return (
+            _TRITON_DEQUANT_AVAILABLE,
+            self.training,
+            self.bits,
+            self.pack_dtype,
+            self.pack_factor,
+            self.planar,
+            self.out_features,
+            None if qweight is None else (qweight.device, qweight.is_contiguous()),
+            None if qzeros is None else qzeros.is_contiguous(),
+            None if scales is None else scales.is_contiguous(),
+            None if g_idx is None else g_idx.device,
+        )
 
     @property
     def _gptq_gemm_uniform_group(self) -> bool:
@@ -1549,6 +1763,17 @@ class TorchLinear(PackableQuantLinear):
         self.scales = None
 
     def _can_use_triton_dequant(self) -> bool:
+        if dynamo_is_compiling():
+            return self._can_use_triton_dequant_uncached()
+        key = self._triton_dispatch_state()
+        cached = getattr(self, "_triton_dispatch_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = self._can_use_triton_dequant_uncached()
+        self._triton_dispatch_cache = (key, result)
+        return result
+
+    def _can_use_triton_dequant_uncached(self) -> bool:
         if not _TRITON_DEQUANT_AVAILABLE:
             return False
         if self.training:
@@ -1661,19 +1886,26 @@ class TorchLinear(PackableQuantLinear):
 
     def _ensure_decode_caches(self) -> None:
         """Refresh the eager-built range answers after a scales change."""
+        if dynamo_is_compiling():
+            return
         cached = self._decode_dtype_cache
-        scales = getattr(self, "scales", None)
+        scales = self._buffers.get("scales")
+        if scales is None:
+            scales = self._parameters.get("scales")
+            if scales is None:
+                scales = self.__dict__.get("scales")
+        if cached is not None and self._decode_dtype_cache_key == tensor_cache_key(scales):
+            return
         # The range check is a host reduction, so it must not run inside a
         # traced graph or a CUDA-graph capture; both read the precomputed
         # answer instead (the eager warm-up built it).
-        capturing = (
-            scales is not None
+        if (
+            isinstance(scales, torch.Tensor)
             and scales.device.type == "cuda"
             and torch.cuda.is_current_stream_capturing()
-        )
-        if not dynamo_is_compiling() and not capturing:
-            if cached is None or self._decode_dtype_cache_key != tensor_cache_key(scales):
-                self._refresh_decode_dtypes()
+        ):
+            return
+        self._refresh_decode_dtypes()
 
     def _decode_dtype(self) -> torch.dtype:
         """Return a dtype that decodes every stored weight without range loss.
