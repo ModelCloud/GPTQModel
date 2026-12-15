@@ -37,8 +37,8 @@ def ernie_source(request, tmp_path_factory):
                 value.uniform_(-0.05, 0.05)
         if family == "ernie4_5_moe":
             for index in (0, 2):
-                gate = model.model.layers[index].mlp.gate.float()
-                gate.moe_statics.e_score_correction_bias.copy_(torch.tensor([[0.03, 0.01, -0.02, -0.01]]))
+                router = model.model.layers[index].mlp.router.float()
+                router.moe_statics.e_score_correction_bias.copy_(torch.tensor([[0.03, 0.01, -0.02, -0.01]]))
     source = tmp_path_factory.mktemp(family) / "source"
     model.save_pretrained(source, max_shard_size="40KB", save_original_format=False)
     save_tokenizer(source)
@@ -78,8 +78,10 @@ def test_released_router_names_and_draft_payload(ernie_source, tmp_path):
     legacy = tmp_path / "legacy"
     legacy.mkdir()
     (legacy / "config.json").write_bytes((source / "config.json").read_bytes())
-    tensors = {name.replace(".mlp.gate.moe_statics.", ".mlp.moe_statics."): tensor
-               for name, tensor in checkpoint_tensors(source)}
+    tensors = {}
+    for name, tensor in checkpoint_tensors(source):
+        name = name.replace(".mlp.router.", ".mlp.gate.")
+        tensors[name.replace(".mlp.gate.moe_statics.", ".mlp.moe_statics.")] = tensor
     draft = "model.mtp_linear_proj.0.weight"
     tensors[draft] = torch.full((64, 128), 0.25, dtype=torch.float16)
     SafeTensors.save(legacy / "model.safetensors", tensors)
@@ -89,10 +91,10 @@ def test_released_router_names_and_draft_payload(ernie_source, tmp_path):
     model = load_checkpoint(packed)
     for layer in (0, 2):
         prefix = f"model.layers.{layer}.mlp."
-        gate = model.model.layers[layer].mlp.gate
-        assert gate.weight.dtype == gate.moe_statics.e_score_correction_bias.dtype == torch.float32
-        torch.testing.assert_close(gate.weight, tensors[prefix + "gate.weight"], atol=0, rtol=0)
+        router = model.model.layers[layer].mlp.router
+        assert router.weight.dtype == router.moe_statics.e_score_correction_bias.dtype == torch.float32
+        torch.testing.assert_close(router.weight, tensors[prefix + "gate.weight"], atol=0, rtol=0)
         torch.testing.assert_close(
-            gate.moe_statics.e_score_correction_bias, tensors[prefix + "moe_statics.e_score_correction_bias"],
+            router.moe_statics.e_score_correction_bias, tensors[prefix + "moe_statics.e_score_correction_bias"],
             atol=0, rtol=0,
         )

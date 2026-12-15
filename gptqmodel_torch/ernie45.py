@@ -35,7 +35,7 @@ class _ErnieExperts(nn.Module):
         super().__init__()
         inner = config["moe_intermediate_size"]
         count = config["moe_num_experts"]
-        self.gate = Ernie4_5_MoeTopKRouter(SimpleNamespace(**config))
+        self.router = Ernie4_5_MoeTopKRouter(SimpleNamespace(**config))
         routed = {**config, "intermediate_size": inner, "mlp_bias": False}
         self.experts = nn.ModuleList(_MLP(routed, group) for _ in range(count))
         shared_width = inner * config["moe_num_shared_experts"]
@@ -43,7 +43,7 @@ class _ErnieExperts(nn.Module):
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, -2)
-        _, weights, indices = self.gate(tokens)
+        _, weights, indices = self.router(tokens)
         output = apply_experts(tokens, self.experts, indices, weights)
         if self.shared_experts is not None:
             output = output + self.shared_experts(tokens)
@@ -76,12 +76,12 @@ class StandaloneErnie45Moe(StandaloneErnie45):
         if self.config["attention_bias"]:
             self.lm_head.bias = nn.Parameter(self.lm_head.weight.new_zeros(config["vocab"]))
         self.keep_in_fp32 = {"e_score_correction_bias"} | {
-            f"model.layers.{index}.mlp.gate.weight" for index in config["moe_layers"]
+            f"model.layers.{index}.mlp.router.weight" for index in config["moe_layers"]
         }
 
     def normalize_checkpoint_index(self, index):
         original = ".mlp.moe_statics.e_score_correction_bias"
-        canonical = ".mlp.gate.moe_statics.e_score_correction_bias"
+        canonical = ".mlp.router.moe_statics.e_score_correction_bias"
 
         def normalize_router_key(name):
             return name.removesuffix(original) + canonical if name.endswith(original) else name
