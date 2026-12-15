@@ -885,6 +885,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             wide_matrix = torch.eye(44, device=lu_thread.device).expand(64, -1, -1)
             wide_rhs = torch.ones((64, 44, 1), device=lu_thread.device)
             wide_result = _gpu_lu.solve(wide_matrix, wide_rhs)
+            large_matrix = torch.eye(8, device=lu_thread.device).expand(32768, -1, -1).clone()
+            large_matrix *= lu_thread.scale
+            large_rhs = torch.ones((32768, 8, 1), device=lu_thread.device) * lu_thread.scale
+            large_result = _gpu_lu.solve(large_matrix, large_rhs)
+            large_inverse = _gpu_lu.inv(
+                torch.eye(9, device=lu_thread.device).expand(32768, -1, -1).clone() * lu_thread.scale
+            )
             multi_rhs = torch.ones((128, 16, 40), device=lu_thread.device)
             multi_matrix = torch.eye(16, device=lu_thread.device).expand(128, -1, -1)
             multi_result = _gpu_lu.solve(multi_matrix * lu_thread.scale, multi_rhs * lu_thread.scale)
@@ -901,6 +908,11 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         assert torch.equal(lower_inverse, lower_expected) and not lower_info.any().item()
         assert torch.equal(short_result, short_rhs) and not short_info.any().item()
         assert torch.equal(wide_result, wide_rhs)
+        assert torch.equal(large_result, torch.ones((32768, 8, 1), device=lu_thread.device))
+        assert torch.equal(
+            large_inverse,
+            (torch.eye(9, device=lu_thread.device) / lu_thread.scale).expand(32768, -1, -1),
+        )
 
         assert torch.equal(unchecked.result, expected)
         assert torch.equal(checked, expected)

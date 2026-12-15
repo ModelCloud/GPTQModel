@@ -169,7 +169,6 @@ def test_wide_single_rhs_envelope_admits_unaligned_batches(device):
             # Batches that are not multiples of 64 are the bulk of the gain.
             for batch in (2, 3, 17, 63):
                 assert supported(n, batch, dtype), (target, n, batch, dtype)
-            assert not supported(n, 513, dtype)
     if target == "gfx1201":
         # The R9700 keeps the low batches for every order but narrows above 96.
         for n in (33, 40, 44, 52):
@@ -180,10 +179,22 @@ def test_wide_single_rhs_envelope_admits_unaligned_batches(device):
         assert supported(64, 192, torch.float64) and not supported(64, 200, torch.float64)
         assert supported(64, 256, torch.float64) and supported(64, 512, torch.float64)
         assert supported(48, 512, torch.float32)
+        assert not supported(64, 513, torch.float32)
     else:
+        wide_fp32 = 1024 if target == "sm_89" else 8192
         for n in (33, 40, 48, 64):
-            assert supported(n, 256, torch.float32) and supported(n, 256, torch.float64)
+            assert supported(n, 256, torch.float64)
+            assert supported(n, wide_fp32, torch.float32)
+            assert not supported(n, wide_fp32 + 1, torch.float32)
+        assert supported(40, 256, torch.float64)
+        assert not supported(40, 257, torch.float64)
         assert not supported(40, 512, torch.float64)
+    if target == "sm_89":
+        assert supported(56, 1, torch.float32) and not supported(60, 1, torch.float32)
+        assert supported(36, 1, torch.float64) and not supported(40, 1, torch.float64)
+    elif target == "sm_120":
+        assert supported(64, 1, torch.float32)
+        assert supported(44, 1, torch.float64) and not supported(48, 1, torch.float64)
     assert supported(33, 1, torch.float64)
     assert not supported(34, 64, torch.float32)
 
@@ -284,23 +295,176 @@ def test_inverse_dispatch_on_mixed_strided_blocks(device, n, dtype):
 
 
 
-def test_fp64_inverse_envelope_matches_the_measured_bands(device):
+def _assert_band_edges(supported, bands):
+    for dtype, rows in bands.items():
+        for low_n, high_n, low_b, high_b in rows:
+            assert supported(low_n, low_b, dtype), (dtype, low_n, low_b)
+            assert supported(high_n, high_b, dtype), (dtype, high_n, high_b)
+            if low_b > 1:
+                assert not supported(low_n, low_b - 1, dtype), (dtype, low_n, low_b - 1)
+            if high_b < 32768:
+                assert not supported(high_n, high_b + 1, dtype), (dtype, high_n, high_b + 1)
+    assert not supported(1, 32769, next(iter(bands)))
+
+
+def test_solve_batch_bands_match_measured_edges(device):
     from gptqmodel_torch.linalg._gpu_bridge import _device_target
 
-    def supported(n, batch):
-        return native.inv_ex_supported(torch.empty((batch, n, n), dtype=torch.float64, device=device))
+    def supported(n, batch, dtype):
+        return native.solve_ex_supported(
+            torch.empty((batch, n, n), dtype=dtype, device=device),
+            torch.empty((batch, n, 1), dtype=dtype, device=device),
+        )
 
     target = _device_target(device)
-    if target == "gfx1201":
-        # Orders through 16 keep winning out to batch 1024; 17-32 stop at 256.
-        assert supported(16, 1024) and supported(32, 256) and supported(17, 256)
-        assert not supported(16, 2048) and not supported(32, 384)
-        assert not supported(33, 8)
-    elif target == "sm_120":
-        assert supported(16, 512) and not supported(17, 8)
-    else:
-        assert supported(24, 1) and supported(32, 8)
-        assert not supported(25, 1) and not supported(32, 7) and not supported(33, 8)
+    f32, f64 = torch.float32, torch.float64
+    bands = {
+        "sm_89": {
+            f32: ((1, 32, 1, 32768),),
+            f64: (
+                (1, 1, 1, 8192),
+                (2, 2, 1, 4096),
+                (3, 3, 1, 2048),
+                (4, 7, 1, 2048),
+                (8, 8, 1, 1024),
+                (9, 16, 1, 1024),
+                (17, 19, 1, 512),
+                (20, 32, 1, 32768),
+            ),
+        },
+        "sm_120": {
+            f32: (
+                (1, 8, 1, 32768),
+                (9, 9, 1, 16384),
+                (10, 10, 1, 16384),
+                (11, 16, 1, 32768),
+                (17, 19, 1, 1024),
+                (20, 20, 1, 1024),
+                (21, 22, 1, 2048),
+                (23, 23, 1, 4096),
+                (24, 27, 1, 1024),
+                (28, 32, 1, 32768),
+            ),
+            f64: (
+                (1, 1, 1, 4096),
+                (2, 2, 1, 2048),
+                (3, 5, 1, 1024),
+                (6, 16, 1, 512),
+                (17, 19, 1, 1),
+                (17, 19, 32, 512),
+                (20, 24, 1, 1),
+                (20, 24, 32, 32768),
+                (25, 32, 1, 32768),
+            ),
+        },
+        "gfx1201": {
+            f32: (
+                (1, 16, 1, 32768),
+                (17, 21, 1, 4096),
+                (22, 32, 1, 32768),
+            ),
+            f64: (
+                (1, 16, 1, 32768),
+                (17, 22, 256, 1024),
+                (23, 23, 256, 32768),
+                (24, 24, 256, 1024),
+                (24, 24, 4096, 32768),
+                (25, 27, 256, 32768),
+                (28, 32, 256, 1024),
+                (28, 32, 4096, 32768),
+            ),
+        },
+    }
+    _assert_band_edges(supported, bands[target])
+    assert not supported(34, 64, f32)
+    assert native.solve_ex_supported(
+        torch.empty((512, 16, 16), dtype=f32, device=device),
+        torch.empty((512, 16, 8), dtype=f32, device=device),
+    )
+    assert not native.solve_ex_supported(
+        torch.empty((513, 16, 16), dtype=f32, device=device),
+        torch.empty((513, 16, 8), dtype=f32, device=device),
+    )
+
+
+def test_inverse_batch_bands_match_measured_edges(device):
+    from gptqmodel_torch.linalg._gpu_bridge import _device_target
+
+    def supported(n, batch, dtype):
+        return native.inv_ex_supported(torch.empty((batch, n, n), dtype=dtype, device=device))
+
+    target = _device_target(device)
+    f32, f64 = torch.float32, torch.float64
+    bands = {
+        "sm_89": {
+            f32: (
+                (1, 2, 1, 32768),
+                (3, 5, 1, 16384),
+                (6, 8, 1, 8192),
+                (9, 32, 1, 32768),
+            ),
+            f64: (
+                (1, 1, 1, 16384),
+                (2, 2, 1, 8192),
+                (3, 3, 1, 4096),
+                (4, 4, 1, 4096),
+                (5, 5, 1, 2048),
+                (6, 6, 1, 2048),
+                (7, 8, 1, 1024),
+                (9, 9, 1, 32768),
+                (10, 10, 1, 4096),
+                (11, 16, 1, 1024),
+                (17, 32, 1, 32768),
+            ),
+        },
+        "sm_120": {
+            f32: (
+                (1, 11, 1, 32768),
+                (12, 13, 1, 16384),
+                (14, 14, 1, 8192),
+                (15, 15, 1, 2048),
+                (16, 16, 1, 8192),
+                (17, 24, 1, 32768),
+                (25, 27, 1, 2048),
+                (28, 28, 1, 512),
+                (29, 29, 1, 1024),
+                (30, 31, 1, 1024),
+                (32, 32, 1, 1024),
+            ),
+            f64: (
+                (1, 6, 1, 32768),
+                (7, 7, 1, 4096),
+                (8, 8, 1, 1024),
+                (9, 11, 1, 32768),
+                (12, 12, 1, 1024),
+                (12, 12, 4096, 16384),
+                (13, 15, 1, 32768),
+                (16, 16, 1, 512),
+                (17, 31, 1, 32768),
+                (32, 32, 256, 32768),
+            ),
+        },
+        "gfx1201": {
+            f32: (
+                (1, 16, 1, 32768),
+                (17, 19, 1, 2048),
+                (20, 22, 1, 1024),
+                (23, 23, 1, 2048),
+                (24, 26, 1, 1024),
+                (27, 27, 1, 2048),
+                (28, 29, 1, 1024),
+                (30, 30, 1, 2048),
+                (31, 31, 1, 32768),
+                (32, 32, 1, 512),
+            ),
+            f64: (
+                (1, 16, 1, 32768),
+                (17, 32, 1, 256),
+            ),
+        },
+    }
+    _assert_band_edges(supported, bands[target])
+    assert not supported(33, 1, f32)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -329,6 +493,37 @@ def test_lu_strided_pivot_tie_and_rhs_thread_boundary(device, dtype):
     assert actual.info[-1].item() == 1
     assert not actual.info[:-1].any()
     _assert_relative(actual.result[:-1], expected[:-1])
+
+
+@pytest.mark.parametrize("n,batch,dtype,layout", [
+    (8, 32768, torch.float32, "row"),
+    (16, 4096, torch.float32, "col"),
+    (24, 1024, torch.float64, "row"),
+    (64, 256, torch.float32, "col"),
+])
+def test_large_batch_solve_matches_oracle(device, n, batch, dtype, layout):
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, 1, dtype=dtype, device=device)
+    if layout == "col":
+        matrix = matrix.mT.contiguous().mT
+    assert native.solve_ex_supported(matrix, rhs)
+    expected = torch.linalg.solve(matrix.double(), rhs.double())
+    _assert_relative(linalg_dispatch("solve", matrix, rhs), expected)
+
+
+@pytest.mark.parametrize("n,batch,dtype,layout", [
+    (9, 32768, torch.float32, "row"),
+    (16, 2048, torch.float32, "col"),
+    (24, 256, torch.float64, "row"),
+    (16, 256, torch.float64, "col"),
+])
+def test_large_batch_inverse_matches_oracle(device, n, batch, dtype, layout):
+    matrix = _system(batch, n, dtype, device)
+    if layout == "col":
+        matrix = matrix.mT.contiguous().mT
+    assert native.inv_ex_supported(matrix)
+    expected = torch.linalg.inv(matrix.double())
+    _assert_relative(linalg_dispatch("inv", matrix), expected)
 
 
 def test_lu_uses_input_device_in_mixed_cuda_process(device):
