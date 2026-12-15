@@ -283,6 +283,11 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   `torch.no_grad()`, run a grad-enabled forward, and check that the output
   requires grad and every expected `.grad` is populated and matches the dense
   path.
+- For a fused kernel that latches an inference layout, warm it under
+  `torch.no_grad()` or `torch.inference_mode()`, then run a grad-enabled
+  forward with `scales` (and any bias folded into the fused op) requiring grad.
+  Assert the differentiable path runs and each operand gradient matches the
+  dense reference, in both eager and compiled forwards.
 - For [calibration masks](references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   test the same values at dataset ingestion and decoder replay.
 - For [ByteLevel tokenizers](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
