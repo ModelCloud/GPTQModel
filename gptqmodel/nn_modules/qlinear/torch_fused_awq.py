@@ -30,6 +30,7 @@ from ._fused_train_state import (
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
+    fused_autograd_requires_dense,
     refinalize_fused_state_after_apply,
     refresh_runtime_zero_offsets,
     restore_fused_train_state,
@@ -504,10 +505,17 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return self.awq_weight_dequantize(device=x.device, dtype=decode_dtype)
 
     def _runtime_dense_weight(
-        self, activation_dtype: torch.dtype | None = None
+        self,
+        activation_dtype: torch.dtype | None = None,
+        *,
+        use_zero_codes: bool = False,
     ) -> torch.Tensor:
         """Decode the live CPU int4pack layout to a dense ``[in, out]`` weight."""
-        return runtime_int4pack_dense_weight(self, activation_dtype=activation_dtype)
+        return runtime_int4pack_dense_weight(
+            self,
+            activation_dtype=activation_dtype,
+            use_zero_codes=use_zero_codes,
+        )
 
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
@@ -519,6 +527,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # The XPU op keeps its BF16 contract.
         if input_dtype == torch.float32 and x_flat.device.type != "cpu":
             x_flat = x_flat.to(torch.bfloat16)
+        grad_needs_dense = fused_autograd_requires_dense(self, x_flat)
         runtime_dense = False
         dense_weight = None
         if dynamo_is_compiling():
@@ -543,7 +552,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 not runtime_dense
                 and self.linear_mode is None
                 and not self.training
-                and not x_flat.requires_grad
+                and not grad_needs_dense
                 and TORCH_HAS_FUSED_OPS
                 and x_flat.dtype in (torch.float32, torch.bfloat16, torch.float16)
             ):
@@ -569,7 +578,11 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                         # decode used to read stale (#5571).
                         self._refresh_fused_op()
                         runtime_dense = True
-                        dense_weight = self._runtime_dense_weight(x_flat.dtype)
+                        dense_weight = self._runtime_dense_weight(
+                            x_flat.dtype,
+                            use_zero_codes=torch.is_grad_enabled()
+                            and self.scales.requires_grad,
+                        )
                     else:
                         # XPU keeps the checkpoint-layout dense fallback; there
                         # is no CPU int4pack runtime decode for it.
@@ -581,7 +594,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 elif (
                     self.linear_mode is None
                     and not self.training
-                    and x_flat.requires_grad
+                    and grad_needs_dense
                 ):
                     # A concurrent first no-grad forward may install the runtime
                     # layout while this call decodes the checkpoint layout.
@@ -590,7 +603,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     dense_weight = self._dense_weight_for_activation(x_flat)
                 if not force_dense and (
                     not self.training
-                    and not x_flat.requires_grad
+                    and not grad_needs_dense
                     and self.linear_mode is None
                     and TORCH_HAS_FUSED_OPS
                     # FP16 can overflow before a cancelling bias. FP32 and BF16

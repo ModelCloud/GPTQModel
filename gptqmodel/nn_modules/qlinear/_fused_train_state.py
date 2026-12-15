@@ -370,6 +370,29 @@ def restore_fused_train_state(module: nn.Module) -> bool:
     return True
 
 
+def fused_autograd_requires_dense(module: nn.Module, x: torch.Tensor) -> bool:
+    """Whether a grad-enabled call needs the differentiable dense path.
+
+    The fused CPU kernels run under ``no_grad``. Any floating operand consumed
+    by that kernel (the activation, ``scales``, or a bias folded into the fused
+    op) must force the dense decode while grad is enabled; otherwise its
+    gradient is silently dropped (#5314, #9908).
+    """
+
+    if not torch.is_grad_enabled():
+        return False
+    if x.requires_grad:
+        return True
+    scales = getattr(module, "scales", None)
+    if isinstance(scales, torch.Tensor) and scales.requires_grad:
+        return True
+    if getattr(module, "_fused_op_handles_bias", False):
+        bias = getattr(module, "bias", None)
+        if isinstance(bias, torch.Tensor) and bias.requires_grad:
+            return True
+    return False
+
+
 def fused_autograd_needs_dense(module: nn.Module, x: torch.Tensor) -> bool:
     """Whether a latched fused inference path must yield to autograd.
 
@@ -378,7 +401,7 @@ def fused_autograd_needs_dense(module: nn.Module, x: torch.Tensor) -> bool:
     use the differentiable dequant path for that call instead.
     """
 
-    if not (torch.is_grad_enabled() and x.requires_grad):
+    if not fused_autograd_requires_dense(module, x):
         return False
     mode = getattr(module, "linear_mode", None)
     return getattr(mode, "value", mode) == "inference"
@@ -689,6 +712,7 @@ __all__ = [
     "classify_fused_state_layout",
     "discard_fused_train_state",
     "fused_autograd_needs_dense",
+    "fused_autograd_requires_dense",
     "materialize_fused_runtime_state",
     "refinalize_fused_state_after_apply",
     "reset_fused_runtime_state",

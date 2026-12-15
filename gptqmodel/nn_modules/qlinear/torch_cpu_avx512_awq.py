@@ -24,6 +24,7 @@ from ._fused_train_state import (
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
+    fused_autograd_requires_dense,
     refinalize_fused_state_after_apply,
 )
 from ._numerics import cpu_matmul_preserve_dtype, matmul_fp32_reduce
@@ -84,6 +85,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
 
     gemm_int4_qzero_group_scaled_cpu_kernel = None
     pack_awq_int4_kernel = None
+    _fused_op_handles_bias = True
 
     def __init__(
         self,
@@ -363,6 +365,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
+        grad_needs_dense = fused_autograd_requires_dense(self, x_flat)
         dense_override = False
         dense_weight = None
         if dynamo_is_compiling():
@@ -377,8 +380,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             if (
                 self.linear_mode is None
                 and not self.training
-                and not x_flat.requires_grad
-                and not fused_autograd_needs_dense(self, x_flat)
+                and not grad_needs_dense
                 and self._cpu_fused_available()
                 and x_flat.device.type == "cpu"
                 and self._fused_input_dtype(x_flat)
@@ -401,7 +403,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 elif (
                     self.linear_mode is None
                     and not self.training
-                    and x_flat.requires_grad
+                    and grad_needs_dense
                 ):
                     # A concurrent first no-grad forward may install the runtime
                     # layout while this call decodes the checkpoint layout.
@@ -410,7 +412,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     dense_weight = self._dense_weight_for_activation(x_flat)
                 if not force_dense and (
                     not self.training
-                    and not x_flat.requires_grad
+                    and not grad_needs_dense
                     and self.linear_mode is None
                     and self._cpu_fused_available()
                     and x_flat.device.type == "cpu"

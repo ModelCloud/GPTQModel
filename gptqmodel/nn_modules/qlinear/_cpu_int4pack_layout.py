@@ -151,6 +151,20 @@ def int4pack_decode_dtype(module, activation_dtype: torch.dtype | None = None) -
     )
 
 
+def _checkpoint_zero_codes(module) -> torch.Tensor | None:
+    """Return the saved checkpoint zero codes when they match ``scales``."""
+
+    if getattr(module, "_fused_operands_shared", False):
+        return None
+    zero_codes = getattr(module, "_cpu_zero_codes", None)
+    scales = getattr(module, "scales", None)
+    if not isinstance(zero_codes, torch.Tensor) or not isinstance(scales, torch.Tensor):
+        return None
+    if tuple(zero_codes.shape) != tuple(scales.shape):
+        return None
+    return zero_codes
+
+
 def runtime_int4pack_dense_weight(
     module,
     *,
@@ -171,9 +185,9 @@ def runtime_int4pack_dense_weight(
     its activations with ``ret_idx`` before the matmul, exactly as the fused op
     does. Nothing is cached or written back to the module.
 
-    ``use_zero_codes`` decodes the offsets from the checkpoint zero codes and
-    the current ``scales`` instead of the installed ``qzeros``. A traced graph
-    cannot run the eager scale-change refresh (#5372) because it reads
+    ``use_zero_codes`` decodes from the checkpoint zero codes and the current
+    ``scales`` instead of the installed affine ``qzeros``. A traced graph cannot
+    run the eager scale-change refresh (#5372) because it reads
     ``tensor_cache_key`` and writes module state, so the compiled grad branch
     asks for this read-only form and sees a scale change immediately (#5571).
 
@@ -202,7 +216,8 @@ def runtime_int4pack_dense_weight(
             f"{type(module).__name__} has no live CPU int4pack weight operands"
         )
     decode_dtype = int4pack_decode_dtype(module, activation_dtype)
-    if use_zero_codes:
+    zero_codes = _checkpoint_zero_codes(module) if use_zero_codes else None
+    if use_zero_codes and zero_codes is None:
         from ._fused_train_state import runtime_zero_offsets_from_codes
 
         fresh_zeros = runtime_zero_offsets_from_codes(
@@ -235,9 +250,15 @@ def runtime_int4pack_dense_weight(
     # The op dequantizes with one scale/offset per input group; expand them to
     # the runtime input order without touching the module's buffers.
     scale = scales.repeat_interleave(group_size, dim=0).to(decode_dtype)
+    codes = codes.t().to(decode_dtype)
+    if zero_codes is not None:
+        # Match the checkpoint dequantizer's arithmetic so a scale gradient
+        # does not pick up affine-offset rounding error.
+        zero = zero_codes.repeat_interleave(group_size, dim=0).to(decode_dtype)
+        return (codes - zero) * scale
     zero = zeros.repeat_interleave(group_size, dim=0).to(decode_dtype)
     center = 1 << (bits - 1)
-    return scale * (codes.t().to(decode_dtype) - center) + zero
+    return scale * (codes - center) + zero
 
 
 def rebuild_gptq_qweight(module) -> torch.Tensor:
