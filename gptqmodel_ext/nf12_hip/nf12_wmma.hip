@@ -690,11 +690,13 @@ static hipError_t linear_wmma_impl(const uint8_t* packed, const uint4* escapes,
   // N=11008 regressed 184 -> 289 us). Each tile count therefore instantiates
   // exactly one of the two variants, so the kernel count is unchanged.
   //
-  // The padded shared stride (36 KiB/CTA instead of 32) costs one resident CTA
-  // per CU. That is free while the whole launch fits under three CTAs per CU
-  // and a loss beyond it, so the launcher picks the variant from the grid size.
-  const bool pad = n_blocks * m_blocks <= 96;
+  // The padded shared stride costs 2 KiB per buffer.  Double-buffered CTAs
+  // (<= 6 tiles, 36 vs 32 KiB) drop from four to three resident CTAs per CU,
+  // so they only pay while the whole launch fits under three CTAs per CU.
+  // Single-buffered CTAs (> 6 tiles, 18 vs 16 KiB) are already limited by
+  // their VGPR count, so padding is free at every grid size.
   const int64_t ctas = n_blocks * m_blocks * splits;
+  const bool pad = tiles > 6 || n_blocks * m_blocks <= 96;
   const int lds_kib = pad ? 36 : 32;
   const int64_t waves = (ctas + kCtasPerWave - 1) / kCtasPerWave;
   const bool lds_starved = waves > 128 / lds_kib && waves <= 4;

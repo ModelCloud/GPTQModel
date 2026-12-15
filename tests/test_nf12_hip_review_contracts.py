@@ -135,6 +135,47 @@ def test_bf16t_wmma_matches_nf12_split_k_plans(native, n, k, m):
     )
 
 
+def test_bf16t_wmma_matches_nf12_large_grid(native):
+    """Eight-tile single-buffered plan on a grid that exceeds the old pad cap."""
+    hip, lib = native
+    n, k, m = 8192, 4096, 256
+    if lib.nf12_wmma_supported(m) == 0:
+        pytest.skip(f"WMMA path unavailable for m={m}")
+    assert lib.nf12_wmma_workspace_bytes(n, k, m) == 0
+
+    torch.manual_seed(m)
+    weight = (torch.randn(n, k) * 0.02).to(torch.bfloat16).cuda()
+    activations = (torch.randn(m, k) * 0.05).to(torch.bfloat16).cuda()
+    packed, escapes, exp_base = hip.encode(weight)
+    twin = nf12_codec.pack_bf16t(weight.cpu()).cuda()
+    twin_out = torch.empty((m, n), dtype=torch.bfloat16, device="cuda")
+
+    expected = hip.linear(activations, packed, escapes, int(exp_base))
+    status = lib.nf12_linear_wmma_bf16t(
+        twin.data_ptr(),
+        activations.data_ptr(),
+        twin_out.data_ptr(),
+        n,
+        k,
+        m,
+        None,
+        None,
+        0,
+        torch.cuda.current_stream().cuda_stream,
+    )
+    torch.cuda.synchronize()
+    assert status == 0
+    assert torch.equal(twin_out.view(torch.int16), expected.view(torch.int16))
+
+    # The decoded weights are exact BF16, so the kernel output must track the
+    # dense FP32 product closely as well as matching the twin bit for bit.
+    reference = activations.float() @ weight.float().T
+    norm_l1 = float(
+        (expected.float() - reference).abs().sum() / reference.abs().sum().clamp_min(1e-6)
+    )
+    assert norm_l1 < 2e-3, f"norm_l1={norm_l1}"
+
+
 @pytest.mark.parametrize("magnitude,bias_value", [(2.**25, 1.), (1., 2.**-25), (2.**127, 2.**127)])
 def test_split_k_bias_follows_complete_reduction(native, magnitude, bias_value):
     hip, _ = native
