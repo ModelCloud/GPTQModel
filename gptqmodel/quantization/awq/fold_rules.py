@@ -16,8 +16,8 @@ from typing import List, NamedTuple, Optional, Tuple
 
 import torch
 from torch import nn
-from transformers.pytorch_utils import Conv1D
 
+from ...models.ports.runtime import Conv1D
 from .quantize.scale import is_foldable_source
 from .utils.module import get_op_by_name, get_op_name
 

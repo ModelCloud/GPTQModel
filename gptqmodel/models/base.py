@@ -3161,7 +3161,7 @@ class BaseQModel(nn.Module):
         affected module.
         """
 
-        from transformers.pytorch_utils import Conv1D
+        from gptqmodel.models.ports.runtime import Conv1D
 
         from ..nn_modules.qlinear.gguf import (
             _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
@@ -6956,7 +6956,7 @@ class BaseQModel(nn.Module):
         if head is None:
             return None
 
-        from transformers.pytorch_utils import Conv1D
+        from gptqmodel.models.ports.runtime import Conv1D
 
         if not isinstance(head, (nn.Linear, nn.Embedding, Conv1D)):
             return None

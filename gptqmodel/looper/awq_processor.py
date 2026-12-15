@@ -16,7 +16,6 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union, cast
 
 import pcre
 import torch
-import transformers
 from torch import nn
 from torch.nn import Module
 
@@ -6892,7 +6891,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             # pads and groups along the input-channel axis, so pseudo-quantize
             # in the Linear [out, in] layout, exactly like the GPTQ packer
             # (#4887).
-            is_conv1d = isinstance(linear_layer, transformers.pytorch_utils.Conv1D)
+            from gptqmodel.models.ports.runtime import Conv1D
+
+            is_conv1d = isinstance(linear_layer, Conv1D)
             weight_for_quant = source_weight_out_in(linear_layer)
 
             tp_info = named_module.state.get("tp_pad_info")

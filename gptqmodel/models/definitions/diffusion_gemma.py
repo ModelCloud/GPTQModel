@@ -8,7 +8,6 @@ from typing import Any, Dict
 
 import torch
 from torch import nn
-from transformers.pytorch_utils import id_tensor_storage
 
 from ...nn_modules.qlinear import BaseQuantLinear
 from ...utils.device import get_device
@@ -17,6 +16,7 @@ from ...utils.torch import torch_empty_cache
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+from ..ports.runtime import id_tensor_storage
 
 
 _DIFFUSION_GEMMA_MASKS = "__gptqmodel_diffusion_gemma_attention_masks"

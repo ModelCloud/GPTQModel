@@ -148,7 +148,7 @@ class _LastBlockHead:
                 f"{weight.device} as a logits head."
             )
 
-        from transformers.pytorch_utils import Conv1D
+        from ..models.ports.runtime import Conv1D
 
         if isinstance(head, Conv1D):
             # Conv1D stores ``[in, out]`` and computes ``x @ weight + bias``.
@@ -1128,11 +1128,11 @@ class G2PTQProcessor(GPTQProcessor):
     def _orientation(module: torch.nn.Module, grad: torch.Tensor) -> torch.Tensor:
         """Match the row/column orientation ``GPTQ`` uses for this module."""
 
-        import transformers
+        from ..models.ports.runtime import Conv1D
 
         if isinstance(module, torch.nn.Embedding):
             return grad.t()
-        if isinstance(module, transformers.pytorch_utils.Conv1D):
+        if isinstance(module, Conv1D):
             return grad.t()
         return grad
 

@@ -10,7 +10,7 @@ from torch.nn import functional as F
 from ...runtime import DynamicCache, EncoderDecoderCache
 from ...runtime import GenerationMixin
 from ...runtime import create_bidirectional_mask, create_causal_mask
-from transformers.pytorch_utils import Conv1D
+from ...runtime import Conv1D
 from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN

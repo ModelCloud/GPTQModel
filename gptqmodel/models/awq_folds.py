@@ -43,12 +43,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 from torch import nn
-from transformers.pytorch_utils import Conv1D
 
 from ..quantization.awq.fold_rules import gain_width
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.norm_tuning import norm_type_of
 from .module_plan import ModulePlan, ModuleSpec
+from .ports.runtime import Conv1D
 
 
 # The AWQ folds of a concrete layer variant: the role-derived default plus

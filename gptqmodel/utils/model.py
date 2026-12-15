@@ -30,11 +30,8 @@ from typing import Any, Dict, List, Optional, Tuple, Type, Union
 import pcre
 import torch
 import torch.nn as nn
-import transformers
 from packaging import version
 from torch.nn.modules.conv import _ConvNd
-from transformers import PretrainedConfig
-from transformers.pytorch_utils import id_tensor_storage
 
 from gptqmodel_torch.model_nodes import inherit_module_node
 
@@ -47,6 +44,7 @@ from ..models._const import (
     EXPERT_INDEX_PLACEHOLDER,
     SUPPORTS_MODULE_TYPES,
 )
+from ..models.ports.runtime import Conv1D, PretrainedConfig, id_tensor_storage
 from ..nn_modules.qlinear import (
     QZEROS_FORMAT_BUFFER,
     BaseQuantLinear,
@@ -933,7 +931,7 @@ def create_quant_module(
     elif isinstance(submodule, _ConvNd):
         in_features = submodule.in_channels
         out_features = submodule.out_channels
-    elif isinstance(submodule, transformers.Conv1D):
+    elif isinstance(submodule, Conv1D):
         in_features = submodule.weight.shape[0]
         out_features = submodule.weight.shape[1]
     elif isinstance(submodule, BaseQuantLinear):
@@ -1031,7 +1029,7 @@ def create_quant_module(
     if format == FORMAT.VPTQ:
         # Conv1D stores [in, out] in a dense checkpoint. Keep that layout
         # available to the writer after replacing the source projection.
-        new_layer.dense_weight_transposed = isinstance(submodule, transformers.Conv1D) or getattr(
+        new_layer.dense_weight_transposed = isinstance(submodule, Conv1D) or getattr(
             submodule, "dense_weight_transposed", False
         )
     if isinstance(new_layer, TorchQuantEmbeddings):
@@ -3455,7 +3453,7 @@ def apply_dense_module_adapters(model, adapter: Optional[Adapter]) -> int:
     for name, module in model.named_modules():
         if isinstance(module, BaseQuantLinear):
             continue
-        if not isinstance(module, (nn.Linear, transformers.Conv1D)):
+        if not isinstance(module, (nn.Linear, Conv1D)):
             continue
         if getattr(module, "_gptqmodel_dense_adapter", None) is not None:
             continue
