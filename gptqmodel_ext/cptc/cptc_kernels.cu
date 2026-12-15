@@ -5,13 +5,22 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
+
+#if defined(__HIP_PLATFORM_AMD__)
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
+using __nv_bfloat16 = __hip_bfloat16;
+#else
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <type_traits>
 
 namespace {
 
@@ -146,6 +155,68 @@ __global__ void decode_kernel(float* output, const uint8_t* packed, const void* 
     const int index = cptc_index(packed + group * g.block_bytes, pos, g, a0, a1);
     const int64_t scale_index = g.scales_per_block == 1 ? group : group * g.scales_per_block + pos / 64;
     output[i] = lookup[index] * group_scale(scales, scale_index);
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ float load_float(const T* value) {
+  if constexpr (std::is_same_v<T, float>) {
+    return *value;
+  } else if constexpr (std::is_same_v<T, __half>) {
+    return __half2float(*value);
+  } else {
+    return __bfloat162float(*value);
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ void store_double(T* destination, double value) {
+  if constexpr (std::is_same_v<T, float>) {
+    *destination = float(value);
+  } else if constexpr (std::is_same_v<T, __half>) {
+    *destination = __double2half(value);
+  } else {
+    *destination = __double2bfloat16(value);
+  }
+}
+
+template <typename Output, typename Input>
+__global__ void repair_kernel(Output* output, const Input* input, const uint8_t* packed,
+                              const void* table, const int32_t* coeffs, const float* scales,
+                              const float* bias, Geometry g, int rows, int k) {
+  __shared__ float lookup[127];
+  if (threadIdx.x < 2 * g.half_table - 1) {
+    const int i = threadIdx.x;
+    lookup[i] = i < g.half_table ? table_value(table, i, g)
+                                 : -table_value(table, 2 * (g.half_table - 1) - i, g);
+  }
+  __syncthreads();
+  const uint32_t a0 = coeffs[0], a1 = coeffs[1];
+  const int64_t count = int64_t(rows) * g.n;
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
+       i += int64_t(blockDim.x) * gridDim.x) {
+    if (isfinite(load_float(output + i))) continue;
+    const int row = int(i / g.n);
+    const int col = int(i % g.n);
+    const int offset = tile_offset(g, col);
+    double sum = 0.0;
+    for (int group = 0; group < g.groups; ++group) {
+      const int begin = group * g.group_width;
+      const int values = min(g.group_width, k - begin);
+      const int64_t block_group = group_index(g, col, group);
+      const auto* block = packed + block_group * g.block_bytes;
+      const auto* input_row = input + int64_t(row) * k + begin;
+      for (int j = 0; j < values; ++j) {
+        const int index = cptc_index(block, offset + j, g, a0, a1);
+        const int64_t scale_index = g.scales_per_block == 1
+            ? block_group
+            : block_group * g.scales_per_block + (offset + j) / 64;
+        const float weight = lookup[index] * group_scale(scales, scale_index);
+        sum += double(weight) * double(load_float(input_row + j));
+      }
+    }
+    if (bias) sum += double(bias[col]);
+    store_double(output + i, sum);
   }
 }
 
@@ -624,6 +695,73 @@ at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at:
       scales ? scales->data_ptr<float>() : nullptr, g, rows, k, groups_per_split);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return splits == 1 ? output.squeeze(0) : output.sum(0);
+}
+
+template <typename Output, typename Input>
+static void launch_repair(const at::Tensor& output, const at::Tensor& input,
+                          const at::Tensor& packed, const at::Tensor& table,
+                          const at::Tensor& coeffs, const std::optional<at::Tensor>& scales,
+                          const std::optional<at::Tensor>& bias, const Geometry& g,
+                          int rows, int k) {
+  const int64_t count = int64_t(rows) * g.n;
+  const int blocks = int(std::min<int64_t>(4096, (count + kThreads - 1) / kThreads));
+  repair_kernel<Output, Input><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+      reinterpret_cast<Output*>(output.data_ptr()), reinterpret_cast<const Input*>(input.const_data_ptr()),
+      packed.const_data_ptr<uint8_t>(), table.const_data_ptr(), coeffs.const_data_ptr<int32_t>(),
+      scales ? scales->const_data_ptr<float>() : nullptr,
+      bias ? bias->const_data_ptr<float>() : nullptr, g, rows, k);
+}
+
+at::Tensor cptc_repair(const at::Tensor& output, const at::Tensor& input, const at::Tensor& packed,
+                       const at::Tensor& table, const at::Tensor& coeffs,
+                       const std::optional<at::Tensor>& scales, const std::optional<at::Tensor>& bias,
+                       int64_t bits, int64_t depth, int64_t shift, int64_t tile_rows) {
+  TORCH_CHECK(input.is_cuda() && input.dim() == 2 && input.is_contiguous() && input.size(0) > 0,
+              "CPTC repair: expected a contiguous 2-D CUDA input");
+  TORCH_CHECK(output.is_cuda() && output.device() == input.device() && output.is_contiguous(),
+              "CPTC repair: output must be contiguous on the input device");
+  TORCH_CHECK(packed.device() == input.device(),
+              "CPTC repair: packed weights and input must be on the same device");
+  const auto g = geometry(packed, table, coeffs, scales, bits, depth, shift, input.size(1), tile_rows, true);
+  const int rows = int(input.size(0)), k = int(input.size(1));
+  TORCH_CHECK(output.numel() == int64_t(rows) * g.n, "CPTC repair: invalid output shape");
+  const auto supported = [](at::ScalarType type) {
+    return type == at::kFloat || type == at::kHalf || type == at::kBFloat16;
+  };
+  TORCH_CHECK(supported(input.scalar_type()) && supported(output.scalar_type()),
+              "CPTC repair: expected FP32, FP16 or BF16 input and output");
+  if (bias) {
+    TORCH_CHECK(bias->is_cuda() && bias->device() == input.device() && bias->is_contiguous() &&
+                bias->scalar_type() == at::kFloat && bias->dim() == 1 && bias->size(0) == g.n,
+                "CPTC repair: bias must be a contiguous FP32 vector of out_features on the input device");
+  }
+  const c10::cuda::CUDAGuard guard(packed.device());
+#define CPTC_REPAIR_DISPATCH_OUTPUT(InputT)                                                              \
+  switch (output.scalar_type()) {                                                                        \
+    case at::kFloat:                                                                                     \
+      launch_repair<float, InputT>(output, input, packed, table, coeffs, scales, bias, g, rows, k);      \
+      break;                                                                                             \
+    case at::kHalf:                                                                                      \
+      launch_repair<__half, InputT>(output, input, packed, table, coeffs, scales, bias, g, rows, k);     \
+      break;                                                                                             \
+    case at::kBFloat16:                                                                                  \
+      launch_repair<__nv_bfloat16, InputT>(output, input, packed, table, coeffs, scales, bias, g, rows, k); \
+      break;                                                                                             \
+  }
+  switch (input.scalar_type()) {
+    case at::kFloat:
+      CPTC_REPAIR_DISPATCH_OUTPUT(float);
+      break;
+    case at::kHalf:
+      CPTC_REPAIR_DISPATCH_OUTPUT(__half);
+      break;
+    case at::kBFloat16:
+      CPTC_REPAIR_DISPATCH_OUTPUT(__nv_bfloat16);
+      break;
+  }
+#undef CPTC_REPAIR_DISPATCH_OUTPUT
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return output;
 }
 
 at::Tensor cptc_prepare_encode_table(const at::Tensor& decoded, int64_t bits) {

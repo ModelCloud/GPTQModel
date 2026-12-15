@@ -33,7 +33,7 @@ def _device_flags():
 _EXTENSION = TorchOpsJitExtension(
     name="gptqmodel_cptc_ops",
     namespace="gptqmodel_cptc",
-    required_ops=("decode", "mma", "encode", "encode_parity", "prepare_encode_table"),
+    required_ops=("decode", "mma", "repair", "encode", "encode_parity", "prepare_encode_table"),
     sources=_sources,
     build_root_env="GPTQMODEL_CPTC_BUILD_ROOT",
     default_build_root=lambda: default_torch_ops_build_root("cptc"),

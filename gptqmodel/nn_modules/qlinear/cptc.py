@@ -62,6 +62,23 @@ class CPTCPackResult(NamedTuple):
     signs: Tuple[torch.Tensor, ...] = ()
 
 
+def _repair_nonfinite_torch(output, x, weight, bias):
+    """Recompute only nonfinite entries in FP64 for a dense fallback tile."""
+    flat_out = output.reshape(-1, output.shape[-1])
+    bad = ~torch.isfinite(flat_out)
+    if not bool(bad.any()):
+        return output
+    bad_rows = bad.any(dim=1)
+    flat_x = x.reshape(-1, x.shape[-1])
+    reference = flat_x[bad_rows].double() @ weight.double().T
+    if bias is not None:
+        reference = reference + bias.to(device=reference.device, dtype=torch.float64)
+    reference = reference.to(flat_out.dtype)
+    repaired = flat_out.clone()
+    repaired[bad_rows] = torch.where(bad[bad_rows], reference, flat_out[bad_rows])
+    return repaired.reshape(output.shape)
+
+
 def encode_cptc_pack(job: CPTCPackJob) -> CPTCPackResult:
     """Encode one CPTC weight; the process-pool entry point.
 
@@ -347,6 +364,12 @@ class CPTCLinear(WeightOnlyQuantLinear):
             return self.cptc_scale_bits[tiles].view(torch.float32)
         return None
 
+    def _repair_scales(self):
+        if self.codebook_format == CPTC_CODEBOOK_INSTREAM:
+            anchor = self.cptc_scale_anchor_bits.view(torch.float32)
+            return decode_scale_codes(packed_scale_codes(self.cptc_packed, self.bits), anchor)
+        return self._scale_values()
+
     @torch.no_grad()
     def dequantize_weight(self, *, device=None, dtype=torch.float32):
         """Return a dense [out_features, in_features] matrix for explicit export."""
@@ -397,27 +420,51 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     use_mma = (not torch.cuda.is_current_stream_capturing()
                                and bool(activations.abs().amax() <= torch.finfo(x.dtype).max))
         if use_mma:
+            mma_input = activations.to(x.dtype).reshape(rows, self.in_features).contiguous()
             output = ops.mma(
-                activations.to(x.dtype).reshape(rows, self.in_features).contiguous(), self.cptc_packed, self.cptc_table,
+                mma_input, self.cptc_packed, self.cptc_table,
                 self.cptc_coeffs, self._scale_values(), self.bits,
                 self.spec.trellis_depth, self.spec.shift, self.tile_rows,
             )
+            bias32 = None if bias is None else bias.to(device=x.device, dtype=torch.float32).contiguous()
             if bias is not None:
-                output = output + bias.float()
+                output = output + bias32
+            output = ops.repair(
+                output.contiguous(), mma_input, self.cptc_packed, self.cptc_table,
+                self.cptc_coeffs, self._repair_scales(), bias32, self.bits,
+                self.spec.trellis_depth, self.spec.shift, self.tile_rows,
+            )
             output = output.reshape(*x.shape[:-1], self.out_features)
         else:
             # Process the out_features axis in tiles so even a wide prefill
             # only holds a bounded dense FP32 weight scratch tile at a time.
             tile_values = (1 << 22) if ops is not None else (1 << 18)
             tile_rows = max(1, tile_values // (self.in_features * self.tile_rows)) * self.tile_rows
+            native_repair = (
+                ops is not None
+                and self.cptc_packed.device == x.device
+                and not (torch.is_grad_enabled() and x.requires_grad)
+            )
             tiles = []
             for start in range(0, self.out_features, tile_rows):
                 end = min(start + tile_rows, self.out_features)
                 weight = self._decode_rows(start, end, x.device, ops)
                 tile_bias = bias[start:end] if bias is not None else None
-                tiles.append(linear_wide_bias(activations, weight, tile_bias))
+                tile = linear_wide_bias(activations, weight, tile_bias)
+                if not native_repair:
+                    tile = _repair_nonfinite_torch(tile, activations, weight, tile_bias)
+                tiles.append(tile)
                 del weight
             output = tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-1)
+            if native_repair:
+                bias32 = None if bias is None else bias.to(device=x.device, dtype=torch.float32).contiguous()
+                flat_input = activations.reshape(rows, self.in_features).contiguous()
+                flat_output = output.contiguous().reshape(rows, self.out_features)
+                output = ops.repair(
+                    flat_output, flat_input, self.cptc_packed, self.cptc_table,
+                    self.cptc_coeffs, self._repair_scales(), bias32, self.bits,
+                    self.spec.trellis_depth, self.spec.shift, self.tile_rows,
+                ).reshape(*x.shape[:-1], self.out_features)
         if self.yaqa:
             output = hadamard(output.float(), transpose=True) * self.cptc_output_signs.to(x.device)
             if self.bias is not None:
