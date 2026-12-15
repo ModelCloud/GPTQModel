@@ -256,7 +256,8 @@ __global__ void Marlin(
     bool use_atomic_add,   // whether to use atomic add to reduce
     bool use_fp32_reduce,  // whether to use fp32 global reduce
     int max_shared_mem,
-    int bias_logical_n) {
+    int bias_logical_n,
+    bool bias_is_fp32) {
   // Hybrid schedule (vllm-project/vllm#24722). While there are more output
   // tiles than threadblocks, each threadblock first takes whole tiles (all of
   // K, no cross-block reduction): part 1. The remaining tiles, part 2, are
@@ -1733,12 +1734,16 @@ __global__ void Marlin(
 
       if (has_bias && last) {
         __syncthreads();
-        // The caller passes the checkpoint-order FP32 bias of logical width N.
-        // Map each padded Marlin tile column back through the fixed 32-column
-        // permutation here, after the last K slice, so the host never builds a
-        // per-forward permuted operand. Columns whose canonical index falls in
-        // the padded tail read zero, matching the previous zero-padded operand.
-        const float* b_bias_f32 = reinterpret_cast<const float*>(b_bias_ptr);
+        // The caller passes the checkpoint-order bias at its logical width,
+        // either FP32 or the activation dtype. Map each padded Marlin tile
+        // column back through the fixed 32-column permutation here, after the
+        // last K slice, so the host never builds a per-forward permuted or
+        // widened operand. Columns whose canonical index falls in the padded
+        // tail read zero, matching the previous zero-padded operand.
+        const float* b_bias_f32 =
+            bias_is_fp32 ? reinterpret_cast<const float*>(b_bias_ptr) : nullptr;
+        const scalar_t* b_bias_act =
+            bias_is_fp32 ? nullptr : reinterpret_cast<const scalar_t*>(b_bias_ptr);
         if (threadIdx.x < 16 * thread_n_blocks / 8) {
           const int col0 = 8 * threadIdx.x;
           const int p0 = (thread_n_blocks * 16) * slice_col + col0;
@@ -1750,7 +1755,12 @@ __global__ void Marlin(
             // Inverse of the host-side ``scale_perm_single`` order:
             // src = 2 * (j / 8) + (j % 2) + 8 * ((j % 8) / 2).
             const int q = (p & ~31) + 2 * (j >> 3) + (j & 1) + 8 * ((j & 7) >> 1);
-            bias_stage[col0 + e] = q < bias_logical_n ? b_bias_f32[q] : 0.0f;
+            if (q < bias_logical_n) {
+              bias_stage[col0 + e] =
+                  bias_is_fp32 ? b_bias_f32[q] : Dtype::num2float(b_bias_act[q]);
+            } else {
+              bias_stage[col0 + e] = 0.0f;
+            }
           }
         }
       }

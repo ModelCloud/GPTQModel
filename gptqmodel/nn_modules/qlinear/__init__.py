@@ -213,8 +213,15 @@ def input_rows(x: t.Tensor) -> int:
     """
 
     shape = x.shape
-    if len(shape) == 0:
+    rank = len(shape)
+    if rank == 0:
         raise ValueError("Linear input must have at least one dimension")
+    if rank == 1:
+        return 1
+    if rank == 2:
+        return shape[0]
+    if rank == 3:
+        return shape[0] * shape[1]
     return math.prod(shape[:-1])
 
 

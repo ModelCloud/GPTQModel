@@ -82,6 +82,38 @@ __global__ void MarlinDefault(MARLIN_KERNEL_PARAMS){};
 
 using MarlinFuncPtr = void (*)(MARLIN_KERNEL_PARAMS);
 
+// ``cudaFuncSetAttribute`` is a runtime API call that configures a static
+// per-device kernel limit; calling it before every launch costs about a
+// microsecond and shows up in decode dispatch.  Remember the largest dynamic
+// shared-memory limit requested for each (device, kernel) pair and only raise
+// it again when a launch needs more.
+struct MarlinFuncAttrEntry {
+  MarlinFuncPtr kernel;
+  int device;
+  int max_shared_mem;
+};
+
+void set_marlin_max_shared_mem(MarlinFuncPtr kernel, int device,
+                               int max_shared_mem) {
+  static std::mutex mutex;
+  static std::vector<MarlinFuncAttrEntry> cache;
+  std::lock_guard<std::mutex> lock(mutex);
+  for (auto& entry : cache) {
+    if (entry.kernel == kernel && entry.device == device) {
+      if (entry.max_shared_mem >= max_shared_mem) {
+        return;
+      }
+      cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                           max_shared_mem);
+      entry.max_shared_mem = max_shared_mem;
+      return;
+    }
+  }
+  cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                       max_shared_mem);
+  cache.push_back({kernel, device, max_shared_mem});
+}
+
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
 
 __global__ void permute_cols_kernel(int4 const* __restrict__ a_int4_ptr,
@@ -855,7 +887,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
                int group_size, int dev, cudaStream_t stream, int thread_k_init,
                int thread_n_init, int num_threads_init, int sms,
                bool use_atomic_add, bool use_fp32_reduce, bool is_zp_float,
-               int bias_logical_n) {
+               int bias_logical_n, bool bias_is_fp32) {
   if (has_zp) {
     TORCH_CHECK(
         q_type == vllm::kU4 || q_type == vllm::kU8,
@@ -1104,8 +1136,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
                   ", num_threads = ", num_threads, ", num_bits = ", num_bits);
     }
 
-    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                         max_shared_mem_new);
+    set_marlin_max_shared_mem(kernel, dev, max_shared_mem_new);
 
     bool part_use_atomic_add =
         use_atomic_add && div_ceil(prob_m_split, 64) * prob_n <= 2048;
@@ -1116,7 +1147,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
         A_ptr, B_ptr, C_ptr, C_tmp_ptr, bias_ptr, s_ptr, s2_ptr, zp_ptr,
         g_idx_ptr, num_groups,
         prob_m_split, prob_n, prob_k, lda, locks, has_bias, part_use_atomic_add,
-        use_fp32_reduce, max_shared_mem_new, bias_logical_n);
+        use_fp32_reduce, max_shared_mem_new, bias_logical_n, bias_is_fp32);
     // clang-format on
 
     A_ptr += static_cast<int64_t>(prob_m_split) * (lda / 8);
@@ -1437,9 +1468,10 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
                 "b_bias.size(0) must be in (0, size_n]");
     TORCH_CHECK(b_bias.stride(0) == 1, "b_bias.stride(0) != 1");
     // The epilogue adds the bias to its FP32 accumulator before the visible
-    // cast, so an FP32 operand is what keeps a checkpoint value the activation
-    // dtype cannot hold finite. The kernel stages it as FP32 either way; a
-    // half/bfloat16 operand is widened here so existing callers keep working.
+    // cast, so an FP32 operand keeps a checkpoint value the activation dtype
+    // cannot hold finite. An activation-dtype operand is widened by the kernel
+    // while it stages the bias, which avoids allocating and casting a temporary
+    // bias vector on every forward.
     TORCH_CHECK(b_bias.scalar_type() == at::ScalarType::Float ||
                     b_bias.scalar_type() == a.scalar_type(),
                 "b_bias must be float32 or the activation dtype");
@@ -1447,15 +1479,8 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
     b_bias = torch::empty({0}, options_fp32);
   }
   const int bias_logical_n = has_bias ? static_cast<int>(b_bias.size(0)) : 0;
-  // The kernel stages and adds the bias in FP32. A half/bfloat16 caller is
-  // widened once, per call; the widening is a temporary operand and never
-  // replaces the caller's buffer.
-  torch::Tensor bias_f32;
-  if (has_bias && b_bias.scalar_type() != at::ScalarType::Float) {
-    bias_f32 = b_bias.to(at::ScalarType::Float);
-  } else {
-    bias_f32 = b_bias;
-  }
+  const bool bias_is_fp32 =
+      has_bias && b_bias.scalar_type() == at::ScalarType::Float;
 
   torch::Tensor b_zeros;
   if (b_zeros_or_none.has_value()) {
@@ -1527,9 +1552,6 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
   if (c_or_none.has_value()) c.record_stream(stream);
   if (c_tmp_or_none.has_value()) c_tmp.record_stream(stream);
   if (a_tmp_or_none.has_value()) a_tmp.record_stream(stream);
-  // A half/bfloat16 bias produces a short-lived FP32 widening here; record it
-  // so it cannot be recycled while the asynchronous launch still reads it.
-  if (has_bias) bias_f32.record_stream(stream);
   #if MARLIN_ENABLE_FP16
   if (a.scalar_type() == at::ScalarType::Half) {
     void* scales_ptr;
@@ -1554,14 +1576,15 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
     marlin::marlin_mm<half>(
         a.data_ptr<at::Half>(), b_q_weight.data_ptr(), c.data_ptr<at::Half>(),
         c_tmp.data_ptr<float>(),
-        static_cast<void*>(bias_f32.data_ptr()), scales_ptr,
+        static_cast<void*>(b_bias.data_ptr()), scales_ptr,
         global_scale.data_ptr<float>(), b_zeros.data_ptr(), g_idx.data_ptr(),
         perm.data_ptr(), a_tmp.data_ptr<at::Half>(), kernel_size_m,
         kernel_size_n, kernel_size_k, kernel_lda, workspace.data_ptr(),
         b_q_type, has_bias, has_act_order,
         is_k_full, has_zp, num_groups, group_size, dev,
         stream, thread_k, thread_n, num_threads, sms,
-        use_atomic_add, use_fp32_reduce, is_zp_float, bias_logical_n);
+        use_atomic_add, use_fp32_reduce, is_zp_float, bias_logical_n,
+        bias_is_fp32);
     return c;
   }
   #endif
@@ -1591,14 +1614,15 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
     marlin::marlin_mm<nv_bfloat16>(
         a.data_ptr<at::BFloat16>(), b_q_weight.data_ptr(),
         c.data_ptr<at::BFloat16>(), c_tmp.data_ptr<float>(),
-        static_cast<void*>(bias_f32.data_ptr()), scales_ptr,
+        static_cast<void*>(b_bias.data_ptr()), scales_ptr,
         global_scale.data_ptr<float>(), b_zeros.data_ptr(),
         g_idx.data_ptr(), perm.data_ptr(), a_tmp.data_ptr<at::BFloat16>(),
         kernel_size_m, kernel_size_n, kernel_size_k, kernel_lda,
         workspace.data_ptr(), b_q_type,
         has_bias, has_act_order, is_k_full, has_zp, num_groups, group_size, dev,
         stream, thread_k, thread_n, num_threads, sms,
-        use_atomic_add, use_fp32_reduce, is_zp_float, bias_logical_n);
+        use_atomic_add, use_fp32_reduce, is_zp_float, bias_logical_n,
+        bias_is_fp32);
     return c;
   }
   #endif
