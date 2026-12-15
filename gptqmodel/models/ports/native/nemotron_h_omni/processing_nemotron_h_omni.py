@@ -20,7 +20,7 @@ from typing import Union
 
 import numpy as np
 
-from transformers.audio_utils import load_audio
+from ...runtime import load_audio
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import ImageInput
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin

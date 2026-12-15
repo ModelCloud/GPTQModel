@@ -22,7 +22,6 @@ import numpy as np
 import pcre
 import torch
 from PIL import Image
-from transformers.audio_utils import spectrogram, window_function
 from transformers.image_processing_utils import BaseImageProcessor, BatchFeature
 from transformers.image_transforms import to_channel_dimension_format
 from transformers.image_utils import (
@@ -37,7 +36,7 @@ from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
-from ..runtime import TensorType, is_torch_device, is_torch_dtype, requires_backends
+from ..runtime import TensorType, is_torch_device, is_torch_dtype, requires_backends, spectrogram, window_function
 
 
 def recursive_converter(converter, value):

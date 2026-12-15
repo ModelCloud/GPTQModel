@@ -19,7 +19,7 @@ Processor class for Qwen2Audio.
 
 import numpy as np
 
-from transformers.audio_utils import AudioInput
+from ...runtime import AudioInput
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
 from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
