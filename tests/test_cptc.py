@@ -505,6 +505,39 @@ def test_native_linear_matches_fp64_and_keeps_packed_state(cptc_gpu, dtype, rows
     assert not any(isinstance(value, torch.Tensor) for value in vars(layer).values())
 
 
+@pytest.mark.parametrize("output_dtype", (torch.float32, torch.float16, torch.bfloat16))
+@pytest.mark.parametrize("input_dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_native_decode_and_repair_round_to_output_dtype(cptc_gpu, input_dtype, output_dtype):
+    device, ops = cptc_gpu
+    spec = CPTCSpec(bits=4, trellis_depth=8, block_size=128)
+    k, n, rows = 147, 5, 3
+    packed, table, coeffs, scales = _operands(spec, k, n)
+    packed, table, coeffs, scales = (t.to(device) for t in (packed, table, coeffs, scales))
+    expected_weight = _decode_oracle(
+        packed.cpu(), table.cpu(), coeffs.cpu(), scales.cpu(), spec, k,
+    )
+    decoded = ops.decode(
+        packed, table, coeffs, scales, spec.bits, spec.trellis_depth, spec.shift, k,
+    )
+    torch.testing.assert_close(decoded.cpu(), expected_weight, atol=0, rtol=0)
+
+    rng = torch.Generator().manual_seed(917)
+    x = (torch.randn((rows, k), generator=rng) * 0.125).to(
+        device=device, dtype=input_dtype,
+    ).contiguous()
+    bias = torch.randn(n, generator=rng).to(device).contiguous()
+    output = torch.full((rows, n), float("inf"), dtype=output_dtype, device=device)
+    repaired = ops.repair(
+        output, x, packed, table, coeffs, scales, bias,
+        spec.bits, spec.trellis_depth, spec.shift,
+    )
+    expected = (
+        x.cpu().double() @ expected_weight.double().T + bias.cpu().double()
+    ).to(output_dtype)
+    assert repaired.dtype == output_dtype
+    torch.testing.assert_close(repaired.cpu(), expected, atol=0, rtol=0)
+
+
 def test_cptc_storage_device_resolution_is_explicit():
     cpu = torch.device("cpu")
     cuda0 = torch.device("cuda:0")
