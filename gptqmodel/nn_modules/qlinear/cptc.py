@@ -409,18 +409,27 @@ class CPTCLinear(WeightOnlyQuantLinear):
                         and self.in_features == 4096 and self.out_features in (4096, 11008)
                         and cuda_capability(x.device) == (8, 9)
             )
-        if use_mma and self.yaqa and x.dtype == torch.float16:
-            # A finite FP16 row can rotate beyond FP16 before its weights
-            # scale the product. Captured or compiled calls cannot branch
-            # on a device scalar, so they use the wide decode directly.
+        mma_input = None
+        if use_mma and self.yaqa:
+            # A finite row can rotate beyond the activation dtype's range or
+            # lose a nonzero component to underflow before its weights scale
+            # the product. Captured or compiled calls cannot branch on a
+            # device scalar, so they use the wide decode directly.
             if torch.compiler.is_compiling():
                 use_mma = False
             else:
                 with tensor_device_context(x):
-                    use_mma = (not torch.cuda.is_current_stream_capturing()
-                               and bool(activations.abs().amax() <= torch.finfo(x.dtype).max))
+                    use_mma = not torch.cuda.is_current_stream_capturing()
+                    if use_mma:
+                        mma_input = activations.to(x.dtype)
+                        use_mma = bool(
+                            torch.isfinite(mma_input).all()
+                            and not ((activations != 0) & (mma_input == 0)).any()
+                        )
         if use_mma:
-            mma_input = activations.to(x.dtype).reshape(rows, self.in_features).contiguous()
+            if mma_input is None:
+                mma_input = activations.to(x.dtype)
+            mma_input = mma_input.reshape(rows, self.in_features).contiguous()
             output = ops.mma(
                 mma_input, self.cptc_packed, self.cptc_table,
                 self.cptc_coeffs, self._scale_values(), self.bits,

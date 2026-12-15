@@ -745,6 +745,58 @@ def test_yaqa_fp16_rotation_keeps_finite_projection(device, request, monkeypatch
         assert len(mma_calls) == 1
 
 
+@pytest.mark.parametrize(("dtype", "value", "scale"), (
+    (torch.float16, 2.0**-24, 2.0**22),
+    (torch.bfloat16, 2.0**-132, 2.0**127),
+))
+@pytest.mark.parametrize("rows", (1, 16, 17))
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_yaqa_underflowing_rotation_uses_wide_path(device, rows, dtype, value, scale, request, monkeypatch):
+    mma_calls = []
+    if device == "cuda":
+        device, ops = request.getfixturevalue("cptc_gpu")
+        mma = ops.mma
+
+        def record(*args):
+            mma_calls.append(1)
+            return mma(*args)
+
+        monkeypatch.setattr(ops, "mma", record)
+
+    layer = CPTCLinear(4, 64, 32, yaqa=True, codebook_format=CPTC_CODEBOOK_E2M5).to(device)
+    layer.cptc_table.fill_(32)
+    layer.cptc_packed.zero_()
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), device=device))
+    layer.cptc_scale_bits.fill_(torch.tensor(scale).view(torch.int32).item())
+    layer.cptc_input_signs.fill_(1)
+    layer.cptc_output_signs.fill_(1)
+    layer.post_init()
+
+    # A one-hot row rotates into 1/sqrt(64) of its value in every component.
+    # That underflows to zero in the activation dtype, while the weight scale
+    # restores a finite, representable projection.
+    onehot = torch.zeros((rows, 64), dtype=dtype, device=device)
+    onehot[:, 0] = value
+    expected = torch.zeros((rows, 32), dtype=dtype)
+    expected[:, 0] = math.sqrt(32 * 64) * scale * value
+    with torch.inference_mode():
+        actual = layer(onehot)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=2e-3, atol=2e-3)
+
+    if torch.device(device).type != "cuda":
+        return
+    assert mma_calls == []
+    if rows > 16:
+        return
+    # A constant row keeps its rotated component representable, so it still
+    # takes the native matrix-unit path and produces the same projection.
+    control = torch.full((rows, 64), value, dtype=dtype, device=device)
+    with torch.inference_mode():
+        control_output = layer(control)
+    torch.testing.assert_close(control_output.cpu(), expected, rtol=2e-3, atol=2e-3)
+    assert len(mma_calls) == 1
+
+
 def test_effective_bits_matches_paper_design_point(cptc_gpu):
     device, ops = cptc_gpu
     spec = CPTCSpec(bits=4, block_size=256)
