@@ -1109,16 +1109,23 @@ if tl is not None:
             pos = 128 + blocks * 16 + t
             offset = (kvrow.to(tl.int64) * tail_stride + t * D)[:, None] + col[None, :]
             if len(APPEND):
-                new_k, new_v, out_k, out_v, kb, kh, kd, vb, vh, vd, IN_PLACE, SHIFT, OUT_STRIDE = APPEND
+                if len(APPEND) == 7:
+                    new_k, new_v, out_k, out_v, IN_PLACE, SHIFT, OUT_STRIDE = APPEND
+                else:
+                    new_k, new_v, out_k, out_v, IN_PLACE, SHIFT, OUT_STRIDE, kb, kh, kd, vb, vh, vd = APPEND
                 old = t < tail - 1
                 added = (t == tail - 1)[:, None]
                 k = tl.load(TK + offset + SHIFT * D, old[:, None], 0)
                 v = tl.load(TV + offset + SHIFT * D, old[:, None], 0)
                 if (split - 128 // T) == (tail - 1) // T:
-                    batch = (kvrow // (QH // GROUP)).to(tl.int64)
-                    head = (kvrow % (QH // GROUP)).to(tl.int64)
-                    key = tl.load(new_k + batch * kb + head * kh + col * kd)
-                    value = tl.load(new_v + batch * vb + head * vh + col * vd)
+                    if len(APPEND) == 7:
+                        key = tl.load(new_k + kvrow.to(tl.int64) * D + col)
+                        value = tl.load(new_v + kvrow.to(tl.int64) * D + col)
+                    else:
+                        batch = (kvrow // (QH // GROUP)).to(tl.int64)
+                        head = (kvrow % (QH // GROUP)).to(tl.int64)
+                        key = tl.load(new_k + batch * kb + head * kh + col * kd)
+                        value = tl.load(new_v + batch * vb + head * vh + col * vd)
                     k = tl.where(added, key[None, :], k)
                     v = tl.where(added, value[None, :], v)
                     if IN_PLACE:
@@ -1684,7 +1691,7 @@ def _packed_attention(
                 stream,
                 device,
             )
-        tail_len = tail["k"].shape[-2] + 1 - append[11] if append else tail["k"].shape[-2]
+        tail_len = tail["k"].shape[-2] + 1 - append[5] if append else tail["k"].shape[-2]
         tail_stride = tail["k"].stride(1)
         group = qheads // heads
         mask_tensor = mask if mask is not None else query

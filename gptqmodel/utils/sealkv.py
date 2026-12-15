@@ -248,6 +248,17 @@ def _packed_group_view(group, fields):
     return None
 
 
+def _decode_append(key, value, new_tail, in_place, shift, out_stride):
+    if key.is_contiguous() and value.is_contiguous():
+        return key, value, new_tail["k"], new_tail["v"], in_place, shift, out_stride
+    return (
+        key, value, new_tail["k"], new_tail["v"],
+        in_place, shift, out_stride,
+        key.stride(0), key.stride(1), key.stride(3),
+        value.stride(0), value.stride(1), value.stride(3),
+    )
+
+
 class _SealKVState(_TurboQuantState):
     """Immutable codec tensors and attention workspace owned by one cache."""
 
@@ -748,11 +759,8 @@ class SealKVLayer(TurboQuantLayer):
             else:
                 new_tail = _DenseTail(reserved, tokens + 1)
                 out_stride = self.window * dim
-            append = (
-                key, value, new_tail["k"], new_tail["v"],
-                key.stride(0), key.stride(1), key.stride(3),
-                value.stride(0), value.stride(1), value.stride(3),
-                reserved is not None, 0, out_stride,
+            append = _decode_append(
+                key, value, new_tail, reserved is not None, 0, out_stride,
             )
             arena = self._arena
         elif (
@@ -786,11 +794,8 @@ class SealKVLayer(TurboQuantLayer):
                 next_key, next_value = scratch.unbind()
                 new_tail = {"k": next_key, "v": next_value}
                 out_stride = length * dim
-            append = (
-                key, value, new_tail["k"], new_tail["v"],
-                key.stride(0), key.stride(1), key.stride(3),
-                value.stride(0), value.stride(1), value.stride(3),
-                False, self.block_size, out_stride,
+            append = _decode_append(
+                key, value, new_tail, False, self.block_size, out_stride,
             )
             chunks = chunks[:-1] + [_ArenaBlock(self._arena, used), tail]
             arena = self._arena
