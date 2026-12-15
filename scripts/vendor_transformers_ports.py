@@ -410,6 +410,28 @@ RUNTIME_MOVES = {
     "transformers.video_processing_utils": ({"BaseVideoProcessor"}, "runtime"),
     "transformers.feature_extraction_utils": ({"BatchFeature", "FeatureExtractionMixin"}, "runtime"),
     "transformers.feature_extraction_sequence_utils": ({"SequenceFeatureExtractor"}, "runtime"),
+    "transformers.tokenization_utils_base": (
+        {
+            "AddedToken",
+            "AudioInput",
+            "BatchEncoding",
+            "EncodedInput",
+            "EncodedInputPair",
+            "PaddingStrategy",
+            "PreTokenizedInput",
+            "PreTokenizedInputPair",
+            "PreTrainedTokenizerBase",
+            "TOKENIZER_CONFIG_FILE",
+            "TextInput",
+            "TextInputPair",
+            "TruncationStrategy",
+            "_get_prepend_scheme",
+        },
+        "runtime",
+    ),
+    "transformers.tokenization_utils_tokenizers": ({"AddedToken", "TokenizersBackend"}, "runtime"),
+    "transformers.tokenization_python": ({"PreTrainedTokenizer", "PythonBackend"}, "runtime"),
+    "transformers.tokenization_utils": ({"AddedToken", "PreTrainedTokenizer"}, "runtime"),
     "transformers.cache_utils": (None, "runtime"),
     "transformers.generation": (None, "runtime"),
     "transformers.generation.configuration_utils": (None, "runtime"),
@@ -506,7 +528,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|image_transforms|image_processing_utils|image_processing_base|image_processing_backends|video_utils|video_processing_utils|audio_utils|processing_utils|feature_extraction_utils|feature_extraction_sequence_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|image_transforms|image_processing_utils|image_processing_base|image_processing_backends|video_utils|video_processing_utils|audio_utils|processing_utils|feature_extraction_utils|feature_extraction_sequence_utils|tokenization_utils_base|tokenization_utils_tokenizers|tokenization_python|tokenization_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

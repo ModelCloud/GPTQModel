@@ -16,7 +16,7 @@ import json
 import os
 from shutil import copyfile
 
-from transformers.tokenization_python import PreTrainedTokenizer
+from ..runtime import PreTrainedTokenizer
 
 
 class InternLMTokenizer(PreTrainedTokenizer):

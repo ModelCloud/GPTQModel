@@ -20,7 +20,7 @@ from ...runtime import ImageInput, make_flat_list_of_images
 from ...runtime import BatchFeature, ProcessorMixin
 from ...runtime import ProcessingKwargs
 from ...runtime import Unpack
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
+from ...runtime import PreTokenizedInput, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import VideoInput, make_batched_videos

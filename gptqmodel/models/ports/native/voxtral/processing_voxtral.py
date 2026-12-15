@@ -42,7 +42,7 @@ from ...runtime import BatchFeature
 from ...runtime import ProcessorMixin
 from ...runtime import AudioKwargs, ProcessingKwargs
 from ...runtime import Unpack
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
+from ...runtime import PreTokenizedInput, TextInput
 from ...runtime import _get_template_variables
 
 

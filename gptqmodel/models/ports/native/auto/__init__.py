@@ -507,8 +507,7 @@ def _tokenizer_by_name(name):
     """Vendored/framework tokenizer class for a declared name (Transformers 5.23
     ``tokenizer_class_from_name`` aliases), or None. Never ``transformers.models``."""
 
-    from transformers.tokenization_utils_base import PreTrainedTokenizerBase
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    from ...runtime import PreTrainedTokenizerBase, TokenizersBackend
 
     if not isinstance(name, str) or not name.isidentifier():
         return None
@@ -549,7 +548,7 @@ def _prefer_fast_tokenizer(tokenizer_class, use_fast):
         # The package alias for ``LlamaTokenizerFast`` is the slow class, while
         # Transformers builds its tokenizer backend from the SentencePiece
         # model. Match AutoTokenizer's default for these checkpoints (#9266).
-        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        from ...runtime import TokenizersBackend
 
         return TokenizersBackend
     return tokenizer_class
@@ -585,7 +584,7 @@ class NativeTokenizer:
 
         import fnmatch
 
-        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        from ...runtime import TokenizersBackend
 
         selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
         tokenizer_config = _checkpoint_json(model_id_or_path, "tokenizer_config.json", **selection)
@@ -684,7 +683,7 @@ class NativeTokenizer:
                 )
         tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
         if type(tokenizer) is not tokenizer_class:
-            from transformers.tokenization_utils_tokenizers import TokenizersBackend
+            from ...runtime import TokenizersBackend
 
             if type(tokenizer) is TokenizersBackend:
                 tokenizer_class = TokenizersBackend

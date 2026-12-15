@@ -14,9 +14,17 @@
 """Processor class for Apertus 1.5."""
 
 import numpy as np
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
-from ..runtime import AudioInput, ImageInput, MultiModalData, ProcessorMixin, auto_docstring, requires
+from ..runtime import (
+    AudioInput,
+    ImageInput,
+    MultiModalData,
+    PreTokenizedInput,
+    ProcessorMixin,
+    TextInput,
+    auto_docstring,
+    requires,
+)
 
 
 @auto_docstring(custom_intro="Constructs an Apertus 1.5 processor for text, images, and audio.")

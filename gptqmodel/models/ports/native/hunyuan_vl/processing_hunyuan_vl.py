@@ -19,7 +19,7 @@ from ...runtime import ImageInput
 from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData, ProcessingKwargs
 from ...runtime import Unpack
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
+from ...runtime import PreTokenizedInput, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr

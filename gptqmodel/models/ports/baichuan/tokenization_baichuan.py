@@ -26,12 +26,10 @@ import os
 from shutil import copyfile
 from typing import Any, Dict, Optional, Tuple
 
-from transformers import AddedToken, PreTrainedTokenizer
-
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 from gptqmodel_torch.tokenization.special_tokens import SentencePieceSpecialTokensMixin
 
-from ..runtime import logging
+from ..runtime import AddedToken, PreTrainedTokenizer, logging
 
 
 logger = logging.get_logger(__name__)

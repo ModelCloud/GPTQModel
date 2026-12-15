@@ -24,7 +24,7 @@ import numpy as np
 from tokenizers import AddedToken, Tokenizer, decoders, pre_tokenizers, processors
 from tokenizers.models import BPE
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from ...runtime import TokenizersBackend
 from ...runtime import to_py_obj
 from ...runtime import logging
 from .english_normalizer import BasicTextNormalizer, EnglishTextNormalizer

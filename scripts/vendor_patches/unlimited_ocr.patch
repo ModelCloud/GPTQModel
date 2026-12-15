@@ -136,6 +136,6 @@
 -from ...runtime import MultiModalData, ProcessorMixin
 +from ...runtime import ProcessorMixin
 +from ...runtime import MultiModalData
- from transformers.tokenization_utils_base import TextInput
+ from ...runtime import TextInput
  from ...runtime import auto_docstring
  

@@ -5,12 +5,9 @@
 import os
 from typing import Dict, List, Optional, Union
 
-from transformers import PreTrainedTokenizer
-from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
-
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 
-from ..runtime import PaddingStrategy
+from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PreTrainedTokenizer
 
 
 class SPTokenizer:

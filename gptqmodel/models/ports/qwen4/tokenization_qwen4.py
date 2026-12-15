@@ -4,8 +4,6 @@
 
 from posixpath import join
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend as _RustTokenizersBackend
-
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
     _native_decoder_builder,
@@ -14,6 +12,7 @@ from gptqmodel_torch.tokenization.qwen_calibration import OwnedQwenTokenizer
 from gptqmodel_torch.tokenization.saved_graph_encode import saved_graph_supported
 
 from ..native.auto import get_tokenizer_config
+from ..runtime import TokenizersBackend as _RustTokenizersBackend
 
 
 class TokenizersBackend(OwnedQwenTokenizer, _RustTokenizersBackend):

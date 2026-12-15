@@ -5,7 +5,6 @@
 from functools import partial
 
 from tokenizers import decoders, models
-from transformers.tokenization_utils_tokenizers import TokenizersBackend as _RustTokenizersBackend
 
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
@@ -16,6 +15,8 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     _supports_compact_decode,
 )
 from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
+
+from ..runtime import TokenizersBackend as _RustTokenizersBackend
 
 
 def _native_decoder_builders():

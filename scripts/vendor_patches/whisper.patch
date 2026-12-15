@@ -120,7 +120,7 @@
 @@ -25,7 +25,8 @@
  from tokenizers.models import BPE
  
- from transformers.tokenization_utils_tokenizers import TokenizersBackend
+ from ...runtime import TokenizersBackend
 -from ...runtime import logging, to_py_obj
 +from ...runtime import to_py_obj
 +from ...runtime import logging

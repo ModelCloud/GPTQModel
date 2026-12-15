@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """The released serialized BPE, not TF5's differently constructed GPT2 regex."""
 
-from transformers import TokenizersBackend as Phi4MMTokenizer
-
 from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
+from ..runtime import TokenizersBackend as Phi4MMTokenizer
 
 
 __all__ = ["Phi4MMTokenizer"]

@@ -71,14 +71,14 @@
  
 -import sentencepiece as spm
 -
- from transformers.tokenization_utils_base import AddedToken
+ from ...runtime import AddedToken
 -from transformers.tokenization_utils_sentencepiece import SentencePieceBackend
 +
 +from gptqmodel_torch.tokenization import SentencePieceBackend, SentencePieceProcessor
  
  
  if TYPE_CHECKING:
-     from transformers.tokenization_utils_base import TextInput
+     from ...runtime import TextInput
 -from ...runtime import logging, requires_backends
 -from ...runtime import requires
 +from ...runtime import logging

@@ -18,7 +18,7 @@
 from tokenizers import Tokenizer, decoders, normalizers, pre_tokenizers
 from tokenizers.models import BPE
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from ...runtime import TokenizersBackend
 
 
 VOCAB_FILES_NAMES = {"tokenizer_file": "tokenizer.json"}

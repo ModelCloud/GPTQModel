@@ -7,12 +7,10 @@ import os
 from typing import Dict, List, Optional, Union
 
 import pcre
-from transformers import PreTrainedTokenizer
-from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 
 from gptqmodel_torch.tokenization import Encoding
 
-from ..runtime import PaddingStrategy
+from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PreTrainedTokenizer
 
 
 class ChatGLM4Tokenizer(PreTrainedTokenizer):

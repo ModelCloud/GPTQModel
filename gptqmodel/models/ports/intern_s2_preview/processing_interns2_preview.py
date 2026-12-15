@@ -18,7 +18,6 @@ import json
 import os
 
 import numpy as np
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
 from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
@@ -28,8 +27,10 @@ from ..runtime import (
     BatchFeature,
     ImageInput,
     MultiModalData,
+    PreTokenizedInput,
     ProcessingKwargs,
     ProcessorMixin,
+    TextInput,
     Unpack,
     VideoInput,
     auto_docstring,

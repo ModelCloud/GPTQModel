@@ -20,7 +20,7 @@ from functools import lru_cache
 from ...runtime import make_flat_list_of_images
 from ...runtime import ProcessorMixin
 from ...runtime import MultiModalData
-from transformers.tokenization_utils_base import TextInput
+from ...runtime import TextInput
 from ...runtime import auto_docstring
 
 

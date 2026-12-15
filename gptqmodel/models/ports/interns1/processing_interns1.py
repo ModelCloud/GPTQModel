@@ -17,15 +17,16 @@ from typing import Optional, Union
 
 import numpy as np
 import torch
-from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 
 from ..runtime import (
     BatchFeature,
     ImageInput,
     ImagesKwargs,
     MultiModalData,
+    PreTokenizedInput,
     ProcessingKwargs,
     ProcessorMixin,
+    TextInput,
     Unpack,
     VideoInput,
     concatenate_list,

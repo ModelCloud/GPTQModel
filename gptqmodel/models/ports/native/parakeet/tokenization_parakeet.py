@@ -16,7 +16,7 @@
 
 import itertools
 
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from ...runtime import TokenizersBackend
 
 
 class ParakeetTokenizer(TokenizersBackend):
