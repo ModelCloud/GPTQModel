@@ -401,6 +401,8 @@ RUNTIME_MOVES = {
     ),
     "transformers.utils.constants": (None, "runtime"),
     "transformers.utils.auto_docstring": (None, "runtime"),
+    "transformers.utils.type_validators": (None, "runtime"),
+    "transformers.utils.chat_template_utils": (None, "runtime"),
     "transformers.utils.logging": (None, "runtime"),
     "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
     "transformers.utils.import_utils": (
@@ -428,7 +430,7 @@ RUNTIME_MOVES = {
 }
 
 RUNTIME_IMPORT = pcre.compile(
-    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants))?)) import "
+    r"^([ \t]*)from (transformers\.(?:cache_utils|generation(?:\.[a-z_]+)*|modeling_[a-z_]+|integrations(?:\.moe)?|masking_utils|vision_utils|image_utils|utils(?:\.(?:generic|deprecation|output_capturing|import_utils|logging|auto_docstring|constants|type_validators|chat_template_utils))?)) import "
     r"(\([^)]*\)|[^\n]+)\n",
     pcre.M | pcre.S,
 )

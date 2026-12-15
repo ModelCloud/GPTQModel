@@ -41,7 +41,7 @@ from transformers.audio_utils import AudioInput, load_audio_as, make_list_of_aud
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import AudioKwargs, ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils.chat_template_utils import _get_template_variables
+from ...runtime import _get_template_variables
 
 
 logger = logging.get_logger(__name__)

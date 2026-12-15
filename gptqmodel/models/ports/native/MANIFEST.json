@@ -420,7 +420,7 @@
   "status": "verbatim"
  },
  "gemma4/configuration_gemma4.py": {
-  "sha256": "0ce2e039548d9251da479abebd595625f9ff038fa6e87dff9fd3f1c5090826f9",
+  "sha256": "468c264d69cb0e95d2ebb7768a15d21e6a0ff0b59a3f5dbd08c25673ed7e1684",
   "status": "patched"
  },
  "gemma4/feature_extraction_gemma4.py": {
@@ -736,7 +736,7 @@
   "status": "verbatim"
  },
  "hrm_text/configuration_hrm_text.py": {
-  "sha256": "2b9cb546da866d9f635b630c6213b4d0c529099a77c24ccd1635448bed589a48",
+  "sha256": "db523a040c8c4c218b58c7b4db5b296e9b9eaeaba2a720fa9ad7aeb0d5a3f197",
   "status": "patched"
  },
  "hunyuan_v1_dense/__init__.py": {
@@ -940,7 +940,7 @@
   "status": "verbatim"
  },
  "llama/configuration_llama.py": {
-  "sha256": "604664236c99e53c23afdccf2cd62f9ca54519af8bab7f532c25bb8d44c5b444",
+  "sha256": "ade1c2a15a695a043d3f6c6fb126075ef6129e45d73d55589afc5d6bb5cb688c",
   "status": "patched"
  },
  "llama/tokenization_llama.py": {
@@ -1204,7 +1204,7 @@
   "status": "verbatim"
  },
  "olmo_hybrid/configuration_olmo_hybrid.py": {
-  "sha256": "fcb0a7a00bfc067752e6e4b70301d14e8d306a154029597ee27325412ad22451",
+  "sha256": "c18ab2e372c1dbdd4d9edd6d3be1dcca55a73e1d2f4477bc235449618a009e52",
   "status": "patched"
  },
  "olmoe/__init__.py": {
@@ -1672,7 +1672,7 @@
   "status": "patched"
  },
  "voxtral/processing_voxtral.py": {
-  "sha256": "abeb35e8dcb22a1fe132256ae91e5b8a566bd58641730830b39e25baf8297e57",
+  "sha256": "734dd9b8b666e70b0588112e6fe804da1a1965c849133b4470f5dd7452e854d1",
   "status": "patched"
  },
  "whisper/__init__.py": {

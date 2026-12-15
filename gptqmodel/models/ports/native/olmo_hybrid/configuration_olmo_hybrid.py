@@ -16,7 +16,7 @@
 
 from huggingface_hub.dataclasses import strict
 from ...runtime import auto_docstring
-from transformers.utils.type_validators import interval
+from ...runtime import interval
 
 from gptqmodel_torch.deltanet_config import OlmoDeltaNetConfig
 
