@@ -1543,12 +1543,13 @@ def _packed_attention(
         stream = _current_stream(device)
         # Scratch is shared only by ordered launches on the owning stream.
         # During graph capture the graph allocator owns its scratch instead.
-        reusable = batch == 1 and workspace is not None and not torch.cuda.is_current_stream_capturing()
+        reusable = workspace is not None and not torch.cuda.is_current_stream_capturing()
         entries = batch * qheads * splits
         if (
             reusable
             and workspace
             and workspace[0] == stream
+            and workspace[1].device == query.device
             and workspace[1].numel() >= entries * dim
             and workspace[2].numel() >= entries * 2
         ):
