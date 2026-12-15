@@ -291,3 +291,53 @@ def test_standalone_gptq_load_uses_projection_bias_dtype(tmp_path, packed):
     torch.testing.assert_close(loaded.bias, expected_bias, atol=0, rtol=0)
     x = torch.ones(2, 16, dtype=torch.float16)
     torch.testing.assert_close(loaded(x), torch.zeros_like(x), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("fmt", ["gptq", "gptq_v2"])
+def test_gptq_linear_allocates_unpack_offsets_once(fmt, monkeypatch):
+    layer = GPTQLinear(64, 128, 32, False, checkpoint_format=fmt)
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.fill_(0x22222222)
+    layer.scales.fill_(0.5)
+    layer.g_idx.copy_(torch.arange(64, dtype=torch.int32) // 32)
+    calls = []
+    original = torch.arange
+
+    def counting_arange(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "arange", counting_arange)
+    layer(torch.randn(1, 2, 64))
+    assert len(calls) <= 1, f"forward rebuilt unpack offsets {len(calls)} times"
+
+
+@pytest.mark.parametrize("fmt", ["gptq", "gptq_v2"])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_gptq_linear_forward_preserves_packed_buffers(fmt, device):
+    torch.manual_seed(7)
+    layer = GPTQLinear(16, 24, 8, True, checkpoint_format=fmt).to(device)
+    layer.qweight.copy_(torch.randint(-(2**31), 2**31 - 1, layer.qweight.shape, dtype=torch.int32, device=device))
+    layer.qzeros.copy_(torch.randint(-(2**31), 2**31 - 1, layer.qzeros.shape, dtype=torch.int32, device=device))
+    layer.scales.copy_(torch.randn(layer.scales.shape, device=device))
+    layer.g_idx.copy_(torch.tensor([1, 0] * 8, dtype=torch.int32, device=device))
+    with torch.no_grad():
+        layer.bias.copy_(torch.randn(layer.bias.shape, device=device))
+    buffers = {name: getattr(layer, name).clone() for name in ("qweight", "qzeros", "scales", "g_idx", "bias")}
+    x = torch.randn(2, 3, 16, device=device, dtype=torch.float32)
+    output = layer(x)
+    for name, expected in buffers.items():
+        assert torch.equal(getattr(layer, name), expected), f"{name} mutated by forward"
+    # Independent Torch oracle over the stored packed buffers.
+    groups = layer.g_idx.long()
+    shifts = torch.arange(0, 32, 4, device=device, dtype=torch.int32)
+    codes = ((layer.qweight.T.unsqueeze(-1) >> shifts) & 15).flatten(-2)
+    zeros = ((layer.qzeros.unsqueeze(-1) >> shifts) & 15).flatten(-2)
+    if fmt == "gptq":
+        zeros = (zeros + 1) & 15
+    weight = (codes - zeros[groups].T).float() * layer.scales[groups].T
+    expected = torch.nn.functional.linear(x, weight, layer.bias)
+    torch.testing.assert_close(output, expected, atol=0, rtol=0)
