@@ -290,8 +290,15 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
     //
     // The transpose is self-inverse, so undoing it on the address is
     // equivalent: dword d of lane l's chunk (h,q) belongs to dword (lane&3) of
-    // chunk (d + 4q) in row (lane>>2) + 8h. That is 16 STS.32 whose bank is
-    // 4*(lane>>2) + (lane&3) + const, i.e. all 32 banks exactly once.
+    // chunk (d + 4q) in row (lane>>2) + 8h.
+    //
+    // With padding, the 144-byte row stride rotates the bank by four per row,
+    // so the 16 STS.32 hit all 32 banks once. Without padding the row stride
+    // is exactly 32 banks, so consecutive rows alias the same banks and the
+    // stores become 8-way conflicted. XOR the 16-byte chunk index with the row
+    // number instead: chunk and row then still cover all 32 banks once, and
+    // the B-fragment load below applies the same permutation, keeping its
+    // 16-byte accesses conflict-free at the unpadded footprint.
     const int64_t row0 = int64_t(lane >> 2);
     const int64_t col0 = int64_t(lane & 3) * 2;  // dword position, in bf16
 #pragma unroll
@@ -302,8 +309,12 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
         const uint32_t* const w = reinterpret_cast<const uint32_t*>(&v);
 #pragma unroll
         for (int d = 0; d < 4; ++d) {
+          int chunk = d + 4 * q;
+          if constexpr (!kPad) {
+            chunk ^= static_cast<int>(row0);
+          }
           *reinterpret_cast<uint32_t*>(
-              dst + (row0 + 8 * h) * kLd + (d + 4 * q) * 8 + col0) = w[d];
+              dst + (row0 + 8 * h) * kLd + chunk * 8 + col0) = w[d];
         }
       }
     }
@@ -318,7 +329,14 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
   auto do_mma = [&](__hip_bfloat16* sh, int64_t kb) {
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-      const WmmaA b = wmma_row_frag(sh + 16 * j, kLd, lane);
+      WmmaA b;
+      if constexpr (kPad) {
+        b = wmma_row_frag(sh + 16 * j, kLd, lane);
+      } else {
+        const int row = lane & 15;
+        const int chunk = (2 * j + (lane >> 4)) ^ (row & 7);
+        b = *reinterpret_cast<const WmmaA*>(sh + row * kLd + chunk * 8);
+      }
 #pragma unroll
       for (int t = 0; t < kMt; ++t) {
         const int64_t tr = max(int64_t(0), min(m0 + int64_t(t) * 16, m - 16));
