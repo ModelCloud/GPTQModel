@@ -664,7 +664,8 @@ __global__ void Marlin(
       int c_gl_wr = c_gl_stride * ((threadIdx.x % 32) / 4) + 8 * (threadIdx.x / 32) + (threadIdx.x % 4) * 2;
       c_gl_wr += (4 * thread_n_blocks) * slice_col;
       constexpr int c_sh_wr_delta = active_threads * 2;
-      int c_sh_wr = 2 * threadIdx.x;
+      // Keep each warp's 16-byte accesses contiguous instead of strided by 2.
+      int c_sh_wr = threadIdx.x;
 
       int row = (threadIdx.x % 32) / 4;
 
@@ -679,7 +680,7 @@ __global__ void Marlin(
             i < (thread_m_blocks - 1) * 4 || 8 * (i / 2) + row < prob_m
           );
           cp_async4_pred(
-            &sh[c_sh_wr + c_sh_wr_delta * i + 1],
+            &sh[c_sh_wr + c_sh_wr_delta * i + active_threads],
             &C[c_gl_wr + c_gl_wr_delta_o * (i / 2) + c_gl_wr_delta_i * (i % 2) + 1],
             i < (thread_m_blocks - 1) * 4 || 8 * (i / 2) + row < prob_m
           );
@@ -693,7 +694,7 @@ __global__ void Marlin(
         if (i < (thread_m_blocks - 1) * 4 || 8 * (i / 2) + row < prob_m) {
           if (!first) {
             int4 d_red1 = sh[c_sh_wr + i * c_sh_wr_delta];
-            int4 d_red2 = sh[c_sh_wr + i * c_sh_wr_delta + 1];
+            int4 d_red2 = sh[c_sh_wr + i * c_sh_wr_delta + active_threads];
             #pragma unroll
             for (int j = 0; j < 4; j++) {
               reinterpret_cast<int*>(&frag_c)[4 * 2 * 4 * (i / 4) + 4 * j + (i % 4)] += 
@@ -854,7 +855,9 @@ __global__ void Marlin(
       // For per-column scales, we only fetch them here in the final step before write-out
       if (last) {
         if (s1_sh_wr_pred) {
-          cp_async1(&sh_s1[s1_sh_wr], &s1[s1_gl_rd]);
+          // Store s1 as contiguous fp32 values; the old int4-stride layout
+          // hit each bank four times per warp.
+          cp_async1(reinterpret_cast<float*>(sh_s1) + s1_sh_wr, &s1[s1_gl_rd]);
         }
         if (s2_sh_wr_pred) {
           cp_async4(&sh_s2[s2_sh_wr], &s2[s2_gl_rd]);
@@ -866,10 +869,11 @@ __global__ void Marlin(
         cp_async_wait<0>();
         __syncthreads();
         if (threadIdx.x / 32 < thread_n_blocks / 4) {
+          const float* sh_s1_f = reinterpret_cast<const float*>(sh_s1);
           #pragma unroll
           for (int i = 0; i < thread_m_blocks; i++) {
-            frag_s1[i][0] = *reinterpret_cast<float*>(&sh_s1[16 * i + 2 * s1_sh_rd]);
-            frag_s1[i][1] = *reinterpret_cast<float*>(&sh_s1[16 * i + 2 * s1_sh_rd + 1]);
+            frag_s1[i][0] = sh_s1_f[16 * i + 2 * s1_sh_rd];
+            frag_s1[i][1] = sh_s1_f[16 * i + 2 * s1_sh_rd + 1];
           }
           reinterpret_cast<int4*>(&frag_s2)[0] = sh_s2[s2_sh_rd + 0];
           reinterpret_cast<int4*>(&frag_s2)[1] = sh_s2[s2_sh_rd + 1];
