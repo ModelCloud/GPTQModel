@@ -37,13 +37,12 @@ from ..utils.rocm import quant_blas_backend
 from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
 from .fallback_smooth import (
-    affine_range_with_zero,
+    affine_fallback_quantize,
     element_saliency_weights,
     hessian_column_weights,
     mse_optimal_quant,
     smooth_applies,
     smooth_block,
-    symmetric_range_from_bounds,
 )
 from .gar import (
     compose_final_perm,
@@ -60,9 +59,6 @@ from .quantizer import (
     FitLimits,
     Quantizer,
     WeightGrid,
-    _affine_scale,
-    _finite_code_bounds,
-    _floor_scale_for_storage,
     _lane_aligned,
     _neutralize_dead_columns,
     _replace_zero_scale,
@@ -3131,42 +3127,6 @@ class GPTQ:
         # ``-inf`` in the replay weight. Bound the selected codes here too.
         value_limit = _finite_value_limit(self.module.weight.dtype)
 
-        def _affine_quantize(block_mod, lo, hi, scale_min, value_limit):
-            """Quantize one group against a range that includes zero.
-
-            ``lo``/``hi`` are the strategy's desired endpoints. Extending them
-            to include zero keeps the derived integer zero point inside
-            ``[0, maxq]`` instead of clamping a positive-only group to zero and
-            shifting every value by roughly the group minimum.
-            """
-
-            if self.qcfg.sym:
-                # Every symmetric kernel assumes zero = 2 ** (bits - 1);
-                # Marlin does not even read the stored qzeros. Zero-center the
-                # interval the strategy selected so STDCLIP/MEAN/MEDIAN keep
-                # their clipping decision instead of remeasuring the block.
-                lo, hi = symmetric_range_from_bounds(lo, hi)
-            else:
-                lo, hi = affine_range_with_zero(lo, hi)
-            scale = _floor_scale_for_storage(
-                _replace_zero_scale(
-                    torch.clamp(_affine_scale(lo, hi, maxq), min=1e-8)
-                ),
-                scale_min,
-            )
-            if self.qcfg.sym:
-                zero = torch.full_like(scale, (maxq + 1) // 2)
-            else:
-                zero = torch.clamp(torch.round(-lo / scale), 0, maxq)
-            lo_code, hi_code = _finite_code_bounds(
-                scale, zero, maxq, False, value_limit
-            )
-            q = torch.clamp(
-                torch.round(block_mod / scale + zero),
-                0 if lo_code is None else lo_code,
-                maxq if hi_code is None else hi_code,
-            )
-            return (q - zero) * scale, scale, zero
 
         for start in range(0, self.columns, effective_group_size):
             end = min(start + effective_group_size, self.columns)
@@ -3202,34 +3162,40 @@ class GPTQ:
                 if strategy == FallbackStrategy.MIDPOINT:
                     w_min = block_mod.min(dim=1, keepdim=True).values
                     w_max = block_mod.max(dim=1, keepdim=True).values
-                    dequant, scale, zero = _affine_quantize(
+                    dequant, scale, zero = affine_fallback_quantize(
                         block_mod,
                         w_min,
                         w_max,
-                        block_limits.scale_floor,
-                        block_limits.max_abs_value,
+                        sym=self.qcfg.sym,
+                        maxq=maxq,
+                        scale_min=block_limits.scale_floor,
+                        value_limit=block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.MEAN:
                     mean = block_mod.mean(dim=1, keepdim=True)
                     max_dev = torch.max((block_mod - mean).abs(), dim=1, keepdim=True).values
                     max_dev = torch.clamp(max_dev, min=1e-8)
-                    dequant, scale, zero = _affine_quantize(
+                    dequant, scale, zero = affine_fallback_quantize(
                         block_mod,
                         mean - max_dev,
                         mean + max_dev,
-                        block_limits.scale_floor,
-                        block_limits.max_abs_value,
+                        sym=self.qcfg.sym,
+                        maxq=maxq,
+                        scale_min=block_limits.scale_floor,
+                        value_limit=block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.MEDIAN:
                     median = block_mod.median(dim=1, keepdim=True).values
                     max_dev = torch.max((block_mod - median).abs(), dim=1, keepdim=True).values
                     max_dev = torch.clamp(max_dev, min=1e-8)
-                    dequant, scale, zero = _affine_quantize(
+                    dequant, scale, zero = affine_fallback_quantize(
                         block_mod,
                         median - max_dev,
                         median + max_dev,
-                        block_limits.scale_floor,
-                        block_limits.max_abs_value,
+                        sym=self.qcfg.sym,
+                        maxq=maxq,
+                        scale_min=block_limits.scale_floor,
+                        value_limit=block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.STDCLIP:
                     mean = block_mod.mean(dim=1, keepdim=True)
@@ -3237,12 +3203,14 @@ class GPTQ:
                     std = torch.clamp(std, min=1e-8)
                     lo = mean - sigma * std
                     hi = mean + sigma * std
-                    dequant, scale, zero = _affine_quantize(
+                    dequant, scale, zero = affine_fallback_quantize(
                         block_mod,
                         lo,
                         hi,
-                        block_limits.scale_floor,
-                        block_limits.max_abs_value,
+                        sym=self.qcfg.sym,
+                        maxq=maxq,
+                        scale_min=block_limits.scale_floor,
+                        value_limit=block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.RTN:
                     # ``scale_factor`` is restored after quantization, so the

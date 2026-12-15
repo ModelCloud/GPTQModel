@@ -22,7 +22,9 @@ from gptqmodel.quantization.config import (
     FallbackStrategy,
     QuantizeConfig,
     SmoothMSE,
+    SmoothRowCol,
 )
+from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.qqq import QQQ
 from gptqmodel.quantization.quantizer import SCALE_STORAGE_FLOOR
 
@@ -242,6 +244,45 @@ def test_qqq_midpoint_fallback_uses_the_storage_floor():
 
     _quantized, scale, *_rest = task._fallback_quantize(FallbackStrategy.MIDPOINT)
     assert float(scale.min()) >= SCALE_STORAGE_FLOOR
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        FallbackStrategy.MIDPOINT,
+        FallbackStrategy.MEAN,
+        FallbackStrategy.MEDIAN,
+        FallbackStrategy.STDCLIP,
+    ],
+)
+def test_smoothed_qqq_fallback_matches_gptq_scale_floor(strategy):
+    fallback = Fallback(
+        strategy=strategy,
+        threshold=False,
+        smooth=SmoothRowCol(axis="row", group_size_threshold=0),
+    )
+    layer = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        layer.weight.fill_(1e-7)
+
+    qqq = QQQ(layer, QuantizeConfig(bits=4, group_size=IN_FEATURES, sym=True, fallback=fallback))
+    gptq = GPTQ(
+        layer,
+        QuantizeConfig(
+            bits=4,
+            group_size=IN_FEATURES,
+            sym=True,
+            fallback=fallback,
+            offload_to_disk=False,
+        ),
+    )
+    gptq.quantizer.configure(perchannel=True)
+
+    _, qqq_scale, *_ = qqq._fallback_quantize(strategy)
+    _, gptq_scale, *_ = gptq._fallback_quantize(strategy, blocksize=IN_FEATURES)
+
+    assert float(qqq_scale.min()) >= SCALE_STORAGE_FLOOR
+    torch.testing.assert_close(qqq_scale, gptq_scale, rtol=0, atol=0)
 
 
 def test_qqq_mse_fallback_passes_the_storage_floor(monkeypatch):

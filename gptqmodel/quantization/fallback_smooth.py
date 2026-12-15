@@ -22,7 +22,12 @@ from .config import (
     SmoothRowCol,
     SmoothSoftNorm,
 )
-from .quantizer import _finite_code_bounds
+from .quantizer import (
+    _affine_scale,
+    _finite_code_bounds,
+    _floor_scale_for_storage,
+    _replace_zero_scale,
+)
 
 
 # For Gaussian-like rows, raw MAD ~= 0.67449 * sigma. Normalize MAD so the
@@ -74,6 +79,59 @@ def symmetric_range_from_bounds(
     max_abs = torch.maximum(lo.abs(), hi.abs())
     max_abs = torch.where(max_abs == 0, torch.ones_like(max_abs), max_abs)
     return -max_abs, max_abs
+
+
+def affine_fallback_quantize(
+    block_mod: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+    *,
+    sym: bool,
+    maxq: int,
+    scale_min,
+    value_limit: Optional[float],
+):
+    """Quantize one group against a range that includes zero.
+
+    ``lo``/``hi`` are the strategy's desired endpoints. Extending them to
+    include zero keeps the derived integer zero point inside ``[0, maxq]``
+    instead of clamping a positive-only group to zero and shifting every value
+    by roughly the group minimum. ``scale_min`` is the block's storage floor in
+    the same normalized domain as ``block_mod``; the caller restores any
+    smoothing factor afterwards. ``value_limit`` is the finite magnitude the
+    reconstruction is narrowed to; it excludes the endpoint codes whose
+    reconstruction would overflow.
+    """
+
+    if sym:
+        # Every symmetric kernel assumes zero = 2 ** (bits - 1);
+        # Marlin does not even read the stored qzeros. Zero-center the
+        # interval the strategy selected so STDCLIP/MEAN/MEDIAN keep
+        # their clipping decision instead of remeasuring the block.
+        lo, hi = symmetric_range_from_bounds(lo, hi)
+    else:
+        lo, hi = affine_range_with_zero(lo, hi)
+    # The strategy endpoints are finite too, so the same span overflow
+    # can hit this fallback grid; reuse the shared affine fit.
+    scale = _floor_scale_for_storage(
+        _replace_zero_scale(
+            torch.clamp(_affine_scale(lo, hi, maxq), min=1e-8)
+        ),
+        scale_min,
+    )
+    if sym:
+        zero = torch.full_like(scale, (maxq + 1) // 2)
+    else:
+        zero = torch.clamp(torch.round(-lo / scale), 0, maxq)
+    lo_code, hi_code = _finite_code_bounds(
+        scale, zero, maxq, False, value_limit
+    )
+    q = torch.clamp(
+        torch.round(block_mod / scale + zero),
+        0 if lo_code is None else lo_code,
+        maxq if hi_code is None else hi_code,
+    )
+    return (q - zero) * scale, scale, zero
 
 
 def symmetric_range(block: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
