@@ -327,6 +327,22 @@ def test_inverse_cholesky_factor_rejects_singular_input():
         inverse_cholesky_factor(singular)
 
 
+def test_inverse_factor_output_stays_on_metal(monkeypatch):
+    """The MPS factor returns through DLPack instead of a host copy."""
+
+    from gptqmodel_torch.linalg import _bridge
+
+    def fail(*args, **kwargs):
+        raise AssertionError("MPS inverse must not be copied through the host")
+
+    monkeypatch.setattr(_bridge, "array_to_torch", fail)
+    H = _spd(128).float().to("mps")
+
+    factor = inverse_cholesky_factor(H)
+
+    assert factor.device.type == "mps"
+
+
 # ---------------------------------------------------------------------------
 # Dispatch guard
 # ---------------------------------------------------------------------------
