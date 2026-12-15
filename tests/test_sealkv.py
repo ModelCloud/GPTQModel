@@ -324,6 +324,72 @@ def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
+def test_packed_attention_direct_launch_matches_runner_and_respects_hooks(monkeypatch):
+    from types import SimpleNamespace
+
+    from gptqmodel.utils import sealkv_cuda
+
+    class HookChain:
+        def __init__(self, *calls):
+            self.calls = list(calls)
+
+    torch.manual_seed(11)
+    dim, qheads, heads, batch, blocks = 128, 32, 8, 1, 24
+    config = LlamaConfig(
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    q = torch.randn(batch, qheads, 1, dim, **opts)
+    sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
+    layer.lazy_initialization(sink["k"], sink["v"])
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    arena = {}
+    for name in ("k", "v"):
+        shape = (blocks, batch, heads)
+        arena[name + "_codes"] = torch.randint(256, (*shape, 16, dim * 2 // 8), device="cuda", dtype=torch.uint8)
+        arena[name + "_mean"] = torch.randint(256, (*shape, 1, dim // 2), device="cuda", dtype=torch.uint8)
+        arena[name + "_step"] = torch.full((*shape, 1, 1), 0.125, **opts)
+        arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
+
+    def run():
+        return sealkv_cuda._packed_attention(
+            q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
+        )
+
+    monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+    direct = run()
+    entries = [entry for entry in sealkv_cuda._LAUNCH_CACHE.values() if entry[0] is not False]
+    assert entries and all(entry[2] is not None for entry in entries)
+
+    original_ready = sealkv_cuda._direct_launch_ready
+    monkeypatch.setattr(sealkv_cuda, "_direct_launch_ready", lambda: False)
+    monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+    runner = run()
+    torch.testing.assert_close(direct, runner, rtol=0, atol=0)
+
+    monkeypatch.setattr(sealkv_cuda, "_direct_launch_ready", original_ready)
+    runtime = SimpleNamespace(
+        launch_enter_hook=HookChain(lambda *args, **kwargs: None),
+        launch_exit_hook=HookChain(),
+    )
+    monkeypatch.setattr(sealkv_cuda, "_triton_knobs", SimpleNamespace(runtime=runtime))
+    assert not sealkv_cuda._direct_launch_ready()
+    monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+    hooked = run()
+    torch.testing.assert_close(direct, hooked, rtol=0, atol=0)
+    assert not sealkv_cuda._launch_hook_active(HookChain())
+    assert sealkv_cuda._launch_hook_active(HookChain(lambda *args, **kwargs: None))
+    assert sealkv_cuda._launch_hook_active(lambda *args, **kwargs: None)
+    assert sealkv_cuda._launch_hook_active(lambda *args, **kwargs: None)
+    assert not sealkv_cuda._launch_hook_active(HookChain())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
 def test_packed_attention_reuses_workspace_across_batches():
     from gptqmodel.utils import sealkv_cuda
 
