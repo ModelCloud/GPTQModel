@@ -27,6 +27,7 @@ from ..mlx_bridge import (
     array_to_torch,
     move_to_torch,
     to_mx,
+    to_mx_many,
     to_torch,
 )
 
@@ -182,5 +183,6 @@ __all__ = [
     "same_float_dtype",
     "set_metal_linalg_enabled",
     "to_mx",
+    "to_mx_many",
     "to_torch",
 ]

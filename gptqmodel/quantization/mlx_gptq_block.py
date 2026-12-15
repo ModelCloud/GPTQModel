@@ -453,25 +453,15 @@ def _to_mx(tensors):
     """Zero-copy hand-off of torch tensors to MLX, with their backing tensors.
 
     ``from_dlpack`` reads the raw buffer, so the MPS queue is flushed once here
-    for the whole set of inputs. The second return value must stay in scope for
-    as long as MLX holds the views, because ``contiguous()`` may have
-    materialized a fresh buffer.
+    for the whole set of inputs. Repeated operands (the block weight is also
+    the fit origin, for example) share one conversion. The second return value
+    must stay in scope for as long as MLX holds the views, because
+    ``contiguous()`` may have materialized a fresh buffer.
     """
 
-    prepared = [tensor.detach().contiguous() for tensor in tensors]
-    # ``contiguous()`` may have enqueued a copy kernel on the device, so the
-    # flush has to come *after* it: ``from_dlpack`` reads the raw buffer, and
-    # synchronizing first would let MLX consume a half-written tensor.
-    import torch
+    from gptqmodel_torch.mlx_bridge import to_mx_many
 
-    if prepared[0].device.type == "mps":
-        torch.mps.synchronize()
-    # Host tensors are copied into MLX-owned memory; a DLPack view of a CPU
-    # tensor leaves both allocators owning one buffer.
-    return [
-        mx.array(tensor) if tensor.device.type == "cpu" else mx.from_dlpack(tensor)
-        for tensor in prepared
-    ], prepared
+    return to_mx_many(tensors)
 
 
 def _to_torch(arrays, like):
@@ -572,11 +562,13 @@ def gptq_block_update_mlx(
         correction = weight.new_zeros(1)
 
     scalar = weight.new_zeros(1)
+    scale_rows = per_row(scales).float()
+    zero_rows = scale_rows if zeros is scales else per_row(zeros).float()
     inputs = [
         weight,
         hinv,
-        per_row(scales).float(),
-        per_row(zeros).float(),
+        scale_rows,
+        zero_rows,
         correction,
         # ``origin`` is ``weight`` itself for a block's first segment, where the
         # two are the same buffer.

@@ -45,3 +45,9 @@ def to_mx(tensor):
     from gptqmodel_torch.linalg._bridge import to_mx as convert
 
     return convert(tensor)
+
+
+def to_mx_many(tensors):
+    from gptqmodel_torch.mlx_bridge import to_mx_many as convert
+
+    return convert(tensors)

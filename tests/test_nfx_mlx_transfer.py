@@ -102,3 +102,68 @@ def test_transfer_layer_does_not_reference_numpy():
     source = pathlib.Path(core.__file__).read_text(encoding="utf-8")
     assert "numpy" not in source
     assert "np." not in source
+
+
+def test_to_mx_many_deduplicates_repeated_operands():
+    weight = torch.randn(4, 3)
+    bias = torch.randn(3)
+
+    arrays, backing = core.to_mx_many((weight, bias, weight))
+
+    assert arrays[0] is arrays[2]
+    assert len(backing) == 2
+    assert tuple(arrays[0].shape) == (4, 3)
+    assert torch.equal(core.copy_to_torch(arrays[0]), weight)
+    assert torch.equal(core.copy_to_torch(arrays[1]), bias)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_to_mx_many_synchronizes_mps_once(monkeypatch):
+    source = torch.randn(8, 8, device="mps")
+    calls = []
+    original = torch.mps.synchronize
+
+    def tracked():
+        calls.append(1)
+        return original()
+
+    monkeypatch.setattr(torch.mps, "synchronize", tracked)
+
+    arrays, _backing = core.to_mx_many((source, source, source))
+
+    assert len(calls) == 1
+    assert arrays[0] is arrays[1] is arrays[2]
+    assert torch.equal(core.copy_to_torch(arrays[0]), source.cpu())
+
+
+def test_move_to_torch_skips_matching_conversions(monkeypatch):
+    source = torch.randn(8, 8)
+    array = core.to_mx(source)
+
+    def fail(self, *args, **kwargs):
+        raise AssertionError("matching dtype/device must not call Tensor.to")
+
+    monkeypatch.setattr(torch.Tensor, "to", fail)
+    result = core.move_to_torch(array, device=torch.device("cpu"), dtype=torch.float32)
+    monkeypatch.undo()
+
+    assert result.dtype == torch.float32
+    assert result.device.type == "cpu"
+    assert result.tolist() == source.tolist()
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_move_to_torch_keeps_metal_view_without_a_cast(monkeypatch):
+    source = torch.randn(8, 8, device="mps")
+    array = core.to_mx(source)
+
+    def fail(self, *args, **kwargs):
+        raise AssertionError("matching dtype/device must not call Tensor.to")
+
+    monkeypatch.setattr(torch.Tensor, "to", fail)
+    result = core.move_to_torch(array, device=torch.device("mps:0"), dtype=torch.float32)
+    monkeypatch.undo()
+
+    assert result.device.type == "mps"
+    assert result.dtype == torch.float32
+    assert torch.equal(result.cpu(), source.cpu())

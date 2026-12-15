@@ -35,7 +35,7 @@ from ..quantization.quantizer import (
 from ..utils import setup_logger
 from ..utils.device import get_device
 from ..utils.kernel import resolve_kernel_config
-from ..utils.mlx_runtime import to_mx as _to_mx
+from ..utils.mlx_runtime import to_mx_many
 from ..utils.p2p import safe_move_to
 from .conv_padding import conv_padding_pairs, pad_mode
 from .device_order import device_reduction_key as _device_reduction_key
@@ -95,12 +95,9 @@ def _qqq_quantize_weight_mlx_to_torch(
 
     from .mlx_qqq import qqq_quantize_weight_mlx_with_loss
 
-    if weight.device.type == "mps":
-        torch.mps.synchronize()
     # Keep the converted operands alive until every result has been copied
     # back: an MLX view over an MPS tensor must outlive its in-flight GPU work.
-    weight_mx = _to_mx(weight)
-    inverse_hessian_mx = _to_mx(inverse_hessian)
+    (weight_mx, inverse_hessian_mx), _backing = to_mx_many((weight, inverse_hessian))
     result = qqq_quantize_weight_mlx_with_loss(
         weight_mx,
         inverse_hessian_mx,

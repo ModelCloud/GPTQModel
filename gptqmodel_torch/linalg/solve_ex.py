@@ -46,7 +46,7 @@ from ._bridge import (
     mx,
     same_device,
     same_float_dtype,
-    to_mx,
+    to_mx_many,
 )
 
 
@@ -355,8 +355,7 @@ def solve_ex(A, B, *, left: bool = True, check_errors: bool = False):
     a3 = A.reshape(batch, n, n).contiguous()
     b3 = B.reshape(batch, n, columns).contiguous() if left else B.reshape(batch, columns, n).contiguous()
 
-    ma = to_mx(a3)
-    mb = to_mx(b3)
+    (ma, mb), _backing = to_mx_many((a3, b3))
     x, info = _fused_kernel()(
         inputs=[ma, mb],
         template=[

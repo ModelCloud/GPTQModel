@@ -217,6 +217,15 @@ The controlled path is NumPy-free: `bytes(tensor.untyped_storage())` →
 NumPy left in the Metal kernel paths, the transfer layer, or
 `gptqmodel_torch.linalg`.
 
+Callers that convert several operands at once use `to_mx_many`. It flushes the
+MPS queue once, shares one conversion for repeated operands (the GPTQ block
+weight is also the fit origin), and returns the contiguous torch tensors the
+DLPack views alias, which the caller keeps in scope until the MLX work is
+synchronized. The reverse helpers skip a `.to()` when the destination already
+matches the array's device and dtype: on M5 Ultra this removed ~3.2k redundant
+casts across the 16-module GPTQ fixture (bit-identical state dict) and cut
+SealKV's MPS encode+replay pair from 2.97 ms to 0.76 ms.
+
 `tests/test_nfx_mlx_transfer.py` pins the contract: bit-exact round-trip for
 every supported dtype, float64 preserved rather than narrowed, empty tensors,
 an unknown dtype rejected instead of guessed, and no NumPy reference in the

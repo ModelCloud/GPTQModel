@@ -638,22 +638,13 @@ _TORCH_TO_MLX = {
 }
 
 
-def _to_mx(tensor):
-    import torch
-
-    if tensor.device.type == "mps":
-        torch.mps.synchronize()
-    return mx.array(tensor.detach().contiguous())
-
-
 def encode_torch(rows, bits, book):
     """Torch-facing SealKV encoder backed by MLX/Metal."""
 
-    result = encode(
-        _to_mx(rows),
-        bits,
-        _to_mx(book.detach().float()),
-    )
+    from gptqmodel_torch.mlx_bridge import to_mx_many
+
+    (rows_mx, book_mx), _backing = to_mx_many((rows, book.detach().float()))
+    result = encode(rows_mx, bits, book_mx)
     mx.eval(result)
     from gptqmodel_torch.linalg._bridge import move_to_torch
 
@@ -663,14 +654,21 @@ def encode_torch(rows, bits, book):
 def replay_torch(chunk, name, bits, book, signs, dtype):
     """Torch-facing SealKV replay backed by MLX/Metal."""
 
+    from gptqmodel_torch.mlx_bridge import to_mx_many
+
     codes = chunk[name + "_codes"]
+    arrays, _backing = to_mx_many(
+        (
+            codes,
+            chunk[name + "_mean"],
+            chunk[name + "_scale"].detach().float(),
+            chunk[name + "_step"].detach().float(),
+            book.detach().float(),
+            signs.detach().float(),
+        )
+    )
     result = replay(
-        _to_mx(codes),
-        _to_mx(chunk[name + "_mean"]),
-        _to_mx(chunk[name + "_scale"].detach().float()),
-        _to_mx(chunk[name + "_step"].detach().float()),
-        _to_mx(book.detach().float()),
-        _to_mx(signs.detach().float()),
+        *arrays,
         bits=bits,
         dtype=_TORCH_TO_MLX[str(dtype).removeprefix("torch.")],
     )
