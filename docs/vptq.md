@@ -361,12 +361,13 @@ With `enable_norm=True` and `norm_dim=1`, each component of a vector
 represents a different output row. `VPTQ.quantize_weight` puts the target in
 the coordinates of the stored row scales and offsets. `_quantize_column`
 uses the row scales to measure main and residual assignments in the original
-weight space, and `_weighted_kmeans` uses the same component scales while
-fitting the main and residual codebooks. `_exact_assign` multiplies each
-component error by its row scale before squaring and reducing. Padded output
-rows contribute zero to the distance. Previously the assignment and codebook
-fit treated unequal rows as equally scaled and could select a different
-packed index or learn a codebook for the wrong objective.
+weight space, and `_weighted_kmeans` uses the same component scales for both
+assignment and the centroid update while fitting the main and residual
+codebooks. `_exact_assign` multiplies each component error by its row scale
+before squaring and reducing. Padded output rows contribute zero to the
+distance. Previously the assignment and codebook fit treated unequal rows as
+equally scaled and could select a different packed index or learn a codebook
+for the wrong objective.
 
 ```mermaid
 flowchart LR
