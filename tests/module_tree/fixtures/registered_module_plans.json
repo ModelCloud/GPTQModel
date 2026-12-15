@@ -1205,8 +1205,8 @@
         ["temporal_block.linear_x", "temporal_block.linear_y", "temporal_block.conv_1d:!", "temporal_block.rg_lru:!", "temporal_block.q", "temporal_block.k", "temporal_block.v", "temporal_block.rotary_emb:!"],
         ["temporal_block.linear_out", "temporal_block.out"],
         ["channel_pre_norm:!"],
-        ["mlp_block.gate", "mlp_block.up"],
-        ["mlp_block.down"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "ReformerQModel/gptq": {

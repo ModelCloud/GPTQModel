@@ -32,7 +32,7 @@ def test_released_9b_checkpoint_layout():
     shapes, packed = _source_shapes(model)
     assert len(shapes) == 705 and len(packed) == 240
     digest = sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "aadf8de502e52dc112200fff4b61da867494108a2e1abec8345529e0a7c758f0"
+    assert digest == "94b5ef112e509001cce3a913ba4b4275f1f0f75d328adfffe60edbe233f20c7f"
 
 
 @pytest.fixture(scope="module", params=["convert", "calibrate_gptq_v2"], ids=["awq", "calibrated-gptq"])

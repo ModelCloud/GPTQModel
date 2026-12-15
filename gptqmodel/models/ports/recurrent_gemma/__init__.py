@@ -144,7 +144,7 @@ class GriffinLayer(nn.Module):
             self.temporal_block.out = nn.Linear(config.hidden_size, config.hidden_size)
             self.temporal_block.rotary_emb = StableLmRotaryEmbedding(config)
         self.channel_pre_norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.mlp_block = GriffinMLP(config)
+        self.mlp = GriffinMLP(config)
 
     def forward(self, hidden_states, position_ids, attention_mask=None, cache=None, **kwargs):
         x = self.temporal_pre_norm(hidden_states)
@@ -155,7 +155,7 @@ class GriffinLayer(nn.Module):
             x, _ = self.temporal_block(x, attention_mask=attention_mask, position_ids=position_ids,
                                        position_embeddings=rope, cache=cache, **kwargs)
         x = hidden_states + x
-        return x + self.mlp_block(self.channel_pre_norm(x))
+        return x + self.mlp(self.channel_pre_norm(x))
 
 
 class RecurrentGemmaModel(LlamaPreTrainedModel):

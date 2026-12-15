@@ -109,7 +109,7 @@ class _GriffinLayer(nn.Module):
             self.temporal_block = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
         self.temporal_pre_norm = _GemmaNorm(hidden, eps)
         self.channel_pre_norm = _GemmaNorm(hidden, eps)
-        self.mlp_block = GatedMLP(
+        self.mlp = GatedMLP(
             hidden, config["intermediate_size"] // 2, bias=True, linear=partial(packed_linear, config, group_size=group),
         )
         self.activation = ACT2FN[config["hidden_activation"]]
@@ -122,7 +122,7 @@ class _GriffinLayer(nn.Module):
         else:
             update = self.temporal_block(normalized, tables, mask, cache)
         x = x + update
-        return x + self.mlp_block(self.channel_pre_norm(x), self.activation)
+        return x + self.mlp(self.channel_pre_norm(x), self.activation)
 
 
 class StandaloneRecurrentGemma(HybridDecoder):
@@ -131,6 +131,7 @@ class StandaloneRecurrentGemma(HybridDecoder):
     cache_class = _GriffinCache
     layer_class = _GriffinLayer
     norm_class = _GemmaNorm
+    checkpoint_export_key = staticmethod(lambda name: name.replace(".mlp.", ".mlp_block."))
 
     def __init__(self, config):
         settings = {
