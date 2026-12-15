@@ -822,6 +822,7 @@ if tl is not None:
     def _unseal_tile(
         CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid,
         B: tl.constexpr, D: tl.constexpr, DIRECT_WORDS: tl.constexpr,
+        STREAM: tl.constexpr, PIN_BOOK: tl.constexpr,
     ):
         nbytes: tl.constexpr = B * D // 8
         if D == 128 or (D >= 32 and B != 3):
@@ -832,14 +833,21 @@ if tl is not None:
             shift = (col * B % 32)[None, :]
             if DIRECT_WORDS and D == 128 and B != 3:
                 # Aligned word loads let adjacent channels share transactions.
-                lo = tl.load(base + index, valid[:, None], 0)
-                hi = tl.load(base + next_word, valid[:, None] & (shift > 22), 0)
+                if STREAM:
+                    lo = tl.load(base + index, valid[:, None], 0, eviction_policy="evict_first")
+                    hi = tl.load(base + next_word, valid[:, None] & (shift > 22), 0, eviction_policy="evict_first")
+                else:
+                    lo = tl.load(base + index, valid[:, None], 0)
+                    hi = tl.load(base + next_word, valid[:, None] & (shift > 22), 0)
             else:
                 # A 128-wide 3-bit row has 12 words. Mask the four extra
                 # lanes needed to make its gather tile a power of two.
                 lanes: tl.constexpr = 16 if B == 3 else words
                 w = tl.arange(0, lanes)
-                payload = tl.load(base + w[None, :], valid[:, None] & (w[None, :] < words), 0)
+                if STREAM:
+                    payload = tl.load(base + w[None, :], valid[:, None] & (w[None, :] < words), 0, eviction_policy="evict_first")
+                else:
+                    payload = tl.load(base + w[None, :], valid[:, None] & (w[None, :] < words), 0)
                 lo = tl.gather(payload, tl.broadcast_to(index, (token.shape[0], D)), 1)
                 hi = tl.gather(payload, tl.broadcast_to(next_word, (token.shape[0], D)), 1)
             if D == 128:
@@ -870,7 +878,10 @@ if tl is not None:
         level = ((mean.to(tl.int32) >> ((col % 2) * 4)[None, :]) & 15) - 8
         scale = tl.load(SCALES + record * 16 + token, valid, 0).to(tl.float32)
         step = tl.load(STEPS + record, valid, 0).to(tl.float32)
-        decoded = tl.load(BOOK + code).to(tl.float32)
+        if PIN_BOOK:
+            decoded = tl.load(BOOK + code, eviction_policy="evict_last").to(tl.float32)
+        else:
+            decoded = tl.load(BOOK + code).to(tl.float32)
         return decoded * scale[:, None] + level * step[:, None]
 
     @jit
@@ -978,11 +989,19 @@ if tl is not None:
             # A 4/2 key tile gathers as well, while the balanced 2/2 tile
             # prefers direct loads at long context because each split has
             # half as many packed tiles to decode.
+            # Keep the shared codebook hot in cache, and mark the 2/2 code
+            # stream as single-use. Both hints were measured across all nine
+            # presets; other widths regress when the stream hint is applied.
+            stream = KB == 2 and VB == 2
+            pin_book = KB == 2 or VB == 2
             k = _unseal_tile(
                 KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D,
-                KB == 4 or VB != 2 or (KB == 2 and VB == 2),
+                KB == 4 or VB != 2 or (KB == 2 and VB == 2), stream, pin_book,
             )
-            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4)
+            v = _unseal_tile(
+                VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4,
+                stream, pin_book,
+            )
         if WIDE_DOT:
             score = tl.dot(q, tl.trans(_round_tf32(k)), input_precision="tf32") * SCALE
         elif G > 1:
