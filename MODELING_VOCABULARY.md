@@ -145,7 +145,7 @@ Modeling code imports framework primitives from
 
 | Module | Provides |
 | --- | --- |
-| `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, output dataclasses, the generic task heads |
+| `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, `ModelOutput` and the output dataclasses, the generic task heads |
 | `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `deprecate_kwarg`, `merge_with_config_defaults`, `deprecate_attr`, `supported_forward_wrappers` (fusion decorator fingerprints) |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
 | `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, `to_py_obj`, torch/numpy type predicates |
