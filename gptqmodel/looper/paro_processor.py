@@ -43,6 +43,7 @@ from ..looper.loop_processor import (
     get_resolved_module_config,
 )
 from ..looper.named_module import NamedModule
+from ..looper.rotary_replay import RotaryReplayMixin
 from ..models import BaseQModel
 from ..models.writer import (
     PROCESS_USED_MEMORY,
@@ -86,7 +87,6 @@ from ..quantization.paro.optimization import (
 from ..utils.fallback import normalize_fallback, resolve_threshold, should_use_fallback
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import (
-    get_module_by_name_prefix,
     install_quant_module,
     move_to,
     nested_move_to,
@@ -224,7 +224,7 @@ class _LayerShardLoader:
             shard = [self._materialize_batch(batch) for batch in self.batches[start:end]]
             yield shard
 
-class ParoProcessor(LoopProcessor):
+class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     """Standalone Paro lifecycle: capture, optimize, export, then pack."""
 
     heavy_finalize = True
@@ -284,9 +284,7 @@ class ParoProcessor(LoopProcessor):
         self.qlinear_kernel = self._select_qlinear_kernel_for_format(self.format)
         self._layer_states: Dict[int, _ParoLayerState] = {}
         self._layer_states_lock = threading.Lock()
-        self._rotary_lock = threading.Lock()
-        self._rotary_cache: Dict[str, nn.Module] = {}
-        self._rotary_source_id: Optional[int] = None
+        self._init_rotary_replay()
         self._clean_group_layer_inputs: Optional[List[List[torch.Tensor]]] = None
         self._runtime_prewarmed = False
         self.fallback = qcfg.fallback
@@ -1114,68 +1112,6 @@ class ParoProcessor(LoopProcessor):
             optim_modules[named_module.name] = optim_module
 
         return layer_clone, optim_modules
-
-    def _get_root_rotary(self) -> Optional[nn.Module]:
-        """Return the model rotary module used to refresh grouped layer replay kwargs."""
-        model = getattr(self, "model", None)
-        if self.gptq_model is not None and model is not None and self.gptq_model.rotary_embedding:
-            rotary, _ = get_module_by_name_prefix(model, [self.gptq_model.rotary_embedding])
-            return rotary
-        if model is None:
-            return None
-        return getattr(getattr(model, "model", model), "rotary_emb", None)
-
-    @staticmethod
-    def _get_rotary_device(rotary: Optional[nn.Module], fallback: Optional[torch.device] = None) -> Optional[torch.device]:
-        """Resolve the active device for a rotary module, falling back safely."""
-        if rotary is None:
-            return fallback
-
-        rotary_device = getattr(getattr(rotary, "inv_freq", None), "device", None)
-        if rotary_device is not None:
-            return rotary_device
-
-        try:
-            return next(rotary.parameters()).device
-        except (StopIteration, AttributeError, RuntimeError):
-            return fallback
-
-    def _get_rotary_for_device(self, target_device: Optional[torch.device]) -> Optional[nn.Module]:
-        """Return a rotary module materialized on the requested device when needed."""
-        rotary = self._get_root_rotary()
-        if rotary is None or target_device is None:
-            return rotary
-
-        target_device = torch.device(target_device)
-        if self._get_rotary_device(rotary) == target_device:
-            return rotary
-
-        cache_key = str(target_device)
-        with self._rotary_lock:
-            rotary = self._get_root_rotary()
-            if rotary is None:
-                return None
-
-            source_id = id(rotary)
-            if self._rotary_source_id != source_id:
-                self._rotary_cache.clear()
-                self._rotary_source_id = source_id
-
-            if self._get_rotary_device(rotary) == target_device:
-                return rotary
-
-            cached = self._rotary_cache.get(cache_key)
-            if cached is None:
-                try:
-                    cached = copy.deepcopy(rotary)
-                except Exception:
-                    cached = rotary
-
-                move_to(cached, device=target_device)
-                if cached is not rotary:
-                    self._rotary_cache[cache_key] = cached
-
-            return cached
 
     @staticmethod
     def _can_cache_rotary_position_embeddings(rotary: Optional[nn.Module]) -> bool:
