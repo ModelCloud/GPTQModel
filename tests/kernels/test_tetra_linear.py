@@ -37,6 +37,13 @@ def _device():
     return torch.device("cpu")
 
 
+def _devices():
+    devices = ["cpu"]
+    if torch.cuda.is_available():
+        devices.append("cuda:0")
+    return devices
+
+
 def _quantize(in_features=120, out_features=64, seed=0):
     torch.manual_seed(seed)
     layer = nn.Linear(in_features, out_features, bias=True)
@@ -200,17 +207,19 @@ def test_no_persistent_dense_weight():
     assert module.clear_weight_cache() is None
 
 
+@pytest.mark.parametrize("device", _devices())
 @pytest.mark.parametrize("rows", (1, 7))
-def test_forward_decodes_bounded_tiles_for_decode_and_prefill(rows):
-    # The bounded-tile path is CPU-only by design, so pin the device even on
-    # hosts that expose a GPU.
-    device = torch.device("cpu")
+def test_forward_decodes_bounded_tiles_for_decode_and_prefill(device, rows):
+    # Shrink both budgets so the same test exercises the tile loop on a CPU
+    # and on an accelerator, including hosts that expose a GPU.
+    device = torch.device(device)
     linear, result, _ = _quantize(in_features=125, out_features=66)
     module = _build(linear, result, torch.float32).to(device)
     # 125 columns -> five 24-wide blocks. A 576-value budget decodes four
     # rows per tile, so 66 rows also exercise a partial final tile. The
-    # thread cap is raised so the test forces the tile loop on any host.
+    # thread cap is raised so the test forces the CPU tile loop on any host.
     module.DECODE_TILE_VALUES = 24 * 24
+    module.DECODE_TILE_VALUES_ACCEL = 24 * 24
     module.DECODE_TILE_MAX_THREADS = 1 << 30
 
     full_calls = []
@@ -253,16 +262,42 @@ def test_forward_decodes_bounded_tiles_for_decode_and_prefill(rows):
     assert rows_seen[-1][1] == module.out_features
 
 
-def test_decode_rows_matches_full_decode_slices():
+@pytest.mark.parametrize("device", _devices())
+def test_decode_rows_matches_full_decode_slices(device):
     linear, result, _ = _quantize(in_features=125, out_features=66)
-    module = _build(linear, result, torch.float32)
+    module = _build(linear, result, torch.float32).to(torch.device(device))
     full = module._decode_weights()
     for start, end in ((0, 4), (4, 8), (64, 66)):
-        # The tiled runtime decode fuses the gain and row scale, so it may
-        # differ from the reference full decode by one rounding step.
+        # The CPU tile decode fuses the gain and row scale, so it may differ
+        # from the reference full decode by one rounding step. Accelerator
+        # tiles use the full decode's vectorized gather and match exactly.
         torch.testing.assert_close(
             module._decode_rows(start, end), full[start:end], rtol=1e-6, atol=1e-6
         )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA or ROCm GPU")
+def test_accelerated_tiles_use_the_vectorized_decoder(monkeypatch):
+    linear, result, _ = _quantize(in_features=125, out_features=66)
+    module = _build(linear, result, torch.float32).to(torch.device("cuda:0"))
+    module.DECODE_TILE_VALUES_ACCEL = 24 * 24
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("accelerator tiles must use the vectorized decoder")
+
+    def forbidden_full(self):
+        raise AssertionError("accelerator forward must not decode the whole layer")
+
+    monkeypatch.setattr(TetraLinear, "decode_weights", staticmethod(forbidden))
+    monkeypatch.setattr(TetraLinear, "_decode_weights", forbidden_full)
+    x = torch.randn(3, linear.in_features, device="cuda", dtype=torch.float32)
+    out = module(x)
+    reference = torch.nn.functional.linear(
+        x,
+        result.quantized_weight.float().to(x.device),
+        linear.bias.float().to(x.device),
+    )
+    torch.testing.assert_close(out, reference, rtol=2e-3, atol=2e-3)
 
 
 def test_tail_columns_stay_exact():

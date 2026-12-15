@@ -103,11 +103,14 @@ class TetraLinear(WeightOnlyQuantLinear):
     QUANT_TYPE = "tetra"
 
     # Bound the decoded-weight scratch to about 4 MiB of FP32 per tile.  The
-    # tile loop only pays off while the intra-op pool is small; wider pools
-    # spend more time setting up parallel regions than they save on a tile,
-    # so they take the single full decode instead.
+    # tile loop only pays off on CPU while the intra-op pool is small; wider
+    # pools spend more time setting up parallel regions than they save on a
+    # tile, so they take the single full decode instead.
     DECODE_TILE_VALUES = 1 << 20
     DECODE_TILE_MAX_THREADS = 8
+    # Accelerators decode a wider tile quickly, so they use a larger budget.
+    # The transient FP32 tile stays bounded instead of scaling with the layer.
+    DECODE_TILE_VALUES_ACCEL = 1 << 22
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -385,11 +388,15 @@ class TetraLinear(WeightOnlyQuantLinear):
         """Rows decoded per GEMM tile; ``out_features`` means one full decode."""
 
         block = self.nblocks * DIM
-        if block == 0 or self.codes.device.type != "cpu":
+        if block == 0:
             return self.out_features
-        if torch.get_num_threads() > int(self.DECODE_TILE_MAX_THREADS):
-            return self.out_features
-        rows = max(1, int(self.DECODE_TILE_VALUES) // block)
+        if self.codes.device.type == "cpu":
+            if torch.get_num_threads() > int(self.DECODE_TILE_MAX_THREADS):
+                return self.out_features
+            budget = int(self.DECODE_TILE_VALUES)
+        else:
+            budget = int(self.DECODE_TILE_VALUES_ACCEL)
+        rows = max(1, budget // block)
         return min(rows, self.out_features)
 
     def _decode_rows(self, start: int, end: int) -> torch.Tensor:
@@ -404,12 +411,24 @@ class TetraLinear(WeightOnlyQuantLinear):
             .expand(end - start, self.nblocks)
             .reshape(-1)
         )
-        weights = self.decode_weights(
-            words,
-            row_scales,
-            self.gain_centroids.float(),
-            self._get_tables(),
-        )
+        if self.codes.device.type == "cpu":
+            # The blockwise decoder is tuned for CPU caches and avoids the
+            # int64 point copy on the tiled path.
+            weights = self.decode_weights(
+                words,
+                row_scales,
+                self.gain_centroids.float(),
+                self._get_tables(),
+            )
+        else:
+            # Accelerators run the vectorized gather an order of magnitude
+            # faster, and it matches the full-layer decode exactly.
+            weights, _ = self.decode_words(
+                words,
+                row_scales,
+                self.gain_centroids.float(),
+                self._get_tables(),
+            )
         return weights.reshape(end - start, self.nblocks * DIM)
 
     def _decode_weights(self) -> torch.Tensor:
