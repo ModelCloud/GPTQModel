@@ -4,7 +4,7 @@ GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
 GeForce RTX 4090, NVIDIA GeForce RTX 5090, and AMD Radeon AI PRO R9700.
 Measured operations include Cholesky factorization and inverse, symmetric
 eigendecomposition, reduced QR and SVD, pseudoinverse, pivoted LU, vector
-norms, and rank-2 triangular solves.
+norms, and rank-2 and batched triangular solves.
 Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
 
@@ -116,15 +116,32 @@ solution. The fused route now selects the extension for the input device on
 RTX 5090 as well as RTX 4090 and R9700.
 
 The feedback sweep covered FP64 factor widths 256–12,288, both 8- and
-16-row tiles, and contiguous and transposed Cholesky layouts. The wider
-cases beyond the strided solver's envelope were checked against an
-independent Torch FP64 solve after clearing the diagonal blocks.
+16-row tiles, and contiguous and transposed Cholesky layouts. Every case
+was checked against an independent Torch FP64 solve after clearing the
+diagonal blocks.
 
 | Device | Minimum vs Torch | Median vs Torch | Maximum vs Torch | Median vs materialized native |
 | --- | ---: | ---: | ---: | ---: |
 | RTX 5090 | 3.52× | 16.85× | 32.22× | 2.95× |
 | RTX 4090 | 4.02× | 16.59× | 27.79× | 3.46× |
 | Radeon AI PRO R9700 | 3.32× | 5.61× | 9.80× | 3.46× |
+
+The general batched solver now uses the same 256–12,288 width range for FP64
+factors with 8 or 16 rows and `batch * rows == width`. Contiguous RHS views
+launch column tiles fastest so consecutive CTAs stay within one system instead
+of stepping by a power-of-two system stride; interleaved RHS views keep systems
+fastest because adjacent systems are contiguous. On the R9700 this removed a
+64 KiB stride conflict at width 8,192, where the 8-row contiguous solve moved
+from 0.96× to 3.75×.
+
+A warmed public-dispatch sweep crossed widths 256–12,288, both row counts, and
+both RHS layouts:
+
+| Device | Timed cases | Minimum vs Torch | Median vs Torch | Maximum vs Torch | Maximum relative error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 56 | 3.12× | 11.91× | 16.38× | 1.29e-16 |
+| RTX 5090 | 56 | 2.50× | 11.58× | 18.48× | 1.29e-16 |
+| Radeon AI PRO R9700 | 56 | 2.14× | 3.17× | 11.92× | 0 |
 
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15

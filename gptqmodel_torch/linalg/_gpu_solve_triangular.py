@@ -53,7 +53,7 @@ def solve_triangular_supported(
     return (
         rows in (8, 16)
         and A.shape == (batch, rows, rows)
-        and 512 <= width <= 4096
+        and 256 <= width <= 12288
         and batch * rows == width
         and (B.is_contiguous() or B.stride() == (rows, 1, width))
     )
