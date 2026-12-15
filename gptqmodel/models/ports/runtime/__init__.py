@@ -71,6 +71,16 @@ from .constants import (
     PROCESSOR_NAME,
     VIDEO_PROCESSOR_NAME,
 )
+from .decision import (
+    DECISION_PROMPT,
+    DecisionConfig,
+    DecisionMixin,
+    Question,
+    label_token_ids,
+    parse_questions,
+    prepare_inputs,
+    read_marks,
+)
 from .decorators import (
     add_start_docstrings,
     auto_docstring,
@@ -322,6 +332,14 @@ __all__ = [
     "SubConfigSpec",
     "classproperty",
     "remap_legacy_layer_types",
+    "DECISION_PROMPT",
+    "DecisionConfig",
+    "DecisionMixin",
+    "Question",
+    "label_token_ids",
+    "parse_questions",
+    "prepare_inputs",
+    "read_marks",
     "load_checkpoint",
     "FlashAttentionKwargs",
     "TransformersKwargs",

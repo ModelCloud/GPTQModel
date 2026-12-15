@@ -3,11 +3,11 @@
 from pathlib import Path
 
 import torch
-from transformers.decision.configuration_utils import DecisionConfig
 
 from ...weight_loader.reader import safe_open
 from ..base import BaseQModel
 from ..local import LocalModelLoader
+from ..ports.runtime import DecisionConfig
 from .gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
 from .llama import LlamaQModel
 from .qwen2 import Qwen2QModel
