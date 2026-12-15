@@ -20,6 +20,7 @@ from torch import nn
 from transformers.distributed.mixin import DistributedMixin
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
+from .attention import ALL_ATTENTION_FUNCTIONS, attention_backend_name
 from .generation import GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
@@ -65,8 +66,11 @@ class PreTrainedModel(nn.Module, DistributedMixin):
         self.kernel_config = None
         self.warnings_issued = {}
 
-        if config._attn_implementation is None:
-            config._attn_implementation = "sdpa" if self._supports_sdpa else "eager"
+        requested_attention = config._attn_implementation
+        attention = self._check_and_adjust_attn_implementation(requested_attention, is_init_check=True)
+        if attention != requested_attention:
+            # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
+            config._attn_implementation = {"": attention} if config.sub_configs else attention
         if config._experts_implementation is None:
             config._experts_implementation = "eager"
 
@@ -192,9 +196,26 @@ class PreTrainedModel(nn.Module, DistributedMixin):
     def _check_and_adjust_attn_implementation(
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
-        return attn_implementation if attn_implementation is not None else (
-            "sdpa" if self._supports_sdpa else "eager"
-        )
+        if attn_implementation is None:
+            return "sdpa" if self._supports_sdpa else "eager"
+
+        backend = attention_backend_name(attn_implementation)
+        if backend != "eager" and (backend not in ALL_ATTENTION_FUNCTIONS or backend.startswith("paged|")):
+            raise ValueError(f"Unknown attention implementation {attn_implementation!r}.")
+
+        if backend.startswith("flash_attention_") and not self._supports_flash_attn:
+            version = backend.removeprefix("flash_attention_")
+            raise ValueError(
+                f"{self.__class__.__name__} does not support Flash Attention {version}. "
+                'Use `attn_implementation="eager"` or `"sdpa"`.'
+            )
+        if backend == "flex_attention" and not self._supports_flex_attn:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support flex_attention. "
+                'Use `attn_implementation="eager"` or `"sdpa"`.'
+            )
+
+        return attn_implementation
 
     def resize_token_embeddings(self, *args, **kwargs):
         from ._framework_io import resize_token_embeddings

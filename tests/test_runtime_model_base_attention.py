@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Model construction resolves and validates the local attention backend."""
+
+import pytest
+import torch
+
+from gptqmodel.models.ports.instella import InstellaConfig, InstellaForCausalLM
+from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3Config
+from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3ForConditionalGeneration
+
+
+def _config(**kwargs):
+    return InstellaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    ("implementation", "match"),
+    [
+        ("flash_attention_2", "Flash Attention 2"),
+        ("paged|flash_attention_2", "Flash Attention 2"),
+        ("flex_attention", "flex_attention"),
+    ],
+)
+def test_unsupported_attention_implementations_are_rejected(implementation, match):
+    with pytest.raises(ValueError, match=match):
+        InstellaForCausalLM(_config(attn_implementation=implementation))
+
+
+@pytest.mark.parametrize("implementation", ["spda", "paged|spda", "paged|paged|eager"])
+def test_unknown_attention_backend_is_rejected(implementation):
+    with pytest.raises(ValueError, match="Unknown attention implementation"):
+        InstellaForCausalLM(_config(attn_implementation=implementation))
+
+
+@pytest.mark.parametrize("parent_implementation", [None, "sdpa"])
+def test_constructor_preserves_explicit_submodel_attention_backend(parent_implementation):
+    config = Gemma3Config(
+        text_config={
+            "vocab_size": 32,
+            "hidden_size": 16,
+            "intermediate_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "head_dim": 8,
+        },
+        vision_config={
+            "hidden_size": 16,
+            "intermediate_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "image_size": 4,
+            "patch_size": 2,
+        },
+    )
+    config._attn_implementation = {"": parent_implementation, "text_config": "eager"}
+
+    model = Gemma3ForConditionalGeneration(config)
+
+    assert model.config._attn_implementation == "sdpa"
+    assert model.model.language_model.config._attn_implementation == "eager"
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+def test_paged_attention_matches_regular_attention_with_padding(implementation):
+    regular = InstellaForCausalLM(_config(attn_implementation=implementation)).eval()
+    paged = InstellaForCausalLM(_config(attn_implementation=f"paged|{implementation}")).eval()
+    paged.load_state_dict(regular.state_dict())
+    input_ids = torch.tensor([[0, 5, 6, 7], [8, 9, 10, 11]])
+    attention_mask = torch.tensor([[0, 1, 1, 1], [1, 1, 1, 1]])
+
+    with torch.inference_mode():
+        expected = regular(input_ids, attention_mask=attention_mask, use_cache=False).logits
+        actual = paged(input_ids, attention_mask=attention_mask, use_cache=False).logits
+
+    torch.testing.assert_close(actual[attention_mask.bool()], expected[attention_mask.bool()])
