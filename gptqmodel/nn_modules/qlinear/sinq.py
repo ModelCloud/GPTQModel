@@ -32,6 +32,7 @@ from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_r
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
 from ._g_idx import canonical_g_idx
+from ._runtime_cache import tensor_cache_key
 from .torch import TorchLinear
 
 
@@ -488,7 +489,6 @@ class SinqLinear(TorchLinear):
         # The scaled-range answer depends on both the stored affine scales and
         # the input-column scale, so refresh it with the other decode caches.
         self._sinq_scaled_fit_cache = None
-        self._sinq_dispatch_cache = None
         super().clear_weight_cache()
 
     def _input_channel_scale(self):
@@ -515,20 +515,22 @@ class SinqLinear(TorchLinear):
         if activation_dtype not in self._DECODE_FIT_ACTIVATIONS:
             return True
 
-        cache = getattr(self, "_sinq_scaled_fit_cache", None)
-        if cache is None:
-            scale = getattr(self, "sinq_scale", None)
-            scales = getattr(self, "scales", None)
-            if (
-                scale is None
-                or scales is None
-                or scale.ndim not in (1, 2)
-                or scale.shape[-1] != self.in_features
-                or scale.device.type == "meta"
-                or scales.device.type == "meta"
-            ):
-                return False
-
+        scale = getattr(self, "sinq_scale", None)
+        scales = getattr(self, "scales", None)
+        if (
+            scale is None
+            or scales is None
+            or scale.ndim not in (1, 2)
+            or scale.shape[-1] != self.in_features
+            or scale.device.type == "meta"
+            or scales.device.type == "meta"
+        ):
+            return False
+        cache_key = (tensor_cache_key(scale), tensor_cache_key(scales))
+        cached = getattr(self, "_sinq_scaled_fit_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            cache = cached[1]
+        else:
             column_max, column_min = scale_magnitude_extremes(scale).tolist()
             affine_max, affine_min = scale_magnitude_extremes(scales).tolist()
             # Unsigned codes and zero points differ by at most maxq. Every
@@ -543,7 +545,7 @@ class SinqLinear(TorchLinear):
                 # eps even for subnormals. Checking only for rounding to zero
                 # would admit much larger errors near the smallest subnormal.
                 cache[dtype] = largest <= info.max and smallest >= info.tiny * 0.5
-            self._sinq_scaled_fit_cache = cache
+            self._sinq_scaled_fit_cache = (cache_key, cache)
         return cache[activation_dtype]
 
     def _fused_weight_fits(self, activation_dtype: torch.dtype, *, for_gemm: bool) -> bool:
@@ -551,14 +553,21 @@ class SinqLinear(TorchLinear):
         # activation dtype for the dot product.
         return self._decoded_weight_fits(activation_dtype if for_gemm else torch.float32)
 
+    def _extra_dispatch_state(self):
+        # The scaled range answer depends on both stored scale tensors.
+        return (
+            self.codebook,
+            tensor_cache_key(getattr(self, "sinq_scale", None)),
+        )
+
     def _fused_dispatch(self, x: torch.Tensor) -> tuple[bool, bool]:
         """Return the fused GEMV/GEMM decisions for this activation signature.
 
         A decode loop calls the same layer with the same shape and dtype on
         every token, so re-running the full gate list per token is pure
-        dispatch overhead. The module state that feeds the gates is frozen
-        after ``post_init``; ``clear_weight_cache`` invalidates the entry on a
-        load, move or training transition.
+        dispatch overhead. The shared TorchLinear dispatch cache validates
+        the module state and ``_extra_dispatch_state`` on every call, so flag,
+        buffer and scale changes invalidate the verdict instead of going stale.
         """
 
         if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
@@ -567,20 +576,8 @@ class SinqLinear(TorchLinear):
             # output-row block, which the 1D fused scale argument cannot
             # represent.
             return False, False
-        key = (
-            x.shape,
-            x.dtype,
-            x.device,
-            x.is_contiguous(),
-            x.requires_grad,
-            torch.is_grad_enabled(),
-        )
-        cached = getattr(self, "_sinq_dispatch_cache", None)
-        if cached is not None and cached[0] == key:
-            return cached[1]
         gemv = TorchLinear._can_use_rocm_gemv(self, x)
         gemm = False if gemv else TorchLinear._can_use_rocm_gemm(self, x)
-        self._sinq_dispatch_cache = (key, (gemv, gemm))
         return gemv, gemm
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
