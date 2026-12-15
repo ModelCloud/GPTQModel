@@ -12,7 +12,8 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
@@ -119,7 +120,7 @@ class GPTAQ(GPTQ):
 
         batch_request_count = inp.shape[0]
 
-        if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
+        if isinstance(self.module, (nn.Linear, Conv1D)):
             if len(inp.shape) > 2:
                 inp = inp.reshape((-1, inp.shape[-1]))
                 if self._use_native_delta:

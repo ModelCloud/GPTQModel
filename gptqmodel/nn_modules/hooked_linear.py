@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple, Union
 
 import torch
-import transformers
 from torch import nn
 
+from gptqmodel_torch.conv1d import Conv1D, is_conv1d
 from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ..quantization.rotation.hadamard_utils import apply_online_hadamard
@@ -205,7 +205,7 @@ def _materialize_if_meta_weight(module: nn.Module, *, input_device: torch.device
 
 
 # Models using conv1d: gpt2
-class HookedConv1D(transformers.Conv1D):
+class HookedConv1D(Conv1D):
     def __init__(self, nf: int, nx: int) -> None:
         torch.nn.Module.__init__(self)
         self.nf = nf
@@ -214,8 +214,8 @@ class HookedConv1D(transformers.Conv1D):
         self.forward_hook_last = False
 
     @staticmethod
-    def from_conv1d(m: transformers.Conv1D):
-        assert isinstance(m, transformers.Conv1D)
+    def from_conv1d(m: Conv1D):
+        assert is_conv1d(m)
         custom = HookedConv1D(m.nf, m.nx)
         custom.weight = m.weight
         custom.bias = m.bias
@@ -361,7 +361,7 @@ class HookedConv2d(torch.nn.Conv2d):
         return _restore_output_device(output, original_device)
 
 # Models using transformers.conv1d: gpt2
-class HookedTransformerConv1D(transformers.Conv1D):
+class HookedTransformerConv1D(Conv1D):
     def __init__(self, nf: int, nx: int) -> None:
         torch.nn.Module.__init__(self)
         self.nf = nf
@@ -370,7 +370,7 @@ class HookedTransformerConv1D(transformers.Conv1D):
         self.forward_hook_last = False
 
     @staticmethod
-    def from_conv1d(conv1d: transformers.Conv1D):
+    def from_conv1d(conv1d: Conv1D):
         custom = HookedConv1D(conv1d.nf, conv1d.nx)
         custom.weight = conv1d.weight
         custom.bias = conv1d.bias
@@ -527,7 +527,7 @@ def _replace_module(module, child, name, level: int = 0, debug: bool = False) ->
         and not getattr(child, "_packed_source_linear", False)
     ):
         setattr(module, name, HookedLinear.from_linear(child))
-    elif isinstance(child, transformers.Conv1D):
+    elif isinstance(child, Conv1D):
         setattr(module, name, HookedTransformerConv1D.from_conv1d(child))
     elif isinstance(child, nn.Conv1d):
         setattr(module, name, HookedConv1d.from_conv1d(child))

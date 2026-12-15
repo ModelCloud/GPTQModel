@@ -29,8 +29,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
 
+from gptqmodel_torch.conv1d import Conv1D
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..looper.named_module import NamedModule
@@ -669,7 +669,7 @@ class VPTQQuantResult:
 
 
 class VPTQ:
-    """Torch VPTQ quantizer for a single `nn.Linear` or `transformers.Conv1D` module."""
+    """Torch VPTQ quantizer for a single `nn.Linear` or `Conv1D` module."""
 
     def __init__(self, module: nn.Module, qcfg: Optional[VPTQConfig] = None):
         self.qcfg = qcfg if qcfg is not None else VPTQConfig()
@@ -686,8 +686,8 @@ class VPTQ:
         self._validate_module(self.layer)
 
         weight = self.layer.weight
-        if isinstance(self.layer, transformers.Conv1D):
-            # transformers.Conv1D stores `(in_features, out_features)`.
+        if isinstance(self.layer, Conv1D):
+            # Conv1D stores `(in_features, out_features)`.
             rows, columns = weight.shape[1], weight.shape[0]
         else:
             rows, columns = weight.shape[0], weight.shape[1]
@@ -712,7 +712,7 @@ class VPTQ:
 
     @staticmethod
     def _validate_module(module: nn.Module) -> None:
-        if not isinstance(module, (nn.Linear, transformers.Conv1D)):
+        if not isinstance(module, (nn.Linear, Conv1D)):
             raise ValueError(
                 f"VPTQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{module.__class__.__name__}`: the VPTQ runtime reconstructs a dense linear "
@@ -862,7 +862,7 @@ class VPTQ:
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             weight = weight.t()
         return weight.float()
 

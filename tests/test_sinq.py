@@ -3819,8 +3819,9 @@ def test_sinq_awq_warns_when_no_target_layers():
 
 @pytest.mark.slow
 def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
-    from transformers import Conv1D, GPT2Config, GPT2LMHeadModel
+    from transformers import GPT2Config, GPT2LMHeadModel
 
+    from gptqmodel.models.ports.runtime import Conv1D
     from tests.tiny_tokenizer import write_tiny_tokenizer
 
     torch.manual_seed(0)

@@ -3,11 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 """Weight-layout checks shared by quantizers and checkpoint packers."""
-import sys
+from .conv1d import is_conv1d
 
 
 def is_transformers_conv1d(module: object) -> bool:
-    """Recognize a loaded HF Conv1D, including subclasses, without importing HF."""
-    pytorch_utils = sys.modules.get("transformers.pytorch_utils")
-    conv1d = getattr(pytorch_utils, "Conv1D", None)
-    return conv1d is not None and isinstance(module, conv1d)
+    """Recognize a GPT-2 ``Conv1D``, including framework instances, without importing HF."""
+    return is_conv1d(module)

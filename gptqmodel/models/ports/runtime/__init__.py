@@ -295,7 +295,7 @@ from .processing import (
     TextKwargs,
     VideosKwargs,
 )
-from .pytorch_utils import Conv1D, id_tensor_storage
+from .pytorch_utils import Conv1D, id_tensor_storage, is_conv1d
 from .tokenization import (
     TOKENIZER_CONFIG_FILE,
     AddedToken,
@@ -419,6 +419,7 @@ __all__ = [
     "ProcessingKwargs",
     "ProcessorMixin",
     "Conv1D",
+    "is_conv1d",
     "id_tensor_storage",
     "EncodedInput",
     "EncodedInputPair",

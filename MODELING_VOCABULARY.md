@@ -161,7 +161,7 @@ Modeling code imports framework primitives from
 | `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`) and the `AddedToken` / `BatchEncoding` / `PreTrainedTokenizerBase` / `PreTrainedTokenizer` / `TokenizersBackend` seams |
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers (seam for the JEV decision surface) |
-| `runtime.pytorch_utils` | `Conv1D` and `id_tensor_storage` (seam until the GPT-2 projection and storage-id helpers are package-owned) |
+| `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `ConversionOps`, `PrefixChange`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `apply_renamings`, `build_glob_alternation`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned) |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos` |

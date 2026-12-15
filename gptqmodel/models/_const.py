@@ -8,8 +8,9 @@ from enum import Enum
 
 import torch
 import torch.nn as nn
-import transformers
 from torch import device
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..utils import BACKEND
 from ..utils.rocm import IS_ROCM
@@ -34,7 +35,7 @@ NPU_0 = _optional_torch_device("npu:0", CPU)
 MPS = device("mps")
 ROCM = device("cuda:0")  # Concrete HIP runtime target; use DEVICE.ROCM for the AMD family.
 
-SUPPORTS_MODULE_TYPES = [nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d, transformers.Conv1D]
+SUPPORTS_MODULE_TYPES = [nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d, Conv1D]
 
 DEFAULT_MAX_SHARD_SIZE = "4GB"
 

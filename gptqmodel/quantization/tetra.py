@@ -20,7 +20,8 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
 from ..quantization.config import TetraConfig
@@ -264,7 +265,7 @@ def _pack_codes(words: torch.Tensor) -> torch.Tensor:
 
 
 class Tetra:
-    """Torch Tetra quantizer for one ``nn.Linear`` or ``transformers.Conv1D``."""
+    """Torch Tetra quantizer for one ``nn.Linear`` or ``Conv1D``."""
 
     search_options = _TETRA_SEARCH
     config_cls = TetraConfig
@@ -285,7 +286,7 @@ class Tetra:
         self._validate_module(self.layer)
 
         weight = self.layer.weight
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             self.rows, self.columns = weight.shape[1], weight.shape[0]
         else:
             self.rows, self.columns = weight.shape[0], weight.shape[1]
@@ -307,7 +308,7 @@ class Tetra:
 
     @staticmethod
     def _validate_module(module: nn.Module) -> None:
-        if not isinstance(module, (nn.Linear, transformers.Conv1D)):
+        if not isinstance(module, (nn.Linear, Conv1D)):
             raise ValueError(
                 f"Tetra supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{module.__class__.__name__}`."
@@ -390,7 +391,7 @@ class Tetra:
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             weight = weight.t()
         return weight.float()
 

@@ -12,9 +12,10 @@ from functools import lru_cache
 from typing import Dict, Optional
 
 import torch
-import transformers
 from torch import nn
 from torch.nn import functional as F
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from .. import QuantizeConfig
 from ..looper.named_module import NamedModule
@@ -492,7 +493,7 @@ class QQQ:
     @staticmethod
     def _validate_module(module):
         assert isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d,
-                                   transformers.Conv1D)), f"We supports only linear and convolutional layers. actual = `{module}`"
+                                   Conv1D)), f"We supports only linear and convolutional layers. actual = `{module}`"
         if isinstance(module, (nn.Conv1d, nn.Conv2d)) and module.groups != 1:
             raise ValueError(
                 "QQQ does not support grouped convolution capture: "
@@ -540,7 +541,7 @@ class QQQ:
         W = self.layer.weight.data.clone()
         if isinstance(self.layer, (nn.Conv1d, nn.Conv2d)):
             W = W.flatten(1)
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             W = W.t()
         W = W.float()
         # ``Q`` is narrowed back to the module's weight dtype below. The grid
@@ -687,7 +688,7 @@ class QQQ:
 
         g_idx = torch.arange(valid_cols, device=Q.device, dtype=torch.int32) // (group_size if group_size != -1 else self.columns)
 
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             Q = Q.t()
         if Q.shape != self.layer.weight.shape:
             Q = Q.reshape(self.layer.weight.shape).to(self.layer.weight.dtype)
@@ -710,7 +711,7 @@ class QQQ:
             # packed codes (and no longer reproduces the in-memory `wq`).
             # ``Q`` is back in the source ``Conv1D`` [in, out] orientation;
             # the per-channel scale belongs to the output axis.
-            extra_weight = Q.t() if isinstance(self.layer, transformers.Conv1D) else Q
+            extra_weight = Q.t() if isinstance(self.layer, Conv1D) else Q
             quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
@@ -728,7 +729,7 @@ class QQQ:
         if len(inp.shape) == 2:
             inp = inp.unsqueeze(0)
         if isinstance(self.layer, nn.Linear) or isinstance(
-                self.layer, transformers.Conv1D
+                self.layer, Conv1D
         ):
             if len(inp.shape) > 2:
                 inp = inp.reshape((-1, inp.shape[-1]))
@@ -1067,7 +1068,7 @@ class QQQ:
         W = self.layer.weight.data.clone()
         if isinstance(self.layer, (nn.Conv1d, nn.Conv2d)):
             W = W.flatten(1)
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             W = W.t()
         W = W.float()
         # ``Q`` is narrowed back to the module's weight dtype, so every weight
@@ -1482,7 +1483,7 @@ class QQQ:
             Q = Q[:, :valid_cols]
             g_idx = g_idx[:valid_cols]
 
-        if isinstance(self.layer, transformers.Conv1D):
+        if isinstance(self.layer, Conv1D):
             Q = Q.t()
         if Q.shape != self.layer.weight.shape:
             Q = Q.reshape(self.layer.weight.shape).to(self.layer.weight.dtype)
@@ -1521,7 +1522,7 @@ class QQQ:
             # and the export no longer equals the in-memory `wq`.
             # ``Q`` is back in the source ``Conv1D`` [in, out] orientation;
             # the per-channel scale belongs to the output axis.
-            extra_weight = Q.t() if isinstance(self.layer, transformers.Conv1D) else Q
+            extra_weight = Q.t() if isinstance(self.layer, Conv1D) else Q
             quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
