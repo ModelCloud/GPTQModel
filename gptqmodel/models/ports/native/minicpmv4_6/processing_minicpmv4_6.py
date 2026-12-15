@@ -22,7 +22,7 @@ from ...runtime import Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from ...runtime import auto_docstring
 from ...runtime import logging
-from transformers.video_utils import VideoInput, make_batched_videos
+from ...runtime import VideoInput, make_batched_videos
 
 
 logger = logging.get_logger(__name__)

@@ -36,7 +36,7 @@ from transformers.tokenization_utils_base import AudioInput, PreTokenizedInput, 
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr
-from transformers.video_utils import VideoInput
+from ...runtime import VideoInput
 
 
 logger = logging.get_logger(__name__)

@@ -20,7 +20,7 @@ from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import group_videos_by_shape, reorder_videos
+from ...runtime import group_videos_by_shape, reorder_videos
 from .image_processing_minimax_m3_vl import smart_resize
 
 

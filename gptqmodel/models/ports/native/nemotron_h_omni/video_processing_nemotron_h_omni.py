@@ -23,7 +23,7 @@ from ...runtime import Unpack
 from ...runtime import is_torch_available
 from ...runtime import auto_docstring
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import group_videos_by_shape, reorder_videos
+from ...runtime import group_videos_by_shape, reorder_videos
 
 
 if is_torch_available():

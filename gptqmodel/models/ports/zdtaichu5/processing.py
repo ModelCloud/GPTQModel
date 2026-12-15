@@ -353,7 +353,7 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
                 meta = video_kwargs["metadata_list"][0]
                 fps = meta.get("sample_fps") or meta.get("fps")
                 if fps:
-                    from transformers.video_utils import VideoMetadata
+                    from ..runtime import VideoMetadata
                     videos_kwargs["video_metadata"] = VideoMetadata(
                         fps=fps,
                         total_num_frames=len(flat_videos),

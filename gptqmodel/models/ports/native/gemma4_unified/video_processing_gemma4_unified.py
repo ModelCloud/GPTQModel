@@ -25,7 +25,7 @@ from ...runtime import Unpack
 from ...runtime import auto_docstring
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import VideoInput
+from ...runtime import VideoInput
 
 
 class Gemma4UnifiedVideoProcessorKwargs(VideosKwargs, total=False):

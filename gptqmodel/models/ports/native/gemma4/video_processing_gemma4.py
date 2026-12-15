@@ -30,7 +30,7 @@ from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import VideoInput
+from ...runtime import VideoInput
 
 
 if is_vision_available():

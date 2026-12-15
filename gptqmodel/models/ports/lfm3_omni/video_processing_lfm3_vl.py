@@ -22,15 +22,18 @@ from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import PILImageResampling, SizeDict
 from transformers.processing_utils import VideosKwargs
 from transformers.video_processing_utils import BaseVideoProcessor
-from transformers.video_utils import (
+
+from ..runtime import (
+    TensorType,
+    Unpack,
     VideoMetadata,
+    auto_docstring,
     group_videos_by_shape,
+    logging,
     make_batched_metadata,
     make_batched_videos,
     reorder_videos,
 )
-
-from ..runtime import TensorType, Unpack, auto_docstring, logging
 
 
 logger = logging.get_logger(__name__)

@@ -60,7 +60,7 @@
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
- from transformers.video_utils import VideoInput, make_batched_videos
+ from ...runtime import VideoInput, make_batched_videos
  
  
 --- a/minicpmv4_6/video_processing_minicpmv4_6.py
@@ -75,5 +75,5 @@
 +from ...runtime import logging
 +from ...runtime import TensorType
  from transformers.video_processing_utils import BaseVideoProcessor
- from transformers.video_utils import (
-     VideoInput,
+ from ...runtime import VideoInput, VideoMetadata, group_videos_by_shape, reorder_videos
+ 
