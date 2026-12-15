@@ -95,6 +95,11 @@ def test_qqq_pack_conv1d_matches_linear_transpose(
         groups = in_features // group_size
         s_extra = torch.ones(out_features, dtype=torch.float32)
     scales = torch.ones(out_features, groups, dtype=torch.float32)
+    if group_size != -1:
+        scales[3, 1] = 0
+        with torch.no_grad():
+            conv.weight[group_size:, 3] = 0
+            linear.weight[3, group_size:] = 0
 
     conv_module = _pack(
         conv, in_features, out_features, group_size, scales, s_extra

@@ -19,13 +19,16 @@ _DEVICES = [
 ]
 
 
-class _ScalarReadRecorder(TorchDispatchMode):
+class _PackOpRecorder(TorchDispatchMode):
     def __init__(self):
         self.reads = 0
+        self.rounds = 0
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        if str(func) == "aten._local_scalar_dense.default":
+        if func is torch.ops.aten._local_scalar_dense.default:
             self.reads += 1
+        elif func is torch.ops.aten.round.default:
+            self.rounds += 1
         return func(*args, **(kwargs or {}))
 
 
@@ -75,17 +78,29 @@ def _expected_packed_weight(module, linear, scales):
 @pytest.mark.parametrize("group_size", [-1, 128])
 def test_qqq_pack_lane_reduction_matches_reference(device, group_size):
     torch.manual_seed(6825)
-    in_features, out_features = 2048, 512
+    in_features, out_features = 1152, 320
     linear = torch.nn.Linear(in_features, out_features, bias=False, device=device)
     groups = 1 if group_size == -1 else in_features // group_size
     scales = torch.rand(
         (out_features, groups), dtype=torch.float32, device=device
     ) * 0.02 + 0.01
+    # Exercise every nibble, saturation, and both neighbors of a half-step.
+    scales[0, 0] = 1
+    half_step = torch.tensor([0.5, -0.5], device=device)
+    values = torch.cat((
+        torch.arange(-9, 9, device=device, dtype=torch.float32),
+        torch.nextafter(half_step, torch.zeros_like(half_step)),
+        half_step,
+        torch.nextafter(half_step, half_step * 2),
+    ))
+    with torch.no_grad():
+        linear.weight[0, :values.numel()] = values
+
     s_extra = None
     if group_size != -1:
         # Exercise the zero-scale path in a later input/output chunk alongside
         # the lane reduction.
-        zero_group = 10
+        zero_group = 8
         zero_output = 300
         scales[zero_output, zero_group] = 0
         with torch.no_grad():
@@ -109,11 +124,12 @@ def test_qqq_pack_lane_reduction_matches_reference(device, group_size):
 
 
 @pytest.mark.parametrize("device", _DEVICES)
-def test_qqq_pack_zero_scale_violation_in_later_chunk_raises(device):
+@pytest.mark.parametrize("invalid_weight", [1.0, -1.0, float("nan")])
+def test_qqq_pack_zero_scale_violation_raises_before_rounding(device, invalid_weight):
     linear = torch.nn.Linear(2048, 512, bias=False, device=device)
     with torch.no_grad():
         linear.weight.zero_()
-        linear.weight[300, 10 * 128] = 1
+        linear.weight[300, 10 * 128] = invalid_weight
     scales = torch.ones((512, 16), dtype=torch.float32, device=device)
     scales[300, 10] = 0
     s_extra = torch.ones(512, dtype=torch.float32, device=device)
@@ -126,8 +142,10 @@ def test_qqq_pack_zero_scale_violation_in_later_chunk_raises(device):
         out_features=512,
         bias=False,
     )
-    with pytest.raises(ValueError, match="zero group scale"):
+    recorder = _PackOpRecorder()
+    with recorder, pytest.raises(ValueError, match="zero group scale"):
         module.pack(linear, scales, s_extra)
+    assert recorder.rounds == 0
 
 
 @pytest.mark.parametrize("device", _DEVICES)
@@ -150,7 +168,7 @@ def test_qqq_pack_host_scalar_reads_do_not_grow_with_chunks(device):
             out_features=out_features,
             bias=False,
         )
-        recorder = _ScalarReadRecorder()
+        recorder = _PackOpRecorder()
         with recorder:
             module.pack(linear, scales, s_extra)
         return recorder.reads

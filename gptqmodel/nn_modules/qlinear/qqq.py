@@ -562,6 +562,7 @@ class QQQLinear(GroupedQuantLinear):
     def pack(self, linear: torch.nn.Module, scales: torch.Tensor, s_extra=None):
         """Pack a fake-quantized linear layer into the Marlin representation."""
         raw_scales = scales.t()
+        zero_scales = None
         if self.group_size != self.in_features:
             if s_extra is None or s_extra.numel() != self.out_features:
                 raise ValueError("Grouped QQQ pack requires one s_channel scale per output.")
@@ -580,14 +581,14 @@ class QQQLinear(GroupedQuantLinear):
             # The grouped payload stores raw_scale / s_channel in FP16. A
             # positive ratio that rounds to zero would erase a nonzero group at
             # decode time, so fail closed instead of persisting that checkpoint.
-            has_zero_scale = bool((raw_scales == 0).any())
+            zero_scales = raw_scales == 0
             ratio = raw_scales.float() / s_extra
             if not bool(torch.isfinite(ratio).all()):
                 raise ValueError("QQQ pack produced a non-finite group scale ratio.")
             packed_s_group = ratio.to(dtype=torch.float16)
             if not bool(torch.isfinite(packed_s_group).all()):
                 raise ValueError("QQQ pack produced a non-finite FP16 group scale.")
-            lost = (raw_scales != 0) & (packed_s_group == 0)
+            lost = ~zero_scales & (packed_s_group == 0)
             if bool(lost.any()):
                 raise ValueError(
                     "QQQ pack lost a nonzero group: its FP16 scale rounded to zero."
@@ -620,22 +621,31 @@ class QQQLinear(GroupedQuantLinear):
                 f"got in_features={self.in_features}, out_features={self.out_features}"
             )
 
-        packed_weight = torch.empty(
-            (self.in_features // self.tile, self.out_features * 2),
-            dtype=torch.int32,
-            device=CPU,
-        )
         weight = linear.weight.data
         if is_transformers_conv1d(linear):
             # ``transformers.Conv1D`` stores ``[in_features, out_features]``;
             # the tiling below addresses the logical ``[out, in]`` layout.
             weight = weight.t()
-        perm = self._perm.to(device=weight.device)
-        zero_scale_violation = (
-            torch.zeros((), dtype=torch.bool, device=weight.device)
-            if self.group_size != self.in_features and has_zero_scale
-            else None
+
+        code_scales = raw_scales
+        if zero_scales is not None and bool(zero_scales.any()):
+            # Reduce each group to its extrema so validation needs only
+            # group-sized metadata and finishes before any packed copies.
+            grouped_weight = weight.reshape(self.out_features, -1, self.group_size)
+            nonzero_groups = (grouped_weight.amin(dim=-1) != 0) | (grouped_weight.amax(dim=-1) != 0)
+            if bool((zero_scales.t() & nonzero_groups).any()):
+                raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
+
+            # Divide zero weights by one to get the centered code 0 (nibble 8).
+            code_scales = raw_scales.masked_fill(zero_scales, 1)
+
+        packed_weight = torch.empty(
+            (self.in_features // self.tile, self.out_features * 2),
+            dtype=torch.int32,
+            device=CPU,
         )
+        perm = self._perm.to(device=weight.device)
+        lane_shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=weight.device)
         for input_start in range(0, self.in_features, input_chunk_size):
             input_end = min(input_start + input_chunk_size, self.in_features)
             input_size = input_end - input_start
@@ -650,9 +660,9 @@ class QQQLinear(GroupedQuantLinear):
             )
             if self.group_size != self.in_features:
                 group_indices = torch.div(input_indices, self.group_size, rounding_mode="floor")
-                scale_chunk = raw_scales.index_select(0, group_indices)
+                scale_chunk = code_scales.index_select(0, group_indices)
             else:
-                scale_chunk = raw_scales.expand(input_size, -1)
+                scale_chunk = code_scales.expand(input_size, -1)
 
             for output_start in range(0, self.out_features, output_chunk_size):
                 output_end = min(output_start + output_chunk_size, self.out_features)
@@ -662,11 +672,6 @@ class QQQLinear(GroupedQuantLinear):
 
                 weight_chunk = weight[output_start:output_end, input_start:input_end].transpose(0, 1)
                 scale_chunk_view = scale_chunk[:, output_start:output_end]
-                if zero_scale_violation is not None:
-                    zero_scale = scale_chunk_view == 0
-                    zero_scale_violation |= (zero_scale & (weight_chunk != 0)).any()
-                    # A zero-weight group has centered code 0 (stored nibble 8).
-                    scale_chunk_view = scale_chunk_view.masked_fill(zero_scale, 1)
                 codes = torch.round(weight_chunk.float() / scale_chunk_view.float())
                 if self.group_size != self.in_features:
                     codes.add_((self.maxq + 1) // 2).clamp_(0, self.maxq)
@@ -701,16 +706,13 @@ class QQQLinear(GroupedQuantLinear):
                         )
                         & 0xF
                     )
-                    << torch.arange(0, 32, 4, dtype=torch.int32, device=weight.device)
+                    << lane_shifts
                 ).sum(dim=-1, dtype=torch.int32)
 
                 packed_weight[
                     input_start // self.tile:input_end // self.tile,
                     output_start * 2:output_end * 2,
                 ].copy_(packed_chunk.to(device=CPU))
-
-        if zero_scale_violation is not None and bool(zero_scale_violation):
-            raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
 
         self.register_buffer("B", packed_weight)
         if self.group_size != self.in_features:
