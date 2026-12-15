@@ -159,6 +159,36 @@ its usual fold assumes the dense targets execute their module forwards.
 Independent ports record their behavioral references in `NOTICE` files.
 The existing generated bundle retains its upstream notices and licenses.
 
+### Package model base
+
+Every port inherits `gptqmodel.models.ports.runtime.PreTrainedModel`, which
+exposes the Transformers 5.26 public `PreTrainedModel` surface without
+inheriting the framework base class. Attention and expert selection use the
+package-owned registries:
+
+- `get_correct_attn_implementation()` and `set_attn_implementation()` resolve
+  `eager`, `sdpa`, `flex_attention`, `flash_attention_{2,3,4}` and
+  `paged|eager` against each model's `_supports_*` flags. Flash-attention
+  availability uses the Transformers 5.26 compatibility checks; unknown
+  backends raise `ValueError`.
+- `get_correct_experts_implementation()` and `set_experts_implementation()`
+  validate against the package experts registry.
+- PEFT adapter methods come from Transformers' `PeftAdapterMixin`, and
+  `push_to_hub()` uses `PushToHubMixin` with the port's `save_pretrained()`.
+
+The following entry points exist for API compatibility but deliberately do not
+perform the framework action:
+
+- `register_for_auto_class()` raises `NotImplementedError`: ports load through
+  `GPTQModel` or their package-owned `LocalModelLoader`, never through
+  Transformers Auto classes.
+- `set_use_kernels(True)` and setting `kernels_mode` to a mode raise
+  `NotImplementedError`: Transformers hub kernelization is not used. The
+  default `use_kernels=False`, `reset_kernels()`, and
+  `set_use_kernels(False)` remain available.
+- `get_position_embeddings()` and `resize_position_embeddings()` raise
+  `NotImplementedError` unless a model overrides them.
+
 ## Kimi K2.5 vision attention batches
 
 The vision tower now passes segment lengths to each attention block. Equal

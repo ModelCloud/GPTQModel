@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Checkpoint-boundary bridge to the framework model loader and saver.
+"""Checkpoint-boundary bridge to the framework model loader, saver and construction helpers.
 
 Ports inherit the package-owned base in ``model_base.py``. Weight load/save is
 still framework work, so it stays here, behind the boundary: the bridge class
 mixes the framework loader machinery under the package class, runs the load,
-then restores the package class on the returned instance. Nothing in the
+then restores the package class on the returned instance. Initialization
+contexts and flash-attention availability checks also live here so the rest of
+the package never imports ``transformers.modeling_utils``. Nothing in the
 modeling forward path touches this module.
 """
 
@@ -267,6 +269,18 @@ def from_pretrained(cls, *args, **kwargs):
 def from_config(cls, config, **kwargs):
     bridge = _bridge(cls)
     return _restore(_FrameworkModel._from_config.__func__(bridge, config, **kwargs), cls)
+
+
+def get_init_context(cls, *args, **kwargs):
+    return _FrameworkModel.get_init_context.__func__(cls, *args, **kwargs)
+
+
+def flash_attn_import_error(model, *args, **kwargs):
+    return _FrameworkModel._flash_attn_import_error(model, *args, **kwargs)
+
+
+def flash_attn_can_dispatch(model, *args, **kwargs):
+    return _FrameworkModel._flash_attn_can_dispatch(model, *args, **kwargs)
 
 
 def save_pretrained(model, *args, **kwargs):

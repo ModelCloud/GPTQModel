@@ -12,17 +12,38 @@ place the framework model loader is referenced.
 
 from __future__ import annotations
 
+import warnings
+from collections import deque
 from itertools import cycle
 
 import pcre
 import torch
 from torch import nn
 from transformers.distributed.mixin import DistributedMixin
+from transformers.integrations.peft import PeftAdapterMixin
+from transformers.utils import DUMMY_INPUTS, PushToHubMixin
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
+from .attention import ALL_ATTENTION_FUNCTIONS
+from .compiler import is_tracing
 from .generation import GenerationConfig
+from .generic import is_flash_attention_requested
+from .import_utils import is_torch_flex_attn_available
+from .logging import get_logger
 from .loss import LOSS_MAPPING
+from .moe import ALL_EXPERTS_FUNCTIONS
 from .output_capturing import _CAN_RECORD_REGISTRY
+
+
+logger = get_logger(__name__)
+
+
+def _set_config_impl(config, name: str, value) -> None:
+    internal = f"{name}_internal"
+    if hasattr(config, internal):
+        setattr(config, internal, value)
+    else:
+        setattr(config, name, value)
 
 
 def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:
@@ -33,19 +54,22 @@ def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:
         op(tensor, *args, **kwargs)
 
 
-class PreTrainedModel(nn.Module, DistributedMixin):
+class PreTrainedModel(nn.Module, PushToHubMixin, PeftAdapterMixin, DistributedMixin):
     """Minimal package-owned model base used by all ports."""
 
     config_class = None
     base_model_prefix = "model"
     main_input_name = "input_ids"
     input_modalities = "text"
+    model_tags = None
+    _auto_class = None
     _input_embed_layer = "token_embedding"
     generation_config_class = GenerationConfig
     _supports_sdpa = False
     _supports_flash_attn = False
     _supports_flex_attn = False
     _supports_attention_backend = False
+    _supports_context_parallel = True
     _is_stateful = False
     supports_gradient_checkpointing = False
     _can_record_outputs = {}
@@ -65,8 +89,10 @@ class PreTrainedModel(nn.Module, DistributedMixin):
         self.kernel_config = None
         self.warnings_issued = {}
 
-        if config._attn_implementation is None:
-            config._attn_implementation = "sdpa" if self._supports_sdpa else "eager"
+        adjusted_attention = self._check_and_adjust_attn_implementation(
+            config._attn_implementation, is_init_check=True
+        )
+        _set_config_impl(config, "_attn_implementation", adjusted_attention)
         if config._experts_implementation is None:
             config._experts_implementation = "eager"
 
@@ -111,22 +137,150 @@ class PreTrainedModel(nn.Module, DistributedMixin):
 
     def get_experts_implementation(self) -> dict[str, str | None]:
         implementations = {"": self.config._experts_implementation}
-        for key in self.config.sub_configs:
+        for key in getattr(self.config, "sub_configs", ()) or ():
             subconfig = getattr(self.config, key, None)
             if subconfig is not None:
                 implementations[key] = subconfig._experts_implementation
         return implementations
 
     def set_experts_implementation(self, experts_implementation: str | dict) -> None:
-        self.config._experts_implementation = experts_implementation
+        requested = (
+            experts_implementation.get("", self.config._experts_implementation)
+            if isinstance(experts_implementation, dict)
+            else experts_implementation
+        )
+        if requested != self.config._experts_implementation:
+            requested = self._check_and_adjust_experts_implementation(requested)
+            if self._can_set_experts_implementation():
+                _set_config_impl(self.config, "_experts_implementation", requested)
+
+        handled = {id(self.config)}
+        for module in self.modules():
+            if module is self or not isinstance(module, PreTrainedModel):
+                continue
+            config = module.config
+            if id(config) in handled:
+                continue
+            handled.add(id(config))
+            if not module._can_set_experts_implementation():
+                continue
+            sub_requested = requested
+            if isinstance(experts_implementation, dict):
+                for key in getattr(self.config, "sub_configs", ()) or ():
+                    if getattr(self.config, key, None) is config:
+                        sub_requested = experts_implementation.get(key, config._experts_implementation)
+                        break
+            adjusted = module._check_and_adjust_experts_implementation(sub_requested)
+            _set_config_impl(config, "_experts_implementation", adjusted)
+
+        for key in getattr(self.config, "sub_configs", ()) or ():
+            subconfig = getattr(self.config, key, None)
+            if subconfig is None or id(subconfig) in handled:
+                continue
+            handled.add(id(subconfig))
+            sub_requested = requested
+            if isinstance(experts_implementation, dict):
+                sub_requested = experts_implementation.get(key, subconfig._experts_implementation)
+            if sub_requested == subconfig._experts_implementation:
+                continue
+            adjusted = self._check_and_adjust_experts_implementation(sub_requested)
+            _set_config_impl(subconfig, "_experts_implementation", adjusted)
+
+    def get_correct_experts_implementation(self, requested_experts: str | None) -> str:
+        applicable = "grouped_mm" if requested_experts is None else requested_experts
+        valid = ["eager", *sorted(ALL_EXPERTS_FUNCTIONS.valid_keys())]
+        if applicable not in valid:
+            choices = ", ".join(f'`experts_implementation="{name}"`' for name in valid)
+            raise ValueError(
+                f'Specified `experts_implementation="{applicable}"` is not supported. '
+                f"The only possible arguments are {choices}."
+            )
+        if applicable == "grouped_mm":
+            try:
+                self._grouped_mm_can_dispatch()
+            except (ValueError, ImportError):
+                if requested_experts == "grouped_mm":
+                    raise
+                applicable = "eager"
+        return applicable
+
+    def _check_and_adjust_experts_implementation(self, experts_implementation: str | None) -> str:
+        return self.get_correct_experts_implementation(experts_implementation)
+
+    def _grouped_mm_can_dispatch(self) -> bool:
+        if not self._can_set_experts_implementation():
+            raise ValueError(f"{self.__class__.__name__} does not support setting experts implementation.")
+        return True
 
     def get_attn_implementation(self) -> dict[str, str | None]:
         implementations = {"": self.config._attn_implementation}
-        for key in self.config.sub_configs:
+        for key in getattr(self.config, "sub_configs", ()) or ():
             subconfig = getattr(self.config, key, None)
             if subconfig is not None:
                 implementations[key] = subconfig._attn_implementation
         return implementations
+
+    def get_correct_attn_implementation(self, requested_attention: str | None, is_init_check: bool = False) -> str:
+        applicable = "sdpa" if requested_attention is None else requested_attention
+        valid = {"eager", *ALL_ATTENTION_FUNCTIONS.keys()}
+        if applicable not in valid:
+            message = (
+                f'Specified `attn_implementation="{applicable}"` is not supported. The only possible arguments are '
+                '`attn_implementation="eager"`, `"paged|eager"`'
+            )
+            if self._supports_flash_attn:
+                message += ", " + ", ".join(
+                    f'`"attn_implementation=flash_attention_{version}"`' for version in (2, 3, 4)
+                )
+            if self._supports_sdpa:
+                message += ', `"attn_implementation=sdpa"`'
+            if self._supports_flex_attn:
+                message += ', `"attn_implementation=flex_attention"`'
+            raise ValueError(message + ".")
+        if is_flash_attention_requested(requested_attention_implementation=applicable):
+            match = pcre.compile(r"^flash_attention_(\d)$").match(applicable)
+            if match is not None:
+                self._flash_attn_can_dispatch(
+                    flash_attn_version=int(match.group(1)), is_init_check=is_init_check
+                )
+        elif "flex_attention" in applicable:
+            self._flex_attn_can_dispatch(is_init_check)
+        elif "sdpa" in applicable:
+            try:
+                self._sdpa_can_dispatch(is_init_check)
+            except (ValueError, ImportError):
+                if requested_attention is not None and "sdpa" in requested_attention:
+                    raise
+                applicable = "eager"
+        return applicable
+
+    def _sdpa_can_dispatch(self, is_init_check: bool = False) -> bool:
+        if not self._supports_sdpa:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support an attention implementation through "
+                "torch.nn.functional.scaled_dot_product_attention yet."
+            )
+        return True
+
+    def _flex_attn_can_dispatch(self, is_init_check: bool = False) -> bool:
+        if not self._supports_flex_attn:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support an attention implementation through "
+                "torch's flex_attention."
+            )
+        if not is_torch_flex_attn_available():
+            raise ImportError("PyTorch Flex Attention is not supported on TPU.")
+        return True
+
+    def _flash_attn_can_dispatch(self, flash_attn_version: int, is_init_check: bool = False) -> bool:
+        from ._framework_io import flash_attn_can_dispatch
+
+        return flash_attn_can_dispatch(self, flash_attn_version, is_init_check=is_init_check)
+
+    def _flash_attn_import_error(self, *args, **kwargs):
+        from ._framework_io import flash_attn_import_error
+
+        return flash_attn_import_error(self, *args, **kwargs)
 
     def set_attn_implementation(self, attn_implementation: str | dict, allow_all_kernels: bool = False) -> None:
         """Switch the attention backend on this model and its nested submodels.
@@ -141,10 +295,35 @@ class PreTrainedModel(nn.Module, DistributedMixin):
             if isinstance(attn_implementation, dict)
             else attn_implementation
         )
-        requested = self._check_and_adjust_attn_implementation(
-            requested, is_init_check=False, allow_all_kernels=allow_all_kernels
-        )
-        self.config._attn_implementation = requested
+        if requested != self.config._attn_implementation:
+            if not self._can_set_attn_implementation():
+                logger.warning(
+                    f"{self.__class__.__name__} does not support setting its attention implementation dynamically"
+                )
+            else:
+                requested = self._check_and_adjust_attn_implementation(
+                    requested, is_init_check=False, allow_all_kernels=allow_all_kernels
+                )
+                _set_config_impl(self.config, "_attn_implementation", requested)
+
+        subconfig_implementations = {}
+        top_implementation = attn_implementation if isinstance(attn_implementation, dict) else requested
+        pending = deque([(self.config, None, top_implementation)])
+        while pending:
+            config, prefix, implementation = pending.popleft()
+            for subconfig_key in getattr(config, "sub_configs", ()) or ():
+                subconfig = getattr(config, subconfig_key, None)
+                if subconfig is None:
+                    continue
+                sub_key = subconfig_key if prefix is None else f"{prefix}.{subconfig_key}"
+                sub_implementation = implementation
+                if isinstance(implementation, dict):
+                    sub_implementation = implementation.get(subconfig_key, subconfig._attn_implementation)
+                own_implementation = sub_implementation
+                if isinstance(sub_implementation, dict):
+                    own_implementation = sub_implementation.get("", subconfig._attn_implementation)
+                subconfig_implementations[id(subconfig)] = (subconfig, sub_key, own_implementation)
+                pending.append((subconfig, sub_key, sub_implementation))
 
         handled = {id(self.config)}
         for module in self.modules():
@@ -153,19 +332,34 @@ class PreTrainedModel(nn.Module, DistributedMixin):
             config = module.config
             if id(config) in handled:
                 continue
-            config._attn_implementation = requested
             handled.add(id(config))
-
-        for key in self.config.sub_configs:
-            subconfig = getattr(self.config, key, None)
-            if subconfig is None or id(subconfig) in handled:
+            if not module._can_set_attn_implementation():
+                logger.warning(
+                    f"{module.__class__.__name__} does not support setting its attention implementation dynamically"
+                )
                 continue
-            sub_requested = requested
-            if isinstance(attn_implementation, dict) and key in attn_implementation:
-                value = attn_implementation[key]
-                sub_requested = value.get("", subconfig._attn_implementation) if isinstance(value, dict) else value
-            subconfig._attn_implementation = sub_requested
-            handled.add(id(subconfig))
+            _, _, sub_implementation = subconfig_implementations.get(
+                id(config), (None, None, requested)
+            )
+            adjusted = module._check_and_adjust_attn_implementation(
+                sub_implementation, is_init_check=False, allow_all_kernels=allow_all_kernels
+            )
+            _set_config_impl(config, "_attn_implementation", adjusted)
+
+        for subconfig_id, (subconfig, sub_key, sub_implementation) in subconfig_implementations.items():
+            if subconfig_id in handled or sub_implementation == subconfig._attn_implementation:
+                continue
+            if sub_implementation not in {"eager", *ALL_ATTENTION_FUNCTIONS.keys()}:
+                raise ValueError(
+                    f'Specified `attn_implementation="{sub_implementation}"` is not supported for {sub_key}. '
+                    'The only possible arguments are "eager" '
+                    f"or one of the following: {list(ALL_ATTENTION_FUNCTIONS.valid_keys())}"
+                )
+            _set_config_impl(subconfig, "_attn_implementation", sub_implementation)
+            logger.warning(
+                f"Set the attention implementation for sub-config `{sub_key}` to `{sub_implementation}` without an "
+                "associated sub-model; the model may not honor it."
+            )
 
     def get_encoder(self, modality: str | None = None):
         names = {
@@ -173,13 +367,37 @@ class PreTrainedModel(nn.Module, DistributedMixin):
             "video": ("vision_tower", "visual", "vision_model", "vision_encoder", "image_tower"),
             "audio": ("audio_tower", "audio_encoder", "speech_encoder"),
             None: ("text_encoder", "encoder"),
-        }[modality]
-        for name in names:
+        }
+        if modality not in names:
+            raise ValueError(f'Unnrecognized modality, has to be "image", "video" or "audio" but found {modality}')
+        for name in names[modality]:
             if hasattr(self, name):
                 return getattr(self, name)
         if self.base_model is not self:
-            return self.base_model.get_encoder(modality=modality)
+            if hasattr(self.base_model, "get_encoder"):
+                base_encoder = self.base_model.get_encoder(modality=modality)
+                if base_encoder != self.base_model:
+                    return base_encoder
         return self
+
+    def set_encoder(self, encoder, modality: str | None = None):
+        names = {
+            "image": ("vision_tower", "visual", "vision_model", "vision_encoder", "image_tower"),
+            "video": ("vision_tower", "visual", "vision_model", "vision_encoder", "image_tower"),
+            "audio": ("audio_tower", "audio_encoder"),
+            None: ("text_encoder", "encoder"),
+        }
+        if modality not in names:
+            raise ValueError(f'Unnrecognized modality, has to be "image", "video" or "audio" but found {modality}')
+        for name in names[modality]:
+            if hasattr(self, name):
+                setattr(self, name, encoder)
+                return
+        if self.base_model is not self:
+            if hasattr(self.base_model, "set_encoder"):
+                self.base_model.set_encoder(encoder, modality=modality)
+            else:
+                self.model = encoder
 
     def get_decoder(self):
         for name in ("language_model", "text_model", "decoder", "text_decoder"):
@@ -189,12 +407,32 @@ class PreTrainedModel(nn.Module, DistributedMixin):
             return self.base_model.get_decoder()
         return self
 
+    def set_decoder(self, decoder):
+        for name in ("language_model", "text_model", "decoder", "text_decoder"):
+            if hasattr(self, name):
+                setattr(self, name, decoder)
+                return
+        if self.base_model is not self:
+            if hasattr(self.base_model, "set_decoder"):
+                self.base_model.set_decoder(decoder)
+            else:
+                self.model = decoder
+
     def _check_and_adjust_attn_implementation(
         self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
-        return attn_implementation if attn_implementation is not None else (
-            "sdpa" if self._supports_sdpa else "eager"
-        )
+        if (
+            attn_implementation is not None
+            and attn_implementation.startswith("paged|")
+            and attn_implementation != "paged|eager"
+        ):
+            warnings.warn(
+                "The `paged|` prefix is no longer needed, except for `paged|eager`.",
+                FutureWarning,
+                stacklevel=2,
+            )
+            attn_implementation = attn_implementation.removeprefix("paged|")
+        return self.get_correct_attn_implementation(attn_implementation, is_init_check)
 
     def resize_token_embeddings(self, *args, **kwargs):
         from ._framework_io import resize_token_embeddings
@@ -254,6 +492,258 @@ class PreTrainedModel(nn.Module, DistributedMixin):
     @property
     def is_gradient_checkpointing(self) -> bool:
         return self.is_activation_checkpointing
+
+    @classmethod
+    def is_backend_compatible(cls) -> bool:
+        return cls._supports_attention_backend
+
+    @classmethod
+    def get_init_context(
+        cls, dtype, is_quantized, _is_ds_init_called, allow_all_kernels, config=None
+    ):
+        from ._framework_io import get_init_context
+
+        return get_init_context(cls, dtype, is_quantized, _is_ds_init_called, allow_all_kernels, config)
+
+    @classmethod
+    def register_for_auto_class(cls, auto_class="AutoModel"):
+        raise NotImplementedError(
+            "GPT-QModel ports are loaded through GPTQModel or their package-owned LocalModelLoader; "
+            "they cannot be registered with Transformers Auto classes."
+        )
+
+    @property
+    def can_record_outputs(self):
+        return self._can_record_outputs or {}
+
+    @property
+    def dummy_inputs(self) -> dict[str, torch.Tensor]:
+        return {"input_ids": torch.tensor(DUMMY_INPUTS)}
+
+    @property
+    def fsdp_size(self):
+        return getattr(self, "_fsdp_size", None)
+
+    @property
+    def tp_size(self):
+        return getattr(self, "_tp_size", None)
+
+    @property
+    def supports_tp_plan(self) -> bool:
+        if getattr(self, "_tp_plan", None):
+            return True
+        if getattr(self.base_model, "_tp_plan", None):
+            return True
+        return bool(getattr(self.config, "base_model_tp_plan", None))
+
+    @property
+    def supports_pp_plan(self) -> bool:
+        if getattr(self, "_pp_plan", None):
+            return True
+        if getattr(self.base_model, "_pp_plan", None):
+            return True
+        return bool(getattr(self.config, "base_model_pp_plan", None))
+
+    @property
+    def supports_context_parallel(self) -> bool:
+        if not self._supports_context_parallel:
+            return False
+        config = self.config.get_text_config() if hasattr(self.config, "get_text_config") else self.config
+        layer_types = getattr(config, "layer_types", None)
+        if layer_types is not None:
+            return all(layer_type == "full_attention" for layer_type in layer_types)
+        return getattr(config, "sliding_window", None) is None
+
+    @property
+    def kernels_mode(self):
+        return getattr(self, "_kernels_mode", None)
+
+    @kernels_mode.setter
+    def kernels_mode(self, value) -> None:
+        if value is None:
+            self.reset_kernels()
+        else:
+            self.set_use_kernels(True, mode=value)
+
+    @property
+    def use_kernels(self) -> bool:
+        return getattr(self, "_use_kernels", False)
+
+    @use_kernels.setter
+    def use_kernels(self, value: bool) -> None:
+        if bool(value) == getattr(self, "_use_kernels", False):
+            return
+        if value:
+            self.set_use_kernels(True)
+        else:
+            self.reset_kernels()
+
+    def reset_kernels(self) -> bool:
+        previous = bool(getattr(self, "_use_kernels", False))
+        self._use_kernels = False
+        self._kernels_mode = None
+        return previous
+
+    def set_use_kernels(self, use_kernels, kernel_config=None, mode=None, device_map=None) -> None:
+        if use_kernels:
+            raise NotImplementedError(
+                "GPT-QModel ports do not support Transformers hub kernelization; "
+                "select a GPT-QModel backend instead."
+            )
+        self._use_kernels = False
+        self._kernels_mode = None
+
+    def add_model_tags(self, tags: list[str] | str) -> None:
+        if isinstance(tags, str):
+            tags = [tags]
+        if self.model_tags is None:
+            self.model_tags = []
+        for tag in tags:
+            if tag not in self.model_tags:
+                self.model_tags.append(tag)
+
+    def push_to_hub(
+        self,
+        repo_id: str,
+        *,
+        commit_message: str | None = None,
+        commit_description: str | None = None,
+        private: bool | None = None,
+        token: bool | str | None = None,
+        revision: str | None = None,
+        create_pr: bool = False,
+        max_shard_size: int | str | None = "50GB",
+        tags: list[str] | None = None,
+    ) -> str:
+        model_tags = list(self.model_tags) if self.model_tags is not None else []
+        if tags is not None:
+            for tag in [tags] if isinstance(tags, str) else tags:
+                if tag not in model_tags:
+                    model_tags.append(tag)
+        return PushToHubMixin.push_to_hub(
+            self,
+            repo_id,
+            commit_message=commit_message,
+            commit_description=commit_description,
+            private=private,
+            token=token,
+            revision=revision,
+            create_pr=create_pr,
+            max_shard_size=max_shard_size,
+            tags=model_tags or None,
+        )
+
+    def get_memory_footprint(self, return_buffers: bool = True) -> int:
+        memory = sum(param.nelement() * param.element_size() for param in self.parameters())
+        if return_buffers:
+            memory += sum(buffer.nelement() * buffer.element_size() for buffer in self.buffers())
+        return memory
+
+    def num_parameters(self, only_trainable: bool = False, exclude_embeddings: bool = False) -> int:
+        embedding_param_names = set()
+        if exclude_embeddings:
+            embedding_param_names = {
+                f"{name}.weight" for name, module in self.named_modules() if isinstance(module, nn.Embedding)
+            }
+        is_loaded_in_4bit = getattr(self, "is_loaded_in_4bit", False)
+        if is_loaded_in_4bit:
+            import bitsandbytes as bnb
+        total = 0
+        for name, param in self.named_parameters():
+            if name in embedding_param_names:
+                continue
+            if param.requires_grad or not only_trainable:
+                if is_loaded_in_4bit and isinstance(param, bnb.nn.Params4bit):
+                    if hasattr(param, "element_size"):
+                        num_bytes = param.element_size()
+                    elif hasattr(param, "quant_storage"):
+                        num_bytes = param.quant_storage.itemsize
+                    else:
+                        num_bytes = 1
+                    total += param.numel() * 2 * num_bytes
+                else:
+                    total += param.numel()
+        return total
+
+    def named_non_persistent_buffers(self, recurse: bool = True, remove_duplicate: bool = True):
+        for name, tensor in self.named_buffers(recurse=recurse, remove_duplicate=remove_duplicate):
+            parent_name, _, buffer_name = name.rpartition(".")
+            parent = self.get_submodule(parent_name) if parent_name else self
+            if buffer_name in parent._non_persistent_buffers_set:
+                yield name, tensor
+
+    def retrieve_modules_from_names(self, names, add_prefix: bool = False, remove_prefix: bool = False):
+        module_keys = {".".join(key.split(".")[:-1]) for key in names}
+        module_keys = module_keys.union(
+            {".".join(key.split(".")[:-2]) for key in names if len(key) > 0 and key[-1].isdigit()}
+        )
+        retrieved = []
+        for name, module in self.named_modules():
+            if remove_prefix:
+                name = name.removeprefix(f"{self.base_model_prefix}.")
+            elif add_prefix:
+                name = ".".join([self.base_model_prefix, name]) if name else self.base_model_prefix
+            if name in module_keys:
+                retrieved.append(module)
+        return retrieved
+
+    def mark_tied_weights_as_initialized(self, loading_info) -> None:
+        tied_keys = getattr(self, "all_tied_weights_keys", {}) or {}
+        for tied_param in tied_keys:
+            param = self.get_parameter_or_buffer(tied_param)
+            setattr(param, "_is_hf_initialized", True)
+        if self.is_custom_code():
+            loading_info.missing_keys = {
+                key
+                for key in loading_info.missing_keys
+                if key in tied_keys
+                or not getattr(self.get_parameter_or_buffer(key), "_is_hf_initialized", False)
+            }
+
+    def warn_if_padding_and_no_attention_mask(self, input_ids, attention_mask) -> None:
+        if is_tracing(input_ids):
+            return
+        if attention_mask is not None or getattr(self.config, "pad_token_id", None) is None:
+            return
+        if self.config.pad_token_id in input_ids[:, [-1, 0]]:
+            warn_string = (
+                "We strongly recommend passing in an `attention_mask` since your input_ids may be padded. See "
+                "https://huggingface.co/docs/transformers/troubleshooting"
+                "#incorrect-output-when-padding-tokens-arent-masked."
+            )
+            sep_token_id = getattr(self.config, "sep_token_id", None)
+            if (
+                (getattr(self.config, "bos_token_id", None) is not None
+                 and self.config.bos_token_id == self.config.pad_token_id)
+                or (getattr(self.config, "eos_token_id", None) is not None
+                    and self.config.eos_token_id == self.config.pad_token_id)
+                or (sep_token_id is not None and sep_token_id == self.config.pad_token_id)
+            ):
+                warn_string += (
+                    f"\nYou may ignore this warning if your `pad_token_id` ({self.config.pad_token_id}) is identical "
+                    f"to the `bos_token_id` ({getattr(self.config, 'bos_token_id', None)}), "
+                    f"`eos_token_id` ({getattr(self.config, 'eos_token_id', None)}), or the `sep_token_id` "
+                    f"({sep_token_id}), and your input is not padded."
+                )
+            logger.warning_once(warn_string)
+
+    def get_position_embeddings(self):
+        raise NotImplementedError(
+            f"`get_position_embeddings` is not implemented for {self.__class__}. "
+            "Override it in the model class to expose position embeddings."
+        )
+
+    def resize_position_embeddings(self, new_num_position_embeddings: int):
+        raise NotImplementedError(
+            f"`resize_position_embeddings` is not implemented for {self.__class__}. "
+            "Override it in the model class to resize position embeddings."
+        )
+
+    def dequantize(self, dtype=None):
+        hf_quantizer = getattr(self, "hf_quantizer", None)
+        if hf_quantizer is None:
+            raise ValueError("You need to first quantize your model in order to dequantize it")
+        return hf_quantizer.dequantize(self, dtype=dtype)
 
     def post_init(self) -> None:
         """Collect per-model load metadata, then initialize and tie weights."""
