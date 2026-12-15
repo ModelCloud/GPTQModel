@@ -1783,6 +1783,44 @@ PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle L
 PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-rank-four --triangle U --strided
 ```
 
+### Wide batches above 64 systems
+
+The native Jacobi solver now accepts 3-D batches above 64 systems through
+32,768 matrices. The C++ status read uses a thread-local host buffer sized to
+the batch instead of a fixed 256-entry stack array, so a wide batch shares one
+stream-ordered copy and one host check. Rank-four batches keep their previous
+batch caps.
+
+Unbatched FP64 coverage also extends past the 32-row template gap: Ada accepts
+orders 1–30 and 32–44, Blackwell orders 1–45, and the R9700 orders 1–48.
+Batches of two through 64 keep the original per-target bands.
+
+Wide-batch bands are inclusive in order and batch:
+
+| Target | FP32 order: batch | FP64 order: batch |
+| --- | --- | --- |
+| RTX 4090 | 1: 65–256; 2: 65–32,768; 3–4: 65–1,024; 6: 65–512 | 1: 65–256; 2–48: 65–32,768 |
+| RTX 5090 | 1: 65–32,768; 2: 65–768 and 1,536–8,192 | 1–46: 65–32,768; 47–48: 128–32,768 |
+| Radeon AI PRO R9700 | 2: 65–16,384; 3: 65–512; 4: 65–16,384; 5: 65–512; 6: 65–4,096; 7: 65–512; 8: 65–16,384; 9–12: 65–256; 13–16: 65–128; 17–22: 65–32,768; 23–32: 65–512 and 16,384–32,768; 33–44: 65–16,384; 45–46: 65–512 and 16,384–32,768; 47–48: 65–128 | 2–48: 65–32,768 |
+
+The R9700 keeps order 1 for a single matrix only, as before.
+
+The qualification sweep timed warmed public `linalg_dispatch("eigh", ...)`
+against `torch.linalg.eigh` on resident operands, alternating call order and
+taking medians, over band edges and midpoints plus unbatched and small-batch
+controls. Every case was checked against an FP64 reconstruction oracle.
+Earlier dense sweeps covered every order 1–48 at batches 128–16,384.
+
+| GPU | Qualified cases | Minimum vs Torch | Median vs Torch | Maximum vs Torch | Max FP32 reconstruction error | Max FP64 reconstruction error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 35 | 1.093× | 2.063× | 6.263× | 7.99e-8 | 4.23e-15 |
+| RTX 5090 | 33 | 1.088× | 1.583× | 8.070× | 7.99e-8 | 4.07e-15 |
+| Radeon AI PRO R9700 | 108 | 1.044× | 1.844× | 4.773× | 1.18e-7 | 1.49e-14 |
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-wide-batches --matrix symmetric --calls 5 --samples 3
+```
+
 ## Batched Cholesky inverse
 
 The native Cholesky inverse accepts batched factors up to order 64, with any

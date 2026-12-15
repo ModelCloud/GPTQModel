@@ -19,9 +19,66 @@ _FP64_ROW_BANDS = {
     "gfx1201": ((1, 48),),
 }
 
+#: Unbatched FP64 orders. Without a batch the 48-row template also beats
+#: Torch through order 44 on Ada (order 31 stays on Torch) and order 45 on
+#: Blackwell.
+_FP64_UNBATCHED_BANDS = {
+    "sm_89": ((1, 30), (32, 44)),
+    "sm_120": ((1, 45),),
+    "gfx1201": ((1, 48),),
+}
+
 #: Largest order admitted for rank-four FP32 batches on each measured target.
 #: Blackwell only clears the dispatch overhead at order 2.
 _RANK_FOUR_ROWS = {"sm_89": 6, "sm_120": 2, "gfx1201": 32}
+
+#: Measured wide-batch ``(order_low, order_high, batch_low, batch_high)``
+#: bands for batches above 64. Every band was qualified through public
+#: dispatch against Torch and an FP64 reconstruction oracle.
+_WIDE_BATCH_BANDS = {
+    ("sm_89", torch.float32): (
+        (1, 1, 65, 256),
+        (2, 2, 65, 32768),
+        (3, 4, 65, 1024),
+        (6, 6, 65, 512),
+    ),
+    ("sm_89", torch.float64): (
+        (1, 1, 65, 256),
+        (2, 48, 65, 32768),
+    ),
+    ("sm_120", torch.float32): (
+        (1, 1, 65, 32768),
+        (2, 2, 65, 768),
+        (2, 2, 1536, 8192),
+    ),
+    ("sm_120", torch.float64): (
+        (1, 46, 65, 32768),
+        (47, 48, 128, 32768),
+    ),
+    ("gfx1201", torch.float32): (
+        (2, 2, 65, 16384),
+        (3, 3, 65, 512),
+        (4, 4, 65, 16384),
+        (5, 5, 65, 512),
+        (6, 6, 65, 4096),
+        (7, 7, 65, 512),
+        (8, 8, 65, 16384),
+        (9, 12, 65, 256),
+        (13, 16, 65, 128),
+        (17, 22, 65, 32768),
+        (23, 32, 65, 512),
+        (23, 32, 16384, 32768),
+        (33, 44, 65, 16384),
+        (45, 46, 65, 512),
+        (45, 46, 16384, 32768),
+        (47, 48, 65, 128),
+    ),
+    ("gfx1201", torch.float64): (
+        (2, 48, 65, 32768),
+    ),
+}
+
+_MAX_BATCH = 32768
 
 
 def _max_rows(dtype: torch.dtype, batch: int, target: str | None) -> int:
@@ -34,8 +91,16 @@ def _max_rows(dtype: torch.dtype, batch: int, target: str | None) -> int:
 
 def _rows_supported(rows: int, dtype: torch.dtype, batch: int, target: str | None) -> bool:
     if dtype == torch.float64:
-        return any(low <= rows <= high for low, high in _FP64_ROW_BANDS.get(target, ()))
+        bands = _FP64_UNBATCHED_BANDS if batch == 1 else _FP64_ROW_BANDS
+        return any(low <= rows <= high for low, high in bands.get(target, ()))
     return 1 <= rows <= _max_rows(dtype, batch, target)
+
+
+def _wide_batch_supported(target: str | None, dtype: torch.dtype, rows: int, batch: int) -> bool:
+    return any(
+        low <= rows <= high and batch_low <= batch <= batch_high
+        for low, high, batch_low, batch_high in _WIDE_BATCH_BANDS.get((target, dtype), ())
+    )
 
 
 def eigh_supported(
@@ -72,6 +137,8 @@ def eigh_supported(
         )
 
     batch = matrix.size(0) if matrix.ndim == 3 else 1
+    if matrix.ndim == 3 and batch > 64:
+        return _wide_batch_supported(target, matrix.dtype, rows, batch)
     return (
         _rows_supported(rows, matrix.dtype, batch, target)
         and 1 <= batch <= 64
