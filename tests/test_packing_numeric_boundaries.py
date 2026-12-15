@@ -24,7 +24,10 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq_columns
 from gptqmodel.utils.marlin_scalar_type import scalar_types
 from gptqmodel.utils.packing import hf_pack_layer
-from gptqmodel.utils.packing_math import scaled_zero_offset
+from gptqmodel.utils.packing_math import (
+    scaled_zero_offset,
+    validate_narrow_affine_products,
+)
 from tests.fp8_test_utils import quantize_fp8_weight
 
 
@@ -315,6 +318,100 @@ def test_scaled_zero_offset_finite_boundary(device, dtype):
         zeros = zeros[:, :3]
     expected = (-scale.double() * zeros.double()).to(dtype)
     torch.testing.assert_close(scaled_zero_offset(scale, zeros), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_validate_narrow_affine_products_group_boundaries(device, dtype):
+    maximum = torch.finfo(dtype).max
+    group_size = 4
+    groups = 3
+    columns = 6
+    # The last group is partial: 2 * group_size + 2 rows.
+    rows = 2 * group_size + 2
+    codes = torch.ones((rows, columns), dtype=torch.int32, device=device)
+    zeros = torch.zeros((groups, columns), dtype=torch.int32, device=device)
+    scales = torch.ones((groups, columns), dtype=dtype, device=device)
+    scales[:, 0] = maximum
+    validate_narrow_affine_products(codes, zeros, scales, group_size)
+
+    # One representable step above the largest finite difference overflows.
+    for row in (0, 5, rows - 1):
+        bad_codes = codes.clone()
+        bad_codes[row, 0] = 2
+        with pytest.raises(ValueError) as exc_info:
+            validate_narrow_affine_products(bad_codes, zeros, scales, group_size)
+        assert str(exc_info.value) == (
+            f"Scaled zero-point product is not finite in {dtype}; "
+            "the dequantized weight cannot be represented by the kernel."
+        )
+
+
+def test_validate_narrow_affine_products_matches_per_group_scope(device):
+    group_size = 4
+    codes = torch.ones((10, 3), dtype=torch.int32, device=device)
+    zeros = torch.zeros((2, 3), dtype=torch.int32, device=device)
+    scales = torch.ones((2, 3), dtype=torch.float16, device=device)
+
+    # Rows after the last zero-point group are outside the validation scope.
+    trailing = codes.clone()
+    trailing[8:] = 2
+    scales[:, 0] = torch.finfo(torch.float16).max
+    validate_narrow_affine_products(trailing, zeros, scales, group_size)
+
+    # Extra zero-point groups with no code rows are not inspected either.
+    extra_zeros = torch.zeros((4, 3), dtype=torch.int32, device=device)
+    extra_scales = torch.full((4, 3), float("nan"), dtype=torch.float16, device=device)
+    extra_scales[:2] = 1
+    validate_narrow_affine_products(codes[:6], extra_zeros, extra_scales, group_size)
+
+    # Valid inputs are left untouched.
+    before = (codes.clone(), zeros.clone(), scales.clone())
+    validate_narrow_affine_products(codes, zeros, scales, group_size)
+    assert torch.equal(codes, before[0])
+    assert torch.equal(zeros, before[1])
+    assert torch.equal(scales, before[2])
+
+
+def test_validate_narrow_affine_products_rejects_bad_group_size(device):
+    codes = torch.zeros((4, 2), dtype=torch.int32, device=device)
+    zeros = torch.zeros((1, 2), dtype=torch.int32, device=device)
+    scales = torch.ones((1, 2), dtype=torch.float16, device=device)
+    with pytest.raises(ValueError, match="group_size must be positive"):
+        validate_narrow_affine_products(codes, zeros, scales, 0)
+
+
+@pytest.mark.parametrize("remainder", [0, 3])
+def test_validate_narrow_affine_products_bounds_host_reads(
+    device, monkeypatch, remainder
+):
+    group_size = 8
+    groups = 16
+    rows = (groups - 1) * group_size + (remainder or group_size)
+    codes = torch.ones((rows, 4), dtype=torch.int32, device=device)
+    zeros = torch.zeros((groups, 4), dtype=torch.int32, device=device)
+    scales = torch.ones((groups, 4), dtype=torch.float16, device=device)
+
+    reads = []
+    isfinite_calls = []
+    original_bool = torch.Tensor.__bool__
+    original_isfinite = torch.isfinite
+
+    def counted_bool(self):
+        reads.append("__bool__")
+        return original_bool(self)
+
+    def counted_isfinite(tensor):
+        isfinite_calls.append(tensor.shape)
+        return original_isfinite(tensor)
+
+    monkeypatch.setattr(torch.Tensor, "__bool__", counted_bool)
+    monkeypatch.setattr(torch, "isfinite", counted_isfinite)
+    validate_narrow_affine_products(codes, zeros, scales, group_size)
+
+    # A single host read covers every group; only a partial trailing group
+    # adds a second finite reduction.
+    assert len(reads) == 1
+    assert 1 <= len(isfinite_calls) <= 2
 
 
 def _gguf_q8_0_roundf_oracle(weight: np.ndarray) -> np.ndarray:
