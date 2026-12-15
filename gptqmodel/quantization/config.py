@@ -10636,6 +10636,7 @@ class FITQConfig(GPTQConfig):
         "scale_search",
         "scale_topk",
         "refit_scales",
+        "max_weight_relative_error",
         "percdamp",
         "damp_auto_increment",
     )
