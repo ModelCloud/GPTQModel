@@ -1154,6 +1154,85 @@ def test_macaq_permanent_triton_error_latches():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("error_type", "message"),
+    [
+        (AssertionError, "fake kernel assertion"),
+        (TypeError, "unexpected keyword argument"),
+        (AttributeError, "'NoneType' object has no attribute 'dtype'"),
+        (ValueError, "shape mismatch"),
+        (RuntimeError, "mat1 and mat2 shapes cannot be multiplied"),
+    ],
+)
+def test_macaq_triton_programming_errors_propagate(error_type, message):
+    """Kernel bugs and invalid arguments must not look like an unavailable kernel."""
+
+    module = _cpu_macaq_module()
+    calls = []
+
+    def fail(x):
+        calls.append(1)
+        raise error_type(message)
+
+    module._forward_triton = fail
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+
+    with pytest.raises(error_type):
+        module(x)
+    assert module._triton_disabled is False
+
+    with pytest.raises(error_type):
+        module(x)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("MACaQ: Triton is not available."),
+        RuntimeError("MACaQ: Triton MXFP4 requires NVIDIA CUDA or ROCm gfx1201."),
+        RuntimeError("Triton compilation failed: out of resource: shared memory"),
+        type("CompilationError", (RuntimeError,), {})("kernel failed to compile"),
+        type("OutOfResources", (RuntimeError,), {})("shared memory limit exceeded"),
+    ],
+    ids=["not-available", "unsupported-device", "compile-message", "compile-error", "out-of-resources"],
+)
+def test_macaq_triton_known_kernel_failures_fall_back_and_latch(error):
+    module = _cpu_macaq_module()
+    calls = []
+
+    def fail(x):
+        calls.append(1)
+        raise error
+
+    module._forward_triton = fail
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+
+    output = module(x)
+
+    assert output.shape == (2, 8)
+    assert module._triton_disabled is True
+    module(x)
+    assert len(calls) == 1
+
+
+def test_macaq_runtime_oom_message_does_not_latch():
+    module = _cpu_macaq_module()
+    calls = []
+
+    def fail(x):
+        calls.append(1)
+        raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    module._forward_triton = fail
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+
+    module(x)
+    assert module._triton_disabled is False
+    module(x)
+    assert len(calls) == 2
+
+
 def test_macaq_tiles_never_use_block_k_below_64():
     """sm_120's native MXFP4 mma needs a K tile of at least 64 (#4090 item 4)."""
 
