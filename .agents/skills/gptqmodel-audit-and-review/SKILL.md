@@ -95,6 +95,9 @@ and link any corresponding repository issues.
 
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   check which tokens reach the processor and which mask reaches the layer.
+- For [autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve),
+  check where the test enters and exits the scope. A correct Hessian can
+  still feed a narrowed solve that selects different codes.
 - For [ByteLevel decode](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   check a literal whose characters all have byte mappings. A lookup-error
   test alone misses silent corruption.
@@ -108,6 +111,9 @@ and link any corresponding repository issues.
   tests instantiate, where corrupt state enters, and how much weight data a
   valid load expands. Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
   to select an independent control for each affected path.
+- For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
+  verify which instance produced the second export and whether a changed
+  layout field reaches validation on the same-format path.
 - Choose the smallest coherent fix at the owning layer. Reuse an existing
   contract or implementation where it fits and avoid duplicating conversions,
   guards, or state across consumers. Check the scope of a shared fix before
