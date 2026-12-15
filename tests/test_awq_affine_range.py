@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+from fractions import Fraction
 
 import pytest
 import torch
@@ -11,6 +12,8 @@ from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import FORMAT, AWQConfig
+from gptqmodel.utils.packing_math import awq_packed_codes
+from gptqmodel_torch.awq import awq_affine_codes, reverse_awq_order, unpack_awq
 
 
 def _stub(bits=4, dynamic=None):
@@ -517,3 +520,149 @@ def test_fp32_quotient_tiles_preserve_midpoint_codes(device):
     quotient = _awq_round_quotient(numerator, divisor)
 
     torch.testing.assert_close(quotient, torch.full_like(numerator, 5), rtol=0, atol=0)
+
+
+_FP32_FALSE_TIE_SCALE = 1.1956079006195068
+_FP32_FALSE_TIE_EXTREME = 17.934118270874023
+_FP32_FALSE_TIE_VALUE = 5.38023567199707
+
+
+def _fp32_false_tie_grid(device: str, sign: int):
+    """One-group FP32 grid whose midpoint value rounds onto the tie in FP32."""
+    midpoint = torch.tensor(_FP32_FALSE_TIE_VALUE, dtype=torch.float32, device=device) * sign
+    below = torch.nextafter(midpoint, torch.full_like(midpoint, -torch.inf))
+    above = torch.nextafter(midpoint, torch.full_like(midpoint, torch.inf))
+    row = torch.zeros(32, dtype=torch.float32, device=device)
+    row[0] = 0.0
+    row[1] = _FP32_FALSE_TIE_EXTREME * sign
+    row[2], row[3], row[4] = below, midpoint, above
+    weight = row.repeat(8, 1)
+    return weight, midpoint, below, above
+
+
+def _fp32_false_tie_expectation(weight, scales, zeros):
+    """Codes from exact FP64 quotients on the stored grid."""
+    return (weight.double().div(scales.double()).round() + zeros.double()).clamp(0, 15).to(torch.int64)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_fp32_false_midpoint_packers_match_the_wide_grid(device, sign):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    weight, midpoint, _, _ = _fp32_false_tie_grid(device, sign)
+    encoder = quantize_awq_weight(weight, bits=4, group_size=32)
+    scales = encoder["scales"].T.contiguous()
+    scale = scales[0, 0]
+    assert scale.item() == _FP32_FALSE_TIE_SCALE
+    zeros = torch.full_like(scales, 0 if sign > 0 else 15)
+
+    # Premise: the source operands are an exact FP32 tie but not an exact
+    # rational midpoint, so FP32 division must not decide the code.
+    assert (midpoint / scale).item() == 4.5 * sign
+    assert abs((midpoint.double() / scale.double()).item()) > 4.5
+
+    wide = _fp32_false_tie_expectation(weight, scales, zeros)
+    assert wide[0, 2].item() == (4 if sign > 0 else 10)
+    assert wide[0, 3].item() == (5 if sign > 0 else 10)
+    assert wide[0, 4].item() == (5 if sign > 0 else 11)
+
+    decoded_codes, _ = unpack_awq(encoder["qweight"], encoder["qzeros"], 4, 8)
+    decoded_codes, _ = reverse_awq_order(decoded_codes, decoded_codes, 4)
+    assert torch.equal(decoded_codes.T, wide)
+
+    linear = torch.nn.Linear(32, 8, bias=False, dtype=torch.float32, device=device)
+    linear.weight.data.copy_(weight)
+    packed = AwqTorchLinear(bits=4, group_size=32, sym=False, desc_act=False,
+                            in_features=32, out_features=8, bias=False)
+    packed.pack(linear, scales, zeros)
+    stored, stored_zeros = unpack_awq(packed.qweight, packed.qzeros, 4, 8)
+    stored, stored_zeros = reverse_awq_order(stored, stored_zeros, 4)
+    assert torch.equal(stored.T, wide)
+    assert torch.equal(stored_zeros.T, zeros.to(torch.int64))
+    assert torch.equal(packed.scales, scales.t().contiguous())
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_fp32_false_midpoint_code_helpers_match_the_wide_grid(device, sign):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    weight, _, _, _ = _fp32_false_tie_grid(device, sign)
+    encoder = quantize_awq_weight(weight, bits=4, group_size=32)
+    scales = encoder["scales"].T.contiguous()
+    zeros = torch.full_like(scales, 0 if sign > 0 else 15)
+    g_idx = torch.arange(weight.shape[1], device=device) // 32
+    wide = _fp32_false_tie_expectation(weight, scales, zeros)
+
+    assert torch.equal(awq_affine_codes(weight, scales, zeros, 32, 15).to(torch.int64), wide)
+    assert torch.equal(
+        awq_packed_codes(weight, scales, zeros, g_idx, bits=4, scale_dtype=torch.float32).to(torch.int64), wide
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_fp32_false_midpoint_pack_codes_tile_large_weights(device):
+    width = 1 << 18
+    weight = torch.full((8, width), _FP32_FALSE_TIE_VALUE, dtype=torch.float32, device=device)
+    scales = torch.full((8, width // 32), _FP32_FALSE_TIE_SCALE, dtype=torch.float32, device=device)
+    zeros = torch.zeros_like(scales)
+
+    codes = awq_affine_codes(weight, scales, zeros, 32, 15)
+
+    assert codes.shape == weight.shape
+    assert torch.equal(codes, torch.full_like(codes, 5))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_exact_half_steps_still_round_to_even_before_the_zero_point(device):
+    scale = torch.ones((1, 1), dtype=torch.float32, device=device)
+    zeros = torch.full_like(scale, 7.0)
+    values = [-0.5, 0.5, -1.5, 1.5, 2.5, -2.5, 0.0, -0.0]
+    weight = torch.tensor([values], dtype=torch.float32, device=device)
+    expected = [[7, 7, 5, 9, 9, 5, 7, 7]]
+
+    assert awq_affine_codes(weight, scale, zeros, 8, 15).tolist() == expected
+    assert awq_affine_codes(
+        weight.to(torch.float16), scale.to(torch.float16), zeros.to(torch.float16), 8, 15
+    ).tolist() == expected
+
+
+def _exact_half_even_codes(weight: torch.Tensor, scale: float, zero: int, max_code: int):
+    """Round exact rational quotients half-to-even, then add the zero point."""
+    codes = []
+    for value in weight.flatten().tolist():
+        quotient = Fraction(value) / Fraction(scale)
+        floor = quotient.numerator // quotient.denominator
+        remainder = quotient.numerator - floor * quotient.denominator
+        twice = 2 * remainder
+        code = floor + 1 if twice > quotient.denominator or (twice == quotient.denominator and floor % 2) else floor
+        codes.append(min(max(code + zero, 0), max_code))
+    return codes
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_half_precision_operands_keep_the_fp32_quotient(device):
+    values = [0.0, 0.1, 0.3, 0.5, 0.7, 1.1, -0.2, 2.0]
+    weight = torch.tensor([values], dtype=torch.float16, device=device)
+    scale = torch.tensor([[0.7]], dtype=torch.float16, device=device)
+    zeros = torch.full_like(scale, 3)
+
+    codes = awq_affine_codes(weight, scale, zeros, 8, 15)
+
+    assert codes.flatten().tolist() == _exact_half_even_codes(weight, scale.item(), 3, 15)

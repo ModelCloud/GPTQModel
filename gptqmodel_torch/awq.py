@@ -85,6 +85,32 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     return packed
 
 
+def _awq_round_quotient(numerator: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
+    """Round codes before narrowing can create a false half-step."""
+    dtype = torch.promote_types(torch.promote_types(numerator.dtype, divisor.dtype), torch.float32)
+    if dtype != torch.float32 or torch.float32 not in (numerator.dtype, divisor.dtype):
+        quotient = numerator.to(dtype=dtype, copy=True)
+        return quotient.div_(divisor).round_()
+
+    # FP32 operands can lie sufficiently close to a midpoint that even FP32
+    # division lands on the tie. Keep the wider scratch bounded for full weights.
+    device = numerator.device
+    wide_device = device if device.type in ("cpu", "cuda") else "cpu"
+    tile_elements = 1 << 20
+    if numerator.numel() <= tile_elements:
+        quotient = numerator.to(device=wide_device, dtype=torch.float64)
+        return quotient.div_(divisor.to(wide_device)).round_().to(device=device, dtype=dtype)
+
+    result = torch.empty_like(numerator, dtype=dtype)
+    divisors = divisor.broadcast_to(numerator.shape)
+    tile_rows = max(1, tile_elements // numerator[0].numel())
+    for start in range(0, numerator.shape[0], tile_rows):
+        rows = slice(start, start + tile_rows)
+        quotient = numerator[rows].to(device=wide_device, dtype=torch.float64)
+        result[rows].copy_(quotient.div_(divisors[rows].to(wide_device)).round_())
+    return result
+
+
 def awq_affine_codes(
     weight: torch.Tensor,
     scales: torch.Tensor,
@@ -98,20 +124,21 @@ def awq_affine_codes(
 
     Weight is [out_features, in_features]. Scales and zeros are [out_features,
     groups]. A group-index tensor maps input columns to groups. An integer
-    specifies the number of consecutive columns in each regular group.
+    specifies the number of consecutive columns in each regular group. The
+    quotient is rounded at the source operands' precision: an FP32 weight and
+    scale can round onto a false half-step in FP32, so they divide in FP64.
     """
     dtype = torch.promote_types(torch.promote_types(weight_dtype, scales.dtype), torch.float32)
-    codes = weight.to(dtype=dtype, copy=True)
     if isinstance(group_index, int):
         groups, tail = divmod(weight.shape[1], group_index)
         if not tail and groups <= min(scales.shape[1], zeros.shape[1]):
-            grouped = codes.view(weight.shape[0], groups, group_index)
-            grouped.div_(scales[:, :groups].to(dtype).unsqueeze(-1)).round_()
-            grouped.add_(zeros[:, :groups].to(dtype).unsqueeze(-1)).clamp_(0, max_code)
-            return codes
+            grouped = weight.reshape(weight.shape[0], groups, group_index)
+            codes = _awq_round_quotient(grouped, scales[:, :groups].unsqueeze(-1)).to(dtype=dtype)
+            codes.add_(zeros[:, :groups].to(dtype).unsqueeze(-1)).clamp_(0, max_code)
+            return codes.reshape(weight.shape)
         group_index = torch.arange(weight.shape[1], device=weight.device) // group_index
 
-    codes.div_(scales.to(dtype).index_select(1, group_index)).round_()
+    codes = _awq_round_quotient(weight, scales.index_select(1, group_index)).to(dtype=dtype)
     return codes.add_(zeros.to(dtype).index_select(1, group_index)).clamp_(0, max_code)
 
 
