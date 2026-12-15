@@ -1382,8 +1382,8 @@
       "layers": ["transformer.layer"],
       "blocks": [
         ["rel_attn:!"],
-        ["ff.up"],
-        ["ff.down", "ff.layer_norm:!"]
+        ["mlp.up"],
+        ["mlp.down", "mlp.layer_norm:!"]
       ]
     },
     "xLSTMQModel/gptq": {

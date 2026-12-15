@@ -74,10 +74,10 @@ class _Layer(nn.Module):
     def __init__(self, config, group, activation):
         super().__init__()
         self.rel_attn = _RelAttention(config["d_model"], config["attention_heads"], config["d_head"], config["layer_norm_eps"])
-        self.ff = _FeedForward(config, group, activation)
+        self.mlp = _FeedForward(config, group, activation)
 
     def attend(self, streams, key, value, relative_key, offsets, blocked, segments=None, mapping=None):
-        return self.ff(self.rel_attn(streams, key, value, relative_key, offsets, blocked, segments, mapping))
+        return self.mlp(self.rel_attn(streams, key, value, relative_key, offsets, blocked, segments, mapping))
 
 
 class StandaloneXLNet(_StandaloneDecoder):
@@ -86,6 +86,10 @@ class StandaloneXLNet(_StandaloneDecoder):
     lm_projection_name = "lm_loss"
     tied_embedding_key = "transformer.word_embedding.weight"
     tied_head_key = "lm_loss.weight"
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".mlp.", ".ff.")
 
     def __init__(self, config):
         nn.Module.__init__(self)

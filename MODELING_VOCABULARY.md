@@ -250,7 +250,7 @@ second container for the same role.
 | --- | --- | --- |
 | Self-attention (text decoder, vision tower, audio tower) | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
 | Cross-attention (including encoder-decoder attention) | `cross_attn` | `encoder_attn`, `encoder_attention`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
-| Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward`, `mlp_block` |
+| Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward`, `mlp_block`, `ff` |
 | Routed expert population | `experts` | A family-qualified population keeps its qualifier, such as `text_experts` |
 | Shared expert population | `shared_experts` | |
 | Router | `router` | A published `gate` router normalizes to `router` |

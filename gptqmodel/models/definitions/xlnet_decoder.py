@@ -18,7 +18,15 @@ class XLNetDecoderQModel(BaseQModel):
         "#",
         {
             "rel_attn": ("rel_attn:!:nosrc",),
-            "ff": ("up:0:nosrc", "down:1", "layer_norm:1:!:nosrc"),
+            "mlp": ("up:0:nosrc", "down:1", "layer_norm:1:!:nosrc"),
         },
     ]
     awq_folds = ()
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return name.replace(".ff.", ".mlp.")
+
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        return name.replace(".mlp.", ".ff.")

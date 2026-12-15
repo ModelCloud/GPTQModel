@@ -108,7 +108,7 @@ class _Layer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.rel_attn = _RelativeAttention(config)
-        self.ff = _FeedForward(config)
+        self.mlp = _FeedForward(config)
 
     def forward(
         self,
@@ -129,13 +129,13 @@ class _Layer(GradientCheckpointingLayer):
         keys, values = self.rel_attn.kv(source)
         pos_keys = torch.einsum("brd,dnh->brnh", positions, self.rel_attn.r)
         hidden, h_probs = self.rel_attn(hidden_states, keys, values, pos_keys, rel_index, segments, content_mask)
-        hidden = self.ff(hidden)
+        hidden = self.mlp(hidden)
         g_probs = None
         if query is not None:
             query, g_probs = self.rel_attn(
                 query, keys, values, pos_keys, rel_index, segments, query_mask, target_mapping
             )
-            query = self.ff(query)
+            query = self.mlp(query)
         if query is None and not output_attentions:
             return hidden
         return hidden, query, (h_probs, g_probs) if query is not None else h_probs

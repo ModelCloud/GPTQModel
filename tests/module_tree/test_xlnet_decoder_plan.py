@@ -16,7 +16,7 @@ def test_xlnet_projects_attention_with_raw_tensors_and_quantizes_only_linear_ffn
     layer = model.transformer.layer[0]
     assert {p.ndim for p in layer.rel_attn.parameters(recurse=False)} == {2, 3}
     linears = {k for k, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
-    assert linears == {"ff.up", "ff.down"}
+    assert linears == {"mlp.up", "mlp.down"}
     assert linears == {
         k for group in XLNetDecoderQModel.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for k in group
     }
