@@ -4,7 +4,7 @@
 
 from collections.abc import Iterator
 
-from .mixed_bytelevel import decode_mixed_bytelevel_tokens
+from tokenicer.bytelevel import decode_mixed_bytelevel_tokens
 
 
 class KimiNativeDecodeMixin:

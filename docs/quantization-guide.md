@@ -522,7 +522,7 @@ on the same held-out tasks, rendered prompts, token IDs, generation settings,
 and dtype. Use the [evaluation example](https://github.com/ModelCloud/GPTQModel/wiki/Evaluation#evalution-the-current-benchmark-path)
 to run task benchmarks. Compare memory use and latency separately from quality.
 Evalution is an optional runtime dependency; use a release that matches the
-installed `tokenicer`, for example `evalution>=0.0.22` with `tokenicer>=0.1.7`.
+installed `tokenicer`, for example `evalution>=0.0.22` with `tokenicer>=0.1.9`.
 An older Evalution imports a `tokenicer` symbol that release removed.
 
 Before deploying to vLLM, SGLang, or Transformers, check that runtime's supported

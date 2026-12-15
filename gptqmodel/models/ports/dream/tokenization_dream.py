@@ -23,10 +23,10 @@ import unicodedata
 from typing import Optional, Tuple
 
 import pcre
+from tokenicer.bytelevel import decode_mixed_bytelevel_tokens
+from tokenicer.local_asset import bind_bytelevel_bpe as _bind_native_bytelevel_bpe
 
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
-from gptqmodel_torch.tokenization.local_asset import _bind_native_bytelevel_bpe
-from gptqmodel_torch.tokenization.mixed_bytelevel import decode_mixed_bytelevel_tokens
 
 from ..runtime import AddedToken, PreTrainedTokenizer, logging
 
