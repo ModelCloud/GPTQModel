@@ -4212,3 +4212,56 @@ def test_vptq_row_normalized_assignments_minimize_stored_codebook_error(device, 
     distances = (target_vectors.unsqueeze(2) - candidates.unsqueeze(1)).square().sum(-1)
     chosen = distances.gather(-1, indices.unsqueeze(-1)).squeeze(-1)
     torch.testing.assert_close(chosen, distances.amin(dim=-1), rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_row_normalized_codebook_fit_minimizes_stored_weight_error(device):
+    """Codebook training must use the same row scales as assignment and decode."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8020)
+    gains = torch.tensor([1.0, 1000.0] * 4, device=device)
+    base = torch.rand(8, 32, generator=generator).to(device)
+    weight = (base * gains[:, None]).float()
+    layer = torch.nn.Linear(32, 8, bias=False, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=30, kmeans_tol=1e-8,
+        group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    # Independent FP64 oracle: one weighted Lloyd assignment + centroid mean
+    # step in the stored weight space. A codebook trained on the true objective
+    # is already stationary, so this step cannot materially reduce its SSE.
+    centroids = result.centroids[1].to(device=device, dtype=torch.float64)
+    scale = result.weight_scale.to(device=device, dtype=torch.float64)
+    bias = result.weight_bias.to(device=device, dtype=torch.float64)
+    normalized = (weight.to(torch.float64) - bias[:, None]) / scale[:, None]
+    vectors, _ = _matrix_to_vectors(normalized, 2)
+    component_scale, _ = _matrix_to_vectors(scale.unsqueeze(1), 2)
+    component_scale = component_scale.repeat(32, 1)
+
+    distance = (
+        (vectors[:, None, :] - centroids[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1)
+    before, assignment = distance.min(dim=1)
+    refined = centroids.clone()
+    for index in range(centroids.shape[0]):
+        members = assignment == index
+        if bool(members.any()):
+            refined[index] = vectors[members].mean(dim=0)
+    after = (
+        (vectors[:, None, :] - refined[None, :, :]) * component_scale[:, None, :]
+    ).square().sum(dim=-1).min(dim=1).values
+    improvement = float((before.sum() - after.sum()) / before.sum())
+    assert improvement <= 0.01, (
+        "row-normalized codebook is not stationary under the stored-weight "
+        f"objective: one weighted Lloyd step reduces SSE by {improvement:.3%}"
+    )
