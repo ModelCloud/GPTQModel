@@ -373,6 +373,7 @@ class SealKVLayer(TurboQuantLayer):
         self._arena_used = 0
         self._attention_workspace = state.attention_workspace
         self._attention_ptrs = [None, None, None]
+        self._encode_ptrs = [None, None, None, None, None]
         self._grouped_query_key = None
         self._grouped_query = False
         self._attention_plan_key = None
@@ -418,7 +419,9 @@ class SealKVLayer(TurboQuantLayer):
             and keys.dtype == values.dtype and keys.device == values.device
             and keys.stride() == values.stride()
         ):
-            stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(keys, values, self.signs)
+            stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(
+                keys, values, self.signs, pointer_cache=self._encode_ptrs,
+            )
             paired = (stacked[0], stacked[1])
         rotated = {}
         for index, (name, rows) in enumerate((("k", keys), ("v", values))):
@@ -449,7 +452,7 @@ class SealKVLayer(TurboQuantLayer):
             encoded = self.cuda_backend.center_encode_pair(
                 rotated["k"], rotated["v"], means["k"], means["v"],
                 key_bits, value_bits, self.book, out=pair_out, fit_scale=self.value_scale_fit,
-                internal_aligned=internal_aligned,
+                internal_aligned=internal_aligned, pointer_cache=self._encode_ptrs,
             )
         for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
             rows, mean = block[name], means[name]
@@ -464,7 +467,7 @@ class SealKVLayer(TurboQuantLayer):
                 codes, packed_mean, step, scale = self.cuda_backend.center_encode(
                     rotated[name], mean, bits, self.book, out=single_out,
                     fit_scale=self.value_scale_fit and name == "v",
-                    internal_aligned=internal_aligned,
+                    internal_aligned=internal_aligned, pointer_cache=self._encode_ptrs,
                 )
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
@@ -501,6 +504,7 @@ class SealKVLayer(TurboQuantLayer):
         rows = keys.shape[0] * keys.shape[1] * self.block_size
         stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(
             keys, values, self.signs, tokens=self.block_size, internal_aligned=True,
+            pointer_cache=self._encode_ptrs,
         )
         combined = stacked.mean(-2, keepdim=True)
         if self._key_bits == self._value_bits and rows <= 512:
@@ -508,7 +512,7 @@ class SealKVLayer(TurboQuantLayer):
                 stacked[0], stacked[1], combined[0], combined[1],
                 self._key_bits, self._value_bits, self.book,
                 arena=arena, slot=slot, fit_scale=self.value_scale_fit,
-                internal_aligned=True,
+                internal_aligned=True, pointer_cache=self._encode_ptrs,
             )
         else:
             for index, (name, bits) in enumerate((("k", self._key_bits), ("v", self._value_bits))):
@@ -516,7 +520,7 @@ class SealKVLayer(TurboQuantLayer):
                     stacked[index], combined[index], bits, self.book,
                     arena=arena, slot=slot, name=name,
                     fit_scale=self.value_scale_fit and name == "v",
-                    internal_aligned=True,
+                    internal_aligned=True, pointer_cache=self._encode_ptrs,
                 )
         return True
 
@@ -726,6 +730,7 @@ class SealKVLayer(TurboQuantLayer):
                     # The entire prefill group already has the arena layout.
                     chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
                     self._attention_ptrs = [None, None, None]
+                    self._encode_ptrs = [None, None, None, None, None]
                     return packed
             grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
             if used:
@@ -733,6 +738,7 @@ class SealKVLayer(TurboQuantLayer):
                     t[:used].copy_(arena[n][:used])
             arena = grown
             self._attention_ptrs = [None, None, None]
+            self._encode_ptrs = [None, None, None, None, None]
             start = 0
         else:
             start = used
@@ -769,6 +775,7 @@ class SealKVLayer(TurboQuantLayer):
         self._arena_used = 0
         self._attention_workspace.clear()
         self._attention_ptrs = [None, None, None]
+        self._encode_ptrs = [None, None, None, None, None]
         super().reset()
 
     def _transform_packed_batch(self, transform, batch_size):
@@ -816,6 +823,7 @@ class SealKVLayer(TurboQuantLayer):
             self._mu_k = transform(self._mu_k, 0)
         self._arena = arena
         self._attention_ptrs = [None, None, None]
+        self._encode_ptrs = [None, None, None, None, None]
         self._chunks = chunks
         self.batch_size = batch_size
 
@@ -868,6 +876,7 @@ class SealKVLayer(TurboQuantLayer):
     def _decode_attention_impl(self, query, key, value, mask, scale):
         chunks = self._chunks
         tail = chunks[-1]
+        chunk_count = len(chunks)
         arena = self._arena
         used = self._arena_used
         append = ()
@@ -887,7 +896,7 @@ class SealKVLayer(TurboQuantLayer):
         if (
             (query_shape[0] == 1 or reserved is not None)
             and query_shape[1] >= 16 and self.head_dim == 128
-            and arena is not None and used == len(chunks) - 2
+            and arena is not None and used == chunk_count - 2
             and key_len == 1
             and tail_shape is not None and tail_length < window
             and self._grouped_tiles(query, query_shape)
@@ -913,7 +922,7 @@ class SealKVLayer(TurboQuantLayer):
             query_shape[-2] == 1
             and self.cuda_backend is not None
             and arena is not None
-            and used == len(chunks) - 2
+            and used == chunk_count - 2
             and arena["k_codes"].shape[0] > used
             and tail_shape is not None and tail_length == window
             and key_len == 1
@@ -943,14 +952,16 @@ class SealKVLayer(TurboQuantLayer):
                 key, value, storage, False, self.block_size, out_stride,
             )
             chunks = chunks[:-1] + [_ArenaBlock(arena, used), tail]
+            chunk_count += 1
         else:
             chunks = self._stage(key, value)
+            chunk_count = len(chunks)
             arena = self._stage_arena(chunks)
             tail = chunks[-1]
             tail_storage = tail.storage if isinstance(tail, _DenseTail) else None
             tail_rows = tail.length if tail_storage is not None else tail["k"].shape[-2]
         book_lookup, signs, key_bits, value_bits = self._attention_codec
-        blocks = len(chunks) - 2
+        blocks = chunk_count - 2
         plan = None
         if mask is None:
             plan_key = (blocks, query_shape[0], query_shape[1], query_shape[-1], query.dtype, self.num_heads)
@@ -984,7 +995,7 @@ class SealKVLayer(TurboQuantLayer):
             # Publish only after attention has successfully dispatched.
             chunks[-1] = new_tail
         self._arena = arena
-        self._arena_used = len(chunks) - 2
+        self._arena_used = chunk_count - 2
         self._chunks = chunks
         self._seq_len += 1
         return output
