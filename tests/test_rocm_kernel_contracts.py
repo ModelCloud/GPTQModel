@@ -247,6 +247,16 @@ def test_llvq_auto_selects_portable_torch_kernel_on_rocm(hip_runtime):
     assert selected is LLVQLinear
 
 
+def test_llvq_triton_gate_accepts_hip_runtime(hip_runtime, monkeypatch):
+    from gptqmodel.quantization import llvq_codec
+
+    sentinel = object()
+    monkeypatch.setattr(llvq_codec, "_cuda_kernels", lambda: sentinel)
+    monkeypatch.setattr(llvq_codec.torch.version, "cuda", None)
+    assert llvq_codec._kernels(SimpleNamespace(is_cuda=True)) is sentinel
+    assert llvq_codec._kernels(SimpleNamespace(is_cuda=False)) is None
+
+
 @pytest.mark.parametrize("cls", [AllSparkLinear, AllSparkAwqLinear])
 @pytest.mark.parametrize("device", ["cuda:1", torch.device("cuda:1"), model_const.DEVICE.ROCM, model_const.DEVICE.CUDA])
 def test_allspark_rejects_non_rdna4_target(cls, device, hip_runtime, monkeypatch):
