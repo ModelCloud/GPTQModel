@@ -88,6 +88,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_FLOATX_CPU_FORCE_NATIVE_FP8": "KernelConfig.floatx_cpu_native_fp8",
     "GPTQMODEL_FLOATX_CPU_THREADS": "KernelConfig.floatx_cpu_threads",
     "GPTQMODEL_FP32_ACCUM": "KernelConfig.fp32_accum",
+    "GPTQMODEL_FP8_SCALED_MM": "KernelConfig.fp8_scaled_mm",
     "GPTQMODEL_GGUF_CPP_NATIVE_MATMUL": "KernelConfig.gguf_cpp_native_matmul",
     "GPTQMODEL_GGUF_CPP_THREADS": "KernelConfig.gguf_cpp_threads",
     "GPTQMODEL_GGUF_FUSED_AUTOTUNE_ITERS": "removed; GGUF fused dispatch is static",

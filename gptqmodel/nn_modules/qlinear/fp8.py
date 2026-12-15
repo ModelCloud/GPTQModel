@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import math
-import os
 from typing import Optional, Tuple
 
 import torch
@@ -33,6 +32,7 @@ from ...utils.fp8_block_triton import (
     triton_fp8_available,
 )
 from ...utils.host import to_cpu
+from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ...utils.tensor import _weight_to_matrix
@@ -75,36 +75,11 @@ _SCALED_MM_ROW_SCALE_SUPPORT: dict = {}
 #: FP8 cast contract, measured once per process on HIP devices (#5429).
 _NATIVE_FP8_CAST_SUPPORT: dict = {}
 
-#: ``GPTQMODEL_FP8_SCALED_MM``: ``auto`` (default) measures the contract,
-#: ``on``/``off`` skip the measurement and force the answer. ``off`` keeps a
-#: device with a broken row-wise kernel (for example #5174) on the correct
-#: dequantize + matmul path without paying for a probe; ``on`` is for a
-#: deployment that already knows the kernel is correct.
-_FP8_SCALED_MM_ENV = "GPTQMODEL_FP8_SCALED_MM"
-
-
-def _parse_scaled_mm_override(raw: Optional[str]) -> Optional[bool]:
-    """Parse the ``GPTQMODEL_FP8_SCALED_MM`` override into ``True``/``False``/``None``."""
-
-    if raw is None:
-        return None
-    value = raw.strip().lower()
-    if value in {"", "auto"}:
-        return None
-    if value in {"1", "true", "on", "yes"}:
-        return True
-    if value in {"0", "false", "off", "no"}:
-        return False
-    raise ValueError(
-        f"`{_FP8_SCALED_MM_ENV}` must be one of auto/on/off, got `{raw}`."
-    )
-
-
-#: Resolved once at import so a traced ``forward`` reads a Python constant
-#: instead of calling ``os.environ`` (an opaque call for dynamo).
-_SCALED_MM_OVERRIDE: Optional[bool] = _parse_scaled_mm_override(
-    os.environ.get(_FP8_SCALED_MM_ENV)
-)
+#: ``KernelConfig.fp8_scaled_mm``: ``None`` (default) measures the contract,
+#: ``True``/``False`` skip the measurement and force the answer. ``False``
+#: keeps a device with a broken row-wise kernel (for example #5174) on the
+#: correct dequantize + matmul path without paying for a probe; ``True`` is for
+#: a deployment that already knows the kernel is correct.
 
 
 def _is_compiling() -> bool:
@@ -204,8 +179,9 @@ def _scaled_mm_row_scale_verdict(
     (#5195).
     """
 
-    if _SCALED_MM_OVERRIDE is not None:
-        return _SCALED_MM_OVERRIDE
+    override = get_kernel_config().fp8_scaled_mm
+    if override is not None:
+        return override
 
     index = device.index
     if index is None:  # pragma: no cover - tensors always carry an index
