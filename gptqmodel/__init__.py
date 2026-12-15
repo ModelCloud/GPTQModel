@@ -69,6 +69,8 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_BLOCKFLOAT_NO_CUBLAS": "KernelConfig.blockfloat_cublas",
     "GPTQMODEL_BNB_TRITON": "KernelConfig.bitsandbytes_triton",
     "GPTQMODEL_CPU_BF16X3": "KernelConfig.cpu_bf16x3_matmul",
+    "GPTQMODEL_CPU_PACK_START_METHOD": "KernelConfig.cpu_pack_start_method",
+    "GPTQMODEL_CPU_PACK_WORKERS": "KernelConfig.cpu_pack_workers",
     "GPTQMODEL_CPU_WORKERS": "RuntimeConfig.cpu_workers",
     "GPTQMODEL_CUDA_WORKERS": "RuntimeConfig.cuda_workers",
     "GPTQMODEL_DISABLE_BITBLAS": "KernelConfig.disable_bitblas",

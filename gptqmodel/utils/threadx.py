@@ -30,6 +30,7 @@ from .. import DEBUG_ON
 from ..utils import torch as torch_utils
 from ..utils.ctx import ctx
 from ..utils.device_telemetry import capture_device_telemetry
+from ..utils.kernel import get_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.torch import HAS_NPU, accelerator_context_claimed, torch_empty_cache_any
 from .python import has_gil_disabled
@@ -448,23 +449,13 @@ _CPU_PROCESS_POOL_LOCK = threading.Lock()
 _CPU_PROCESS_POOL: Optional["CpuProcessPool"] = None
 
 
-def _env_int(name: str) -> Optional[int]:
-    raw = os.environ.get(name)
-    if raw is None or raw == "":
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        log.warn.once("Ignoring non-integer %s=%r", name, raw)
-        return None
-
-
-def cpu_pack_workers(total: Optional[int] = None) -> int:
+def cpu_pack_workers(total: Optional[int] = None, *, workers: Optional[int] = None) -> int:
     """Return the process count for CPU packing (``0`` means run serially).
 
-    ``GPTQMODEL_CPU_PACK_WORKERS`` overrides the policy (``0`` disables the
-    pool, ``1`` forces the serial path). Free-threaded builds keep the serial
-    path by default: without the GIL a thread pool is cheaper than processes.
+    ``KernelConfig.cpu_pack_workers`` (or an explicit ``workers`` argument)
+    overrides the policy (``0`` disables the pool, ``1`` forces the serial
+    path). Free-threaded builds keep the serial path by default: without the
+    GIL a thread pool is cheaper than processes.
 
     A worker also gets its own intra-op team (:func:`cpu_pack_threads`), so a
     small pool of multi-threaded workers beats one single-threaded process per
@@ -472,7 +463,7 @@ def cpu_pack_workers(total: Optional[int] = None) -> int:
     worker costs a full interpreter and competes for the same cache.
     """
 
-    configured = _env_int("GPTQMODEL_CPU_PACK_WORKERS")
+    configured = get_kernel_config().cpu_pack_workers if workers is None else workers
     if configured is not None:
         return max(0, configured)
     if has_gil_disabled():
@@ -507,14 +498,14 @@ def cpu_pack_threads(workers: Optional[int] = None, total: Optional[int] = None)
     return max(1, min(8, -(-int(total) // workers)))
 
 
-def cpu_pack_enabled(total: Optional[int] = None) -> bool:
+def cpu_pack_enabled(total: Optional[int] = None, *, workers: Optional[int] = None) -> bool:
     """Whether CPU packing should run in worker processes on this build."""
 
-    return cpu_pack_workers(total) > 1
+    return cpu_pack_workers(total, workers=workers) > 1
 
 
-def _cpu_pack_default_start_method() -> str:
-    configured = os.environ.get("GPTQMODEL_CPU_PACK_START_METHOD")
+def _cpu_pack_default_start_method(start_method: Optional[str] = None) -> str:
+    configured = get_kernel_config().cpu_pack_start_method if start_method is None else start_method
     if configured:
         return configured
     if sys.platform == "darwin" or sys.platform.startswith("win"):
@@ -551,7 +542,7 @@ class CpuProcessPool:
         import multiprocessing as mp
 
         resolved = cpu_pack_workers() if workers is None else max(1, int(workers))
-        method = start_method or _cpu_pack_default_start_method()
+        method = _cpu_pack_default_start_method(start_method)
         self.workers = resolved
         self.start_method = method
         self.intraop_threads = max(1, int(intraop_threads))
@@ -601,7 +592,9 @@ class CpuProcessPool:
         return False
 
 
-def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPool]:
+def get_cpu_process_pool(
+    workers: Optional[int] = None, *, start_method: Optional[str] = None
+) -> Optional[CpuProcessPool]:
     """Return the lazily built process-wide packing pool (``None`` = serial).
 
     One pool is reused across layers so worker startup (which re-imports torch
@@ -613,18 +606,24 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
     if resolved <= 1:
         return None
     intraop_threads = cpu_pack_threads(resolved)
+    method = _cpu_pack_default_start_method(start_method)
     with _CPU_PROCESS_POOL_LOCK:
         pool = _CPU_PROCESS_POOL
         if (
             pool is not None
             and pool.workers == resolved
+            and pool.start_method == method
             and pool.intraop_threads == intraop_threads
             and pool._pool is not None
         ):
             return pool
         if pool is not None:
             pool.shutdown(wait=True)
-        _CPU_PROCESS_POOL = CpuProcessPool(workers=resolved, intraop_threads=intraop_threads)
+        _CPU_PROCESS_POOL = CpuProcessPool(
+            workers=resolved,
+            start_method=method,
+            intraop_threads=intraop_threads,
+        )
         return _CPU_PROCESS_POOL
 
 
@@ -660,7 +659,12 @@ def _cpu_pack_warmup_task(token: int) -> int:
     return token
 
 
-def prewarm_cpu_process_pool(warm_cptc_encoder: bool = False) -> bool:
+def prewarm_cpu_process_pool(
+    warm_cptc_encoder: bool = False,
+    *,
+    workers: Optional[int] = None,
+    start_method: Optional[str] = None,
+) -> bool:
     """Build the packing pool in the background so worker startup is off the critical path.
 
     Workers re-import the package (seconds each). Starting them while the
@@ -673,7 +677,7 @@ def prewarm_cpu_process_pool(warm_cptc_encoder: bool = False) -> bool:
     """
 
     global _PREWARM_THREAD
-    if cpu_pack_workers() <= 1:
+    if cpu_pack_workers(workers=workers) <= 1:
         return False
     with _PREWARM_LOCK:
         if _PREWARM_THREAD is not None and _PREWARM_THREAD.is_alive():
@@ -692,7 +696,7 @@ def prewarm_cpu_process_pool(warm_cptc_encoder: bool = False) -> bool:
                     # extension. Do not publish a pool after its teardown.
                     if _PREWARM_THREAD is not threading.current_thread():
                         return
-                    pool = get_cpu_process_pool()
+                    pool = get_cpu_process_pool(workers, start_method=start_method)
                 if pool is not None:
                     pool.map(_cpu_pack_warmup_task, range(pool.workers), chunksize=1)
             except Exception:  # pragma: no cover - optional acceleration
@@ -714,6 +718,7 @@ def cpu_parallel_map(
     *,
     workers: Optional[int] = None,
     chunksize: int = 1,
+    start_method: Optional[str] = None,
 ) -> List[Any]:
     """Map ``fn`` over ``items`` in processes when that is worth it.
 
@@ -730,7 +735,7 @@ def cpu_parallel_map(
     """
 
     items = list(items)
-    pool = get_cpu_process_pool(workers)
+    pool = get_cpu_process_pool(workers, start_method=start_method)
     if pool is None or len(items) <= 1:
         return [fn(item) for item in items]
     return pool.map(fn, items, chunksize=chunksize)

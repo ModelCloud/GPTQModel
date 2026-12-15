@@ -100,6 +100,7 @@ _OPTIONAL_MIN_INT_FIELDS = {
     "gguf_cpp_threads": 1,
     "cpu_workers": 1,
     "cuda_workers": 1,
+    "cpu_pack_workers": 0,
     "exl3_tile_batch": 1,
     "max_packers": 1,
     "pool_intraop_threads": 0,
@@ -115,6 +116,8 @@ _OPTIONAL_CHOICE_FIELDS = {
 }
 
 _AWQ_SCHEDULE_CHOICES = frozenset({"auto", "legacy"})
+
+_CPU_PACK_START_METHODS = frozenset({"fork", "spawn", "forkserver"})
 
 # ``rocblas`` pins rocBLAS; ``hipblaslt``/``cublaslt`` opt into torch's
 # hipBLASLt default; ``""``/``0``/``off``/``default`` skip the pin. Mirrors
@@ -291,6 +294,12 @@ class KernelConfig:
     cpu_workers: Optional[int] = None
     cuda_workers: Optional[int] = None
     max_packers: Optional[int] = None
+    # CPU packing process pool. Replace ``GPTQMODEL_CPU_PACK_WORKERS`` (``0``
+    # disables the pool, ``1`` forces the serial path) and
+    # ``GPTQMODEL_CPU_PACK_START_METHOD``. ``None`` keeps the platform-derived
+    # defaults.
+    cpu_pack_workers: Optional[int] = None
+    cpu_pack_start_method: Optional[str] = None
     # Torch intra-op pool size for each device-pool worker. ``None`` splits the
     # process pool across the pool's workers; ``0`` keeps the inherited pool.
     pool_intraop_threads: Optional[int] = None
@@ -399,6 +408,14 @@ class KernelConfig:
                     f"KernelConfig.{name} should be a string or None; got {type(value).__name__}"
                 )
             setattr(self, name, value.strip() or None)
+
+        if self.cpu_pack_start_method is not None:
+            method = self.cpu_pack_start_method
+            if not isinstance(method, str) or method not in _CPU_PACK_START_METHODS:
+                raise ValueError(
+                    "KernelConfig.cpu_pack_start_method should be None or one of "
+                    f"{sorted(_CPU_PACK_START_METHODS)}; got {method!r}"
+                )
 
         # An explicit empty string is a documented opt-out spelling, so it must
         # stay distinct from ``None`` (which keeps the reproducible default).
