@@ -541,9 +541,17 @@ class HymbaModel(HymbaPreTrainedModel):
         if position_ids is None:
             positions = torch.arange(past_length, past_length + length, device=embeds.device)[None].expand(batch, -1)
         else:
-            if position_ids.shape[-1] != length:
-                raise ValueError("Explicit Hymba position_ids must include newly inserted memory-token positions")
-            positions = position_ids.to(embeds.device).expand(batch, -1)
+            positions = position_ids.to(embeds.device)
+            if positions.shape[-1] != length:
+                # Callers such as the calibration input capture derive ids for
+                # the user tokens only. Memory insertion grows the sequence, so
+                # rebuild sequential ids for the expanded layout, mirroring the
+                # reference Hymba forward instead of rejecting the batch.
+                positions = torch.arange(
+                    past_length, past_length + length, device=embeds.device
+                )[None].expand(batch, -1)
+            else:
+                positions = positions.expand(batch, -1)
         if self.config.memory_tokens and not past_length:
             # Match NVIDIA's stable padding-before-memory ordering, while
             # retaining the inverse map to return the original token positions.
