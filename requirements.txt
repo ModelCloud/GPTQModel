@@ -6,7 +6,7 @@ device-smi>=0.5.9
 pypcre>=0.9.2
 # Tokenicer owns tokenizer loading, normalization, encode/decode, and chat
 # templates. Its native kernels compile on first use.
-tokenicer>=0.1.11
+tokenicer>=0.1.12
 logbar>=0.4.16
 tqdm>=4.60
 tokenizers>=0.23.1,<0.24

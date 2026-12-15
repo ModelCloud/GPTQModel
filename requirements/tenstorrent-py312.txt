@@ -32,7 +32,7 @@ pypcre==0.9.2
 PyYAML==6.0.3
 setuptools==84.2.1
 threadpoolctl==3.8.0
-tokenicer==0.1.11
+tokenicer==0.1.12
 tokenizers==0.23.3
 torch==2.11.0+cpu
 torchao==0.18.0

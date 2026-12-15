@@ -9,10 +9,12 @@ import base64
 import unicodedata
 from pathlib import Path
 
+from tokenicer.local_asset import _QWEN_PRETOKENIZE
+
 from ._framework import PythonBackend
 
 
-_TEXT_PATTERN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+_TEXT_PATTERN = _QWEN_PRETOKENIZE
 
 
 class Emu3Tokenizer(PythonBackend):

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+from tokenicer.legacy_sentencepiece import sentencepiece_bpe_merges as _generate_merges
 from tokenicer.local_asset import normalize_legacy_metaspace
 from tokenizers import Tokenizer, normalizers
 from tokenizers.models import BPE
@@ -18,33 +19,6 @@ _PIPELINE_OVERRIDES = frozenset({
     "legacy", "add_prefix_space", "tokenizer_object", "tokenizer_file", "vocab", "merges",
     "normalizer", "pre_tokenizer", "decoder",
 })
-
-
-def _generate_merges(vocab, vocab_scores=None, skip_tokens=None):
-    skip_tokens = set(skip_tokens) if skip_tokens is not None else set()
-    reverse = vocab_scores is not None
-    vocab_scores = dict(vocab_scores) if reverse else vocab
-
-    merges = []
-    for merge, piece_score in vocab_scores.items():
-        if merge in skip_tokens:
-            continue
-        candidates = []
-        for index in range(1, len(merge)):
-            left = merge[:index]
-            right = merge[index:]
-            if left in skip_tokens or right in skip_tokens:
-                continue
-            if left in vocab and right in vocab:
-                candidates.append((left, right, piece_score))
-        candidates.sort(key=lambda candidate: (vocab[candidate[0]], vocab[candidate[1]]))
-        merges.extend(candidates)
-
-    merges.sort(
-        key=lambda candidate: (candidate[2], len(candidate[0]), len(candidate[1])),
-        reverse=reverse,
-    )
-    return [(left, right) for left, right, _score in merges]
 
 
 def _sentencepiece_pipeline(metadata):

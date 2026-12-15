@@ -3,10 +3,14 @@
 """Load original BERT-family vocabulary assets without model-specific Transformers code."""
 
 import json
-import unicodedata
 from pathlib import Path
 
-import pcre
+from tokenicer.legacy_sentencepiece import literal_decode_tokens, literal_piece_types
+from tokenicer.legacy_text import (
+    extra_space_keep_mask,
+    is_clean_character,
+    roformer_spans,
+)
 from tokenicer.local_asset import copy_assets
 from tokenizers import (
     Tokenizer,
@@ -18,9 +22,8 @@ from tokenizers import (
 )
 
 from ._framework import TokenizersBackend
-from .engines.sentencepiece import ModelProto, SentencePieceProcessor, _literal_decode_model
+from .engines.sentencepiece import ModelProto, SentencePieceProcessor
 from .engines.sentencepiece_backend import SentencePieceBackend
-from .engines.sentencepiece_model_pb2 import NORMAL
 from .saved_graph_encode import SavedGraphEncodeMixin
 
 
@@ -105,14 +108,10 @@ class _RoFormerWords:
         self.segment = rjieba.cut
 
     def split(self, index, normalized):
-        position = 0
-        words = []
-        for word in self.segment(str(normalized), False):
-            end = position + len(word)
-            if word and not word.isspace():
-                words.append(normalized[position:end])
-            position = end
-        return words
+        return [
+            normalized[start:end]
+            for start, end in roformer_spans(normalized, self.segment)
+        ]
 
     def pre_tokenize(self, text):
         text.split(self.split)
@@ -138,10 +137,7 @@ class RoFormerTokenizer(BertTokenizer):
 
 class _CleanCharacters:
     def normalize(self, normalized):
-        normalized.filter(
-            lambda char: char in "\t\r\n"
-            or not unicodedata.category(char).startswith("C")
-        )
+        normalized.filter(is_clean_character)
 
 
 class RoCBertTokenizer(BertTokenizer):
@@ -221,8 +217,7 @@ class BertGenerationTokenizer(SentencePieceBackend):
             pad_token=pad_token,
             **kwargs,
         )
-        raw, pieces = _literal_decode_model(self.sp_model)
-        self._decode_piece_types = raw, bytes(piece.type == NORMAL for piece in pieces)
+        self._decode_piece_types = literal_piece_types(self.sp_model)
 
     def _decode(
         self,
@@ -237,22 +232,18 @@ class BertGenerationTokenizer(SentencePieceBackend):
             and type(token_ids) is list
             and ordinary
             and type(self.sp_model) is SentencePieceProcessor
-            and raw is self.sp_model.serialized_model_proto()
         ):
             skipped = set(self.all_special_ids) if skip_special_tokens else ()
             added = self._added_tokens_decoder
-            native_ids = []
-            for index in reversed(token_ids):
-                if type(index) is not int:
-                    break
-                if index in skipped:
-                    continue
-                if not 0 <= index < len(ordinary) or not ordinary[index] or index in added:
-                    break
-                native_ids.append(index)
-            else:
-                native_ids.reverse()
-                text = self.sp_model.DecodeIds(native_ids).strip()
+            text = literal_decode_tokens(
+                self.sp_model,
+                raw,
+                ordinary,
+                token_ids,
+                skip_ids=skipped,
+                blocked_ids=added,
+            )
+            if text is not None:
                 cleanup = (
                     self.clean_up_tokenization_spaces
                     if clean_up_tokenization_spaces is None
@@ -272,21 +263,12 @@ class BertGenerationTokenizer(SentencePieceBackend):
         )
 
 
-_EXTRA_SPACES = pcre.compile(r" +\z| {2,}")
-
-
 class _ExtraSpaces:
     def normalize(self, normalized):
         text = normalized.normalized
         if "  " not in text and not text.endswith(" "):
             return
-        keep = bytearray(b"\x01") * len(text)
-        for match in _EXTRA_SPACES.finditer(text):
-            start, end = match.span()
-            # A sequence inside the string contributes one metaspace.
-            cut = end if end == len(text) else end - 1
-            keep[start:cut] = bytes(cut - start)
-        flags = iter(keep)
+        flags = iter(extra_space_keep_mask(text))
         normalized.filter(lambda char: bool(next(flags)))
 
 

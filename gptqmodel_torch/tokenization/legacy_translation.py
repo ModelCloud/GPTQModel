@@ -6,16 +6,21 @@ import json
 from contextvars import ContextVar
 from pathlib import Path
 
-import pcre
+from tokenicer.legacy_sentencepiece import (
+    literal_decode_spellings,
+    literal_decode_tokens,
+    literal_piece_ids,
+    literal_piece_types,
+    literal_token_ids,
+)
+from tokenicer.legacy_translation import (
+    normalize_language_code,
+    split_language_prefix,
+)
 from tokenicer.local_asset import copy_assets
 
 from ._framework import PythonBackend
 from .engines import SentencePieceProcessor
-from .engines.sentencepiece import _literal_decode_model
-from .engines.sentencepiece_model_pb2 import NORMAL
-
-
-_LANG = pcre.compile(r"^>>[^<>]+<<")
 
 
 class _TranslationTokenizer(PythonBackend):
@@ -40,19 +45,10 @@ class _TranslationTokenizer(PythonBackend):
         if type(self) in (MarianTokenizer, PLBartTokenizer) and type(token_ids) is list:
             skipped = set(self.all_special_ids) if skip_special_tokens else ()
             added = self._added_tokens_decoder
-            ordinary = []
-            # Both families append control IDs. Check those first when callers
-            # retain them, so the legacy formatter starts without a full scan.
-            for index in reversed(token_ids):
-                if type(index) is not int:
-                    break
-                if index in skipped:
-                    continue
-                if index in added:
-                    break
-                ordinary.append(index)
-            else:
-                ordinary.reverse()
+            ordinary = literal_token_ids(
+                token_ids, skip_ids=skipped, blocked_ids=added
+            )
+            if ordinary is not None:
                 text = self._decode_ordinary_ids(ordinary)
                 if text is not None:
                     cleanup = (
@@ -119,14 +115,8 @@ class MarianTokenizer(_TranslationTokenizer):
         vocabulary_pieces = {piece: piece for piece in self.by_id.values()}
         decode_piece_ids = []
         for processor in self.spms:
-            raw, pieces = _literal_decode_model(processor)
             # Reuse the output vocabulary's spellings in the lookup table.
-            table = {
-                existing: index
-                for index, piece in enumerate(pieces)
-                if piece.type == NORMAL
-                and (existing := vocabulary_pieces.get(piece.piece)) is not None
-            }
+            raw, table = literal_piece_ids(processor, vocabulary_pieces)
             decode_piece_ids.append((raw, table))
         self._decode_piece_ids = tuple(decode_piece_ids)
 
@@ -136,11 +126,9 @@ class MarianTokenizer(_TranslationTokenizer):
         if None in tokens or not special.isdisjoint(tokens):
             return None
         for processor, (raw, table) in zip(self.spms, self._decode_piece_ids):
-            if not table or raw is not processor.serialized_model_proto():
-                continue
-            native_ids = list(map(table.get, tokens))
-            if None not in native_ids:
-                return processor.DecodeIds(native_ids).strip()
+            text = literal_decode_spellings(processor, raw, table, tokens)
+            if text is not None:
+                return text
         return None
 
     @property
@@ -151,11 +139,9 @@ class MarianTokenizer(_TranslationTokenizer):
         return self.source_vocab | self.added_tokens_encoder
 
     def _tokenize(self, text, **kwargs):
-        lang = _LANG.match(text)
-        head = [] if lang is None else [lang.group()]
-        return head + self.spms[int(self._target.get())].encode(
-            text[lang.end() :] if lang else text, out_type=str
-        )
+        prefix, text = split_language_prefix(text)
+        head = [prefix] if prefix else []
+        return head + self.spms[int(self._target.get())].encode(text, out_type=str)
 
     def _convert_token_to_id(self, token):
         vocab = self.target_vocab if self._target.get() else self.source_vocab
@@ -217,8 +203,8 @@ class PLBartTokenizer(_TranslationTokenizer):
         self.processor = SentencePieceProcessor(vocab_file, **(sp_model_kwargs or {}))
         if src_lang is None and language_codes == "multi":
             src_lang = "en_XX"
-        self.src_lang = self._language_code(src_lang)
-        self.tgt_lang = self._language_code(tgt_lang)
+        self.src_lang = normalize_language_code(src_lang)
+        self.tgt_lang = normalize_language_code(tgt_lang)
         self._target = ContextVar("plbart_target", default=False)
         self.prefix_tokens = []
         self.special_ids = {
@@ -268,31 +254,25 @@ class PLBartTokenizer(_TranslationTokenizer):
             if mask_id is not None:
                 self._added_tokens_decoder.pop(mask_id, None)
                 self._update_total_vocab_size()
-        raw, pieces = _literal_decode_model(self.processor)
-        self._decode_piece_types = raw, bytes(piece.type == NORMAL for piece in pieces)
+        self._decode_piece_types = literal_piece_types(self.processor)
 
     def _decode_ordinary_ids(self, token_ids):
         raw, ordinary = self._decode_piece_types
-        if not ordinary or raw is not self.processor.serialized_model_proto():
-            return None
-        native_ids = []
-        for index in token_ids:
-            piece = index - 1
-            if not 0 <= piece < len(ordinary) or not ordinary[piece] or index in self.by_id:
-                return None
-            native_ids.append(piece)
-        return self.processor.DecodeIds(native_ids).strip()
-
-    @staticmethod
-    def _language_code(lang):
-        return lang if not lang or lang.startswith("__") else "__" + lang + "__"
+        return literal_decode_tokens(
+            self.processor,
+            raw,
+            ordinary,
+            token_ids,
+            blocked_ids=self.by_id,
+            offset=1,
+        )
 
     @property
     def suffix_tokens(self):
         lang = self.tgt_lang if self._target.get() else self.src_lang
         if not lang:
             return [self.eos_token_id]
-        code = self._language_code(lang)
+        code = normalize_language_code(lang)
         return [self.eos_token_id, self.special_ids[code]]
 
     @property

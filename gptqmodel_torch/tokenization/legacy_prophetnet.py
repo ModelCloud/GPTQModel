@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """WordPiece and separator layout of the released ProphetNet vocabulary."""
 
-import unicodedata
 from pathlib import Path
 
+from tokenicer.legacy_text import clean_control_characters
 from tokenicer.local_asset import copy_assets
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
 
@@ -68,11 +68,7 @@ class ProphetNetTokenizer(PythonBackend):
 
     def _tokenize(self, text, **kwargs):
         if self.basic:
-            text = "".join(
-                c
-                for c in text
-                if c in "\t\n\r" or not unicodedata.category(c).startswith("C")
-            )
+            text = clean_control_characters(text)
         return self.wordpiece.encode(text, add_special_tokens=False).tokens
 
     def _convert_token_to_id(self, token):
