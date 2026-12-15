@@ -276,16 +276,17 @@ def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
         arena[name + "_step"] = torch.full((*shape, 1, 1), 0.125, **opts)
         arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
 
-    def build_mask(blocks, tail_len, stride):
+    def build_mask(blocks, tail_len, stride, offset=0):
         length = 128 + blocks * 16 + tail_len
-        base = torch.randn(batch, 1, 1, length * stride, device="cuda") > 0
-        return base[..., ::stride]
+        base = torch.randn(batch, 1, 1, length * stride + offset, device="cuda") > 0
+        return base[..., offset::stride]
 
     cases = [
         (16, 256, dim**-0.5, None),
         (17, 255, 0.07, build_mask(17, 255, 2)),
         (24, 256, dim**-0.5, None),
         (25, 17, dim**-0.5, build_mask(25, 17, 1)),
+        (26, 17, dim**-0.5, build_mask(26, 17, 1, 1)),
     ]
 
     def run(blocks, tail_len, scale, mask):
@@ -309,6 +310,16 @@ def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
         monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
         actual = run(*case)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    # A mask view that starts at an odd byte must not reuse the aligned
+    # pointer specialization even when its strides and shape match.
+    monkeypatch.setattr(sealkv_cuda, "_LAUNCH_CACHE", {})
+    aligned = build_mask(16, 256, 1)
+    unaligned = build_mask(16, 256, 1, 1)
+    run(16, 256, dim**-0.5, aligned)
+    entries = len(sealkv_cuda._LAUNCH_CACHE)
+    run(16, 256, dim**-0.5, unaligned)
+    assert len(sealkv_cuda._LAUNCH_CACHE) == entries + 1
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
