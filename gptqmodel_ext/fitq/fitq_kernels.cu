@@ -11,8 +11,7 @@
 //               (q - floor(c)) * x~ per K-split.
 //   mma       : 9 <= M <= 64 tokens. Tiles are decoded as exact integers and
 //               multiplied on fp16 or bf16 tensor cores, matching x~.
-//   dequant   : tiles -> W~ (rotated basis) in the activation dtype for the
-//               large-M GEMM path.
+//   dequant   : tiles -> W~ for FP32 GEMM, or exact integer codes for 16-bit GEMM.
 //   finish    : sum K-splits, centre/scale epilogue, inverse output rotation,
 //               bias, cast to the activation dtype
 
@@ -307,7 +306,7 @@ __global__ __launch_bounds__(WARPS* kWarp) void gemv_kernel(const float* __restr
 }
 
 // ---------------------------------------------------------------------------
-// Dequant: one thread per step; writes W~ = (q - c) * unit * s_row in T.
+// Dequant: one thread per step; writes W~ = (q - c) * unit * s_row or q - floor(c) in T.
 // ---------------------------------------------------------------------------
 constexpr int kDequantTiles = 8;   // tiles of one tile row per block -> 256 B contiguous row writes
 
@@ -333,7 +332,7 @@ __global__ __launch_bounds__(kDequantTiles * kSteps) void dequant_kernel(
   const uint32_t word = step_word<FAMILY>(sw[tile], t, c);
   const int row = tile_row * kTile + r;
   const int col = (tile_col0 + tile) * kTile + 4 * (g & 3);
-  const float s = __half2float(s_row[row]) * 1.f;
+  const float s = s_row != nullptr ? __half2float(s_row[row]) : 1.f;
   T v[4];
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
@@ -650,18 +649,13 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
     if (live) {
       const int n = base + 8 * t + i;
       for (int s = 0; s < splits; ++s) a += partial[(static_cast<size_t>(s) * M + m) * N + n];
-      if ((row_repair & kRepairSubnormal) && !(row_repair & kRepairNonfinite) && isfinite(a)) {
-        const double scale = static_cast<double>(unit) * __half2float(s_row[n]);
-        if (raw) {
-          // MMA sums q - floor(c); sumx already includes the omitted activations.
-          const double omitted = recover_subnormal_terms(repair, m, n, repair.centre - centre_frac);
-          a = static_cast<float>((a + omitted - centre_frac * static_cast<double>(sumx)) * scale);
-        } else {
-          const double omitted = recover_subnormal_terms(repair, m, n, repair.centre);
-          a = static_cast<float>(a + omitted * scale);
+      if (raw) {
+        double product = static_cast<double>(a) - static_cast<double>(centre_frac) * sumx;
+        if ((row_repair & kRepairSubnormal) && !(row_repair & kRepairNonfinite) && isfinite(a)) {
+          // The projection sums q - floor(c); sumx already includes the omitted activations.
+          product += recover_subnormal_terms(repair, m, n, repair.centre - centre_frac);
         }
-      } else if (raw) {
-        a = (a - centre_frac * sumx) * unit * __half2float(s_row[n]);
+        a = static_cast<float>(product * (static_cast<double>(unit) * __half2float(s_row[n])));
       }
       if (repair.xr != nullptr && ((row_repair & kRepairNonfinite) || !isfinite(a))) {
         a = recover_rotated_product(repair, m, n, unit, __half2float(s_row[n]));
@@ -805,7 +799,8 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> fitq_narrow_rotated(const 
 
 at::Tensor fitq_dequant_impl(const at::Tensor& streams, const at::Tensor& s_row, int64_t N, int64_t K, int64_t family,
                              int64_t L, int64_t kS, int64_t W, int64_t Wc, int64_t f_bits, int64_t sc,
-                             int64_t delta, double centre, double unit, at::ScalarType out_dtype) {
+                             int64_t delta, double centre, double unit, at::ScalarType out_dtype,
+                             bool apply_row_scale = true) {
   check_cuda(streams, at::kInt, "streams");
   check_cuda(s_row, at::kHalf, "s_row");
   TORCH_CHECK(out_dtype == at::kFloat || out_dtype == at::kHalf || out_dtype == at::kBFloat16,
@@ -819,7 +814,7 @@ at::Tensor fitq_dequant_impl(const at::Tensor& streams, const at::Tensor& s_row,
   const int threads = kDequantTiles * kSteps;
   auto stream = at::cuda::getCurrentCUDAStream();
   const auto* s = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
-  const auto* sr = reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>());
+  const auto* sr = apply_row_scale ? reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()) : nullptr;
   const float cf = static_cast<float>(centre), uf = static_cast<float>(unit);
 #define FITQ_DEQUANT_LAUNCH(T)                                                                                     \
   do {                                                                                                             \
@@ -998,11 +993,11 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
   auto rotated = fitq_rotate_in(x2, sign_in, chunk_in, rot_in);
   const at::Tensor& xr = std::get<0>(rotated);
   const at::Tensor& parts = std::get<1>(rotated);
-  const bool narrow_rotated = x_dtype != at::kFloat && M > gemv_max;
-  at::Tensor xr_narrow = x2;
+  const bool narrow_projection = x_dtype != at::kFloat && M > gemv_max;
+  at::Tensor xr_narrow;
   at::Tensor repair_rows;
   at::Tensor subnormal_masks;
-  if (narrow_rotated && rot_in) {
+  if (narrow_projection) {
     std::tie(xr_narrow, repair_rows, subnormal_masks) = fitq_narrow_rotated(xr, x_dtype);
   }
   at::Tensor partial;
@@ -1042,27 +1037,28 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
                             x_dtype, &xr_narrow);
     raw = true;
   } else {
-    // Prefill: decode W~ in the activation dtype and run one vendor GEMM. FP32
-    // keeps FP32 arithmetic; FP16/BF16 use their own tensor-core dtype.
-    auto w = fitq_dequant_impl(streams, s_row, N, K, family, L, kS, W, Wc, f_bits, sc, delta, centre, unit,
-                               x_dtype);
-    // The high-precision result must survive the inverse output rotation
-    // and stored bias. A half result can overflow or round before either.
-    partial = (narrow_rotated ? at::mm(xr_narrow, w.t(), at::kFloat) : at::mm(xr, w.t())).unsqueeze(0);
-    raw = false;
+    // Keep 16-bit GEMM weights exact by decoding q - floor(c) into the
+    // workspace. The shared epilogue applies the checkpoint scales in wide
+    // arithmetic, as it does for fused MMA and GEMV.
+    raw = narrow_projection;
+    auto w = fitq_dequant_impl(streams, s_row, N, K, family, L, kS, W, Wc, f_bits, sc, delta,
+                               raw ? centre_int : centre, raw ? 1.0 : unit, x_dtype, !raw);
+    partial = (raw ? at::mm(xr_narrow, w.t(), at::kFloat) : at::mm(xr, w.t())).unsqueeze(0);
   }
   RotationRepair repair;
-  if (repair_rows.defined()) {
+  if (raw) {
     repair.xr = xr.data_ptr<float>();
     repair.streams = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
-    repair.repair_rows = repair_rows.data_ptr<uint8_t>();
-    repair.subnormal_masks = reinterpret_cast<const uint32_t*>(subnormal_masks.data_ptr<int32_t>());
-    repair.mask_words = static_cast<int>((K + kWarp - 1) / kWarp);
-    repair.summary_words = static_cast<int>(subnormal_masks.size(1)) - repair.mask_words;
     repair.code = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
     repair.family = static_cast<int>(family);
     repair.K = static_cast<int>(K);
     repair.centre = static_cast<float>(centre);
+    if (repair_rows.defined()) {
+      repair.repair_rows = repair_rows.data_ptr<uint8_t>();
+      repair.subnormal_masks = reinterpret_cast<const uint32_t*>(subnormal_masks.data_ptr<int32_t>());
+      repair.mask_words = static_cast<int>((K + kWarp - 1) / kWarp);
+      repair.summary_words = static_cast<int>(subnormal_masks.size(1)) - repair.mask_words;
+    }
   }
   auto y = fitq_finish_impl(partial, parts, s_row, sign_out, bias, chunk_out, rot_out, raw, centre - centre_int,
                             unit, out_dtype, repair);

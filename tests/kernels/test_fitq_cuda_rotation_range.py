@@ -169,3 +169,41 @@ def test_fitq_cuda_recovers_subnormal_terms_in_a_mixed_activation_row():
             actual = module(x[:rows].cuda())
             torch.testing.assert_close(actual, expected[:rows], rtol=0, atol=0)
     assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize(
+    ("dtype", "unit", "activation"),
+    (
+        (torch.float16, 2.0**-32, 2.0**15),
+        (torch.float16, 2.0**13, 2.0**-7),
+        (torch.bfloat16, 2.0**126, 2.0**-126),
+        (torch.bfloat16, 2.0**-126, 2.0**125),
+    ),
+    ids=("fp16-weight-underflow", "fp16-weight-overflow", "bf16-weight-overflow", "bf16-reduction-overflow"),
+)
+def test_fitq_cuda_prefill_preserves_decoded_weight_range(dtype, unit, activation):
+    _ops()
+    n = k = 16
+    result = replace(
+        _result("t4", n, k), unit=unit, s_row=torch.ones(n, dtype=torch.float16), rot_in=1, rot_out=1
+    )
+    unscaled = codec.dequantize_rotated_rows(result.streams, result.code, 1.0, result.s_row, n, k, 0, n)
+    weight = unscaled[:, 0].double() * unit
+    expected = (weight * activation).to(dtype).cuda()
+    assert expected.isfinite().all()
+    assert torch.count_nonzero(expected)
+    narrow_weight_changes = not torch.equal(weight.to(dtype).double(), weight)
+    unscaled_product = unscaled[:, 0].double() * activation
+    assert narrow_weight_changes or unscaled_product.abs().max() > torch.finfo(torch.float32).max
+
+    module = FITQCudaLinear(bits=4, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+    x = torch.zeros((65, k), dtype=dtype, device="cuda")
+    x[::2, 0] = activation
+    with torch.inference_mode():
+        for rows in (8, 64, 65):
+            actual = module(x[:rows])
+            torch.testing.assert_close(actual[::2], expected.expand((rows + 1) // 2, -1), rtol=0, atol=0)
+            torch.testing.assert_close(actual[1::2], torch.zeros_like(actual[1::2]), rtol=0, atol=0)
+    assert module._native_state is not None and "ops" in module._native_state

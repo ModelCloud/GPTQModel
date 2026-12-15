@@ -194,16 +194,14 @@ flowchart TD
 | `FITQCudaLinear` | `fitq_cuda` | 1-8 | GEMV: each warp decodes a tile row in registers; fp32 FMA with x~ staged in shared memory. |
 | | | 9-64 (fp16/bf16) | Fused tile decode into shared memory as exact integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_f16`/`v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201) in the activation dtype. On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
 | | | 9-64 (fp32) | Decode `W~` to an fp32 workspace and run one fp32 vendor GEMM; no tensor-core rounding. |
-| | | > 64 | Decode to the activation dtype (fp32, fp16 or bf16) and run one vendor GEMM. |
+| | | > 64 (fp16/bf16) | Decode exact integer codes into the activation dtype, run one vendor GEMM with FP32 output, then apply the centre correction and scales. |
+| | | > 64 (fp32) | Decode `W~` to an FP32 workspace and run one FP32 vendor GEMM. |
 
-The native forward computes in the activation dtype. GEMV always accumulates
-in fp32. For 9 tokens and above, fp16 and bf16 activations use fp16 and bf16
-tensor cores respectively, while fp32 activations use an fp32 vendor GEMM and
-are never rounded to bf16. NVIDIA prefill asks the vendor GEMM to produce
-FP32 partials from the 16-bit operands. Previously the product was stored
-in the activation dtype before conversion to FP32, allowing a value in the
-rotated basis to overflow before the inverse output rotation or bias.
-The final epilogue rounds to the activation dtype.
+GEMV accumulates in FP32. From 9 tokens onward, FP16 and BF16 activations use
+their corresponding tensor-core operands and FP32 accumulators. FP32
+activations use FP32 vendor GEMM. The 16-bit GEMM paths leave centre
+correction and weight scaling to the common epilogue, which also applies
+the inverse rotation and bias before the final cast.
 
 ### Torch path weight lifetime
 
@@ -506,22 +504,24 @@ terms to the projection. Non-finite operands or projections still take
 | Stage | Previous behavior | Current behavior |
 | --- | --- | --- |
 | Input to MMA and prefill | Narrow every coefficient and recover rows for overflow or a nonzero-to-zero cast. | Mask coefficients in the subnormal range in `narrow_rotated_kernel` and recover their contributions in `finish_kernel`. |
+| Prefill weights | Decode scaled weights directly into FP16 or BF16, where weights could underflow or overflow. | Decode exact `q - floor(c)` into the 16-bit workspace. `finish_kernel` applies the centre correction and checkpoint scales after accumulation. |
 | Prefill output | ROCm rounded the vendor GEMM output to the activation dtype. | `fitq_forward` requests FP32 GEMM output on both platforms and leaves the final cast to `finish_kernel`. |
 
 ```mermaid
 flowchart TD
-    A["fitq_rotate_in produces FP32 activations"] --> B{"Rotated 16-bit MMA or prefill?"}
+    A["fitq_rotate_in produces FP32 activations"] --> B{"16-bit MMA or prefill?"}
     B -->|yes| C["narrow_rotated_kernel tracks subnormal positions and overflow"]
     B -->|no| D["Use the existing projection operands"]
-    C --> E["Fused MMA or FP32-output vendor GEMM"]
-    D --> F["Packed GEMV, fused MMA, or vendor GEMM"]
+    C --> E["Fused MMA or vendor GEMM with exact centered codes"]
+    D --> F["Packed GEMV or FP32 vendor GEMM"]
     E --> G{"finish_kernel checks the projection and row flags"}
-    G -->|non-finite| H["recover_rotated_product recomputes the packed dot product"]
+    F --> G
+    G -->|non-finite packed projection| H["recover_rotated_product recomputes the packed dot product"]
     G -->|subnormal| I["recover_subnormal_terms adds omitted contributions"]
-    G -->|ordinary| J["Inverse output rotation, bias and cast"]
-    F --> J
+    G -->|ordinary| K["Apply centre correction and scales to code products"]
+    I --> K
+    K --> J["Inverse output rotation, bias and cast"]
     H --> J
-    I --> J
 ```
 
 GEMV consumes the FP32 rotation directly. The bit masks are temporary and
