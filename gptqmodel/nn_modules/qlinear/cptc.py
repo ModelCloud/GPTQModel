@@ -411,10 +411,9 @@ class CPTCLinear(WeightOnlyQuantLinear):
             )
         mma_input = None
         if use_mma and self.yaqa:
-            # A finite row can rotate beyond the activation dtype's range or
-            # lose a nonzero component to underflow before its weights scale
-            # the product. Captured or compiled calls cannot branch on a
-            # device scalar, so they use the wide decode directly.
+            # Narrowing can overflow or round a tiny rotation by a large
+            # fraction, even when the narrowed value stays nonzero. Captured
+            # or compiled calls use wide decode without a device scalar check.
             if torch.compiler.is_compiling():
                 use_mma = False
             else:
@@ -422,10 +421,11 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     use_mma = not torch.cuda.is_current_stream_capturing()
                     if use_mma:
                         mma_input = activations.to(x.dtype)
-                        use_mma = bool(
-                            torch.isfinite(mma_input).all()
-                            and not ((activations != 0) & (mma_input == 0)).any()
+                        inexact_subnormal = (
+                            (activations.abs() < torch.finfo(x.dtype).tiny)
+                            & (mma_input.float() != activations)
                         )
+                        use_mma = not bool((~torch.isfinite(mma_input) | inexact_subnormal).any())
         if use_mma:
             if mma_input is None:
                 mma_input = activations.to(x.dtype)

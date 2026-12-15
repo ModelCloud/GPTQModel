@@ -749,9 +749,10 @@ def test_yaqa_fp16_rotation_keeps_finite_projection(device, request, monkeypatch
     (torch.float16, 2.0**-24, 2.0**22),
     (torch.bfloat16, 2.0**-132, 2.0**127),
 ))
+@pytest.mark.parametrize("input_steps", (1, 5))
 @pytest.mark.parametrize("rows", (1, 16, 17))
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
-def test_yaqa_underflowing_rotation_uses_wide_path(device, rows, dtype, value, scale, request, monkeypatch):
+def test_yaqa_underflowing_rotation_uses_wide_path(device, rows, input_steps, dtype, value, scale, request, monkeypatch):
     mma_calls = []
     if device == "cuda":
         device, ops = request.getfixturevalue("cptc_gpu")
@@ -773,8 +774,9 @@ def test_yaqa_underflowing_rotation_uses_wide_path(device, rows, dtype, value, s
     layer.post_init()
 
     # A one-hot row rotates into 1/sqrt(64) of its value in every component.
-    # That underflows to zero in the activation dtype, while the weight scale
-    # restores a finite, representable projection.
+    # One input step narrows to zero. Five steps round to a nonzero subnormal.
+    # The block scale makes both rounding errors visible in the projection.
+    value *= input_steps
     onehot = torch.zeros((rows, 64), dtype=dtype, device=device)
     onehot[:, 0] = value
     expected = torch.zeros((rows, 32), dtype=dtype)

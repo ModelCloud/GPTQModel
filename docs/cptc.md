@@ -579,11 +579,11 @@ native launch covers the extra row with a third input tile.
 
 The fused path multiplies the exact E2M5 values on the matrix units and
 applies the per-block scales in FP32. Bias joins the complete FP32 result.
-YAQA rotates the input in FP32. The eager matrix-unit path checks the
-rotated values for overflow and nonzero underflow before casting. Out-of-range,
-underflowing, and compiled or graph-captured YAQA FP16/BF16 calls go through
-tiled decode with the FP32 rotations. Previously both paths cast the rotations
-before dispatch.
+YAQA rotates the input in FP32. The eager matrix-unit path tests the FP16
+or BF16 cast for non-finite values and checks whether it changed any component
+below the target dtype's smallest normal magnitude. Such calls use tiled decode
+with the FP32 rotations. Exactly representable subnormals remain eligible for
+MMA. Compiled or graph-captured YAQA FP16/BF16 calls also use tiled decode.
 Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.
