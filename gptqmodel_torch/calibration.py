@@ -677,7 +677,7 @@ class _GriffinPlan(_HybridPlan):
             operators = (("temporal_block.linear_x", "temporal_block.linear_y"), ("temporal_block.linear_out",))
         else:
             operators = (("temporal_block.q", "temporal_block.k", "temporal_block.v"), ("temporal_block.out",))
-        return (*operators, ("mlp_block.gate", "mlp_block.up"), ("mlp_block.down",))
+        return (*operators, ("mlp.gate", "mlp.up"), ("mlp.down",))
 
 
 class _DecisionTrajectoryPlan(CalibrationPlan):
