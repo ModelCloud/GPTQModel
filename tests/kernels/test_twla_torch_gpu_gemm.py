@@ -399,3 +399,88 @@ def test_fused_fp16_repairs_rotated_activation_that_rounds_to_zero():
             x.copy_(x.flip(0))
             graph.replay()
             torch.testing.assert_close(actual, expected.flip(0), rtol=0, atol=0)
+
+
+def _narrow_reference(x):
+    narrowed = x.to(torch.float16)
+    outside_range = torch.isinf(narrowed) | (x.ne(0) & narrowed.eq(0))
+    return narrowed, outside_range.any(dim=1)
+
+
+def _wide_activation_rows(columns):
+    x = torch.randn((4, columns), device="cuda", dtype=torch.float32)
+    x[1, 0] = 1e6
+    x[2, columns // 2] = 2.0**-25
+    x[3, columns - 1] = 1e6
+    return x
+
+
+def test_narrow_rotated_activations_caps_the_column_tile(
+    triton_gemm_module, monkeypatch
+):
+    _require_fused_family()
+    launches = []
+    real_kernel = triton_gemm_module._narrow_rotated_activations_kernel
+
+    class RecordingKernel:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                launches.append(kwargs["BLOCK_K"])
+                return real_kernel[grid](*args, **kwargs)
+
+            return launch
+
+    monkeypatch.setattr(
+        triton_gemm_module, "_narrow_rotated_activations_kernel", RecordingKernel()
+    )
+    x = _wide_activation_rows(8192)
+    narrowed, wide = triton_gemm_module._narrow_rotated_activations(x)
+    expected_narrowed, expected_wide = _narrow_reference(x)
+
+    assert launches == [triton_gemm_module._NARROW_BLOCK_K]
+    assert torch.equal(narrowed, expected_narrowed)
+    assert torch.equal(wide, expected_wide)
+
+
+@pytest.mark.parametrize("columns", [32768, 65536])
+def test_narrow_rotated_activations_handles_wide_layers(
+    triton_gemm_module, columns
+):
+    _require_fused_family()
+    x = _wide_activation_rows(columns)
+    narrowed, wide = triton_gemm_module._narrow_rotated_activations(x)
+    expected_narrowed, expected_wide = _narrow_reference(x)
+
+    assert torch.equal(narrowed, expected_narrowed)
+    assert torch.equal(wide, expected_wide)
+
+
+@pytest.mark.parametrize("in_features", [32768, 65536])
+def test_wide_fp16_rotation_matches_the_torch_oracle(
+    triton_gemm_module, in_features
+):
+    _require_fused_family()
+    out_features = 4
+    x = torch.randn((3, in_features), device="cuda", dtype=torch.float32)
+    x[1, in_features // 2] = 2.0**-25
+    x[2, in_features - 1] = 1e6
+    qweight = torch.zeros(
+        (in_features // 16, out_features), dtype=torch.int32, device="cuda"
+    )
+    scales = torch.zeros((1, out_features), dtype=torch.float16, device="cuda")
+    shifts = torch.zeros((1, out_features), dtype=torch.float16, device="cuda")
+    shifts[0, 0] = 1e-5
+
+    actual = triton_gemm_module.twla_gemm(
+        x, qweight, scales, shifts, -1, fp16_rotation=True
+    )
+    narrowed, wide = _narrow_reference(x)
+    weight = shifts.float()[0]
+    effective = torch.where(wide[:, None], x, narrowed.float())
+    expected = (
+        effective.double() @ weight.double().expand(in_features, out_features)
+    ).to(torch.float16)
+
+    assert wide.tolist() == [False, True, True]
+    assert actual.dtype is torch.float16
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
