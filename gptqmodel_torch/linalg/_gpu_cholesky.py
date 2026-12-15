@@ -8,45 +8,75 @@ import math
 
 import torch
 
-from ._gpu_bridge import _device_target, load_kernel, supported_device
+from ._gpu_bridge import _device_target, _supported_target, load_kernel
 
 
 #: Measured unbatched order bands where the native factor beats Torch on the
 #: RTX 4090 (``sm_89``), RTX 5090 (``sm_120``) and Radeon AI PRO R9700
 #: (``gfx1201``). Each entry maps a target and dtype to ``(lower, upper)``
-#: band tuples. Outside them the 48- and 64-row diagonal tiles and the 64-row
-#: panel tile leave ragged tails that Torch handles faster.
+#: band tuples. The compact triangular tile update lets the native kernel win
+#: across almost every order above the 32-row register/tile threshold.
 _CHOLESKY_BANDS = {
-    ("sm_89", torch.float64): (((33, 2048),), ((33, 55), (65, 2048))),
-    ("sm_89", torch.float32): ((), ((33, 47), (65, 79), (544, 2048))),
-    ("sm_120", torch.float64): (((33, 48), (65, 2048)), ((33, 48), (65, 127), (160, 512), (544, 2048))),
-    ("sm_120", torch.float32): ((), ((65, 2048),)),
-    ("gfx1201", torch.float64): (((33, 64), (136, 2048)), ((33, 64), (136, 2048))),
-    ("gfx1201", torch.float32): ((), ((33, 48), (544, 2048))),
+    ("sm_89", torch.float64): (((33, 2048),), ((33, 2048),)),
+    ("sm_89", torch.float32): (((33, 55),), ((33, 2048),)),
+    ("sm_120", torch.float64): (((33, 2048),), ((33, 2048),)),
+    ("sm_120", torch.float32): (((33, 43), (65, 87)), ((33, 2048),)),
+    ("gfx1201", torch.float64): (((33, 2048),), ((33, 2048),)),
+    ("gfx1201", torch.float32): (((33, 64), (257, 2048)), ((33, 64), (257, 2048))),
 }
 
-#: Ada's checked FP32 path adds a host status read, so the 48-row tile only
-#: stays ahead of Torch below order 44.
-_ADA_CHECKED_FP32 = ((33, 43), (65, 79), (544, 2048))
+#: Torch takes an aligned fast path on multiples of eight for these orders.
+_CHOLESKY_SKIPS = {
+    ("sm_89", torch.float32, True): ((72, 512, 8),),
+}
+
+#: Measured batched ``(order_low, order_high, batch_low, batch_high)`` bands.
+#: R9700 and NVIDIA FP64 win across every batched order through 64; Ada and
+#: Blackwell FP32 drop the smallest batches at the upper orders.
+_BATCHED_BANDS = {
+    ("sm_89", torch.float64): ((1, 64, 1, 65536),),
+    ("sm_89", torch.float32): ((1, 55, 1, 65536), (56, 64, 2, 65536)),
+    ("sm_120", torch.float64): ((1, 64, 1, 65536),),
+    ("sm_120", torch.float32): ((1, 46, 1, 65536), (47, 64, 2, 65536)),
+    ("gfx1201", torch.float64): ((1, 64, 1, 65536),),
+    ("gfx1201", torch.float32): ((1, 64, 1, 65536),),
+}
+
+_MAX_BATCH = 65536
 
 
 def _in_bands(bands: tuple[tuple[int, int], ...], n: int) -> bool:
     return any(low <= n <= high for low, high in bands)
 
 
-def _bands_for(target: str, dtype: torch.dtype, upper: bool, check_errors: bool = False):
+def _skipped(target: str, dtype: torch.dtype, upper: bool, n: int) -> bool:
+    for low, high, step in _CHOLESKY_SKIPS.get((target, dtype, upper), ()):
+        if low <= n <= high and n % step == 0:
+            return True
+    return False
+
+
+def _bands_for(target: str, dtype: torch.dtype, upper: bool):
     spec = _CHOLESKY_BANDS.get((target, dtype))
     if spec is None:
         return ()
-    if check_errors and target == "sm_89" and dtype is torch.float32 and upper:
-        return _ADA_CHECKED_FP32
     return spec[1 if upper else 0]
 
 
-def _supported(matrix: torch.Tensor, *, upper: bool, check_errors: bool) -> bool:
+def _batched_supported(target: str, dtype: torch.dtype, n: int, batch: int) -> bool:
+    return any(
+        order_low <= n <= order_high and batch_low <= batch <= batch_high
+        for order_low, order_high, batch_low, batch_high in _BATCHED_BANDS.get((target, dtype), ())
+    )
+
+
+def _supported(matrix: torch.Tensor, *, upper: bool) -> bool:
     """Check whether the native kernel accepts the input without compiling it."""
 
-    if not supported_device(matrix, kernel="cholesky"):
+    if type(matrix) is not torch.Tensor or matrix.device.type != "cuda":
+        return False
+    target = _device_target(matrix.device)
+    if not _supported_target(target, "cholesky"):
         return False
     if matrix.layout != torch.strided or matrix.dtype not in (torch.float32, torch.float64) or matrix.ndim < 2:
         return False
@@ -57,42 +87,20 @@ def _supported(matrix: torch.Tensor, *, upper: bool, check_errors: bool) -> bool
         return False
     if not (matrix.is_contiguous() or (matrix.ndim == 2 and matrix.stride() == (1, n))):
         return False
-    target = _device_target(matrix.device)
-    blackwell = target == "sm_120"
-    if n <= 32:
-        # Ada's checked FP32 path reads status before returning.
-        if check_errors and matrix.dtype == torch.float32 and n > 22 and target == "sm_89":
-            return False
-        if (
-            blackwell
-            and check_errors
-            and upper
-            and matrix.dtype == torch.float64
-            and n >= 17
-            and matrix.numel() == n * n
-        ):
-            return False
-        return matrix.ndim == 2 or 0 < math.prod(matrix.shape[:-2]) <= 128
     if matrix.ndim == 2:
-        # The checked Blackwell upper FP64 path reads a host status whose cost
-        # is not recovered below order 512.
-        if blackwell and upper and check_errors and matrix.dtype == torch.float64 and n <= 512:
-            return False
-        return _in_bands(_bands_for(target, matrix.dtype, upper, check_errors), n)
+        if n <= 32:
+            return True
+        return _in_bands(_bands_for(target, matrix.dtype, upper), n) and not _skipped(
+            target, matrix.dtype, upper, n
+        )
+    batch = math.prod(matrix.shape[:-2])
+    if n <= 32:
+        return 0 < batch <= _MAX_BATCH
     if n > 64:
         return False
-    batch = math.prod(matrix.shape[:-2])
-    if not 1 <= batch <= 128:
+    if not 1 <= batch <= _MAX_BATCH:
         return False
-    if blackwell and check_errors and n > 38:
-        return False
-    if matrix.dtype == torch.float64:
-        return torch.version.hip is not None or n <= 44
-    if torch.version.hip:
-        return n <= 40 or (n <= 48 and batch >= 64)
-    if blackwell:
-        return n <= 40 and batch >= 64
-    return n <= 48 and batch >= 3
+    return _batched_supported(target, matrix.dtype, n, batch)
 
 
 def cholesky_ex_supported(
@@ -104,7 +112,7 @@ def cholesky_ex_supported(
 ) -> bool:
     """Check the operand envelope for :func:`cholesky_ex`."""
 
-    return out is None and _supported(matrix, upper=upper, check_errors=check_errors)
+    return out is None and _supported(matrix, upper=upper)
 
 
 def _unchecked_cholesky_ex(
@@ -114,9 +122,13 @@ def _unchecked_cholesky_ex(
     check_errors: bool = False,
     out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    factor, info = load_kernel("cholesky", matrix.device).factor(matrix, upper)
+    kernel = load_kernel("cholesky", matrix.device)
     if check_errors:
-        torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
+        factor, info, failed = kernel.factor_checked(matrix, upper)
+        if failed:
+            torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
+    else:
+        factor, info = kernel.factor(matrix, upper)
     return torch.return_types.linalg_cholesky_ex((factor, info))
 
 
@@ -133,12 +145,13 @@ def cholesky_ex(
 def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None) -> bool:
     """Check the operand envelope for the checked Cholesky factorization."""
 
-    return out is None and _supported(matrix, upper=upper, check_errors=True)
+    return out is None and _supported(matrix, upper=upper)
 
 
 def _unchecked_cholesky(matrix: torch.Tensor, *, upper: bool = False, out: torch.Tensor | None = None) -> torch.Tensor:
-    factor, info = load_kernel("cholesky", matrix.device).factor(matrix, upper)
-    torch._linalg_check_errors(info, "linalg.cholesky", is_matrix=matrix.ndim == 2)
+    factor, info, failed = load_kernel("cholesky", matrix.device).factor_checked(matrix, upper)
+    if failed:
+        torch._linalg_check_errors(info, "linalg.cholesky", is_matrix=matrix.ndim == 2)
     return factor
 
 

@@ -1855,3 +1855,53 @@ re-measured and replaced with their nine-sample medians.
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --batch-sweep
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --batch-sweep --dtype float64
 ```
+
+## Wide batched Cholesky and compact tile updates
+
+The native Cholesky factorization now covers orders 33–2,048 for every target
+and dtype on the measured unbatched envelope, and batched inputs up to order
+64 with a batch ceiling of 65,536 matrices. Diagonal tiles of 24, 40, and 56
+rows join the existing 16, 32, 48, and 64 row tiles, so ragged orders above 32
+no longer fall back to a larger tile. Each diagonal block builds a compact
+triangular `(row, col)` pair table in shared memory once; the trailing update
+walks only the lower-triangle pairs instead of scanning the full square tile.
+
+Checked calls (`torch.linalg.cholesky` and `cholesky_ex(check_errors=True)`)
+now copy the status through the C++ entry point. `factor_checked` returns the
+factor, status tensor, and a boolean failure flag from one pinned host copy
+inside the existing device guard; `torch._linalg_check_errors` runs only when a
+pivot failed. Unchecked calls keep the status on device.
+
+The unbatched bands are inclusive in order:
+
+| Target | FP64 lower | FP64 upper | FP32 lower | FP32 upper |
+| --- | --- | --- | --- | --- |
+| RTX 4090 (`sm_89`) | 33–2,048 | 33–2,048 | 33–55 | 33–2,048, skipping multiples of 8 in 72–512 |
+| RTX 5090 (`sm_120`) | 33–2,048 | 33–2,048 | 33–43, 65–87 | 33–2,048 |
+| Radeon AI PRO R9700 (`gfx1201`) | 33–2,048 | 33–2,048 | 33–64, 257–2,048 | 33–64, 257–2,048 |
+
+Batched orders 1–32 are accepted for every target and dtype up to batch 65,536.
+Orders 33–64 use the measured bands below; FP32 drops the smallest batches at
+the upper orders on Ada and Blackwell.
+
+| Target | FP32 orders 33–64 | FP64 orders 33–64 |
+| --- | --- | --- |
+| RTX 4090 | 33–55: batch 1–65,536; 56–64: batch 2–65,536 | batch 1–65,536 |
+| RTX 5090 | 33–46: batch 1–65,536; 47–64: batch 2–65,536 | batch 1–65,536 |
+| Radeon AI PRO R9700 | batch 1–65,536 | batch 1–65,536 |
+
+The final warmed public-dispatch sweeps walked every band edge and midpoint for
+orders 1–2,048, plus all batched orders 1–64 at batches 1 through 65,536,
+transposed and column-major unbatched layouts, and both dtypes. Each case was
+checked against an FP64 Torch reference; ratios below 1.05× were re-measured.
+
+| GPU | Unbatched cases | Unbatched min / median | Batched cases | Batched min / median | Max FP32 error | Max FP64 error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 978 | 1.003× / 1.678× | 1,260 | 1.077× / 2.026× | 4.06e-7 | 1.92e-15 |
+| RTX 5090 | 1,038 | 1.034× / 1.490× | 1,252 | 1.060× / 1.939× | 3.96e-7 | 1.90e-15 |
+| Radeon AI PRO R9700 | 920 | 1.093× / 1.651× | 1,272 | 1.132× / 2.658× | 4.02e-7 | 1.17e-15 |
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --sweep
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --batch-sweep
+```
