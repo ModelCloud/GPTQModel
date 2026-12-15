@@ -2,10 +2,11 @@
 
 Use `LLVQConfig()` to quantize with the native 2-bit
 shape–gain codec. Save and reload with `GPTQModel.save` and `GPTQModel.load`.
-The serialized method and checkpoint format are both `llvq`. On NVIDIA GPUs with Triton installed, quantization uses CUDA kernels for
+The serialized method and checkpoint format are both `llvq`. On NVIDIA CUDA
+and AMD ROCm GPUs with Triton installed, quantization uses Triton kernels for
 deterministic Golay shortlisting and integer ranking. Inference and Hessian
-feedback use a CUDA kernel to reconstruct all 24 coordinates of each packed
-index. The portable Torch implementation handles CPU and installations
+feedback use the same Triton kernels to reconstruct all 24 coordinates of each
+packed index. The portable Torch implementation handles CPU and installations
 without Triton. On Apple silicon, `backend="mlx"` (or the automatic MPS
 selection) uses native Metal kernels that unrank the packed shell indices and
 fuse the block dot product for short token batches.
@@ -44,15 +45,15 @@ with a bounded approximate angular search and native checkpoint indexing.
 Tetra uses a different trellis codebook. The methods share the rotation,
 row-scale fitting and block Hessian compensation in GPT-QModel.
 
-## CUDA coset lookup
+## CUDA and ROCm coset lookup
 
-The CUDA decoder uses the high 12 bits of the 47-bit shape index to look up
+The Triton decoder uses the high 12 bits of the 47-bit shape index to look up
 the first coset in a 16 KiB directory. Each bucket spans at most three coset
 boundaries, so two comparisons give the exact coset. The decoder reuses the
 selected offsets to compute the remaining rank. The directory contains only
 index metadata generated from the existing coset offsets.
 
-| Stage | Previous CUDA decoder | Current CUDA decoder |
+| Stage | Previous Triton decoder | Current Triton decoder |
 | --- | --- | --- |
 | Select coset | Search all 8,192 cosets in thirteen steps | Look up a directory entry and refine it in two steps |
 | Unrank coordinates | Search suffix counts and reload the chosen offset | Keep the chosen offset from the search |
