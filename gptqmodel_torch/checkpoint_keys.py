@@ -234,8 +234,7 @@ CONTAINER_ALIASES = {
 }
 
 # Released MoE container spellings that map to ``mlp`` only when the runtime
-# tree does not register the released container itself (e.g. Granite's
-# ``block_sparse_moe`` versus Kimi-K3's still-registered MoE block).
+# tree does not register the released container itself.
 _AMBIGUOUS_FFN_CONTAINERS = {
     "block_sparse_moe": "mlp",
 }

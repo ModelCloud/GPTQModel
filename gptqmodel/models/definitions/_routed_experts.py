@@ -16,9 +16,14 @@ CANONICAL_TO_W1W3W2: Tuple[Tuple[str, str], ...] = tuple(
 )
 
 
-def routed_expert_key(name: str, mapping: Iterable[Tuple[str, str]]) -> str:
+def routed_expert_key(
+    name: str,
+    mapping: Iterable[Tuple[str, str]],
+    *,
+    container: str = "block_sparse_moe",
+) -> str:
     """Rename routed-expert leaves only; dense and shared MLPs keep their names."""
-    if ".block_sparse_moe.experts." not in name:
+    if f".{container}.experts." not in name:
         return name
     for source, target in mapping:
         name = name.replace(source, target)

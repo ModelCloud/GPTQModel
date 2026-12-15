@@ -1632,13 +1632,13 @@
         ["self_attn:!"],
         ["self_attn.q:!", "self_attn.k:!", "self_attn.v:!", "self_attn.b_proj:!", "self_attn.q_a_proj:!", "self_attn.q_a_layernorm:!", "self_attn.q_b_proj:!", "self_attn.kv_a_proj_with_mqa:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_b_proj:!", "self_attn.out:!", "self_attn.g_proj:!", "self_attn.f_a_proj:!", "self_attn.f_b_proj:!", "self_attn.g_a_proj:!", "self_attn.g_b_proj:!", "self_attn.q_conv1d:!", "self_attn.k_conv1d:!", "self_attn.v_conv1d:!", "self_attn.o_norm:!"],
         ["mlp.gate:!", "mlp.up:!", "mlp.down:!"],
-        ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.routed_expert_down_proj:!"],
-        ["block_sparse_moe.routed_expert_up_proj:!"],
-        ["block_sparse_moe.routed_expert_norm:!"],
-        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
-        ["block_sparse_moe.experts.{expert_index}.down"],
-        ["block_sparse_moe.shared_experts.gate:!", "block_sparse_moe.shared_experts.up:!", "block_sparse_moe.shared_experts.down:!"]
+        ["mlp.router:!"],
+        ["mlp.routed_expert_down_proj:!"],
+        ["mlp.routed_expert_up_proj:!"],
+        ["mlp.routed_expert_norm:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate:!", "mlp.shared_experts.up:!", "mlp.shared_experts.down:!"]
       ]
     },
     "KimiLinearQModel/gptq": {
@@ -1653,13 +1653,13 @@
         ["self_attn:!"],
         ["self_attn.q:!", "self_attn.k:!", "self_attn.v:!", "self_attn.b_proj:!", "self_attn.q_a_proj:!", "self_attn.q_a_layernorm:!", "self_attn.q_b_proj:!", "self_attn.kv_a_proj_with_mqa:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_b_proj:!", "self_attn.out:!", "self_attn.g_proj:!", "self_attn.f_a_proj:!", "self_attn.f_b_proj:!", "self_attn.g_a_proj:!", "self_attn.g_b_proj:!", "self_attn.q_conv1d:!", "self_attn.k_conv1d:!", "self_attn.v_conv1d:!", "self_attn.o_norm:!"],
         ["mlp.gate:!", "mlp.up:!", "mlp.down:!"],
-        ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.routed_expert_down_proj:!"],
-        ["block_sparse_moe.routed_expert_up_proj:!"],
-        ["block_sparse_moe.routed_expert_norm:!"],
-        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
-        ["block_sparse_moe.experts.{expert_index}.down"],
-        ["block_sparse_moe.shared_experts.gate:!", "block_sparse_moe.shared_experts.up:!", "block_sparse_moe.shared_experts.down:!"]
+        ["mlp.router:!"],
+        ["mlp.routed_expert_down_proj:!"],
+        ["mlp.routed_expert_up_proj:!"],
+        ["mlp.routed_expert_norm:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate:!", "mlp.shared_experts.up:!", "mlp.shared_experts.down:!"]
       ]
     },
     "KlearQModel/gptq": {
