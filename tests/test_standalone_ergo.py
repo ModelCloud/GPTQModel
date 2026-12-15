@@ -10,6 +10,7 @@ from safetensors.torch import save_file
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_dory_ergo_local_ports import config, models_for
 from tests.test_standalone_falcon_h1 import compare_request_state
 from tests.test_standalone_gpt_oss import _expand, _greedy
@@ -25,10 +26,12 @@ def ergo_checkpoints(tmp_path_factory):
     oracle, _ = models_for(c, "eager")
     dense, native = {}, {}
     state = oracle.state_dict()
+    released_by_canonical = {canonicalize_checkpoint_key(name): name for name in state}
     for key, source, transpose in ergo_release_weights(c.mlp_layer_types, native=True):
         if key.endswith("_scale"):
             continue
-        weight = state[key]
+        released = released_by_canonical[canonicalize_checkpoint_key(key)]
+        weight = state[released]
         if key.endswith((".experts.up_proj", ".experts.down_proj")):
             count, width, outputs = weight.shape
             blocks = torch.randint(0, 256, (count, outputs, width // 32, 16), dtype=torch.uint8)
@@ -37,11 +40,11 @@ def ergo_checkpoints(tmp_path_factory):
             dense[source] = weight
             native[source] = blocks.flatten(-2)
             native[source + "_scale"] = scales
-            state[key] = weight
+            state[released] = weight
         else:
             if weight.ndim == 2 and not key.endswith(("embed_tokens.weight", "post_expert_norm.weight")):
                 weight = weight.bfloat16()
-            state[key] = weight
+            state[released] = weight
             value = weight.T.contiguous() if transpose else weight.contiguous()
             dense[source] = native[source] = value
     oracle.load_state_dict(state)
