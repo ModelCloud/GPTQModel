@@ -5,10 +5,10 @@
 import unicodedata
 from pathlib import Path
 
+from tokenicer.local_asset import copy_assets
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
 
 from ._framework import PythonBackend
-from .legacy_bpe import copy_assets
 
 
 class ProphetNetTokenizer(PythonBackend):
