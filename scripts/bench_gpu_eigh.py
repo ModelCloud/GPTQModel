@@ -46,6 +46,9 @@ def main():
     parser.add_argument("--samples", type=int, default=7)
     batch_modes = parser.add_mutually_exclusive_group()
     batch_modes.add_argument("--sweep-batches", action="store_true", help="Include batched inputs through 64 systems")
+    batch_modes.add_argument(
+        "--sweep-wide-batches", action="store_true", help="Sweep measured wide batches above 64 systems"
+    )
     batch_modes.add_argument("--sweep-rank-four", action="store_true", help="Sweep independent batch and head dimensions")
     parser.add_argument("--triangle", choices=("L", "U"), default="L")
     parser.add_argument(
@@ -65,17 +68,27 @@ def main():
         dtypes = (torch.float32,)
         sizes = range(2, 33)
     else:
-        batch_shapes = ((), (1,), (2,), (5,), (8,), (15,), (16,), (17,), (32,), (64,)) if args.sweep_batches else ((),)
+        if args.sweep_wide_batches:
+            batch_shapes = ((65,), (128,), (512,), (2048,), (8192,), (32768,))
+            sizes = (2, 3, 4, 6, 8, 9, 12, 13, 16, 17, 22, 23, 32, 33, 44, 45, 46, 47, 48)
+        elif args.sweep_batches:
+            batch_shapes = ((1,), (2,), (5,), (8,), (15,), (16,), (17,), (32,), (64,))
+            sizes = range(1, 49)
+        else:
+            batch_shapes = ((),)
+            sizes = range(1, 49)
         dtypes = (torch.float32, torch.float64)
-        sizes = range(1, 49)
     for dtype in dtypes:
         for rows in sizes:
             generator = torch.Generator().manual_seed(rows)
             for batch_shape in batch_shapes:
                 shape = (*batch_shape, rows, rows)
-                samples = torch.randn(shape, dtype=torch.float64, generator=generator)
-                if not eigh_supported(torch.empty(shape, dtype=dtype, device=device), UPLO=args.triangle):
+                probe = torch.empty((rows, rows), dtype=dtype, device=device).expand(shape)
+                if not eigh_supported(probe, UPLO=args.triangle):
                     continue
+                if args.sweep_wide_batches and torch.Size(shape).numel() * 8 > (256 << 20):
+                    continue
+                samples = torch.randn(shape, dtype=torch.float64, generator=generator)
                 inputs = {
                     "covariance": samples @ samples.mT,
                     "symmetric": samples + samples.mT,

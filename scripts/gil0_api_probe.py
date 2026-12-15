@@ -1602,14 +1602,22 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         device = gpu_eigh_thread.device
         torch.cuda.set_device(device)
         generator = torch.Generator().manual_seed(gpu_eigh_thread.seed)
-        for rows, batch in ((8, 1), (16, 5), (48 if torch.version.hip else 22, 5)):
+        cases = (
+            (8, 1, torch.float64),
+            (16, 5, torch.float64),
+            (48 if torch.version.hip else 22, 5, torch.float64),
+            (2, 128, torch.float64),
+            (33, 128, torch.float64),
+            (2, 128, torch.float32),
+        )
+        for rows, batch, dtype in cases:
             samples = torch.randn(batch, rows, rows, generator=generator, dtype=torch.float64)
-            matrix = samples @ samples.mT
+            matrix = (samples @ samples.mT).to(dtype)
             if batch == 1:
                 matrix = matrix[0]
             else:
                 matrix[0] = matrix[0].diagonal().diag()
-            expected = torch.linalg.eigvalsh(matrix)
+            expected = torch.linalg.eigvalsh(matrix.double())
 
             with torch.cuda.stream(gpu_eigh_thread.stream):
                 operand = matrix.to(device)
@@ -1619,8 +1627,11 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 actual_values = values.cpu()
                 reconstruction = ((vectors * values.unsqueeze(-2)) @ vectors.mT).cpu()
 
-            torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
-            torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
+            tolerance = 1e-11 if dtype == torch.float64 else 1e-5
+            torch.testing.assert_close(
+                actual_values, expected.to(actual_values.dtype), rtol=tolerance, atol=tolerance
+            )
+            torch.testing.assert_close(reconstruction, matrix, rtol=tolerance, atol=tolerance)
         if torch.version.hip:
             samples = torch.randn((4, 64, 8, 4), generator=generator)
             matrix = samples @ samples.mT

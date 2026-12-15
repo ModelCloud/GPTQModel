@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel_torch.linalg import _gpu_eigh as native_eigh
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_eigh import eigh, eigh_supported
@@ -23,6 +24,8 @@ def _shape_limit(dtype, batch=1):
     if dtype == torch.float64:
         if torch.version.hip:
             return 48
+        if batch == 1:
+            return 45 if torch.cuda.get_device_capability() == (12, 0) else 44
         return 38 if torch.cuda.get_device_capability() == (12, 0) else 36
     if torch.version.hip:
         return 48
@@ -52,7 +55,8 @@ def test_eigh_envelope(gpu, dtype):
     assert eigh_supported(torch.empty((64, 2, 2), dtype=dtype, device=gpu))
     assert eigh_supported(torch.empty((8, 1, 1), dtype=dtype, device=gpu)) == (torch.version.hip is None)
     assert not eigh_supported(torch.empty((0, 4, 4), dtype=dtype, device=gpu))
-    assert not eigh_supported(torch.empty((65, 2, 2), dtype=dtype, device=gpu))
+    assert eigh_supported(torch.empty((65, 2, 2), dtype=dtype, device=gpu))
+    assert not eigh_supported(torch.empty((32769, 2, 2), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=torch.complex64, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=dtype, device=gpu), UPLO="X")
     matrix = torch.empty((4, 4), dtype=dtype, device=gpu, requires_grad=True)
@@ -63,17 +67,26 @@ def test_eigh_envelope(gpu, dtype):
 
 def test_eigh_fp64_bands_skip_the_slow_template_orders(gpu):
     if torch.version.hip:
+        for rows in (1, 48):
+            assert eigh_supported(torch.empty(rows, rows, dtype=torch.float64, device=gpu))
+        assert not eigh_supported(torch.empty(49, 49, dtype=torch.float64, device=gpu))
         return
     blackwell = torch.cuda.get_device_capability() == (12, 0)
     low = 30 if blackwell else 28
     high = 38 if blackwell else 36
     for rows in (1, low):
-        assert eigh_supported(torch.empty((rows, rows), dtype=torch.float64, device=gpu))
+        assert eigh_supported(torch.empty(2, rows, rows, dtype=torch.float64, device=gpu))
     for rows in range(low + 1, 33):
-        assert not eigh_supported(torch.empty((rows, rows), dtype=torch.float64, device=gpu))
+        assert not eigh_supported(torch.empty(2, rows, rows, dtype=torch.float64, device=gpu))
     for rows in (33, high):
-        assert eigh_supported(torch.empty((rows, rows), dtype=torch.float64, device=gpu))
-    assert not eigh_supported(torch.empty((high + 1, high + 1), dtype=torch.float64, device=gpu))
+        assert eigh_supported(torch.empty(2, rows, rows, dtype=torch.float64, device=gpu))
+    assert not eigh_supported(torch.empty(2, high + 1, high + 1, dtype=torch.float64, device=gpu))
+    unbatched = 45 if blackwell else 44
+    assert eigh_supported(torch.empty(unbatched, unbatched, dtype=torch.float64, device=gpu))
+    assert not eigh_supported(torch.empty(unbatched + 1, unbatched + 1, dtype=torch.float64, device=gpu))
+    if not blackwell:
+        assert not eigh_supported(torch.empty(31, 31, dtype=torch.float64, device=gpu))
+        assert eigh_supported(torch.empty(32, 32, dtype=torch.float64, device=gpu))
 
 
 def test_radeon_fp32_uses_the_full_48_row_kernel(gpu):
@@ -82,6 +95,59 @@ def test_radeon_fp32_uses_the_full_48_row_kernel(gpu):
     for rows in (40, 41, 44, 48):
         for batch in (1, 2, 4):
             assert eigh_supported(torch.empty((batch, rows, rows), dtype=torch.float32, device=gpu))
+
+
+def _eigh_target():
+    if torch.version.hip:
+        return "gfx1201"
+    return "sm_120" if torch.cuda.get_device_capability() == (12, 0) else "sm_89"
+
+
+def _wide_operand(gpu, batch, rows, dtype):
+    return torch.empty((rows, rows), dtype=dtype, device=gpu).expand(batch, rows, rows)
+
+
+def test_eigh_wide_batch_envelope(gpu):
+    target = _eigh_target()
+    for dtype in (torch.float32, torch.float64):
+        bands = native_eigh._WIDE_BATCH_BANDS.get((target, dtype), ())
+        assert bands
+        for low, high, batch_low, batch_high in bands:
+            for rows in (low, high):
+                assert eigh_supported(_wide_operand(gpu, batch_low, rows, dtype))
+                assert eigh_supported(_wide_operand(gpu, batch_high, rows, dtype))
+    assert not eigh_supported(_wide_operand(gpu, native_eigh._MAX_BATCH + 1, 2, torch.float32))
+    rejected = {
+        "sm_89": [(257, 1, torch.float32), (1025, 3, torch.float32), (65, 5, torch.float32)],
+        "sm_120": [(769, 2, torch.float32), (65, 3, torch.float32), (65, 47, torch.float64)],
+        "gfx1201": [(65, 1, torch.float32), (16385, 2, torch.float32), (513, 9, torch.float32)],
+    }[target]
+    for batch, rows, dtype in rejected:
+        assert not eigh_supported(_wide_operand(gpu, batch, rows, dtype))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "rows", "batch"),
+    (
+        (torch.float32, 2, 128),
+        (torch.float32, 2, 2048),
+        (torch.float64, 2, 1024),
+        (torch.float64, 33, 128),
+    ),
+)
+def test_eigh_wide_batches_match_fp64_oracle(gpu, dtype, rows, batch):
+    generator = torch.Generator().manual_seed(rows * 1000 + batch)
+    samples = torch.randn((batch, rows, rows), generator=generator, dtype=torch.float64)
+    symmetric = (samples + samples.mT).to(device=gpu, dtype=dtype)
+    result = eigh(symmetric)
+    values = result.eigenvalues.double()
+    vectors = result.eigenvectors.double()
+    expected = torch.linalg.eigvalsh(symmetric.double())
+    atol = 1e-5 if dtype == torch.float32 else 1e-11
+    assert ((values - expected).abs() <= atol * expected.abs().clamp_min(1.0)).all()
+    reconstructed = (vectors * values.unsqueeze(-2)) @ vectors.mT
+    scale = symmetric.double().norm(dim=(-1, -2))
+    assert ((reconstructed - symmetric.double()).norm(dim=(-1, -2)) <= atol * scale).all()
 
 
 def test_rank_four_eigh_envelope(gpu):
@@ -324,7 +390,7 @@ def test_eigh_keeps_small_eigenvalue_of_unbalanced_pair(gpu, dtype, diagonal, mo
 @pytest.mark.parametrize("uplo", ["L", "U"])
 @pytest.mark.parametrize("order", [9, 20, None])
 def test_eigh_reconstructs_a_mixed_batch_with_inactive_rounds(gpu, uplo, order):
-    rows = order if order is not None else _shape_limit(torch.float64) - 1
+    rows = order if order is not None else _shape_limit(torch.float64, batch=3) - 1
     diagonal = torch.linspace(-3.0, 2.0, rows, dtype=torch.float64)
     expected = torch.diag_embed(diagonal.expand(3, -1)).clone()
     expected[1, 0, -1] = expected[1, -1, 0] = 1.25
