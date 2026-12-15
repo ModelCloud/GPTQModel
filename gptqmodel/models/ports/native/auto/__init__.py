@@ -502,6 +502,40 @@ class NativeForTextToWaveform(_NativeModel):
 
 _GENERIC_TOKENIZER_NAMES = frozenset({"TokenizersBackend", "PythonBackend", "PreTrainedTokenizerFast", "MistralCommonBackend"})
 
+# Headless Qwen-VL text aliases keep the vendored provider declared by their
+# definition; the full multimodal aliases are routed through the owned Qwen2
+# provider.
+_UNQUALIFIED_QWEN_MULTIMODAL_ALIASES = frozenset({"qwen2_vl_text", "qwen2_5_vl_text"})
+
+
+def _select_owned_tokenizer_provider(provider, options, model_type):
+    """Upgrade a vendored tokenizer provider to its package-owned class.
+
+    Selection is by resolved provider class rather than a model_type allowlist,
+    so every checkpoint declaring one of these providers gets the owned class
+    (and its saved-graph encoder) when the host supports it.
+    """
+    from ...gpt_bytelevel import select_owned_provider as select_gpt_bytelevel
+    from ...omniasr.tokenization_omniasr import select_owned_provider as select_omniasr
+    from ...qwen.tokenization_qwen2 import select_owned_provider as select_qwen2
+    from ...qwen3_5_tokenizer import select_owned_provider as select_qwen3_5
+
+    selectors = [select_gpt_bytelevel]
+    if model_type not in _UNQUALIFIED_QWEN_MULTIMODAL_ALIASES:
+        selectors.append(select_qwen2)
+    selectors.append(select_qwen3_5)
+    if model_type == "omniasr":
+        selectors.append(select_omniasr)
+
+    native_decoder = None
+    for select in selectors:
+        selected, decoder = select(provider, options)
+        if selected is not provider or decoder is not None:
+            provider, native_decoder = selected, decoder
+            if native_decoder is not None:
+                break
+    return provider, native_decoder
+
 
 def _tokenizer_by_name(name):
     """Vendored/framework tokenizer class for a declared name (Transformers 5.23
@@ -657,37 +691,18 @@ class NativeTokenizer:
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         tokenizer_class = cls.tokenizer_class(model_id_or_path, model_type=model_type, config=config, **kwargs)
-        if tokenizer_class.__name__ == "Qwen2Tokenizer":
-            selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
-            model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
-            if model_type in {
-                "dots3_note", "dots3_note_text", "hunyuan_vl", "internvl", "jev",
-                "ovis2", "ovis2_5", "qwen2_audio", "qwen2_vl", "qwen2_5_vl",
-                "qwen2_5_omni", "qwen3", "qwen3_5_text", "qwen3_vl",
-                "qwen3_vl_moe", "qwen3_omni_moe",
-            }:
-                from ...qwen.tokenization_qwen2 import load_owned_qwen2_provider
-
-                return load_owned_qwen2_provider(tokenizer_class, model_id_or_path, **kwargs)
-        if tokenizer_class.__name__ == "Qwen3_5Tokenizer":
-            selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
-            model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
-            if model_type in {
-                "qwen3_5", "qwen3_5_moe", "qwen3_5_text", "qwen3_5_moe_text",
-                "qwen4_exp", "qwen4_exp_text",
-            }:
-                from ...qwen3_5_tokenizer import Qwen3_5TokenizerLoader
-
-                return Qwen3_5TokenizerLoader.from_pretrained(
-                    model_id_or_path, model_type=model_type, config=config, **kwargs
-                )
-        tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
-        if type(tokenizer) is not tokenizer_class:
+        selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
+        model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
+        provider, native_decoder = _select_owned_tokenizer_provider(tokenizer_class, kwargs, model_type)
+        tokenizer = Tokenicer.load_provider(provider, model_id_or_path, **kwargs)
+        if native_decoder is not None and type(tokenizer) is provider:
+            tokenizer._enable_owned_decode(native_decoder)
+        if type(tokenizer) is not provider:
             from ...runtime import TokenizersBackend
 
             if type(tokenizer) is TokenizersBackend:
-                tokenizer_class = TokenizersBackend
-        return enable_owned_serialized_decode(tokenizer, tokenizer_class, kwargs)
+                provider = TokenizersBackend
+        return enable_owned_serialized_decode(tokenizer, provider, kwargs, model_type=model_type)
 
 
 _SUB_PROCESSOR_TABLES = {

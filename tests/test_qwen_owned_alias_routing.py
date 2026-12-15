@@ -29,6 +29,8 @@ def _config(model_type):
     [
         ("dots3_note", "Qwen2Tokenizer", tokenization_qwen2.Qwen2Tokenizer),
         ("dots3_note_text", "Qwen2Tokenizer", tokenization_qwen2.Qwen2Tokenizer),
+        ("llava_qwen2", "Qwen2Tokenizer", tokenization_qwen2.Qwen2Tokenizer),
+        ("qwen3_5", "Qwen3_5Tokenizer", Qwen3_5Tokenizer),
         ("qwen3_5_text", "Qwen3_5Tokenizer", Qwen3_5Tokenizer),
         ("qwen3_5_moe_text", "Qwen3_5Tokenizer", Qwen3_5Tokenizer),
         ("qwen4_exp_text", "Qwen3_5Tokenizer", Qwen3_5Tokenizer),
@@ -46,6 +48,7 @@ def test_definition_alias_loads_owned_provider(tmp_path, model_type, tokenizer_c
     ("model_type", "tokenizer_class", "expected"),
     [
         ("hunyuan_vl", "Qwen2Tokenizer", tokenization_qwen2.Qwen2Tokenizer),
+        ("llava_qwen2", "Qwen2Tokenizer", tokenization_qwen2.Qwen2Tokenizer),
         ("ovis2", "Qwen2Tokenizer", tokenization_qwen2.Qwen2Tokenizer),
         ("qwen4_exp", "Qwen3_5Tokenizer", Qwen3_5Tokenizer),
     ],

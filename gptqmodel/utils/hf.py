@@ -829,7 +829,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     from gptqmodel_torch.tokenization import Tokenicer
     from gptqmodel_torch.tokenization.ernie_vl import load_ernie_vl
 
-    from ..models.ports.native.auto import NativeTokenizer
+    from ..models.ports.native.auto import NativeTokenizer, _select_owned_tokenizer_provider
 
     kwargs.pop("trust_remote_code", None)
     kwargs.pop("code_revision", None)
@@ -863,31 +863,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
         legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)
         if legacy is not None:
             return legacy
-    native_decoder = None
-    if provider.__module__ in {
-        "gptqmodel.models.ports.native.codegen.tokenization_codegen",
-        "gptqmodel.models.ports.native.gpt2.tokenization_gpt2",
-        "gptqmodel.models.ports.native.gpt_neox.tokenization_gpt_neox",
-        "gptqmodel.models.ports.native.whisper.tokenization_whisper",
-    }:
-        from ..models.ports.gpt_bytelevel import select_owned_provider
-
-        provider, native_decoder = select_owned_provider(provider, load_kwargs)
-    elif model_type in {
-        "llava_onevision1_5", "ovis2_5", "ovis2_6_moe", "ovis2_6_next",
-        "qwen2", "qwen2_5_vl", "qwen2_moe", "qwen3_5_text", "qwen3_moe", "qwen3_next",
-        "dots3_note", "dots3_note_text", "qwen3_5_moe_text", "qwen4_exp_text",
-    }:
-        from ..models.ports.qwen.tokenization_qwen2 import select_owned_provider as select_qwen2
-        from ..models.ports.qwen3_5_tokenizer import select_owned_provider as select_qwen3_5
-
-        provider, native_decoder = select_qwen2(provider, load_kwargs)
-        if native_decoder is None:
-            provider, native_decoder = select_qwen3_5(provider, load_kwargs)
-    elif model_type == "omniasr":
-        from ..models.ports.omniasr.tokenization_omniasr import select_owned_provider
-
-        provider, native_decoder = select_owned_provider(provider, load_kwargs)
+    provider, native_decoder = _select_owned_tokenizer_provider(provider, load_kwargs, model_type)
     tokenizer = Tokenicer.load_provider(provider, path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
     resolved = Tokenicer._resolve_serialized_tokenizer(

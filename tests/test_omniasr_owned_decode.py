@@ -134,3 +134,13 @@ def test_omniasr_uses_existing_provider_for_explicit_or_unavailable_native_decod
     fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
+
+
+def test_native_tokenizer_selects_owned_omniasr_provider(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.native.auto import NativeTokenizer
+
+    config = _checkpoint(tmp_path)
+    monkeypatch.setattr(tokenization_omniasr, "_native_decoder_builders", lambda: None)
+    monkeypatch.setattr(tokenization_omniasr, "saved_graph_supported", lambda: True)
+    tokenizer = NativeTokenizer.from_pretrained(tmp_path, config=config)
+    assert type(tokenizer) is tokenization_omniasr.TokenizersBackend
