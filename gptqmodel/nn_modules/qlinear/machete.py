@@ -37,6 +37,7 @@ from ...utils.packing_math import (
 )
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_bias_operand
 
 
 log = setup_logger()
@@ -383,7 +384,7 @@ class MacheteLinear(GPTQQuantLinear):
             # and round once, after the bias joins the complete reduction.
             output = machete_mm(**mm_kwargs, out_type=torch.float32)
             output = (
-                output + self.bias.to(device=output.device, dtype=torch.float32)
+                output + fp32_bias_operand(self.bias, output.device)
             ).to(dtype=activation_dtype)
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))

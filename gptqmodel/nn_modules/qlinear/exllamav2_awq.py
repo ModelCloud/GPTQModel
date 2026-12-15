@@ -24,7 +24,7 @@ from ...utils.exllamav2 import (
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context
+from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
 
 
@@ -308,7 +308,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 exllamav2_free_q_matrix(handle, awq=True)
 
         if self.bias is not None:
-            out = out + self.bias.to(device=out.device, dtype=torch.float32)
+            out = out + fp32_bias_operand(self.bias, out.device)
         if out.dtype != input_dtype:
             out = out.to(dtype=input_dtype)
 

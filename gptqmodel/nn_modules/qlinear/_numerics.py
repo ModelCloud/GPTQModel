@@ -20,6 +20,45 @@ from ...utils.torch import dynamo_is_compiling
 # preserve the fused bias epilogues for HIP linear/matmul calls below.
 _WIDE_REDUCE_DEVICES = ("cuda",)
 
+# An FP16/BF16/FP32 bias added to an FP32 tensor is widened exactly in the
+# elementwise kernel, so an explicit FP32 copy only allocates and launches a
+# full-width conversion on every forward. A wider stored bias (FP64) keeps the
+# historical narrowing to FP32.
+_FP32_ADD_BIAS_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+
+
+def fp32_bias_operand(
+    bias: torch.Tensor, device: torch.device | None = None
+) -> torch.Tensor:
+    """Return ``bias`` ready to add to an FP32 tensor without a needless copy.
+
+    When ``device`` is supplied an off-device bias is moved there (and widened
+    in the same operation if its dtype needs it). Without ``device`` the bias
+    keeps its current placement, matching the historical ``bias.float()``
+    behavior.
+    """
+
+    if bias.dtype in _FP32_ADD_BIAS_DTYPES and (
+        device is None or bias.device == device
+    ):
+        return bias
+    if device is None:
+        return bias.float()
+    return bias.to(device=device, dtype=torch.float32)
+
+
+def _addmm_fp32_bias(bias: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """Return a bias dtype accepted by ``addmm(..., out_dtype=float32)``.
+
+    ATen accepts the bias in either the FP32 output dtype or the operand
+    dtype. Keeping an FP16/BF16 bias that matches ``x`` avoids a per-forward
+    FP32 copy; every other dtype keeps the historical FP32 cast.
+    """
+
+    if bias.dtype == torch.float32 or bias.dtype == x.dtype:
+        return bias
+    return bias.to(dtype=torch.float32)
+
 
 def preserve_checkpoint_buffers(module, fn):
     """Wrap ``Module._apply``'s ``fn`` so declared checkpoint tensors keep their dtype.
@@ -198,15 +237,23 @@ class _CudaWideMatmul(torch.autograd.Function):
             # flattened activation cannot express that layout in ``addmm``.
             output = torch.mm(flat_x, weight, out_dtype=torch.float32)
             output = output.reshape(ctx.input_shape[:-1] + (ctx.output_features,))
-            output = output + bias.float()
+            output = output + fp32_bias_operand(bias)
         elif dynamo_is_compiling():
             # Inductor cannot lower `addmm(..., out_dtype=...)` (torch 2.15
             # raises `tuned_addmm() takes 3 positional arguments but 4 were
             # given`), which breaks a compiled static-cache decode. Keep the
             # wide GEMM and add the FP32 bias as a separate elementwise op.
-            output = torch.mm(flat_x, weight, out_dtype=torch.float32) + bias.float()
+            output = (
+                torch.mm(flat_x, weight, out_dtype=torch.float32)
+                + fp32_bias_operand(bias)
+            )
         else:
-            output = torch.addmm(bias.float(), flat_x, weight, out_dtype=torch.float32)
+            output = torch.addmm(
+                _addmm_fp32_bias(bias, flat_x),
+                flat_x,
+                weight,
+                out_dtype=torch.float32,
+            )
         # Return the 2-D product, never a view: a `Function` output that is a
         # view cannot be modified in-place by the caller, which is what PEFT's
         # AdaLoRA wrapper does (`result += output`). The caller reshapes
@@ -306,9 +353,17 @@ def matmul_fp32_reduce(
                 # The eager `addmm` branch is left unchanged so its rounding
                 # stays bitwise identical to the pre-fix path; the compiled
                 # path uses a wide GEMM plus a separate FP32 add.
-                output = torch.mm(flat_x, weight, out_dtype=torch.float32) + flat_bias.float()
+                output = (
+                    torch.mm(flat_x, weight, out_dtype=torch.float32)
+                    + fp32_bias_operand(flat_bias)
+                )
             else:
-                output = torch.addmm(flat_bias.float(), flat_x, weight, out_dtype=torch.float32)
+                output = torch.addmm(
+                    _addmm_fp32_bias(flat_bias, flat_x),
+                    flat_x,
+                    weight,
+                    out_dtype=torch.float32,
+                )
         elif bias is not None:
             # A bias that broadcasts beyond the flattened output shape cannot
             # be expressed by the 2D `addmm` input; add it after reshaping.
@@ -362,6 +417,7 @@ def linear_wide_bias(
     flat_x = x.reshape(-1, x.shape[-1])
     if bias is not None and bias.device != x.device:
         bias = bias.to(device=x.device)
+    bias_addend = None if bias is None else fp32_bias_operand(bias)
     weight_t = weight.t()
     wide_autograd = _needs_wide_autograd(x, weight, bias)
     # A bias that does not broadcast against the flattened 2-D product (for
@@ -392,11 +448,11 @@ def linear_wide_bias(
                 torch.promote_types(flat_x.dtype, weight_t.dtype), torch.float32
             )
             output = torch.mm(flat_x.to(compute_dtype), weight_t.to(compute_dtype))
-        if bias is not None:
+        if bias_addend is not None:
             if reshape_bias:
-                output = output.reshape(shape) + bias.float()
+                output = output.reshape(shape) + bias_addend
             else:
-                output = output + bias.float()
+                output = output + bias_addend
         # A wide bias can reach this epilogue from inside a custom
         # ``autograd.Function`` (the Triton decoder and the GGUF fallback both
         # call ``matmul_fp32_reduce``), where a returned reshape view cannot be
@@ -552,7 +608,7 @@ def linear_fp32_reduce(x, weight, bias=None):
         if bias is not None:
             # A bias with more than one dimension broadcasts against the
             # original output shape, not the flattened 2-D product.
-            output = output.reshape(shape) + bias.float()
+            output = output.reshape(shape) + fp32_bias_operand(bias)
         return _reshape_reduced(output.to(x.dtype), shape)
     if _fuse_bias_epilogue(x, weight, bias):
         # CPU/HIP may round or overflow the product before a separate bias

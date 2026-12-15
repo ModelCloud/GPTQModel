@@ -49,6 +49,7 @@ from ._g_idx import validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
     autocast_active,
+    fp32_bias_operand,
     fp32_epilogue_context,
     linear_needs_wide_bias,
     linear_wide_bias,
@@ -945,7 +946,9 @@ class TorchLinear(PackableQuantLinear):
             # Preserve the previous in-place `out.add_(bias)` dtype even when
             # the stored bias has a wider dtype than the activations.
             return (out + bias).to(out.dtype)
-        return (out + bias.float()).to(x.dtype)
+        # ``out`` is FP32 for a wide epilogue; an FP16/BF16/FP32 bias widens
+        # in-register instead of copying a full FP32 bias every forward.
+        return (out + fp32_bias_operand(bias)).to(x.dtype)
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         return (

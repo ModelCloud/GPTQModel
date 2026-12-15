@@ -11,7 +11,11 @@ import torch
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
-from ...nn_modules.qlinear._numerics import linear_wide_bias, matmul_fp32_reduce
+from ...nn_modules.qlinear._numerics import (
+    fp32_bias_operand,
+    linear_wide_bias,
+    matmul_fp32_reduce,
+)
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.modules.triton.scheduler import (
     AwqTritonPlan,
@@ -138,7 +142,19 @@ class AwqGemmTritonFn(torch.autograd.Function):
                 **plan.as_kwargs(),
             )
             if bias is not None:
-                out = out + bias.to(product_dtype)
+                if product_dtype == torch.float32:
+                    out = out + fp32_bias_operand(bias, out.device)
+                elif bias.dtype in (
+                    torch.float16,
+                    torch.bfloat16,
+                    torch.float32,
+                    torch.float64,
+                ):
+                    # An FP64 product widens every floating bias dtype exactly
+                    # in-register, so no explicit cast copy is needed.
+                    out = out + bias.to(device=out.device)
+                else:
+                    out = out + bias.to(device=out.device, dtype=product_dtype)
             out = out.to(x.dtype)
 
         # Never hand autograd a reshape view of this Function's own output: an

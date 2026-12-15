@@ -36,6 +36,7 @@ from ...utils.rocm import IS_ROCM
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
+    fp32_bias_operand,
     linear_wide_bias,
     needs_wide_bias_epilogue,
     scales_narrowed_by,
@@ -142,7 +143,7 @@ class AwqGemmFn(torch.autograd.Function):
             # matmul rounds before the bias add and is measurably less accurate.
             out = _awq_fp32_output_mm(x_2d, weight.to(dtype=x.dtype))
             if bias is not None:
-                out = out + bias.to(torch.float32)
+                out = out + fp32_bias_operand(bias, out.device)
             out = out.to(dtype=x.dtype)
         elif bias is not None:
             # The split-K partials are already FP32. Ask for an FP32 result and
@@ -156,7 +157,7 @@ class AwqGemmFn(torch.autograd.Function):
                 8,
                 **({"kernel": kernel} if kernel is not None else {}),
             )
-            out = (out + bias.float()).to(dtype=x.dtype)
+            out = (out + fp32_bias_operand(bias, out.device)).to(dtype=x.dtype)
         else:
             out = _awq_cuda_gemm_forward(
                 x_2d,

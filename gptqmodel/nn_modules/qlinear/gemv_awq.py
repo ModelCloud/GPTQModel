@@ -21,7 +21,7 @@ from ...utils.gemv import calculate_zeros_width
 from ...utils.logger import setup_logger
 from ...utils.packing_math import scale_to_storage_dtype
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context
+from ._numerics import fp32_bias_operand, fp32_epilogue_context
 
 
 log = setup_logger()
@@ -591,7 +591,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
         with fp32_epilogue_context(inputs.device.type):
             output = torch.matmul(inputs.to(torch.float32), weight)
             if self.bias is not None:
-                output = output + self.bias.to(device=output.device, dtype=torch.float32)
+                output = output + fp32_bias_operand(self.bias, output.device)
             output = output.to(dtype=input_dtype)
 
         if self.adapter:

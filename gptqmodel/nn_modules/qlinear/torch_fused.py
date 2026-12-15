@@ -35,6 +35,7 @@ from ._fused_train_state import (
 )
 from ._numerics import (
     cpu_matmul_preserve_dtype,
+    fp32_bias_operand,
     linear_wide_bias,
     matmul_fp32_reduce,
     needs_wide_bias_epilogue,
@@ -850,7 +851,7 @@ class TorchFusedLinear(PackableQuantLinear):
             out = self._fused_op_forward(x)
             if self.bias is not None:
                 # BF16 has FP32's range; add its bias before the visible cast.
-                out = (out.float() + self.bias.to(out.device, torch.float32)).to(x.dtype)
+                out = (out.float() + fp32_bias_operand(self.bias, out.device)).to(x.dtype)
             out = out.reshape(out_shape)
         else:
             # make sure dequant dtype matches input x
