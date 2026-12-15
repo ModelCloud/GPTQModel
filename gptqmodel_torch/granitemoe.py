@@ -33,7 +33,7 @@ class _GraniteExperts(nn.Module):
         return apply_experts(tokens, self.experts, selected, weights).reshape_as(x)
 
 
-class _SharedMLP(nn.Module):
+class _SharedExperts(nn.Module):
     def __init__(self, config, group):
         super().__init__()
         width, inner = config["hidden_size"], config["shared_intermediate_size"]
@@ -45,6 +45,10 @@ class _SharedMLP(nn.Module):
         return self.output_linear(F.silu(gate) * up)
 
 
+def export_granite_shared_experts_key(name):
+    return name.replace(".shared_experts.", ".shared_mlp.")
+
+
 class _GraniteMoeLayer(nn.Module):
     attention_class = _Attention
 
@@ -54,7 +58,7 @@ class _GraniteMoeLayer(nn.Module):
         self.self_attn.scale = config["attention_multiplier"]
         self.residual_multiplier = config["residual_multiplier"]
         self.block_sparse_moe = _GraniteExperts(config, group)
-        self.shared_mlp = _SharedMLP(config, group) if config.get("shared_intermediate_size") else None
+        self.shared_experts = _SharedExperts(config, group) if config.get("shared_intermediate_size") else None
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
 
@@ -62,15 +66,17 @@ class _GraniteMoeLayer(nn.Module):
         x = x + self.residual_multiplier * self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         normalized = self.post_attention_layernorm(x)
         update = self.block_sparse_moe(normalized)
-        if self.shared_mlp is not None:
-            update = update + self.shared_mlp(normalized)
+        if self.shared_experts is not None:
+            update = update + self.shared_experts(normalized)
         return x + self.residual_multiplier * update
 
 
 class StandaloneGraniteMoe(StandaloneGranite):
     family = "granitemoe"
     layer_class = _GraniteMoeLayer
-    supports_shared_mlp = False
+    supports_shared_experts = False
+
+    checkpoint_export_key = staticmethod(export_granite_shared_experts_key)
 
     def __init__(self, config):
         config = dict(config)
@@ -78,7 +84,7 @@ class StandaloneGraniteMoe(StandaloneGranite):
         if _positive_int(config.setdefault("experts_per_token", 2), "experts_per_token") > count:
             raise ValueError("num_experts_per_tok exceeds num_local_experts")
         shared = config.get("shared_intermediate_size", 0)
-        if type(shared) is not int or shared < 0 or (shared and not self.supports_shared_mlp):
+        if type(shared) is not int or shared < 0 or (shared and not self.supports_shared_experts):
             raise ValueError("Invalid shared_intermediate_size for Granite MoE")
         if config.get("mlp_bias"):
             raise ValueError("Granite MoE uses bias-free feed-forward projections")
@@ -117,7 +123,7 @@ def normalize_granite_expert_index(index, config):
 
 class StandaloneGraniteMoeShared(StandaloneGraniteMoe):
     family = "granitemoeshared"
-    supports_shared_mlp = True
+    supports_shared_experts = True
 
 
 class _GraniteMoeSWALayer(_GraniteMoeLayer):

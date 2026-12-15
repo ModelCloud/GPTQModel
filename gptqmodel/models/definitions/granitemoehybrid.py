@@ -53,8 +53,8 @@ class GraniteMoeHybridQModel(BaseQModel):
             ),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             # The post-attention norm feeds three consumers: the router, the
-            # routed experts and `shared_mlp`. The current replay boundary is
-            # the MoE block, which does not contain `shared_mlp`, so a fold
+            # routed experts and `shared_experts`. The current replay boundary is
+            # the MoE block, which does not contain `shared_experts`, so a fold
             # that scales gate/up and the router still changes the shared
             # branch (measured 1.5e-2 relative logit drift on a tiny model).
             # Disable the fold instead of emitting an unscoreable group; every
@@ -71,9 +71,17 @@ class GraniteMoeHybridQModel(BaseQModel):
                     "#": ("gate:0", "up:0", "down:1"),
                 },
             },
-            "shared_mlp": ("input_linear:0", "output_linear:1"),
+            "shared_experts": ("input_linear:0", "output_linear:1"),
         },
     ]
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return name.replace(".shared_mlp.", ".shared_experts.")
+
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        return name.replace(".shared_experts.", ".shared_mlp.")
     # Mamba layers: the gated output `norm` feeds `out_proj` but is declared after it, so the block walk cannot reach it.
     awq_folds = (AWQFoldDeclaration("mamba.norm", "mamba.out_proj"),)
 

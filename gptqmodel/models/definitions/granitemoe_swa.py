@@ -47,9 +47,17 @@ class GraniteMoeSWAQModel(BaseQModel):
                     "#": ("gate:0:in=normalized", "up:0:in=normalized", "down:1"),
                 },
             },
-            "shared_mlp": ("input_linear:0:in=normalized", "output_linear:1"),
+            "shared_experts": ("input_linear:0:in=normalized", "output_linear:1"),
         },
     ]
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return name.replace(".shared_mlp.", ".shared_experts.")
+
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        return name.replace(".shared_experts.", ".shared_mlp.")
 
 
 __all__ = ["GraniteMoeSWAQModel"]

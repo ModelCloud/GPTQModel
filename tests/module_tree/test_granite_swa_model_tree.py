@@ -95,8 +95,8 @@ def case(request):
 def test_quantizable_specs_resolve_on_the_real_model(case):
     specs = set(case.specs)
     if case.model_type == "granitemoe_swa" and case.config.shared_intermediate_size == 0:
-        assert all(layer.shared_mlp is None for layer in case.layers)
-        specs.difference_update({"shared_mlp.input_linear", "shared_mlp.output_linear"})
+        assert all(layer.shared_experts is None for layer in case.layers)
+        specs.difference_update({"shared_experts.input_linear", "shared_experts.output_linear"})
     for layer in case.layers:
         assert specs == set(find_modules(layer)), case.model_type
 
@@ -170,8 +170,8 @@ def test_roles_and_moe_families_reach_the_consumers(case):
         assert plan.expert_root(f"{EXPERTS}.3.down") == f"{EXPERTS}.3"
         assert plan.same_moe_family(f"{EXPERTS}.3.gate", f"{EXPERTS}.3.down")
         assert not plan.same_moe_family(f"{EXPERTS}.3.gate", f"{EXPERTS}.4.down")
-        assert plan.find("shared_mlp.input_linear").quantize
-        assert plan.find("shared_mlp.output_linear").quantize
+        assert plan.find("shared_experts.input_linear").quantize
+        assert plan.find("shared_experts.output_linear").quantize
     else:
         assert plan.roles("mlp.gate") == ("gate",)
         assert plan.roles("mlp.up") == ("up",)
@@ -211,4 +211,4 @@ def test_moe_plan_reaches_live_hooks_and_looper_grouping(case):
                 assert looper._extract_moe_group_key(name) == expected
                 assert weight_only._extract_moe_group_key(name) == expected
                 assert looper._extract_moe_group_key(name + ".unknown") is None
-    assert looper._extract_moe_group_key("shared_mlp.input_linear") is None
+    assert looper._extract_moe_group_key("shared_experts.input_linear") is None

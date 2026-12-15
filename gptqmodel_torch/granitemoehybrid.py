@@ -5,7 +5,12 @@
 from torch import nn
 
 from .granite import StandaloneGranite
-from .granitemoe import _GraniteExperts, _SharedMLP, normalize_granite_expert_index
+from .granitemoe import (
+    _GraniteExperts,
+    _SharedExperts,
+    export_granite_shared_experts_key,
+    normalize_granite_expert_index,
+)
 from .hybrid_config import granite_moe_hybrid_config
 from .hybrid_decoder import HybridDecoder
 from .llama import _Attention, _RMSNorm
@@ -25,7 +30,7 @@ class _Layer(nn.Module):
         else:
             self.mamba = _Mixer(c["mamba_settings"], index, group)
         self.block_sparse_moe = _GraniteExperts(c, group, stable_routing=False) if c["local_experts"] else None
-        self.shared_mlp = _SharedMLP(c, group) if c["shared_intermediate_size"] else None
+        self.shared_experts = _SharedExperts(c, group) if c["shared_intermediate_size"] else None
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)
@@ -36,8 +41,8 @@ class _Layer(nn.Module):
         residual = x + update * self.residual_multiplier
         h = self.post_attention_layernorm(residual)
         update = self.block_sparse_moe(h) if self.block_sparse_moe is not None else 0
-        if self.shared_mlp is not None:
-            update = update + self.shared_mlp(h)
+        if self.shared_experts is not None:
+            update = update + self.shared_experts(h)
         return residual + update * self.residual_multiplier
 
 
@@ -45,6 +50,7 @@ class StandaloneGraniteMoeHybrid(HybridDecoder, StandaloneGranite):
     family = "granitemoehybrid"
     final_norm_name = "norm"
     layer_class = _Layer
+    checkpoint_export_key = staticmethod(export_granite_shared_experts_key)
 
     def __init__(self, config):
         super().__init__(granite_moe_hybrid_config(config))

@@ -308,8 +308,8 @@ def test_cross_branch_groups_reject_incomplete_replay(case):
     _, features = _capture(case.model, layer, torch.ones((1, 8), dtype=torch.long))
     nodes = case.wrapper.awq_get_modules_for_scaling(layer, features, {})
     node = next(node for node in nodes if node["prev_op"] is layer.post_attention_layernorm)
-    assert layer.shared_mlp.input_linear in node["layers"]
+    assert layer.shared_experts.input_linear in node["layers"]
     verdict, _ = check_replay(
         layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"),
     )
-    assert verdict.kind == FALLBACK and "shared_mlp.input_linear" in verdict.reason
+    assert verdict.kind == FALLBACK and "shared_experts.input_linear" in verdict.reason

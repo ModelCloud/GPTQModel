@@ -218,7 +218,7 @@ def _check_shared_grams(model, weights):
         (
             name,
             ("input_linear", "output_linear")
-            if name.endswith(".shared_mlp")
+            if name.endswith(".shared_experts")
             else _projection_names(model.get_submodule(name)),
         )
         for name, _ in model.named_modules()
@@ -446,7 +446,10 @@ def _run_family(root, family, expected_projections):
     target = quantize_checkpoint(source, root / "packed", group_size=_GROUP, checkpoint_format="gptq_v2",
                                  calibration_data=_SAMPLES, desc_act=True)
     packed = dict(checkpoint_tensors(target))
-    assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
+    export_key = getattr(shell, "checkpoint_export_key", None) or (lambda name: name)
+    assert {export_key(name) for name in projections} == {
+        name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")
+    }
     if config["model_type"] == "klear":
         for name, tensor in checkpoint.items():
             if name.endswith((".coefficient.weight", ".coefficient.bias", ".expert_bias", ".mlp.router.weight")):

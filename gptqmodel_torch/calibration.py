@@ -722,7 +722,7 @@ class _PanguPlan(CalibrationPlan):
 _GATED = CalibrationPlan()
 _ROUTED_GATED = _RoutedGatedPlan()
 _GRANITE_ROUTED = _RoutedGatedPlan(
-    routed_path="block_sparse_moe", shared_path="shared_mlp",
+    routed_path="block_sparse_moe", shared_path="shared_experts",
     shared_groups=(("input_linear",), ("output_linear",)),
 )
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))

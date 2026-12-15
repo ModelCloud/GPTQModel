@@ -766,8 +766,8 @@
         ["block_sparse_moe.router:!"],
         ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
         ["block_sparse_moe.experts.{expert_index}.down"],
-        ["shared_mlp.input_linear"],
-        ["shared_mlp.output_linear"]
+        ["shared_experts.input_linear"],
+        ["shared_experts.output_linear"]
       ]
     },
     "HYV4QModel/gptq": {
@@ -3561,8 +3561,8 @@
         ["block_sparse_moe.router:!"],
         ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
         ["block_sparse_moe.experts.{expert_index}.down"],
-        ["shared_mlp.input_linear"],
-        ["shared_mlp.output_linear"]
+        ["shared_experts.input_linear"],
+        ["shared_experts.output_linear"]
       ]
     },
     "GraniteMoeSWAQModel/gptq": {
@@ -3577,8 +3577,8 @@
         ["block_sparse_moe.router:!"],
         ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
         ["block_sparse_moe.experts.{expert_index}.down"],
-        ["shared_mlp.input_linear"],
-        ["shared_mlp.output_linear"]
+        ["shared_experts.input_linear"],
+        ["shared_experts.output_linear"]
       ]
     },
     "MobileLLMQModel/gptq": {
