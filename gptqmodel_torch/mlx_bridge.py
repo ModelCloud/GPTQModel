@@ -137,7 +137,9 @@ def to_mx(tensor: torch.Tensor):
     """Return an MLX array for ``tensor`` with the dtype resolved explicitly.
 
     A host tensor is copied into MLX-owned memory; a Metal tensor is a
-    zero-copy DLPack view that the caller must keep alive.
+    zero-copy DLPack view. The caller must keep that view alive until every
+    MLX operation reading it has been synchronized: dropping it while GPU
+    work is still in flight can stall the next ``mx.synchronize()``.
     """
 
     import mlx.core as mx

@@ -358,7 +358,8 @@ def cholesky_inverse(L: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
     source, transposed = _lower_source(L, upper=upper)
     # ``inverse_lower`` is lazy; keep ``source`` alive until ``to_torch``
     # evaluates the graph because the DLPack hand-off is zero-copy.
-    inverse = inverse_lower(to_mx(source), transposed=transposed)
+    source_mx = to_mx(source)
+    inverse = inverse_lower(source_mx, transposed=transposed)
     inverse_t = mx.contiguous(inverse.T)
     # ``X^T X`` is symmetric, so the fused Gram kernel only walks the lower
     # triangular tile grid and mirrors each finished tile.  That halves the

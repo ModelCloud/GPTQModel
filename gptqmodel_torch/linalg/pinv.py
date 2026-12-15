@@ -439,7 +439,11 @@ def _eigh_path(matrix: torch.Tensor, rtol, atol) -> torch.Tensor:
         torch.zeros_like(values),
     )
     scaled = vectors * reciprocal.unsqueeze(0)
-    result = fp32_gemm(to_mx(scaled), to_mx(vectors), transpose_b=True)
+    # Keep the MLX views alive until the result has been exported; dropping a
+    # DLPack view before its GPU work is synchronized can stall the stream.
+    scaled_mx = to_mx(scaled)
+    vectors_mx = to_mx(vectors)
+    result = fp32_gemm(scaled_mx, vectors_mx, transpose_b=True)
     return to_torch(result, like=matrix)
 
 
@@ -531,8 +535,11 @@ def pinv(
         return result.T if transposed else result
 
     tpp, threads = _thread_layout(n)
+    # The kernel launch is lazy; keep the converted input alive until the
+    # result has been materialized and exported.
+    work_mx = to_mx(work)
     wc, vc, _ = _svd_kernel()(
-        inputs=[to_mx(work), params],
+        inputs=[work_mx, params],
         template=[
             ("M", m),
             ("N", n),

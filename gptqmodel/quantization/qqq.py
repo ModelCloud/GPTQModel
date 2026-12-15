@@ -80,9 +80,9 @@ def _mlx_qqq_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
-    return array_to_torch(value, device=device).contiguous()
+    return move_to_torch(value, device=device).contiguous()
 
 
 def _qqq_quantize_weight_mlx_to_torch(
@@ -97,9 +97,13 @@ def _qqq_quantize_weight_mlx_to_torch(
 
     if weight.device.type == "mps":
         torch.mps.synchronize()
+    # Keep the converted operands alive until every result has been copied
+    # back: an MLX view over an MPS tensor must outlive its in-flight GPU work.
+    weight_mx = _to_mx(weight)
+    inverse_hessian_mx = _to_mx(inverse_hessian)
     result = qqq_quantize_weight_mlx_with_loss(
-        _to_mx(weight),
-        _to_mx(inverse_hessian),
+        weight_mx,
+        inverse_hessian_mx,
         group_size=group_size,
         value_limit=value_limit,
     )
