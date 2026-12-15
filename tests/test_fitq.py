@@ -7,7 +7,7 @@ import pcre
 import pytest
 import torch
 
-from gptqmodel import FITQConfig
+from gptqmodel import FITQConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
@@ -74,6 +74,18 @@ def test_config_rejects_invalid_weight_error_threshold():
     for bad in (0.0, -0.1, float("inf"), float("nan")):
         with pytest.raises(ValueError):
             FITQConfig(max_weight_relative_error=bad)
+
+
+def test_config_round_trips_weight_error_threshold():
+    config = FITQConfig(bits=3, keep=64, max_weight_relative_error=0.75)
+
+    payload = config.to_dict()
+    reloaded = QuantizeConfig.from_quant_config(payload)
+
+    assert isinstance(reloaded, FITQConfig)
+    assert reloaded.keep == 64
+    assert reloaded.max_weight_relative_error == pytest.approx(0.75)
+    assert reloaded.to_dict() == payload
 
 
 def test_bad_scale_candidate_is_rejected_by_weight_error_guard():
