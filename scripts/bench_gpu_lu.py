@@ -53,12 +53,54 @@ def sweep_inverse(repeats):
                           f"{baseline / native:.3f}x {error:.2e}", flush=True)
 
 
+def sweep_batches(repeats):
+    small_orders = (1, 2, 4, 8, 9, 12, 16, 17, 20, 22, 24, 25, 28, 31, 32)
+    small_batches = (1, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768)
+    wide_orders = (33, 40, 48, 56, 64)
+    wide_batches = (1, 2, 64, 256, 512, 1024, 8192)
+    shapes = [(n, small_batches) for n in small_orders]
+    shapes += [(n, wide_batches) for n in wide_orders]
+    for dtype in (torch.float32, torch.float64):
+        for n, batches in shapes:
+            for batch in batches:
+                matrix = torch.randn((batch, n, n), device="cuda", dtype=dtype) * .035
+                matrix.diagonal(dim1=-2, dim2=-1).add_(1.5)
+                matrix = matrix.roll(1, dims=-2)
+                elements = batch * n * n
+                calls = max(1, min(repeats, int(10_000_000 / elements)))
+                rhs = torch.randn((batch, n, 1), device="cuda", dtype=dtype)
+                if solve_ex_supported(matrix, rhs):
+                    expected = torch.linalg.solve(matrix.double(), rhs.double())
+                    result = linalg_dispatch("solve_ex", matrix, rhs)
+                    error = ((result.result.double() - expected).norm() / expected.norm()).item()
+                    assert error < 1e-6 and not result.info.any()
+                    baseline, native = measure(
+                        (lambda: torch.linalg.solve(matrix, rhs), lambda: linalg_dispatch("solve", matrix, rhs)),
+                        calls,
+                    )
+                    print(f"{dtype} {n} {batch} C solve 1 {baseline:.2f} {native:.2f} "
+                          f"{baseline / native:.3f}x {error:.2e}", flush=True)
+                if inv_ex_supported(matrix):
+                    expected = torch.linalg.inv(matrix.double())
+                    result = linalg_dispatch("inv_ex", matrix)
+                    error = ((result.inverse.double() - expected).norm() / expected.norm()).item()
+                    assert error < 1e-6 and not result.info.any()
+                    baseline, native = measure(
+                        (lambda: torch.linalg.inv(matrix), lambda: linalg_dispatch("inv", matrix)),
+                        calls,
+                    )
+                    print(f"{dtype} {n} {batch} C inv 0 {baseline:.2f} {native:.2f} "
+                          f"{baseline / native:.3f}x {error:.2e}", flush=True)
+                torch.cuda.empty_cache()
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     sweep = parser.add_mutually_exclusive_group()
     sweep.add_argument("--small", action="store_true", help="Sweep small batch systems")
     sweep.add_argument("--multi-rhs", action="store_true", help="Sweep dense matrix right-hand sides")
     sweep.add_argument("--inverse", action="store_true", help="Sweep EXL3-style strided lower blocks")
+    sweep.add_argument("--batch-sweep", action="store_true", help="Sweep measured high-batch bands")
     parser.add_argument("--repeats", type=int, default=25)
     args = parser.parse_args()
     if args.repeats < 1:
@@ -70,6 +112,9 @@ def main():
     print("dtype order batch layout op columns torch_us dispatch_us speedup residual", flush=True)
     if args.inverse:
         sweep_inverse(args.repeats)
+        return
+    if args.batch_sweep:
+        sweep_batches(args.repeats)
         return
     columns = (2, 4, 8, 12, 16, 24, 32, 48, 64) if args.multi_rhs else (1,)
     if args.multi_rhs:

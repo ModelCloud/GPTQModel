@@ -16,7 +16,7 @@ namespace {
 constexpr int kThreads = 128;
 constexpr int kMaxRows = 64;
 constexpr int kMaxRhs = 64;
-constexpr int kMaxBatch = 1024;
+constexpr int kMaxBatch = 32768;
 
 template <int Width = 32, typename T>
 __device__ T shuffle(T value, int lane, unsigned mask = 0xffffffffu) {

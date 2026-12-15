@@ -21,9 +21,9 @@ _WIDE_SOLVE_ORDERS = (33, 36, 40, 44, 48, 52, 56, 60, 64)
 #: 48-64, which keep winning out to 448 or 512. Order 64 also dips back to
 #: parity around batch 200, so its winning range resumes at 256.
 _WIDE_SOLVE_TIERS = {
-    ("sm_89", torch.float32): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 512),),
+    ("sm_89", torch.float32): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 1024),),
     ("sm_89", torch.float64): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 256),),
-    ("sm_120", torch.float32): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 512),),
+    ("sm_120", torch.float32): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 8192),),
     ("sm_120", torch.float64): (((33, 36, 40, 44, 48, 52, 56, 60, 64), 1, 256),),
     ("gfx1201", torch.float32): (
         ((48, 64), 1, 512),
@@ -47,6 +47,130 @@ _WIDE_SOLVE_UNBATCHED = {
     ("gfx1201", torch.float32): 64,
     ("gfx1201", torch.float64): 64,
 }
+
+_MAX_BATCH = 32768
+
+#: ``(order_low, order_high, batch_low, batch_high)`` bands for single-RHS
+#: systems through order 32. Each edge was timed through the public dispatcher;
+#: cells that regress at higher batches fall back to Torch.
+_SOLVE_BANDS = {
+    ("sm_89", torch.float32): ((1, 32, 1, 32768),),
+    ("sm_89", torch.float64): (
+        (1, 1, 1, 8192),
+        (2, 2, 1, 4096),
+        (3, 3, 1, 2048),
+        (4, 7, 1, 2048),
+        (8, 8, 1, 1024),
+        (9, 16, 1, 1024),
+        (17, 19, 1, 512),
+        (20, 32, 1, 32768),
+    ),
+    ("sm_120", torch.float32): (
+        (1, 8, 1, 32768),
+        (9, 9, 1, 16384),
+        (10, 10, 1, 16384),
+        (11, 16, 1, 32768),
+        (17, 19, 1, 1024),
+        (20, 20, 1, 1024),
+        (21, 22, 1, 2048),
+        (23, 23, 1, 4096),
+        (24, 27, 1, 1024),
+        (28, 32, 1, 32768),
+    ),
+    ("sm_120", torch.float64): (
+        (1, 1, 1, 4096),
+        (2, 2, 1, 2048),
+        (3, 5, 1, 1024),
+        (6, 16, 1, 512),
+        (17, 19, 1, 1),
+        (17, 19, 32, 512),
+        (20, 24, 1, 1),
+        (20, 24, 32, 32768),
+        (25, 32, 1, 32768),
+    ),
+    ("gfx1201", torch.float32): (
+        (1, 16, 1, 32768),
+        (17, 21, 1, 4096),
+        (22, 32, 1, 32768),
+    ),
+    ("gfx1201", torch.float64): (
+        (1, 16, 1, 32768),
+        (17, 22, 256, 1024),
+        (23, 23, 256, 32768),
+        (24, 24, 256, 1024),
+        (24, 24, 4096, 32768),
+        (25, 27, 256, 32768),
+        (28, 32, 256, 1024),
+        (28, 32, 4096, 32768),
+    ),
+}
+
+_INV_BANDS = {
+    ("sm_89", torch.float32): (
+        (1, 2, 1, 32768),
+        (3, 5, 1, 16384),
+        (6, 8, 1, 8192),
+        (9, 32, 1, 32768),
+    ),
+    ("sm_89", torch.float64): (
+        (1, 1, 1, 16384),
+        (2, 2, 1, 8192),
+        (3, 3, 1, 4096),
+        (4, 4, 1, 4096),
+        (5, 5, 1, 2048),
+        (6, 6, 1, 2048),
+        (7, 8, 1, 1024),
+        (9, 9, 1, 32768),
+        (10, 10, 1, 4096),
+        (11, 16, 1, 1024),
+        (17, 32, 1, 32768),
+    ),
+    ("sm_120", torch.float32): (
+        (1, 11, 1, 32768),
+        (12, 13, 1, 16384),
+        (14, 14, 1, 8192),
+        (15, 15, 1, 2048),
+        (16, 16, 1, 8192),
+        (17, 24, 1, 32768),
+        (25, 27, 1, 2048),
+        (28, 28, 1, 512),
+        (29, 29, 1, 1024),
+        (30, 31, 1, 1024),
+        (32, 32, 1, 1024),
+    ),
+    ("sm_120", torch.float64): (
+        (1, 6, 1, 32768),
+        (7, 7, 1, 4096),
+        (8, 8, 1, 1024),
+        (9, 11, 1, 32768),
+        (12, 12, 1, 1024),
+        (12, 12, 4096, 16384),
+        (13, 15, 1, 32768),
+        (16, 16, 1, 512),
+        (17, 31, 1, 32768),
+        (32, 32, 256, 32768),
+    ),
+    ("gfx1201", torch.float32): (
+        (1, 16, 1, 32768),
+        (17, 19, 1, 2048),
+        (20, 22, 1, 1024),
+        (23, 23, 1, 2048),
+        (24, 26, 1, 1024),
+        (27, 27, 1, 2048),
+        (28, 29, 1, 1024),
+        (30, 30, 1, 2048),
+        (31, 31, 1, 32768),
+        (32, 32, 1, 512),
+    ),
+    ("gfx1201", torch.float64): (
+        (1, 16, 1, 32768),
+        (17, 32, 1, 256),
+    ),
+}
+
+
+def _in_bands(bands, n: int, batch: int) -> bool:
+    return any(low_n <= n <= high_n and low_b <= batch <= high_b for low_n, high_n, low_b, high_b in bands)
 
 
 def _wide_solve_supported(target: str | None, dtype: torch.dtype, n: int, batch: int) -> bool:
@@ -121,19 +245,16 @@ def solve_ex_supported(
         return False
     n = matrix.shape[-1]
     batch = math.prod(matrix.shape[:-2])
-    if not 1 <= batch <= 512:
+    if not 1 <= batch <= _MAX_BATCH:
         return False
     target = _device_target(matrix.device)
     if n > 32:
         return rhs.shape[-1] == 1 and _wide_solve_supported(target, matrix.dtype, n, batch)
     if rhs.shape[-1] == 1:
-        if matrix.dtype == torch.float64 and n > 16:
-            if target == "gfx1201":
-                return batch >= 256
-            if target == "sm_120" and n <= 24:
-                return batch >= 32 or batch == 1
-        return True
+        return _in_bands(_SOLVE_BANDS.get((target, matrix.dtype), ()), n, batch)
     if not 2 <= rhs.shape[-1] <= 64:
+        return False
+    if batch > 512:
         return False
     return _multi_rhs_supported(target, matrix.dtype, n, batch)
 
@@ -180,16 +301,10 @@ def inv_ex_supported(matrix: torch.Tensor, *, check_errors: bool = False, out=No
         return False
     n = matrix.shape[-1]
     batch = math.prod(matrix.shape[:-2])
-    if matrix.dtype == torch.float64:
-        target = _device_target(matrix.device)
-        if target == "gfx1201":
-            # Orders through 32 stay ahead of Torch, but the widest winning
-            # batch shrinks with the order: 1024 through order 16, then 256.
-            return n <= 32 and 1 <= batch <= (1024 if n <= 16 else 256)
-        if target == "sm_120":
-            return n <= 16 and 1 <= batch <= 512
-        return 1 <= batch <= 512 and (n <= 24 or (n <= 32 and batch >= 8))
-    return n <= 32 and 1 <= batch <= (1024 if n <= 16 else 512)
+    if not 1 <= batch <= _MAX_BATCH:
+        return False
+    target = _device_target(matrix.device)
+    return _in_bands(_INV_BANDS.get((target, matrix.dtype), ()), n, batch)
 
 
 def _unchecked_inv_ex(matrix, *, check_errors=False, out=None):

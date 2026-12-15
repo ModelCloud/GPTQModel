@@ -1406,24 +1406,22 @@ PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
 ### FP64 inverse orders 17–32 on R9700
 
 The R9700 FP64 inverse was previously capped at order 16 and batch 128.
-Warmed public dispatch now shows that orders 17–32 stay ahead of Torch, and
-that orders through 16 keep winning well past batch 128. The widest winning
-batch shrinks as the order grows, so the envelope is a band rather than a
-rectangle:
+Warmed public dispatch now shows that orders 17–32 stay ahead of Torch
+through batch 256, and that orders through 16 keep winning through batch
+32,768. The widest winning batch shrinks as the order grows, so the
+envelope is a band rather than a rectangle:
 
 | Order | Winning batch range | Minimum speedup in band |
 | --- | --- | ---: |
-| 1–16 | 1–1024 | 1.97× |
-| 17–24 | 1–256 | 1.27× |
-| 25–32 | 1–256 | 1.15× |
+| 1–16 | 1–32,768 | 2.81× |
+| 17–24 | 1–256 | 1.18× |
+| 25–32 | 1–256 | 1.07× |
 
 Beyond these batches the kernel loses to Torch — 0.70–0.94× at batch 512 for
 orders 17–32 — so those calls stay on the Torch path. The measured band
-edges are asserted by `test_fp64_inverse_envelope_matches_the_measured_bands`,
-and the earlier order-16 cap fails that test. The RTX 4090 and RTX 5090
-envelopes were re-measured and are unchanged: the 4090 already covers orders
-through 24 at every batch and through 32 from batch 8, and the 5090's
-order-16 cap is correct because public dispatch falls to 0.97× above it.
+edges are asserted by `test_inverse_batch_bands_match_measured_edges`; the
+earlier order-16 and batch-1024 caps fail that test. The NVIDIA bands are
+listed in [Wider LU batch coverage](#wider-lu-batch-coverage).
 
 ## Single-RHS LU solve coverage
 
@@ -1453,8 +1451,9 @@ stops at 36 on the RTX 4090, 44 on the RTX 5090 and 64 on the R9700.
 The R9700 narrows faster with batch than the NVIDIA parts. Orders 33–44 and
 52 stay ahead only through batch 224 in FP32 and 96 in FP64, whereas 48–64
 keep winning to 448–512. Order 64 in FP64 also returns to parity around
-batch 200, so its qualifying range resumes at 256. The FP32 batch cap is 512
-on the NVIDIA parts and the FP64 cap is 256, matching the measured ranges.
+batch 200, so its qualifying range resumes at 256. For wide orders, the FP32
+batch cap is 1024 on the RTX 4090 and 8192 on the RTX 5090; the FP64 cap is
+256 on both NVIDIA parts.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_lu.py --small
@@ -1556,11 +1555,10 @@ flowchart TD
     R -- Checked call --> I[torch._linalg_check_errors]
 ```
 
-RTX 4090 FP64 inversion extends through order 32 for batches of at
-least eight. R9700 now accepts FP64 matrix right-hand sides through order
-16 with up to 512 systems. The RTX 5090 uses the measured FP32 and FP64
-ranges in `solve_ex_supported` and `inv_ex_supported`, including batches
-of single-RHS systems through order 64.
+Single-RHS solve and inverse bands through order 32 are listed in
+[Wider LU batch coverage](#wider-lu-batch-coverage). Multi-RHS remains capped
+at batch 512. Wide single-RHS FP32 systems reach batch 1024 on the RTX 4090
+and 8192 on the RTX 5090; wide FP64 systems stay capped at 256.
 
 The benchmark selects shapes through the production dispatcher and compares
 checked and unchecked calls with the corresponding PyTorch operation.
@@ -1569,6 +1567,46 @@ checked and unchecked calls with the corresponding PyTorch operation.
 PYTHONPATH=. python scripts/bench_gpu_lu.py --small
 PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
 PYTHONPATH=. python scripts/bench_gpu_lu.py --inverse
+```
+
+## Wider LU batch coverage
+
+The LU extension now accepts up to 32,768 matrices in one launch, up from
+1,024. Warmed public-dispatch sweeps over every order 1–32 and batches
+through 32,768 produced per-target, per-dtype bands. Bands that lost to
+Torch above a measured batch threshold fall back instead of running the
+slower native path. Multi-RHS calls retain the earlier batch cap of 512.
+
+Single-RHS solve bands (`order: batch`):
+
+| Target | FP32 solve | FP64 solve |
+| --- | --- | --- |
+| RTX 4090 | 1–32: 1–32,768 | 1: 1–8,192; 2: 1–4,096; 3–7: 1–2,048; 8–16: 1–1,024; 17–19: 1–512; 20–32: 1–32,768 |
+| RTX 5090 | 1–8: 1–32,768; 9–10: 1–16,384; 11–16: 1–32,768; 17–20: 1–1,024; 21–22: 1–2,048; 23: 1–4,096; 24–27: 1–1,024; 28–32: 1–32,768 | 1: 1–4,096; 2: 1–2,048; 3–5: 1–1,024; 6–16: 1–512; 17–19: 1 or 32–512; 20–24: 1 or 32–32,768; 25–32: 1–32,768 |
+| Radeon AI PRO R9700 | 1–16: 1–32,768; 17–21: 1–4,096; 22–32: 1–32,768 | 1–16: 1–32,768; 17–22: 256–1,024; 23: 256–32,768; 24: 256–1,024 and 4,096–32,768; 25–27: 256–32,768; 28–32: 256–1,024 and 4,096–32,768 |
+
+Single-RHS inverse bands (`order: batch`):
+
+| Target | FP32 inverse | FP64 inverse |
+| --- | --- | --- |
+| RTX 4090 | 1–2: 1–32,768; 3–5: 1–16,384; 6–8: 1–8,192; 9–32: 1–32,768 | 1: 1–16,384; 2: 1–8,192; 3–4: 1–4,096; 5–6: 1–2,048; 7–8: 1–1,024; 9: 1–32,768; 10: 1–4,096; 11–16: 1–1,024; 17–32: 1–32,768 |
+| RTX 5090 | 1–11: 1–32,768; 12–13: 1–16,384; 14: 1–8,192; 15: 1–2,048; 16: 1–8,192; 17–24: 1–32,768; 25–27: 1–2,048; 28: 1–512; 29–32: 1–1,024 | 1–6: 1–32,768; 7: 1–4,096; 8: 1–1,024; 9–11: 1–32,768; 12: 1–1,024 and 4,096–16,384; 13–15: 1–32,768; 16: 1–512; 17–31: 1–32,768; 32: 256–32,768 |
+| Radeon AI PRO R9700 | 1–16: 1–32,768; 17–19: 1–2,048; 20–22: 1–1,024; 23: 1–2,048; 24–26: 1–1,024; 27: 1–2,048; 28–29: 1–1,024; 30: 1–2,048; 31: 1–32,768; 32: 1–512 | 1–16: 1–32,768; 17–32: 1–256 |
+
+The warmed sweeps covered every order 1–32 at batches 1, 256, 512, 1,024,
+2,048, 4,096, 8,192, 16,384, and 32,768, then re-measured every band edge and
+a geometric interior batch with nine alternating samples. Every case was
+checked against an FP64 Torch oracle; the maximum relative error was below
+`3.2e-7` in FP32 and `2.4e-16` in FP64.
+
+| GPU | Timed cases | Minimum vs Torch | Median vs Torch | Maximum vs Torch | Max FP32 error | Max FP64 error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 129 | 1.074× | 1.803× | 3.938× | 2.13e-7 | 2.33e-16 |
+| RTX 5090 | 212 | 1.054× | 1.575× | 2.694× | 3.15e-7 | 2.32e-16 |
+| Radeon AI PRO R9700 | 144 | 1.034× | 1.454× | 112.62× | 2.49e-7 | 2.18e-16 |
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --batch-sweep
 ```
 
 ## Small batched symmetric eigensolve
