@@ -73,6 +73,19 @@ struct NfxTriTraits<float> {
   }
 
   NFX_DEVICE static int slot(int gid, int k, int /*n*/) { return gid * NFX_GROUP + k; }
+
+  // Reorder the two 16-byte stores by group id so each warp store spans all
+  // eight 16-byte bank groups instead of only four.
+  NFX_DEVICE static void store_group(float* sA, int gid, const float* values) {
+    const float4 lo = make_float4(values[0], values[1], values[2], values[3]);
+    const float4 hi = make_float4(values[4], values[5], values[6], values[7]);
+    const bool swap = (gid & 4) != 0;
+    float* dst = sA + gid * NFX_GROUP;
+    float* first = dst + (swap ? 4 : 0);
+    float* second = dst + (swap ? 0 : 4);
+    *reinterpret_cast<float4*>(first) = swap ? hi : lo;
+    *reinterpret_cast<float4*>(second) = swap ? lo : hi;
+  }
 };
 
 template <>
@@ -209,8 +222,12 @@ __global__ void nfx_triangular_kernel(
   for (int g = threadIdx.x; g < groups; g += blockDim.x) {
     T values[NFX_GROUP];
     traits::decode(packed, packed_bytes, exp_base, escapes, g, n, values);
+    if constexpr (std::is_same<Storage, float>::value) {
+      traits::store_group(sA, g, values);
+    } else {
 #pragma unroll
-    for (int k = 0; k < NFX_GROUP; ++k) sA[traits::slot(g, k, n)] = values[k];
+      for (int k = 0; k < NFX_GROUP; ++k) sA[traits::slot(g, k, n)] = values[k];
+    }
   }
   __syncthreads();
 
