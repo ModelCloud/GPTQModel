@@ -21,6 +21,7 @@ from .engines.sentencepiece import ModelProto, SentencePieceProcessor, _literal_
 from .engines.sentencepiece_backend import SentencePieceBackend
 from .engines.sentencepiece_model_pb2 import NORMAL
 from .legacy_bpe import copy_assets
+from .saved_graph_encode import SavedGraphEncodeMixin
 
 
 def _bert_template(backend, cls_token, sep_token):
@@ -34,7 +35,7 @@ def _bert_template(backend, cls_token, sep_token):
     )
 
 
-class _AssetsTokenizer(TokenizersBackend):
+class _AssetsTokenizer(SavedGraphEncodeMixin, TokenizersBackend):
     @classmethod
     def convert_to_native_format(cls, trust_remote_code=False, **kwargs):
         # Constructors understand both the original assets and tokenizer.json.

@@ -15,6 +15,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
     _OwnedDecode,
     _supports_compact_decode,
 )
+from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
 
 
 def _native_decoder_builders():
@@ -74,7 +75,7 @@ class _OwnedFuseDecode(_OwnedDecode):
         return getattr(decoder, "_try_decode_compact", None)
 
 
-class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
+class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokenizersBackend):
     def _enable_owned_decode(self, builders):
         self._owned_decode = _OwnedFuseDecode(self._tokenizer, *builders)
 
