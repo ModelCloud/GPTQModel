@@ -41,6 +41,16 @@ def _package_version(name: str) -> str | None:
 
 
 @lru_cache
+def transformers_version() -> str:
+    """Return the installed Transformers version for config-format cutoffs."""
+
+    version = _package_version("transformers")
+    if version is None:
+        raise RuntimeError("Transformers is not installed")
+    return version
+
+
+@lru_cache
 def _torch_version() -> Version | None:
     raw = _package_version("torch")
     if raw is None:
@@ -275,6 +285,7 @@ __all__ = [
     "is_torchdynamo_exporting",
     "is_torchvision_available",
     "is_torchvision_v2_available",
+    "transformers_version",
     "is_vision_available",
     "requires",
     "requires_backends",

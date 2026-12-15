@@ -28,7 +28,7 @@ from tokenicer.local_asset import bind_bytelevel_bpe as _bind_native_bytelevel_b
 
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
 
-from ..runtime import AddedToken, PreTrainedTokenizer, logging
+from ..runtime import AddedToken, PreTrainedTokenizer, TokenizersBackend, logging
 
 
 logger = logging.get_logger(__name__)
@@ -415,13 +415,11 @@ class DreamTokenizer:
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if _has_serialized_tokenizer(model_id_or_path, kwargs):
-            from transformers import PreTrainedTokenizerFast
-
             from gptqmodel_torch.tokenization import Tokenicer
             from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
-            tokenizer = Tokenicer.load_provider(PreTrainedTokenizerFast, model_id_or_path, **kwargs)
-            return enable_owned_serialized_decode(tokenizer, PreTrainedTokenizerFast, kwargs)
+            tokenizer = Tokenicer.load_provider(TokenizersBackend, model_id_or_path, **kwargs)
+            return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
         return DreamBPETokenizer.from_pretrained(model_id_or_path, **kwargs)
 
 
