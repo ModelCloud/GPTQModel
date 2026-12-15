@@ -27,11 +27,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from types import SimpleNamespace
+
+import pcre
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +56,7 @@ def _matchers(entries):
     for entry in entries:
         path, _ = split_spec(entry)
         if EXPERT in path:
-            matchers.append(re.compile("^" + re.escape(path).replace(re.escape(EXPERT), r"\d+") + "$"))
+            matchers.append(pcre.compile("^" + pcre.escape(path).replace(pcre.escape(EXPERT), r"\d+") + "$"))
         else:
             matchers.append(path)
     return matchers

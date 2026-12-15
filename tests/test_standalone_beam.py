@@ -133,11 +133,11 @@ def beam_checkpoint(request, tmp_path_factory):
         for name, value in unpack_weights(packed_weights, kind, 32, torch.bfloat16).items()
     }
     # The stock oracle stacks each expert's gate/up rows into a fused bank.
-    import re as _re
+    import pcre as _pcre
 
     expert_keys = {}
     for name in list(oracle_weights):
-        match = _re.match(
+        match = _pcre.match(
             r"(model\.layers\.\d+\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$", name,
         )
         if match is not None:

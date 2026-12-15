@@ -40,10 +40,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+
+import pcre
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,8 +95,8 @@ def _unmatched_runtime_patterns(definition, model, runtime_keys):
     unmatched = []
     for pattern in patterns:
         try:
-            compiled = re.compile(pattern)
-        except re.error:
+            compiled = pcre.compile(pattern)
+        except pcre.error:
             continue
         if not any(compiled.match(name) for name in runtime_keys):
             unmatched.append(pattern)
