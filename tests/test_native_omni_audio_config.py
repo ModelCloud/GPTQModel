@@ -7,6 +7,7 @@ import torch
 from gptqmodel.models.ports.native._qwen_omni_audio import OmniAudioAttention
 from gptqmodel.models.ports.native.qwen2_5_omni.configuration_qwen2_5_omni import Qwen2_5OmniAudioEncoderConfig
 from gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeAudioEncoderConfig
+from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
 
 @pytest.mark.parametrize(("config_cls", "extra", "spatial"), [
@@ -20,7 +21,7 @@ def test_audio_frontend_preserves_key_projection_shape(config_cls, extra, spatia
     restored = config_cls.from_pretrained(tmp_path)
     assert restored.spatial_convolution is spatial
     attention = OmniAudioAttention(restored)
-    assert ("k_proj.bias" in attention.state_dict()) is spatial
+    assert ("k.bias" in attention.state_dict()) is spatial
 
 
 @pytest.mark.parametrize("lengths", [(799,), (805,), (47, 805)])
@@ -44,7 +45,13 @@ def test_qwen3_omni_audio_matches_transformers_at_published_window_boundary(leng
     encoder = Qwen3OmniMoeAudioEncoder._from_config(
         Qwen3OmniMoeAudioEncoderConfig(**settings), attn_implementation="eager",
     ).eval()
-    encoder.load_state_dict(reference.state_dict())
+    reference_state = reference.state_dict()
+    runtime_keys = set(encoder.state_dict())
+    mapping = native_checkpoint_key_mapping(runtime_keys, reference_state)
+    canonical_state = {mapping.get(key, key): value for key, value in reference_state.items()}
+    assert len(canonical_state) == len(reference_state)
+    assert set(canonical_state) == runtime_keys
+    encoder.load_state_dict(canonical_state)
     frame_lengths = torch.tensor(lengths)
     expected = reference(features, feature_lens=frame_lengths).last_hidden_state
     result = encoder(features, feature_lens=frame_lengths).last_hidden_state

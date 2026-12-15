@@ -4,7 +4,7 @@
 """Falcon-H1's parallel norm branches must still be AWQ-scaled (#4741).
 
 `input_layernorm` feeds attention and the Mamba mixer in parallel, so its
-scaling group is `[q_proj, k_proj, v_proj, mamba.in_proj]`. The group's replay
+scaling group is `[q, k, v, mamba.in_proj]`. The group's replay
 boundary used to be `self_attn`, and `_validate_scale_group` rejected the whole
 group because `mamba.in_proj` lives in the sibling `mamba` branch. Every layer
 then fell back to plain quantization, so an "AWQ" Falcon-H1 checkpoint had RTN
@@ -43,7 +43,7 @@ def _falcon_h1_groups(layer, qmodel, tree):
 def test_parallel_branch_group_scores_only_the_replay_boundary():
     """The merged norm group searches `self_attn` and folds `mamba.in_proj`."""
 
-    _, qmodel, layers, tree = _tiny_model("falcon_h1")
+    _, qmodel, layers, tree = _tiny_model("falcon_h1", local=True)
     layer = layers[0]
     nodes = _falcon_h1_groups(layer, qmodel, tree)
 
@@ -56,16 +56,16 @@ def test_parallel_branch_group_scores_only_the_replay_boundary():
     group = by_prev["input_layernorm"]
     members = [get_op_name(layer, module) for module in group["layers"]]
     assert set(members) == {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
         "mamba.in_proj",
     }
     assert group["_awq_allow_outside_fold"] is True, (
         "the group spans sibling branches, so the outside member must be fold-only"
     )
     scored = {get_op_name(layer, module) for module in group["_awq_search_layers"]}
-    assert scored == {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"}
+    assert scored == {"self_attn.q", "self_attn.k", "self_attn.v"}
     assert "mamba.in_proj" not in scored
     # The Mamba SSM between `conv1d` and `out_proj` is not homogeneous, so a
     # `conv1d -> out_proj` group must not be built at all.
@@ -182,9 +182,9 @@ def test_awq_scales_the_parallel_branch_instead_of_falling_back(tmp_path, monkey
         assert "mamba.in_proj" in call["folded"]
         assert "mamba.in_proj" not in call["scored"]
         assert set(call["scored"]) == {
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
         }
         assert (call["scales"] - 1).abs().max() > 1e-3, "the search produced an all-ones scale"
 

@@ -89,15 +89,15 @@ def test_glm5_next_module_tree_preserves_upstream_quantization_boundary():
     flat = {name for block in layer_modules for name in block}
 
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
         "self_attn.q_b_proj",
         "self_attn.kv_b_proj",
-        "self_attn.o_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.experts.1.down_proj",
+        "self_attn.out",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.up",
+        "mlp.experts.1.down",
     } <= flat
     assert {
         "self_attn.indexer.wq_b",
@@ -113,7 +113,7 @@ def test_glm5_next_module_tree_preserves_upstream_quantization_boundary():
     assert flat <= full
     # Keep upstream low-rank and shared-expert policy; add integrated MTP.
     assert {"self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"}.isdisjoint(flat)
-    assert "mlp.shared_experts.gate_proj" not in flat
+    assert "mlp.shared_experts.gate" not in flat
     assert not Glm5NextQModel.out_of_model_tensors
 
 
@@ -163,12 +163,12 @@ def test_glm5_next_defuser_registry_preserves_expert_forward():
     torch.testing.assert_close(actual, expected)
 
     modules = find_modules(model)
-    assert "model.language_model.layers.0.self_attn.q_proj" in modules
+    assert "model.language_model.layers.0.self_attn.q" in modules
     assert "model.language_model.layers.3.self_attn.q_b_proj" in modules
     assert "model.language_model.layers.3.self_attn.kv_b_proj" in modules
-    assert "model.language_model.layers.3.mlp.experts.0.gate_proj" in modules
-    assert "model.language_model.layers.3.mlp.experts.0.up_proj" in modules
-    assert "model.language_model.layers.3.mlp.experts.0.down_proj" in modules
+    assert "model.language_model.layers.3.mlp.experts.0.gate" in modules
+    assert "model.language_model.layers.3.mlp.experts.0.up" in modules
+    assert "model.language_model.layers.3.mlp.experts.0.down" in modules
 
     layer_modules = Glm5NextQModel.simple_layer_modules(
         model_config=SimpleNamespace(text_config=text_model.config),
@@ -176,9 +176,9 @@ def test_glm5_next_defuser_registry_preserves_expert_forward():
     )
     suffixes = {name for block in layer_modules for name in block}
     matched = {name for name in modules if any(name.endswith(suffix) for suffix in suffixes)}
-    assert "model.language_model.layers.0.self_attn.q_proj" in matched
+    assert "model.language_model.layers.0.self_attn.q" in matched
     assert "model.language_model.layers.3.self_attn.q_b_proj" in matched
-    assert "model.language_model.layers.3.mlp.experts.0.gate_proj" in matched
+    assert "model.language_model.layers.3.mlp.experts.0.gate" in matched
     assert not any(name.endswith("self_attn.indexer.weights_proj") for name in matched)
 
 
@@ -238,9 +238,9 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
     )
 
     expert0 = layer.mlp.experts.get_submodule("0")
-    torch.testing.assert_close(expert0.gate_proj.weight, expected_gate)
-    torch.testing.assert_close(expert0.up_proj.weight, expected_up)
-    torch.testing.assert_close(expert0.down_proj.weight, expected_down)
+    torch.testing.assert_close(expert0.gate.weight, expected_gate)
+    torch.testing.assert_close(expert0.up.weight, expected_up)
+    torch.testing.assert_close(expert0.down.weight, expected_down)
 
 
 def test_glm5_next_replay_propagates_dsa_topk_indices():
