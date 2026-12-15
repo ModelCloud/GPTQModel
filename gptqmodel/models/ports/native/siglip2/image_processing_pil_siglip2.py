@@ -21,7 +21,7 @@ from transformers.image_processing_backends import PilBackend
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
 from transformers.processing_utils import ImagesKwargs, Unpack
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import TensorType
 
 

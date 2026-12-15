@@ -5,12 +5,12 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 +from transformers.configuration_utils import PreTrainedConfig
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")
@@ -86,13 +86,50 @@
      r"""
      Example:
  
+--- a/cohere_compass/image_processing_cohere_compass.py
++++ b/cohere_compass/image_processing_cohere_compass.py
+@@ -26,7 +26,8 @@
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/cohere_compass/image_processing_pil_cohere_compass.py
++++ b/cohere_compass/image_processing_pil_cohere_compass.py
+@@ -23,7 +23,8 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class CohereCompassImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/cohere_compass/processing_cohere_compass.py
++++ b/cohere_compass/processing_cohere_compass.py
+@@ -16,7 +16,8 @@
+ import numpy as np
+ 
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
 --- a/cohere_compass/video_processing_cohere_compass.py
 +++ b/cohere_compass/video_processing_cohere_compass.py
-@@ -24,7 +24,8 @@
+@@ -23,7 +23,9 @@
+ from transformers.image_processing_utils import BatchFeature
  from transformers.image_utils import IMAGENET_STANDARD_MEAN, IMAGENET_STANDARD_STD, PILImageResampling, SizeDict
  from transformers.processing_utils import Unpack, VideosKwargs
- from transformers.utils import auto_docstring
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  from transformers.video_processing_utils import BaseVideoProcessor

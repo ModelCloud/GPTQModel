@@ -14,9 +14,9 @@
 # GPT-QModel adaptation: package-owned loading and Transformers 5 execution.
 # Pinned source and modifications: NOTICE.
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
 
 from ..configuration import ModelingConfig
+from ..runtime import auto_docstring
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-1.7B-Preview")

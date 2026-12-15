@@ -4,14 +4,14 @@
  """HunYuanDenseV1 model configuration"""
  
  from huggingface_hub.dataclasses import strict
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 +
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
  
  
  @auto_docstring(checkpoint="tencent/Hunyuan-7B-Instruct")

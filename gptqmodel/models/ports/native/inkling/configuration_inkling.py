@@ -16,7 +16,7 @@
 # coding=utf-8
 
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel_torch.inkling_sliding import SlidingAttentionConfig
 from gptqmodel_torch.inkling_vocabulary import VocabularyConfig

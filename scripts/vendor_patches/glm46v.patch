@@ -3,7 +3,7 @@
 @@ -18,13 +18,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -16,3 +16,51 @@
      r"""
      image_start_token_id (`int`, *optional*, defaults to 151339):
          The image start token index to encode the start of image.
+--- a/glm46v/image_processing_glm46v.py
++++ b/glm46v/image_processing_glm46v.py
+@@ -24,7 +24,8 @@
+ from transformers.image_transforms import group_images_by_shape, reorder_images
+ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Glm46VImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/glm46v/image_processing_pil_glm46v.py
++++ b/glm46v/image_processing_pil_glm46v.py
+@@ -22,7 +22,8 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Glm46VImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/glm46v/processing_glm46v.py
++++ b/glm46v/processing_glm46v.py
+@@ -17,7 +17,8 @@
+ import numpy as np
+ 
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/glm46v/video_processing_glm46v.py
++++ b/glm46v/video_processing_glm46v.py
+@@ -23,7 +23,8 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImageResampling, SizeDict
+ from transformers.processing_utils import Unpack, VideosKwargs
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from transformers.video_processing_utils import BaseVideoProcessor
+ from transformers.video_utils import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

@@ -8,7 +8,6 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers.utils import auto_docstring
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
@@ -33,6 +32,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,
+    auto_docstring,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,

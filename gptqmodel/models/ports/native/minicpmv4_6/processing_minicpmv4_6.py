@@ -19,7 +19,7 @@ import numpy as np
 from transformers.image_utils import ImageInput, make_flat_list_of_images
 from transformers.processing_utils import BatchFeature, ProcessingKwargs, ProcessorMixin, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import logging
 from transformers.video_utils import VideoInput, make_batched_videos
 

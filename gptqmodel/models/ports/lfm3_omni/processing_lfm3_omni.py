@@ -25,9 +25,10 @@ from transformers.audio_utils import AudioInput, make_list_of_audio
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.image_utils import is_pil_image, is_valid_image, make_flat_list_of_images
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin, VideosKwargs
-from transformers.utils import auto_docstring, is_numpy_array, is_torch_tensor
+from transformers.utils import is_numpy_array, is_torch_tensor
 from transformers.video_utils import is_valid_video, make_batched_metadata, make_batched_videos
 
+from ..runtime import auto_docstring
 from .modeling_lfm3_omni import Lfm3OmniFeatureExtractorKwargs
 from .modeling_liquid_codec import LiquidCodecModel
 from .video_processing_lfm3_vl import _check_video_metadata_count

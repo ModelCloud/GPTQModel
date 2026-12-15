@@ -20,7 +20,7 @@ from functools import lru_cache
 from transformers.image_utils import make_flat_list_of_images
 from transformers.processing_utils import MultiModalData, ProcessorMixin
 from transformers.tokenization_utils_base import TextInput
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 
 @lru_cache(maxsize=100)

@@ -3,7 +3,7 @@
 @@ -19,13 +19,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -25,3 +25,27 @@
      r"""
      visual_indicator_token_ids (`List[int]`, *optional*, defaults to `[151666, 151667, 151668, 151669, 151670]`):
          The visual indicator token ids to encode the image prompt.
+--- a/ovis2/image_processing_ovis2.py
++++ b/ovis2/image_processing_ovis2.py
+@@ -31,7 +31,8 @@
+     SizeDict,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Helper functions for patch/tile calculations
+--- a/ovis2/image_processing_pil_ovis2.py
++++ b/ovis2/image_processing_pil_ovis2.py
+@@ -32,7 +32,8 @@
+     infer_channel_dimension_format,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.ovis2.image_processing_ovis2.Ovis2ImageProcessorKwargs

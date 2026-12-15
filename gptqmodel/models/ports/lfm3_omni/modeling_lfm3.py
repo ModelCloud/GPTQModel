@@ -21,7 +21,6 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.integrations.accelerate import force_accelerate_hooks
-from transformers.utils import auto_docstring
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
@@ -40,6 +39,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     TransformersKwargs,
     Unpack,
+    auto_docstring,
     capture_outputs,
     create_causal_mask,
     create_recurrent_attention_mask,

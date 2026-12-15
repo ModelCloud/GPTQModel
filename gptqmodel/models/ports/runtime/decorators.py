@@ -22,6 +22,19 @@ logger = logging.getLogger(__name__)
 _warned: set[str] = set()
 
 
+def auto_docstring(obj=None, *, custom_intro=None, custom_args=None, checkpoint=None):
+    """Return the decorated class or function unchanged.
+
+    The framework decorator generates documentation at import time and validates
+    signature docstrings. Ports keep their hand-written docstrings instead.
+    """
+
+    def decorate(target):
+        return target
+
+    return decorate if obj is None else decorate(obj)
+
+
 def _warn_once(message):
     if message not in _warned:
         _warned.add(message)

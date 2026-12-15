@@ -21,7 +21,7 @@ from transformers.image_utils import (
     IMAGENET_STANDARD_STD,
     PILImageResampling,
 )
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 
 @auto_docstring(custom_intro="Constructs a SigLIP image processor.")

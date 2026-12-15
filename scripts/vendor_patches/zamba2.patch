@@ -11,7 +11,7 @@
  
  from huggingface_hub.dataclasses import strict
 +from transformers.configuration_utils import remap_legacy_layer_types
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
 +from gptqmodel_torch.ssd_config import Zamba2MixerConfig
@@ -19,7 +19,7 @@
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
 +from ..decoder_geometry import DecoderGeometryOverrides
  
  

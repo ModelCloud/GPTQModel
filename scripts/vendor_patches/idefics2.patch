@@ -1,14 +1,17 @@
 --- a/idefics2/configuration_idefics2.py
 +++ b/idefics2/configuration_idefics2.py
-@@ -19,6 +19,7 @@
+@@ -17,7 +17,9 @@
+ from huggingface_hub.dataclasses import strict
+ 
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
- from ...runtime import logging
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
  
-@@ -28,7 +29,7 @@
+@@ -27,7 +29,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
@@ -17,7 +20,7 @@
      r"""
      Example:
  
-@@ -64,7 +65,7 @@
+@@ -63,7 +65,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
@@ -26,7 +29,7 @@
      r"""
      resampler_n_latents (`int`, *optional*, defaults to 64):
          Number of latent embeddings to resample ("compress") the input sequence to (usually < 128).
-@@ -100,7 +101,7 @@
+@@ -99,7 +101,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
@@ -35,3 +38,39 @@
      r"""
      perceiver_config (`IdeficsPerceiverConfig` or `dict`, *optional*):
          Custom perceiver config or dict
+--- a/idefics2/image_processing_idefics2.py
++++ b/idefics2/image_processing_idefics2.py
+@@ -31,7 +31,8 @@
+     make_nested_list_of_images,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def get_resize_output_image_size(image, size: SizeDict) -> tuple[int, int]:
+--- a/idefics2/image_processing_pil_idefics2.py
++++ b/idefics2/image_processing_pil_idefics2.py
+@@ -31,7 +31,8 @@
+     make_nested_list_of_images,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ if TYPE_CHECKING:
+--- a/idefics2/processing_idefics2.py
++++ b/idefics2/processing_idefics2.py
+@@ -30,7 +30,8 @@
+     Unpack,
+ )
+ from transformers.tokenization_utils_base import AddedToken, TextInput
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 

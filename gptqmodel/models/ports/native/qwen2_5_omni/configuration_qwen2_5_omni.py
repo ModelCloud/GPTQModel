@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel_torch.config_group import FlatConfigGroup
 from gptqmodel_torch.qwen_omni_audio_window import AudioWindowConfig

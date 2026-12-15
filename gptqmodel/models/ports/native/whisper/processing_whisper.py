@@ -18,7 +18,7 @@ Speech processor class for Whisper
 """
 
 from transformers.processing_utils import ProcessorMixin
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 
 @auto_docstring

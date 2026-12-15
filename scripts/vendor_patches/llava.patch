@@ -3,7 +3,7 @@
 @@ -20,13 +20,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -16,18 +16,46 @@
      r"""
      Example:
  
+--- a/llava/image_processing_llava.py
++++ b/llava/image_processing_llava.py
+@@ -33,7 +33,8 @@
+     SizeDict,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ @auto_docstring
+--- a/llava/image_processing_pil_llava.py
++++ b/llava/image_processing_pil_llava.py
+@@ -26,7 +26,8 @@
+     SizeDict,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ @auto_docstring
 --- a/llava/processing_llava.py
 +++ b/llava/processing_llava.py
-@@ -26,6 +26,8 @@
- from transformers.utils import auto_docstring
- from ...runtime import logging
+@@ -23,8 +23,11 @@
+     ProcessingKwargs,
+     ProcessorMixin,
+ )
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
  from ...runtime import deprecate_attr
 +
 +from gptqmodel_torch.llava_config import llava_image_token_count
  
  
  logger = logging.get_logger(__name__)
-@@ -66,9 +68,9 @@
+@@ -65,9 +68,9 @@
      def replace_image_token(self, image_inputs: dict, image_idx: int, **kwargs) -> str:
          pixel_values = image_inputs["pixel_values"][image_idx]
          height, width = get_image_size(to_numpy_array(pixel_values))
@@ -40,7 +68,7 @@
          return self.image_token * num_image_tokens
  
      def _get_num_multimodal_tokens(self, image_sizes=None, **kwargs):
-@@ -92,11 +94,9 @@
+@@ -91,11 +94,9 @@
              crop_size = images_kwargs["crop_size"]
              resized_height, resized_width = crop_size["height"], crop_size["width"]
  

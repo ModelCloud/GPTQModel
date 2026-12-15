@@ -16,7 +16,7 @@
 
 
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel_torch.mla_config import LatentProjectionConfig
 

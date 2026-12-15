@@ -37,13 +37,8 @@ from transformers.image_utils import (
     validate_kwargs,
 )
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import (
-    IMAGE_PROCESSOR_NAME,
-    PROCESSOR_NAME,
-    VIDEO_PROCESSOR_NAME,
-    auto_docstring,
-    safe_load_json_file,
-)
+from transformers.utils import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
+from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
 from transformers.utils.hub import cached_file, resolve_revision

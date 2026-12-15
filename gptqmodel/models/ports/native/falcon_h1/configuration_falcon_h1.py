@@ -17,7 +17,7 @@
 """FalconH1 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
 from ...rope_parameters import RopeParameters

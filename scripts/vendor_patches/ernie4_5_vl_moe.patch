@@ -1,22 +1,22 @@
 --- a/ernie4_5_vl_moe/configuration_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/configuration_ernie4_5_vl_moe.py
-@@ -14,19 +14,21 @@
+@@ -14,10 +14,13 @@
  # See the License for the specific language governing permissions and
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
  from transformers.configuration_utils import PreTrainedConfig
--from ...rope_parameters import RopeParameters
- from transformers.utils import auto_docstring
- from ...runtime import logging
- 
-+from ...configuration import ModelingConfig
-+from ...rope_parameters import RopeParameters
-+from ..configuration_vision_geometry import AxialVisionConfig
++from ...runtime import auto_docstring
++from ...runtime import logging
 +
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from ...runtime import auto_docstring, logging
++from ..configuration_vision_geometry import AxialVisionConfig
+ 
  
  logger = logging.get_logger(__name__)
- 
+@@ -25,7 +28,7 @@
  
  @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
  @strict
@@ -25,7 +25,7 @@
      r"""
      temporal_merge_size (`int`, *optional*, defaults to 2):
          The size used for merge along the temporal dimension.
-@@ -49,8 +51,8 @@
+@@ -48,8 +51,8 @@
      rope_parameters: dict | None = None
  
      base_model_tp_plan = {
@@ -36,7 +36,7 @@
      }
      intermediate_size: int = 4 * 1280
      temporal_merge_size: int = 2
-@@ -59,7 +61,7 @@
+@@ -58,7 +61,7 @@
  
  @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
  @strict
@@ -45,7 +45,7 @@
      r"""
      use_bias (`bool`, *optional*, defaults to `False`):
          Whether to use a bias in any of the projections including mlp and attention for example
-@@ -80,28 +82,28 @@
+@@ -79,28 +82,28 @@
      default_theta = 500000.0
  
      base_model_tp_plan = {
@@ -87,7 +87,7 @@
          "layers.*.mlp.vision_moe.experts": "ep_dispatch_experts",
      }
  
-@@ -146,7 +148,7 @@
+@@ -145,7 +148,7 @@
  
  @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
  @strict
@@ -98,11 +98,12 @@
          The image token index to encode the start of image.
 --- a/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_ernie4_5_vl_moe.py
-@@ -25,7 +25,8 @@
+@@ -24,7 +24,9 @@
+ from transformers.image_transforms import group_images_by_shape, reorder_images
  from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import auto_docstring
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  
@@ -110,11 +111,12 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/image_processing_pil_ernie4_5_vl_moe.py
-@@ -22,7 +22,8 @@
+@@ -21,7 +21,9 @@
+ from transformers.image_processing_utils import BatchFeature
  from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, ImageInput, PILImageResampling, SizeDict
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import auto_docstring
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  
@@ -122,8 +124,8 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
-@@ -25,7 +25,7 @@
- from transformers.utils import auto_docstring, resolve_revision
+@@ -26,7 +26,7 @@
+ from ...runtime import auto_docstring
  from ...runtime import deprecate_attr
  from transformers.video_utils import VideoInput
 -from ..auto import AutoVideoProcessor
@@ -131,7 +133,7 @@
  
  
  @auto_docstring
-@@ -202,7 +202,7 @@
+@@ -203,7 +203,7 @@
          if "video_processor" not in original_kwargs:
              # `VideoProcessor.from_dict()`` doesn't work for this model
              # so load it `from_pretrained` unless user passes their own video-processor
@@ -142,11 +144,12 @@
          processor_dict, kwargs = cls._resolve_subprocessors(
 --- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
-@@ -44,7 +44,8 @@
-     auto_docstring,
-     safe_load_json_file,
+@@ -38,7 +38,9 @@
  )
--from ...runtime import TensorType, logging
+ from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.utils import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME, safe_load_json_file
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  from transformers.utils.hub import cached_file, resolve_revision

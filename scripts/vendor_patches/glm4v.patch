@@ -5,12 +5,12 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 +from transformers.configuration_utils import PreTrainedConfig
-+from transformers.utils import auto_docstring
++from ...runtime import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
--from transformers.utils import auto_docstring
+-from ...runtime import auto_docstring
 +from ..configuration_vision_geometry import AxialVisionConfig
 +from ..decoder_geometry import InferredHeadDim
  
@@ -69,11 +69,12 @@
          The image start token index to encode the start of image.
 --- a/glm4v/image_processing_glm4v.py
 +++ b/glm4v/image_processing_glm4v.py
-@@ -32,7 +32,8 @@
+@@ -31,7 +31,9 @@
+     SizeDict,
  )
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import auto_docstring
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  
@@ -81,13 +82,38 @@
  logger = logging.get_logger(__name__)
 --- a/glm4v/image_processing_pil_glm4v.py
 +++ b/glm4v/image_processing_pil_glm4v.py
-@@ -30,7 +30,8 @@
+@@ -29,7 +29,9 @@
+     SizeDict,
  )
  from transformers.processing_utils import ImagesKwargs, Unpack
- from transformers.utils import auto_docstring
--from ...runtime import TensorType, logging
+-from ...runtime import TensorType, auto_docstring, logging
++from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  
  
  logger = logging.get_logger(__name__)
+--- a/glm4v/processing_glm4v.py
++++ b/glm4v/processing_glm4v.py
+@@ -17,7 +17,8 @@
+ import numpy as np
+ 
+ from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
+-from ...runtime import auto_docstring, logging
++from ...runtime import auto_docstring
++from ...runtime import logging
+ from ...runtime import deprecate_attr
+ 
+ 
+--- a/glm4v/video_processing_glm4v.py
++++ b/glm4v/video_processing_glm4v.py
+@@ -29,7 +29,8 @@
+ )
+ from transformers.processing_utils import Unpack, VideosKwargs
+ from transformers.utils import is_torchvision_available
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ from transformers.video_processing_utils import BaseVideoProcessor
+ from transformers.video_utils import VideoMetadata, group_videos_by_shape, reorder_videos
+ 

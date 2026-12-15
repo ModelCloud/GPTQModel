@@ -23,7 +23,7 @@ from transformers.processing_utils import (
     ProcessingKwargs,
     ProcessorMixin,
 )
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import deprecate_attr
 

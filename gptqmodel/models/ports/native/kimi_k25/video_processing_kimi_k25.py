@@ -30,7 +30,7 @@ from transformers.image_utils import (
     get_image_size,
 )
 from transformers.processing_utils import Unpack, VideosKwargs
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 from ...runtime import TensorType
 from transformers.video_processing_utils import BaseVideoProcessor
 from transformers.video_utils import group_videos_by_shape, reorder_videos

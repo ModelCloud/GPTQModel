@@ -16,7 +16,7 @@
 """StableLM model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.utils import auto_docstring
+from ...runtime import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 

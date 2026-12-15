@@ -3,7 +3,7 @@
 @@ -20,13 +20,14 @@
  
  from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
 +from ...configuration import ModelingConfig
  from ..auto import AutoConfig
  from ..auto import SubConfigSpec  # package-local registry
@@ -52,3 +52,27 @@
      r"""
      mm_tokens_per_image (`int`, *optional*, defaults to 256):
          The number of tokens per image embedding.
+--- a/gemma3/image_processing_gemma3.py
++++ b/gemma3/image_processing_gemma3.py
+@@ -32,7 +32,8 @@
+     SizeDict,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Gemma3ImageProcessorKwargs(ImagesKwargs, total=False):
+--- a/gemma3/image_processing_pil_gemma3.py
++++ b/gemma3/image_processing_pil_gemma3.py
+@@ -31,7 +31,8 @@
+     get_image_size,
+ )
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ # Adapted from gptqmodel.models.ports.native.gemma3.image_processing_gemma3.Gemma3ImageProcessorKwargs

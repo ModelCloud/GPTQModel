@@ -2,7 +2,7 @@
 +++ b/siglip2/configuration_siglip2.py
 @@ -20,10 +20,12 @@
  from transformers.configuration_utils import PreTrainedConfig
- from transformers.utils import auto_docstring
+ from ...runtime import auto_docstring
  
 +from ...configuration import ModelingConfig
 +
@@ -32,3 +32,27 @@
      r"""
      Example:
  
+--- a/siglip2/image_processing_pil_siglip2.py
++++ b/siglip2/image_processing_pil_siglip2.py
+@@ -21,7 +21,8 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ def convert_image_to_patches(image: np.ndarray, patch_size: int) -> np.ndarray:
+--- a/siglip2/image_processing_siglip2.py
++++ b/siglip2/image_processing_siglip2.py
+@@ -22,7 +22,8 @@
+ from transformers.image_processing_utils import BatchFeature
+ from transformers.image_utils import ImageInput, PILImageResampling, SizeDict
+ from transformers.processing_utils import ImagesKwargs, Unpack
+-from ...runtime import TensorType, auto_docstring
++from ...runtime import auto_docstring
++from ...runtime import TensorType
+ 
+ 
+ class Siglip2ImageProcessorKwargs(ImagesKwargs, total=False):
