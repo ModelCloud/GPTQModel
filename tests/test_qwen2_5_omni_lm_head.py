@@ -257,9 +257,17 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
     assert "thinker.model.visual.patch_embed.proj.weight" not in saved
     assert "thinker.model.embed_tokens.weight" in saved
     assert "thinker.model.language_model.embed_tokens.weight" not in saved
+    assert "thinker.model.token_embedding.weight" not in saved
     # The decoder lives under `thinker.model.layers` in a source checkpoint.
     assert "thinker.model.layers.0.input_layernorm.weight" in saved
     assert "thinker.model.language_model.layers.0.input_layernorm.weight" not in saved
+    assert "thinker.model.layers.0.self_attn.q_proj.qweight" in saved
+    assert "thinker.model.layers.0.mlp.gate_proj.qweight" in saved
+    assert "thinker.audio_tower.layers.0.self_attn.q_proj.weight" in saved
+    assert "thinker.audio_tower.layers.0.fc1.weight" in saved
+    assert "thinker.visual.blocks.0.attn.q.weight" in saved
+    assert "thinker.visual.blocks.0.mlp.gate_proj.weight" in saved
+    assert "thinker.visual.blocks.0.norm1.weight" in saved
     assert not any(
         key.startswith(("thinker.model.audio_tower.", "thinker.model.visual.", "thinker.model.language_model."))
         for key in saved
@@ -272,9 +280,57 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
     for name, tensor in (
         ("thinker.audio_tower.conv1.weight", multimodal.audio_tower.conv1.weight),
         ("thinker.visual.patch_embed.proj.weight", multimodal.visual.patch_embed.proj.weight),
-        ("thinker.model.embed_tokens.weight", text_model.embed_tokens.weight),
+        ("thinker.model.embed_tokens.weight", text_model.token_embedding.weight),
+        ("thinker.audio_tower.layers.0.self_attn.q_proj.weight", multimodal.audio_tower.layers[0].self_attn.q.weight),
     ):
         torch.testing.assert_close(tensor, saved[name], rtol=0, atol=0, msg=lambda msg, name=name: f"{name}: {msg}")
+
+
+def test_omni_checkpoint_key_for_save_composes_thinker_and_token2wav_layouts():
+    save_key = Qwen2_5_OmniGPTQ.checkpoint_key_for_save
+    assert save_key("thinker.model.audio_tower.conv1.weight") == "thinker.audio_tower.conv1.weight"
+    assert save_key("thinker.model.visual.patch_embed.proj.weight") == "thinker.visual.patch_embed.proj.weight"
+    assert (
+        save_key("thinker.model.language_model.layers.0.input_layernorm.weight")
+        == "thinker.model.layers.0.input_layernorm.weight"
+    )
+    assert save_key("thinker.model.language_model.token_embedding.weight") == "thinker.model.embed_tokens.weight"
+    assert (
+        save_key("thinker.model.language_model.layers.0.self_attn.q.weight")
+        == "thinker.model.layers.0.self_attn.q_proj.weight"
+    )
+    assert (
+        save_key("thinker.model.language_model.layers.0.mlp.gate.weight")
+        == "thinker.model.layers.0.mlp.gate_proj.weight"
+    )
+    assert (
+        save_key("thinker.model.visual.blocks.0.self_attn.k.weight")
+        == "thinker.visual.blocks.0.attn.k.weight"
+    )
+    assert (
+        save_key("thinker.model.visual.blocks.0.input_layernorm.weight")
+        == "thinker.visual.blocks.0.norm1.weight"
+    )
+    assert (
+        save_key("thinker.model.audio_tower.layers.0.self_attn.q.weight")
+        == "thinker.audio_tower.layers.0.self_attn.q_proj.weight"
+    )
+    assert (
+        save_key("thinker.model.audio_tower.layers.0.final_layernorm.weight")
+        == "thinker.audio_tower.layers.0.final_layer_norm.weight"
+    )
+    assert (
+        save_key("token2wav.code2wav_dit_model.transformer_blocks.0.self_attn.k.weight")
+        == "token2wav.code2wav_dit_model.transformer_blocks.0.attn.to_k.weight"
+    )
+    assert (
+        save_key("token2wav.code2wav_dit_model.transformer_blocks.0.self_attn.v.weight")
+        == "token2wav.code2wav_dit_model.transformer_blocks.0.attn.to_v.weight"
+    )
+    assert (
+        save_key("token2wav.code2wav_dit_model.transformer_blocks.0.mlp.ff.0.weight")
+        == "token2wav.code2wav_dit_model.transformer_blocks.0.ff.ff.0.weight"
+    )
 
 
 @pytest.mark.parametrize("method", ["gptq", "rtn"])

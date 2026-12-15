@@ -74,15 +74,38 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     require_load_processor = True
     conversation_calibration = True
 
-    @staticmethod
-    def checkpoint_key_for_save(name: str) -> str:
-        if "token2wav." not in name:
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        if "token2wav." in name:
+            name = name.replace(".self_attn.q.", ".attn.to_q.")
+            name = name.replace(".self_attn.k.", ".attn.to_k.")
+            name = name.replace(".self_attn.v.", ".attn.to_v.")
+            name = name.replace(".self_attn.out.", ".attn.to_out.")
+            return name.replace(".mlp.", ".ff.")
+
+        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+        name = super().checkpoint_key_for_save(name)
+        if name.startswith("thinker.audio_tower."):
+            for canonical, released in (
+                (".self_attn.q.", ".self_attn.q_proj."),
+                (".self_attn.k.", ".self_attn.k_proj."),
+                (".self_attn.v.", ".self_attn.v_proj."),
+                (".self_attn.out.", ".self_attn.out_proj."),
+                (".final_layernorm.", ".final_layer_norm."),
+                (".up.", ".fc1."),
+                (".down.", ".fc2."),
+            ):
+                name = name.replace(canonical, released)
             return name
-        name = name.replace(".self_attn.q.", ".attn.to_q.")
-        name = name.replace(".self_attn.k.", ".attn.to_k.")
-        name = name.replace(".self_attn.v.", ".attn.to_v.")
-        name = name.replace(".self_attn.out.", ".attn.to_out.")
-        return name.replace(".mlp.", ".ff.")
+        if name.startswith("thinker.visual."):
+            name = name.replace(".self_attn.", ".attn.")
+            name = name.replace(".input_layernorm.", ".norm1.").replace(
+                ".post_attention_layernorm.", ".norm2."
+            )
+            return default_checkpoint_leaf(name)
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
 
     def after_model_load(self, model, load_quantized_model=False):
         # The thinker decoder lives under `thinker.model` before transformers
