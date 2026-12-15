@@ -172,19 +172,78 @@ def _codec_tables(width, seed, codebook):
 class _DenseTail(dict):
     """Logical tail views over a bounded GPU allocation."""
 
-    __slots__ = ("storage",)
+    __slots__ = ("storage", "length")
 
     def __init__(self, storage, length):
-        super().__init__((name, tensor[..., :length, :]) for name, tensor in storage.items())
+        super().__init__()
         self.storage = storage
+        self.length = length
+
+    def _view(self, tensor):
+        return tensor[..., : self.length, :]
+
+    def __getitem__(self, name):
+        if self.storage is None:
+            return dict.__getitem__(self, name)
+        return self._view(self.storage[name])
+
+    def get(self, name, default=None):
+        if self.storage is None:
+            return dict.get(self, name, default)
+        tensor = self.storage.get(name)
+        return default if tensor is None else self._view(tensor)
+
+    def __iter__(self):
+        if self.storage is None:
+            return dict.__iter__(self)
+        return iter(self.storage)
+
+    def __len__(self):
+        if self.storage is None:
+            return dict.__len__(self)
+        return len(self.storage)
+
+    def __contains__(self, name):
+        if self.storage is None:
+            return dict.__contains__(self, name)
+        return name in self.storage
+
+    def keys(self):
+        if self.storage is None:
+            return dict.keys(self)
+        return self.storage.keys()
+
+    def values(self):
+        if self.storage is None:
+            return dict.values(self)
+        return [self._view(tensor) for tensor in self.storage.values()]
+
+    def items(self):
+        if self.storage is not None:
+            return [(name, self._view(tensor)) for name, tensor in self.storage.items()]
+        return dict.items(self)
+
+    def copy(self):
+        return dict(self.items())
 
     def __setitem__(self, name, tensor):
         # Reorder/repeat replace the records and their original backing storage.
-        super().__setitem__(name, tensor)
-        self.storage = None
+        if self.storage is not None:
+            storage = self.storage
+            self.storage = None
+            for key, value in storage.items():
+                dict.__setitem__(self, key, self._view(value))
+        dict.__setitem__(self, name, tensor)
 
     def __eq__(self, other):
         # Equality follows the visible records regardless of reserved capacity.
+        if isinstance(other, _DenseTail):
+            if self.storage is not None and other.storage is not None:
+                return self.storage is other.storage and self.length == other.length
+            self = dict(self.items())
+            other = dict(other.items())
+        elif self.storage is not None:
+            self = dict(self.items())
         return dict.__eq__(self, other)
 
 
@@ -416,7 +475,10 @@ class SealKVLayer(TurboQuantLayer):
 
     def _seal_arena_prefix(self, tail, arena, slot):
         """Seal the first block of a full tail directly into an arena slot."""
-        keys, values = tail["k"], tail["v"]
+        if isinstance(tail, _DenseTail) and tail.storage is not None:
+            keys, values = tail.storage["k"], tail.storage["v"]
+        else:
+            keys, values = tail["k"], tail["v"]
         if (
             self.cuda_backend is None
             or keys.shape != values.shape
@@ -794,7 +856,14 @@ class SealKVLayer(TurboQuantLayer):
         used = self._arena_used
         append = ()
         reserved = tail.storage if isinstance(tail, _DenseTail) else None
-        tail_k = tail.get("k")
+        if reserved is not None:
+            tail_k = reserved.get("k")
+            tail_length = tail.length
+        else:
+            tail_k = tail.get("k")
+            tail_length = tail_k.shape[-2] if tail_k is not None else 0
+        tail_storage = reserved
+        tail_rows = tail_length
         tail_shape = tail_k.shape if tail_k is not None else None
         query_shape = query.shape
         key_len = key.shape[-2]
@@ -804,21 +873,25 @@ class SealKVLayer(TurboQuantLayer):
             and query_shape[1] >= 16 and self.head_dim == 128
             and arena is not None and used == len(chunks) - 2
             and key_len == 1
-            and tail_shape is not None and tail_shape[-2] < window
+            and tail_shape is not None and tail_length < window
             and self._grouped_tiles(query, query_shape)
         ):
             self._validate_update(key, value)
-            batch, heads, tokens, dim = tail_shape
+            batch, heads, _, dim = tail_shape
             if reserved is None:
-                scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
-                next_key, next_value = scratch.unbind()
-                new_tail = {"k": next_key, "v": next_value}
-                out_stride = (tokens + 1) * dim
+                # Reserve window-sized storage once so later appends write in
+                # place instead of allocating and copying the tail each step.
+                reserved = {
+                    "k": key.new_empty((batch, heads, window, dim)),
+                    "v": value.new_empty((batch, heads, window, dim)),
+                }
+                in_place = False
             else:
-                new_tail = _DenseTail(reserved, tokens + 1)
-                out_stride = window * dim
+                in_place = True
+            new_tail = _DenseTail(reserved, tail_length + 1)
+            out_stride = window * dim
             append = _decode_append(
-                key, value, new_tail, reserved is not None, 0, out_stride,
+                key, value, reserved, in_place, 0, out_stride,
             )
         elif (
             query_shape[-2] == 1
@@ -826,7 +899,7 @@ class SealKVLayer(TurboQuantLayer):
             and arena is not None
             and used == len(chunks) - 2
             and arena["k_codes"].shape[0] > used
-            and tail_shape is not None and tail_shape[-2] == window
+            and tail_shape is not None and tail_length == window
             and key_len == 1
         ):
             # A full tail seals its first block. Write that block directly
@@ -845,24 +918,21 @@ class SealKVLayer(TurboQuantLayer):
                 self._seal(block, out=slot)
             batch, heads, _, dim = tail_shape
             length = window - self.block_size + 1
-            if self.batch_size > 1:
-                scratch = key.new_empty((2, batch, heads, window, dim))
-                next_key, next_value = scratch.unbind()
-                new_tail = _DenseTail({"k": next_key, "v": next_value}, length)
-                out_stride = window * dim
-            else:
-                scratch = key.new_empty((2, batch, heads, length, dim))
-                next_key, next_value = scratch.unbind()
-                new_tail = {"k": next_key, "v": next_value}
-                out_stride = length * dim
+            scratch = key.new_empty((2, batch, heads, window, dim))
+            next_key, next_value = scratch.unbind()
+            storage = {"k": next_key, "v": next_value}
+            new_tail = _DenseTail(storage, length)
+            out_stride = window * dim
             append = _decode_append(
-                key, value, new_tail, False, self.block_size, out_stride,
+                key, value, storage, False, self.block_size, out_stride,
             )
             chunks = chunks[:-1] + [_ArenaBlock(arena, used), tail]
         else:
             chunks = self._stage(key, value)
             arena = self._stage_arena(chunks)
             tail = chunks[-1]
+            tail_storage = tail.storage if isinstance(tail, _DenseTail) else None
+            tail_rows = tail.length if tail_storage is not None else tail["k"].shape[-2]
         book_lookup, signs, key_bits, value_bits = self._attention_codec
         output = self.cuda_backend._packed_attention(
             query,
@@ -879,6 +949,8 @@ class SealKVLayer(TurboQuantLayer):
             workspace=self._attention_workspace,
             append=append,
             internal_aligned=True,
+            tail_storage=tail_storage,
+            tail_length=tail_rows,
         )
         if append:
             # Publish only after attention has successfully dispatched.

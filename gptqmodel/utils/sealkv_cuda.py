@@ -1668,6 +1668,8 @@ def _attention_strip(batch, qheads, dim, context, blocks, dtype, output_only, ke
 
 _LAUNCH_CACHE = {}
 _LAUNCH_CACHE_LIMIT = 256
+_KERNEL_TOKENS = {}
+_KERNEL_REFS = {}
 
 
 def _launch_hook_active(hook):
@@ -1769,8 +1771,15 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **opt
     # binder costs more than the launch itself. Reuse the compiled runner for
     # the same specializations; ``key`` must cover every constexpr value and
     # runtime specialization class in ``args``.
-    # A compiled kernel belongs to one Triton function and one device.
-    cache_key = (kernel, device, tuple(sorted(options.items())), key) if options else (kernel, device, key)
+    # A compiled kernel belongs to one Triton function and one device. Hash a
+    # stable integer token instead of the JIT function, whose hash recomputes
+    # the cache key on every launch.
+    token = _KERNEL_TOKENS.get(id(kernel))
+    if token is None:
+        token = len(_KERNEL_REFS)
+        _KERNEL_REFS[token] = kernel
+        _KERNEL_TOKENS[id(kernel)] = token
+    cache_key = (token, device, tuple(sorted(options.items())), key) if options else (token, device, key)
     entry = _LAUNCH_CACHE.get(cache_key)
     if entry is None:
         try:
@@ -1821,12 +1830,17 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, **opt
 def _packed_attention(
     query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *,
     workspace=None, strip=None, append=(), internal_aligned=False,
+    tail_storage=None, tail_length=None,
 ):
     batch, qheads, _, dim = query.shape
     sink_k = sink["k"]
     sink_v = sink["v"]
-    tail_k = tail["k"]
-    tail_v = tail["v"]
+    if tail_storage is not None:
+        tail_k = tail_storage["k"]
+        tail_v = tail_storage["v"]
+    else:
+        tail_k = tail["k"]
+        tail_v = tail["v"]
     heads = sink_k.shape[1]
     group = qheads // heads
     context = 384 + blocks * 16
@@ -1907,7 +1921,8 @@ def _packed_attention(
                 device,
                 direct_ready=direct_ready,
             )
-        tail_len = tail_k.shape[-2] + 1 - append[5] if append else tail_k.shape[-2]
+        tail_rows = tail_length if tail_length is not None else tail_k.shape[-2]
+        tail_len = tail_rows + 1 - append[5] if append else tail_rows
         tail_stride = tail_k.stride(1)
         mask_tensor = mask if mask is not None else query
         if mask is not None:

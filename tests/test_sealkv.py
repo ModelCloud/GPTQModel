@@ -1554,6 +1554,49 @@ def test_batched_decode_keeps_reserved_tail_after_a_seal():
 
 
 @pytest.mark.cuda
+@torch.inference_mode()
+def test_single_batch_decode_reserves_and_reuses_its_tail():
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils.sealkv import _DenseTail
+
+    torch.manual_seed(51)
+    options = {"device": "cuda", "dtype": torch.bfloat16}
+    query = torch.randn(1, 16, 1, 128, **options) * 0.125
+    if not sealkv_cuda.supported(query):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    config = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    initial = torch.randn(1, 4, 640, 128, **options) * 0.125
+    layer.update(initial, -initial)
+    key, value = (torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(2))
+
+    # Prime the arena, then reserve tail storage on the next decode.
+    layer._decode_attention(query, key, value, None, 128**-0.5)
+    layer._decode_attention(query, key, value, None, 128**-0.5)
+    tail = layer._chunks[-1]
+    assert isinstance(tail, _DenseTail)
+    assert tail.storage is not None
+    storage = tail.storage
+    length = tail.length
+
+    # Later appends write the new token into the reserved allocation instead
+    # of allocating and copying a fresh tail every step.
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+    assert not any(event.key in {"aten::cat", "aten::copy_", "aten::new_empty"} for event in profile.key_averages())
+    tail = layer._chunks[-1]
+    assert tail.storage is storage
+    assert tail.length == length + 1
+    assert tail["k"].shape[-2] == length + 1
+
+    keys, values = layer.materialize()
+    expected = torch.nn.functional.scaled_dot_product_attention(
+        query.float(), keys.float(), values.float(), enable_gqa=True,
+    )
+    torch.testing.assert_close(result.float(), expected, rtol=0.01, atol=0.002)
+
+
+@pytest.mark.cuda
 @pytest.mark.parametrize("batch", [1, 2])
 @torch.inference_mode()
 def test_full_tail_seal_does_not_materialize_a_shifted_tail(batch):
