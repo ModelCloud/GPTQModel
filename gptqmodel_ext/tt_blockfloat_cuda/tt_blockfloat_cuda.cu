@@ -396,8 +396,18 @@ constexpr int PN = 128;
 constexpr int PK = 32;
 constexpr int PTHREADS = 256;
 constexpr int PN_FRAG = 4;   // n-frags per warp (32 columns)
-constexpr int PA_LD = PK + 8;
-constexpr int PB_LD = PK + 8;
+constexpr int PA_LD = PK;
+constexpr int PB_LD = PK;
+
+// Swizzle the 16-byte (8-element) chunks of a shared-memory tile row.  With a
+// 32-element row stride, the two rows a warp writes concurrently would
+// otherwise collide on the same banks, and eight rows read by ``ldmatrix``
+// would repeat bank groups.  XORing the chunk index with bits of the row index
+// keeps every 16-byte access aligned while making both the row-wise writes and
+// the column-wise ``ldmatrix`` reads conflict-free.
+__device__ __forceinline__ int smem_swizzle_col(int row, int col) {
+  return col ^ (((row >> 1) & 3) << 3);
+}
 
 __device__ __forceinline__ uint32_t lsmem(const void* p) {
   return static_cast<uint32_t>(__cvta_generic_to_shared(p));
@@ -489,27 +499,37 @@ __global__ __launch_bounds__(PTHREADS) void linear_mma_kernel(
 
   const int64_t nk = (k + PK - 1) / PK;
 
+  // Swizzled column offsets are fixed per thread: the tile rows accessed by a
+  // thread differ only in multiples of 8/16 rows, which leave the swizzle
+  // bits unchanged.
+  const int load_row = tid >> 2;
+  const int load_col = smem_swizzle_col(load_row, (tid & 3) * 8);
+  const int store_row = tid >> 1;
+  const int store_cb = tid & 1;
+  const int store_col0 = smem_swizzle_col(store_row, store_cb * BLOCK);
+  const int store_col1 = smem_swizzle_col(store_row, store_cb * BLOCK + 8);
+
   // Activation tile: 128 rows x 32 columns, 4 x 16B chunks per row.
   auto load_a = [&](int stage, int64_t kb) {
     const int64_t k0 = kb * PK;
+    const int64_t gk = k0 + (tid & 3) * 8;
 #pragma unroll
     for (int it = 0; it < 2; ++it) {
-      const int idx = tid + it * PTHREADS;      // 0..511
-      const int row = idx >> 2, c = idx & 3;
-      const int64_t gm = m0 + row, gk = k0 + c * 8;
-      cp_async16(lsmem(&As[stage][row][c * 8]), &x[gm * k + gk],
+      const int row = load_row + it * (PTHREADS / 4);
+      const int64_t gm = m0 + row;
+      cp_async16(lsmem(&As[stage][row][load_col]), &x[gm * k + gk],
                  gm < m && gk + 8 <= k);
     }
   };
 
   auto load_b_dense = [&](int stage, int64_t kb) {
     const int64_t k0 = kb * PK;
+    const int64_t gk = k0 + (tid & 3) * 8;
 #pragma unroll
     for (int it = 0; it < 2; ++it) {
-      const int idx = tid + it * PTHREADS;      // 0..511
-      const int row = idx >> 2, c = idx & 3;
-      const int64_t gn = n0 + row, gk = k0 + c * 8;
-      cp_async16(lsmem(&Bs[stage][row][c * 8]), &b_dense[gn * k + gk],
+      const int row = load_row + it * (PTHREADS / 4);
+      const int64_t gn = n0 + row;
+      cp_async16(lsmem(&Bs[stage][row][load_col]), &b_dense[gn * k + gk],
                  gn < n && gk + 8 <= k);
     }
   };
@@ -531,8 +551,7 @@ __global__ __launch_bounds__(PTHREADS) void linear_mma_kernel(
   };
 
   auto store_b = [&](int stage, const uint32_t* packed, int ex) {
-    const int row = tid >> 1;
-    const int cb = tid & 1;
+    const int row = store_row;
     const uint32_t* w = packed;
     // One exponent per block: hoist the power of two out of the 16 datums.
     constexpr int levels = 1 << stored_mantissa_bits(BITS);
@@ -556,11 +575,11 @@ __global__ __launch_bounds__(PTHREADS) void linear_mma_kernel(
         if (i & 1) o[i >> 1] |= h << 16; else o[i >> 1] = h;
       }
     }
-    T* dst = &Bs[stage][row][cb * BLOCK];
+    T* dst0 = &Bs[stage][row][store_col0];
+    T* dst1 = &Bs[stage][row][store_col1];
     if constexpr (sizeof(T) == 2) {
-      uint4* d = reinterpret_cast<uint4*>(dst);
-      d[0] = make_uint4(o[0], o[1], o[2], o[3]);
-      d[1] = make_uint4(o[4], o[5], o[6], o[7]);
+      *reinterpret_cast<uint4*>(dst0) = make_uint4(o[0], o[1], o[2], o[3]);
+      *reinterpret_cast<uint4*>(dst1) = make_uint4(o[4], o[5], o[6], o[7]);
     }
   };
 
@@ -593,16 +612,20 @@ __global__ __launch_bounds__(PTHREADS) void linear_mma_kernel(
     const int a_col = (lane >> 4) << 3;
     const int b_row = lane & 7;
     const int b_col = ((lane >> 3) & 1) << 3;
+    const int a_swz = smem_swizzle_col(a_row, a_col);
+    const int b_swz = smem_swizzle_col(b_row, b_col);
 #pragma unroll
     for (int k16 = 0; k16 < PK; k16 += 16) {
       uint32_t afrag[4][4];
       uint32_t bfrag[PN_FRAG][2];
+      const int ac = k16 == 0 ? a_swz : (a_swz ^ 16);
+      const int bc = k16 == 0 ? b_swz : (b_swz ^ 16);
 #pragma unroll
       for (int i = 0; i < 4; ++i)
-        ldm_x4(afrag[i], lsmem(&As[stage][wm * 64 + i * 16 + a_row][k16 + a_col]));
+        ldm_x4(afrag[i], lsmem(&As[stage][wm * 64 + i * 16 + a_row][ac]));
 #pragma unroll
       for (int j = 0; j < PN_FRAG; ++j)
-        ldm_x2(bfrag[j], lsmem(&Bs[stage][wn * 32 + j * 8 + b_row][k16 + b_col]));
+        ldm_x2(bfrag[j], lsmem(&Bs[stage][wn * 32 + j * 8 + b_row][bc]));
 #pragma unroll
       for (int i = 0; i < 4; ++i)
 #pragma unroll
