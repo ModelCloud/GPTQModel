@@ -159,6 +159,46 @@ def test_decode_agrees_with_portable(dtype):
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("upper,unit", [(False, False), (True, True)])
+def test_triangular_matches_dense_solve(dtype, upper, unit):
+    n = 16
+    torch.manual_seed(2)
+    eye = torch.eye(n, device="cuda", dtype=dtype)
+    strict = torch.tril(torch.randn(n, n, device="cuda", dtype=dtype) * 0.05, -1)
+    if upper:
+        strict = strict.t()
+    system = strict + eye * 2.0
+    if unit:
+        system = system - torch.diag(torch.diag(system)) + eye
+    rhs = torch.randn(n, 12, device="cuda", dtype=dtype)
+    codec, _, _ = _codec(dtype)
+    packed, escapes, exp_base = codec.encode(system)
+    op = nfx_hip.load().triangular28 if dtype == torch.float32 else nfx_hip.load().triangular57
+    got = op(packed, escapes, int(exp_base), rhs, upper, unit)
+    expected = torch.linalg.solve_triangular(system, rhs, upper=upper, unitriangular=unit)
+    tol = 1e-5 if dtype == torch.float32 else 1e-12
+    assert torch.allclose(got, expected, rtol=tol, atol=tol)
+
+
+def test_triangular_bf16_matches_float64_oracle():
+    from gptqmodel_nfx import nf12
+
+    n = 64
+    torch.manual_seed(3)
+    eye = torch.eye(n, device="cuda", dtype=torch.bfloat16)
+    strict = torch.tril(torch.randn(n, n, device="cuda", dtype=torch.bfloat16) * 0.05, -1)
+    system = strict + eye * 2.0
+    rhs = torch.randn(n, 8, device="cuda", dtype=torch.bfloat16)
+    packed, escapes, exp_base = nf12.codec.encode(system)
+    got = nfx_hip.load().triangular12(packed, escapes, int(exp_base), rhs, False, False)
+    oracle = torch.linalg.solve_triangular(
+        system.double(), rhs.double(), upper=False, unitriangular=False
+    )
+    relative = ((got.double() - oracle).norm() / oracle.norm()).item()
+    assert relative < 1e-2, f"relative={relative}"
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("mtile", [1, 2, 4, 8, 16])
 @pytest.mark.parametrize("m", [1, 3, 5, 8, 17])
 def test_linear_matches_dense(dtype, mtile, m):

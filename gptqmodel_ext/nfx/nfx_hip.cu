@@ -71,9 +71,9 @@ __device__ __forceinline__ uint64_t nfx_bits64(const uint64_t* w, uint32_t bit, 
 
 // NF28 groups are 28 bytes: every group start is 4-byte aligned and seven
 // 32-bit words cover the group exactly.
-__device__ __forceinline__ void group28_fast(const uint8_t* __restrict__ g, uint32_t exp_base,
-                                             NfxEscapes<uint32_t> escapes,
-                                             uint32_t* out8) {
+__device__ __forceinline__ void nfx_group28_fast(const uint8_t* __restrict__ g, uint32_t exp_base,
+                                                 NfxEscapes<uint32_t> escapes,
+                                                 uint32_t* out8) {
   const uint32_t* w = reinterpret_cast<const uint32_t*>(g);
   uint32_t meta[NFX_GROUP];
   uint32_t mant[NFX_GROUP];
@@ -99,11 +99,11 @@ __device__ __forceinline__ void group28_fast(const uint8_t* __restrict__ g, uint
 
 // NF57 groups are 57 bytes, so the start is not 8-byte aligned.  Load an
 // aligned 64-byte window that contains the group; clamp it inside the buffer.
-__device__ __forceinline__ void group57_fast(const uint8_t* __restrict__ g,
-                                             const uint8_t* __restrict__ packed,
-                                             int64_t total_bytes, uint32_t exp_base,
-                                             NfxEscapes<uint64_t> escapes,
-                                             uint64_t* out8) {
+__device__ __forceinline__ void nfx_group57_fast(const uint8_t* __restrict__ g,
+                                                 const uint8_t* __restrict__ packed,
+                                                 int64_t total_bytes, uint32_t exp_base,
+                                                 NfxEscapes<uint64_t> escapes,
+                                                 uint64_t* out8) {
   const int64_t off = (int64_t)(g - packed);
   int64_t woff = off & ~(int64_t)7;
   if (total_bytes - woff < 64) {
@@ -179,7 +179,7 @@ __global__ void decode28_kernel(const uint8_t* __restrict__ packed,
   const int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
   if (gid >= groups) return;
   uint32_t bits[NFX_GROUP];
-  group28_fast(packed + gid * NF28_GROUP_BYTES, exp_base, escapes, bits);
+  nfx_group28_fast(packed + gid * NF28_GROUP_BYTES, exp_base, escapes, bits);
   float4* dst = reinterpret_cast<float4*>(out + gid * NFX_GROUP);
   dst[0] = make_float4(__uint_as_float(bits[0]), __uint_as_float(bits[1]),
                        __uint_as_float(bits[2]), __uint_as_float(bits[3]));
@@ -194,7 +194,7 @@ __global__ void decode57_kernel(const uint8_t* __restrict__ packed,
   const int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
   if (gid >= groups) return;
   uint64_t bits[NFX_GROUP];
-  group57_fast(packed + gid * NF57_GROUP_BYTES, packed, total_bytes, exp_base, escapes, bits);
+  nfx_group57_fast(packed + gid * NF57_GROUP_BYTES, packed, total_bytes, exp_base, escapes, bits);
   uint4* dst = reinterpret_cast<uint4*>(out + gid * NFX_GROUP);
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
@@ -228,7 +228,7 @@ __global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __re
   const uint8_t* wrow = packed + n * groups_per_row * NF28_GROUP_BYTES;
   for (int64_t g = (int64_t)wave * kWave + lane; g < groups_per_row; g += kWaves * kWave) {
     uint32_t bits[NFX_GROUP];
-    group28_fast(wrow + g * NF28_GROUP_BYTES, exp_base, escapes, bits);
+    nfx_group28_fast(wrow + g * NF28_GROUP_BYTES, exp_base, escapes, bits);
     const int64_t col = g * NFX_GROUP;
     if (full) {
 #pragma unroll
@@ -310,7 +310,7 @@ __global__ void linear57_native_kernel(const double* __restrict__ x,
   const uint8_t* wrow = packed + n * groups_per_row * NF57_GROUP_BYTES;
   for (int64_t g = (int64_t)wave * kWave + lane; g < groups_per_row; g += kWaves * kWave) {
     uint64_t bits[NFX_GROUP];
-    group57_fast(wrow + g * NF57_GROUP_BYTES, packed, total_bytes, exp_base, escapes, bits);
+    nfx_group57_fast(wrow + g * NF57_GROUP_BYTES, packed, total_bytes, exp_base, escapes, bits);
     const int64_t col = g * NFX_GROUP;
     if (full) {
 #pragma unroll
@@ -392,7 +392,7 @@ __global__ void linear57_dd_kernel(const double* __restrict__ x,
   const uint8_t* wrow = packed + n * groups_per_row * NF57_GROUP_BYTES;
   for (int64_t g = (int64_t)wave * kWave + lane; g < groups_per_row; g += kWaves * kWave) {
     uint64_t bits[NFX_GROUP];
-    group57_fast(wrow + g * NF57_GROUP_BYTES, packed, total_bytes, exp_base, escapes, bits);
+    nfx_group57_fast(wrow + g * NF57_GROUP_BYTES, packed, total_bytes, exp_base, escapes, bits);
     float w0[NFX_GROUP];
     float w1[NFX_GROUP];
 #pragma unroll
