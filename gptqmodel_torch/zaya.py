@@ -138,11 +138,11 @@ class _Router(nn.Module):
 class _ZayaExperts(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.gate = _Router(config, index)
+        self.router = _Router(config, index)
         self.experts = nn.ModuleList(_MLP(config, group) for _ in range(config["experts"]))
 
     def forward(self, hidden, previous):
-        weights, choices, state = self.gate(hidden, previous)
+        weights, choices, state = self.router(hidden, previous)
         # The extra router choice skips the expert branch and has no expert module.
         routed = apply_experts(hidden.flatten(0, 1), self.experts, choices, weights.to(hidden.dtype))
         return routed.reshape_as(hidden), state
