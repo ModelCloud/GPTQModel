@@ -653,3 +653,39 @@ def test_fused_step_falls_back_for_unsupported_shape():
     gate = torch.ones(1, 1, device="cuda")
     state.step(query, key, value, gate, gate)
     assert state._step_backend == "torch"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+@pytest.mark.parametrize("key_dim", [48, 96])
+def test_triton_orthonormalize_non_power_of_two_key_dim(key_dim):
+    if not _triton_ready("cuda"):
+        pytest.skip("Triton is unavailable")
+    from gptqmodel.utils.leapquant_triton import orthonormalize
+
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    cols = 4
+    mat = torch.randn(2, 2, key_dim, cols, generator=generator, dtype=torch.float32).to("cuda")
+    basis = orthonormalize(mat)
+    assert basis is not None
+    gram = torch.matmul(basis.transpose(-2, -1), basis)
+    eye = torch.eye(cols, device="cuda", dtype=torch.float32).expand_as(gram)
+    torch.testing.assert_close(gram, eye, atol=1e-5, rtol=1e-5)
+
+    # Also verify end-to-end LeapQuantState fit parity against Torch for non-power-of-two dims.
+    dense = torch.randn(2, 2, key_dim, 12, generator=generator, dtype=torch.float32).to("cuda") * 0.05
+    native = LeapQuantState(2, 2, key_dim, 12, LeapQuantConfig(bits=8, window=4, rank=2), gate_dim=1, device="cuda")
+    native.quantize_(dense)
+    assert native._fit_backend == "triton"
+
+    reference = LeapQuantState(
+        2, 2, key_dim, 12,
+        LeapQuantConfig(bits=8, window=4, rank=2, use_triton=False),
+        gate_dim=1,
+        device="cuda",
+    )
+    reference.quantize_(dense)
+    assert reference._fit_backend == "torch"
+
+    native_error = (native.dequantize() - dense).norm() / dense.norm()
+    reference_error = (reference.dequantize() - dense).norm() / dense.norm()
+    assert abs(native_error - reference_error).item() < 1e-3
