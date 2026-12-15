@@ -208,13 +208,13 @@ def fit_grid_mlx(
         output_shapes=[(rows, 1)] * 4,
         output_dtypes=[mx.float32] * 4,
     )
-    # ``mx.eval`` blocks until the outputs are materialized, so no separate
-    # queue flush is needed before torch reads the buffers.
     mx.eval(*outputs)
-    from gptqmodel_torch.linalg._bridge import array_to_torch
+    from gptqmodel_torch.linalg._bridge import move_to_torch
 
+    # Metal outputs stay on Metal as a refcounted DLPack view; a host
+    # round-trip here costs ~3x more per call on MPS.
     scale, zero, code_lo, code_hi = (
-        array_to_torch(array, device=x.device, dtype=x.dtype) for array in outputs
+        move_to_torch(array, device=x.device, dtype=x.dtype) for array in outputs
     )
     if not has_limit:
         return scale, zero, None, None
