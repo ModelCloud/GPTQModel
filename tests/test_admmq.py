@@ -772,13 +772,26 @@ def test_pairswap_workspace_keeps_group_metadata_compact():
         weight = module.weight.detach()
         grids = solver._fit_grids(weight)
         initial = solver._project(weight, grids)
-        # Warm up operator allocations before measuring live tensor storage.
-        solver._pairswap(weight, initial, hessian, grids)
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats(weight.device)
-        before = torch.cuda.memory_allocated(weight.device)
-        actual, flips = solver._pairswap(weight, initial, hessian, grids)
-        peak = torch.cuda.max_memory_allocated(weight.device) - before
+        # BLAS workspaces come from the caching allocator and dominate the
+        # peak on ROCm. Keep them out of the measurement so it reflects only
+        # PairSwap's own tensor storage.
+        workspace_sizes = (
+            torch.backends.cuda.cublas_workspace_size(),
+            torch.backends.cuda.cublaslt_workspace_size(),
+        )
+        try:
+            torch.backends.cuda.cublas_workspace_size(0)
+            torch.backends.cuda.cublaslt_workspace_size(0)
+            # Warm up operator allocations before measuring live tensor storage.
+            solver._pairswap(weight, initial, hessian, grids)
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats(weight.device)
+            before = torch.cuda.memory_allocated(weight.device)
+            actual, flips = solver._pairswap(weight, initial, hessian, grids)
+            peak = torch.cuda.max_memory_allocated(weight.device) - before
+        finally:
+            torch.backends.cuda.cublas_workspace_size(workspace_sizes[0])
+            torch.backends.cuda.cublaslt_workspace_size(workspace_sizes[1])
 
     assert flips == 0 and actual is initial
     assert peak < 6 * initial.nbytes

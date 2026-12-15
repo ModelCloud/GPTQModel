@@ -27,6 +27,23 @@ The ROCm default now pins exactly one thing, `expandable_segments:False`.
 Everything else is Torch's own default, so a future Torch allocator change
 reaches ROCm users unless it also needs this exclusion.
 
+## BLAS workspace in peak-memory measurements
+
+PyTorch obtains cuBLAS and hipBLASLt GEMM workspaces from the caching allocator,
+so `torch.cuda.max_memory_allocated()` includes the workspace while the GEMM
+runs. On ROCm the default hipBLASLt workspace is 80 MiB and the rocBLAS
+workspace is 32 MiB, so a 1024x1024 FP32 matmul reports a peak allocation delta
+of about 84 MiB for a 4 MiB output. This is library scratch, not a persistent
+leak. Warming up the same GEMM shape does not remove it from the measured peak:
+the workspace still counts in `max_memory_allocated` during the call, and
+cached workspace blocks can also raise `memory_reserved`.
+
+Memory tests that isolate an algorithm's own tensors around a GEMM should set
+`torch.backends.cuda.cublas_workspace_size(0)` and
+`torch.backends.cuda.cublaslt_workspace_size(0)` for the measured call and
+restore the previous sizes afterwards. Do not treat the library workspace as a
+leak or relax the algorithm's memory bound to cover it.
+
 ## The import-time flow
 
 ```mermaid
