@@ -154,14 +154,14 @@ Modeling code imports framework primitives from
 | `runtime.constants` | image normalization constants and processor file names (`IMAGE_PROCESSOR_NAME`, `PROCESSOR_NAME`, `VIDEO_PROCESSOR_NAME`) |
 | `runtime.io` | `safe_load_json_file` |
 | `runtime.type_validators` | `interval` (validated dataclass field bounds) |
-| `runtime.chat_templates` | `_get_template_variables` (undeclared chat-template variables) |
+| `runtime.chat_templates` | `compile_jinja_template` (sandboxed chat-template compilation) and `_get_template_variables` (undeclared chat-template variables) |
 | `runtime.image_utils` | `ChannelDimension`, `PILImageResampling`, `ImageInput`, `ImageType`, image type predicates, batching and resize helpers, `get_image_size`, `load_image`, preprocessing validation, `SizeDict` (seam) |
 | `runtime.image_transforms` | `to_channel_dimension_format`, `resize`, `rescale`, `pad`/`PaddingMode`, `to_pil_image`, `divide_to_patches`, `split_to_tiles`, `group_images_by_shape`, `reorder_images` |
 | `runtime.image_processing` | processor bases (`BaseImageProcessor`, `TorchvisionBackend`, `PilBackend`, `BaseVideoProcessor`, `ImageProcessingMixin`, `FeatureExtractionMixin`, `SequenceFeatureExtractor`) and size helpers (`get_size_dict`, `convert_to_size_dict`, `is_valid_size_dict`, `select_best_resolution`, `get_patch_output_size`) |
 | `runtime.processing` | processor kwargs TypedDicts (`TextKwargs`, `ImagesKwargs`, `VideosKwargs`, `AudioKwargs`, `ProcessingKwargs`, `OmniModalProcessingKwargs`), `MultiModalData`, `_UNMARKED`, and the `BatchFeature` / `ProcessorMixin` / `OmniModalProcessorMixin` seams |
 | `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`) and the `AddedToken` / `BatchEncoding` / `PreTrainedTokenizerBase` / `PreTrainedTokenizer` / `TokenizersBackend` seams |
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
-| `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers (seam for the JEV decision surface) |
+| `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `ConversionOps`, `PrefixChange`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `apply_renamings`, `build_glob_alternation`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned) |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
