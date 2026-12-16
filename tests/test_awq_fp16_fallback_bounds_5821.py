@@ -28,7 +28,10 @@ BITS = 4
 GROUP_SIZE = 16
 MAX_INT = 2 ** (BITS - 1) - 1
 MIN_INT = -(2 ** (BITS - 1))
-TARGET = "model.layers.0.mlp.down_proj"
+# Upstream checkpoint spelling used by the fixture before GPT-QModel loads it.
+CHECKPOINT_TARGET = "model.layers.0.mlp.down_proj"
+# Canonical GPT-QModel port spelling after the checkpoint rename is applied.
+TARGET = "model.layers.0.mlp.down"
 
 
 class _Stub:
@@ -119,7 +122,9 @@ def _write_tiny_llama(root) -> None:
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).half().eval()
     model.model.layers[0].mlp.up_proj.weight.data.mul_(1e-4)
-    model.get_submodule(TARGET).weight.data[0].copy_(torch.tensor([-60000.0, 60000.0] * 32, dtype=torch.float16))
+    model.get_submodule(CHECKPOINT_TARGET).weight.data[0].copy_(
+        torch.tensor([-60000.0, 60000.0] * 32, dtype=torch.float16)
+    )
     with torch.inference_mode():
         assert model(torch.tensor([list(range(3, 35))])).logits.isfinite().all()
     model.save_pretrained(root)
