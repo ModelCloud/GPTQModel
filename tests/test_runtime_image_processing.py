@@ -32,17 +32,19 @@ from gptqmodel.models.ports import runtime
 from gptqmodel.models.ports.runtime import image_processing as ours
 
 
-def test_seams_preserve_framework_identity():
-    assert runtime.BatchFeature is framework_features.BatchFeature
-    assert runtime.ProcessorMixin is framework_processing.ProcessorMixin
-    assert runtime.OmniModalProcessorMixin is framework_processing.OmniModalProcessorMixin
+def test_seams_preserve_framework_compatibility():
+    assert runtime.BatchFeature is not framework_features.BatchFeature
+    assert issubclass(runtime.ProcessorMixin, framework_processing.ProcessorMixin)
+    assert runtime.ProcessorMixin is not framework_processing.ProcessorMixin
+    assert issubclass(runtime.OmniModalProcessorMixin, framework_processing.OmniModalProcessorMixin)
+    assert runtime.OmniModalProcessorMixin is not framework_processing.OmniModalProcessorMixin
     assert runtime.BaseImageProcessor is framework_utils.BaseImageProcessor
     assert runtime.ImageProcessingMixin is framework_base.ImageProcessingMixin
     assert runtime.TorchvisionBackend is framework_backends.TorchvisionBackend
     assert runtime.PilBackend is framework_backends.PilBackend
     assert runtime.BaseVideoProcessor is framework_video.BaseVideoProcessor
-    assert runtime.FeatureExtractionMixin is framework_features.FeatureExtractionMixin
-    assert runtime.SequenceFeatureExtractor is framework_sequence.SequenceFeatureExtractor
+    assert runtime.FeatureExtractionMixin is not framework_features.FeatureExtractionMixin
+    assert runtime.SequenceFeatureExtractor is not framework_sequence.SequenceFeatureExtractor
     assert runtime.SizeDict is framework_image_utils.SizeDict
 
 

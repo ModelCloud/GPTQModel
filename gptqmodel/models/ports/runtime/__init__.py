@@ -88,6 +88,7 @@ from .configuration import (
     remap_legacy_layer_types,
 )
 from .constants import (
+    FEATURE_EXTRACTOR_NAME,
     IMAGE_PROCESSOR_NAME,
     IMAGENET_DEFAULT_MEAN,
     IMAGENET_DEFAULT_STD,
@@ -117,6 +118,7 @@ from .decorators import (
     merge_with_config_defaults,
 )
 from .distributed import DistributedConfig, DistributedDeviceMesh, prepare_distribute_model
+from .feature_extraction import PushToHubMixin
 from .generation import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -164,6 +166,7 @@ from .generic import (
     is_torch_dtype,
     is_torch_tensor,
     maybe_autocast,
+    to_numpy,
     to_py_obj,
 )
 from .heterogeneity import AmbiguousGlobalPerLayerAttributeError, HeterogeneousConfigMixin
@@ -336,6 +339,7 @@ from .processing import (
     ProcessorMixin,
     TextKwargs,
     VideosKwargs,
+    is_processor,
 )
 from .pytorch_utils import Conv1D, id_tensor_storage, is_conv1d
 from .rope_config import RotaryEmbeddingConfigMixin, rope_config_validation
@@ -470,6 +474,7 @@ __all__ = [
     "BaseVideoProcessor",
     "ChannelDimension",
     "FeatureExtractionMixin",
+    "FEATURE_EXTRACTOR_NAME",
     "ImageInput",
     "ImageType",
     "ImagesKwargs",
@@ -482,6 +487,7 @@ __all__ = [
     "PilBackend",
     "ProcessingKwargs",
     "ProcessorMixin",
+    "PushToHubMixin",
     "Conv1D",
     "is_conv1d",
     "id_tensor_storage",
@@ -590,6 +596,7 @@ __all__ = [
     "is_mistral_common_available",
     "is_num2words_available",
     "is_numpy_array",
+    "is_processor",
     "is_rocm_platform",
     "is_soundfile_available",
     "is_timm_available",
@@ -615,6 +622,7 @@ __all__ = [
     "transformers_version",
     "safe_load_json_file",
     "to_py_obj",
+    "to_numpy",
     "initialization",
     "interval",
     "logging",
