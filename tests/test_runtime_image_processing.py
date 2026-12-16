@@ -34,9 +34,9 @@ from gptqmodel.models.ports.runtime import image_processing as ours
 
 def test_seams_preserve_framework_compatibility():
     assert runtime.BatchFeature is not framework_features.BatchFeature
-    assert issubclass(runtime.ProcessorMixin, framework_processing.ProcessorMixin)
+    assert issubclass(framework_processing.ProcessorMixin, runtime.ProcessorMixin)
     assert runtime.ProcessorMixin is not framework_processing.ProcessorMixin
-    assert issubclass(runtime.OmniModalProcessorMixin, framework_processing.OmniModalProcessorMixin)
+    assert issubclass(framework_processing.OmniModalProcessorMixin, runtime.OmniModalProcessorMixin)
     assert runtime.OmniModalProcessorMixin is not framework_processing.OmniModalProcessorMixin
     assert runtime.BaseImageProcessor is not framework_utils.BaseImageProcessor
     assert runtime.ImageProcessingMixin is not framework_base.ImageProcessingMixin
@@ -148,6 +148,8 @@ def test_ports_do_not_import_processing_bases_from_transformers():
 
 def test_runtime_image_processing_modules_do_not_import_transformers():
     modules = (
+        "gptqmodel/models/ports/runtime/processing.py",
+        "gptqmodel/models/ports/runtime/processor_mixin.py",
         "gptqmodel/models/ports/runtime/image_processing.py",
         "gptqmodel/models/ports/runtime/image_processing_base.py",
         "gptqmodel/models/ports/runtime/image_processing_backends.py",
