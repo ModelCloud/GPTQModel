@@ -960,6 +960,10 @@ class VPTQ:
             raise ValueError(
                 f"VPTQ: `{self.name}` weight contains non-finite values."
             )
+        if not bool(torch.isfinite(hessian).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` Hessian contains non-finite values."
+            )
 
         outlier_size, group_size, group_num = vptq_group_setting(
             columns,
