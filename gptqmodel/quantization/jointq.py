@@ -138,6 +138,11 @@ class _GroupPlan:
     g_idx: torch.Tensor
     num_groups: int
     size: int
+    order: torch.Tensor
+    counts: Tuple[int, ...]
+    offsets: Tuple[int, ...]
+    identity_order: bool
+    uniform: bool
 
     @property
     def device(self) -> torch.device:
@@ -164,28 +169,87 @@ def _build_group_plan(g_idx: torch.Tensor, num_groups: int) -> _GroupPlan:
     if g_idx.numel() == 0:
         raise ValueError("JointQ: the quantizer returned an empty column layout.")
     g_idx = g_idx.to(torch.int64)
-    if int(g_idx.min()) < 0 or int(g_idx.max()) >= num_groups:
+    # Validate and lay out the groups on the host in one transfer. Reading
+    # min/max/count scalars directly from a device tensor synchronizes the
+    # device once per read.
+    g_idx_cpu = g_idx.detach().cpu()
+    minimum = int(g_idx_cpu.min())
+    maximum = int(g_idx_cpu.max())
+    if minimum < 0 or maximum >= num_groups:
         raise ValueError(
             f"JointQ: `g_idx` values must lie in [0, {num_groups}); "
-            f"observed [{int(g_idx.min())}, {int(g_idx.max())}]."
+            f"observed [{minimum}, {maximum}]."
         )
-    counts = torch.bincount(g_idx, minlength=num_groups)
-    if int(counts.sum()) != g_idx.numel():
+    counts = torch.bincount(g_idx_cpu, minlength=num_groups)
+    counts_list = tuple(int(count) for count in counts.tolist())
+    if sum(counts_list) != g_idx_cpu.numel():
         raise ValueError("JointQ: `g_idx` does not cover every input column.")
-    if int((counts == 0).sum()) != 0:
+    if any(count == 0 for count in counts_list):
         raise ValueError("JointQ: `g_idx` leaves an empty group.")
-    order = torch.argsort(g_idx, stable=True)
-    offsets = torch.cumsum(counts, 0) - counts
+    offsets_list = []
+    running = 0
+    for count in counts_list:
+        offsets_list.append(running)
+        running += count
+    order_cpu = torch.argsort(g_idx_cpu, stable=True)
+    order = order_cpu.to(g_idx.device)
     columns = tuple(
-        order[int(offset): int(offset) + int(count)]
-        for offset, count in zip(offsets.tolist(), counts.tolist())
+        order[offset: offset + count]
+        for offset, count in zip(offsets_list, counts_list)
     )
     return _GroupPlan(
         columns=columns,
         g_idx=g_idx,
         num_groups=num_groups,
-        size=int(counts.max()),
+        size=max(counts_list),
+        order=order,
+        counts=counts_list,
+        offsets=tuple(offsets_list),
+        identity_order=bool(
+            torch.equal(
+                order_cpu,
+                torch.arange(g_idx_cpu.numel(), dtype=torch.int64),
+            )
+        ),
+        uniform=len(set(counts_list)) == 1,
     )
+
+
+def _group_hessian_block(
+    hessian: torch.Tensor,
+    plan: _GroupPlan,
+    group_index: int,
+) -> torch.Tensor:
+    """Return the Hessian submatrix for one group without redundant copies."""
+
+    if plan.identity_order:
+        offset = plan.offsets[group_index]
+        count = plan.counts[group_index]
+        return hessian[offset: offset + count, offset: offset + count]
+    columns = plan.columns[group_index]
+    return hessian.index_select(0, columns).index_select(1, columns)
+
+
+def _group_hessian_blocks(
+    hessian: torch.Tensor,
+    plan: _GroupPlan,
+) -> Tuple[torch.Tensor, ...]:
+    return tuple(
+        _group_hessian_block(hessian, plan, group_index)
+        for group_index in range(plan.num_groups)
+    )
+
+
+def _select_group_columns(
+    tensor: torch.Tensor,
+    plan: _GroupPlan,
+    group_index: int,
+) -> torch.Tensor:
+    if plan.identity_order:
+        offset = plan.offsets[group_index]
+        count = plan.counts[group_index]
+        return tensor[:, offset: offset + count]
+    return tensor.index_select(1, plan.columns[group_index])
 
 
 def _codes_from_reconstruction(
@@ -569,36 +633,90 @@ def _joint_scale_solve(
     total = weight.shape[0]
     num_groups = plan.num_groups
     columns = plan.columns
+    order = plan.order
+    identity_order = plan.identity_order
+    uniform = plan.uniform
     out_scales = scales.clone()
     out_phi = torch.empty(total, dtype=dtype, device=weight.device)
     for start in range(0, total, row_chunk):
         stop = min(start + row_chunk, total)
+        rows = stop - start
         weight_chunk = weight[start:stop]
         codes_chunk = codes[start:stop]
         scale_chunk = scales[start:stop]
         centered = codes_chunk.to(dtype) - zero
-        centered_groups = [centered.index_select(1, cols) for cols in columns]
+        centered_grouped = (
+            centered if identity_order else centered.index_select(1, order)
+        )
+        centered_groups = tuple(
+            centered_grouped[:, offset: offset + count]
+            for offset, count in zip(plan.offsets, plan.counts)
+        )
         reconstruction = _dequantize(codes_chunk, scale_chunk, zero, plan)
         phi_old = _row_objectives(weight_chunk, reconstruction, hessian)
         hessian_weight = weight_chunk @ hessian  # [rows, p]
-        rhs = torch.empty((stop - start, num_groups), dtype=dtype, device=weight.device)
+        hessian_weight_grouped = (
+            hessian_weight
+            if identity_order
+            else hessian_weight.index_select(1, order)
+        )
+        if uniform:
+            group_size = plan.size
+            centered_3d = centered_grouped.view(rows, num_groups, group_size)
+            weighted_3d = hessian_weight_grouped.view(rows, num_groups, group_size)
+            rhs = (centered_3d * weighted_3d).sum(dim=2)
+        else:
+            centered_3d = None
+            rhs = torch.stack(
+                [
+                    (
+                        centered_groups[group_index]
+                        * hessian_weight_grouped[:, offset: offset + count]
+                    ).sum(dim=1)
+                    for group_index, (offset, count) in enumerate(
+                        zip(plan.offsets, plan.counts)
+                    )
+                ],
+                dim=1,
+            )
         gram = torch.empty(
-            (stop - start, num_groups, num_groups), dtype=dtype, device=weight.device
+            (rows, num_groups, num_groups), dtype=dtype, device=weight.device
         )
-        for group_index, group_columns in enumerate(columns):
-            rhs[:, group_index] = (
-                centered_groups[group_index]
-                * hessian_weight.index_select(1, group_columns)
-            ).sum(dim=1)
-            projection = centered_groups[group_index] @ hessian.index_select(0, group_columns)
-            for other_index, other_columns in enumerate(columns):
-                gram[:, group_index, other_index] = (
-                    projection.index_select(1, other_columns)
-                    * centered_groups[other_index]
-                ).sum(dim=1)
-        active = torch.stack(
-            [group.ne(0).any(dim=1) for group in centered_groups], dim=1
-        )
+        if uniform:
+            for group_index, group_columns in enumerate(columns):
+                if identity_order:
+                    offset = plan.offsets[group_index]
+                    hessian_rows = hessian[offset: offset + plan.size]
+                else:
+                    hessian_rows = hessian.index_select(0, group_columns)
+                projection = centered_groups[group_index] @ hessian_rows
+                if not identity_order:
+                    projection = projection.index_select(1, order)
+                gram[:, group_index, :] = (
+                    projection.view(rows, num_groups, plan.size) * centered_3d
+                ).sum(dim=2)
+            active = centered_3d.ne(0).any(dim=2)
+        else:
+            for group_index, group_columns in enumerate(columns):
+                if identity_order:
+                    offset = plan.offsets[group_index]
+                    count = plan.counts[group_index]
+                    hessian_rows = hessian[offset: offset + count]
+                else:
+                    hessian_rows = hessian.index_select(0, group_columns)
+                projection = centered_groups[group_index] @ hessian_rows
+                if not identity_order:
+                    projection = projection.index_select(1, order)
+                for other_index, (offset, count) in enumerate(
+                    zip(plan.offsets, plan.counts)
+                ):
+                    gram[:, group_index, other_index] = (
+                        projection[:, offset: offset + count]
+                        * centered_groups[other_index]
+                    ).sum(dim=1)
+            active = torch.stack(
+                [group.ne(0).any(dim=1) for group in centered_groups], dim=1
+            )
         gram = gram * active.unsqueeze(2) * active.unsqueeze(1)
         gram = gram + torch.diag_embed((~active).to(dtype))
         rhs = rhs * active.to(dtype)
@@ -639,12 +757,12 @@ def _clip_candidate(
     codes = torch.zeros((rows, columns), dtype=torch.int64, device=weight.device)
     scales = torch.zeros((rows, plan.num_groups), dtype=dtype, device=weight.device)
     for group_index, group_columns in enumerate(plan.columns):
-        group_weight = weight.index_select(1, group_columns)
+        group_weight = _select_group_columns(weight, plan, group_index)
         scale = group_weight.abs().amax(dim=1) / max(zero - 1.0, 1.0)
         scale = scale.clamp_min(1e-8)
         initial = torch.round(group_weight / scale.unsqueeze(1)).clamp_(-zero, zero - 1)
         initial = (initial + zero).to(torch.int64)
-        hessian_block = hessian.index_select(0, group_columns).index_select(1, group_columns)
+        hessian_block = _group_hessian_block(hessian, plan, group_index)
         energy = group_weight @ hessian_block.T
         group_codes, group_scale = _integer_search(
             energy,
@@ -688,6 +806,7 @@ def _local_search(
     # change the current codes or scales.
     reconstruction = _dequantize(codes, scales, zero, plan)
     phi = _row_objectives(weight, reconstruction, hessian)
+    hessian_blocks = _group_hessian_blocks(hessian, plan)
     active = torch.ones(rows, dtype=torch.bool, device=weight.device)
     passes = 0
     for _ in range(max_passes):
@@ -695,13 +814,18 @@ def _local_search(
         previous_phi = phi.clone()
         mu = torch.zeros(rows, dtype=torch.int64, device=weight.device)
         for group_index, group_columns in enumerate(plan.columns):
-            hessian_block = hessian.index_select(0, group_columns).index_select(1, group_columns)
+            hessian_block = hessian_blocks[group_index]
             difference = weight - reconstruction
-            energy = difference @ hessian.index_select(1, group_columns)
-            energy = energy + reconstruction.index_select(1, group_columns) @ hessian_block
+            energy = difference @ _select_group_columns(hessian, plan, group_index)
+            energy = (
+                energy
+                + _select_group_columns(reconstruction, plan, group_index)
+                @ hessian_block
+            )
+            current = _select_group_columns(codes, plan, group_index)
             group_codes, group_scale = _integer_search(
                 energy,
-                codes.index_select(1, group_columns),
+                current,
                 hessian_block,
                 zero=zero,
                 max_code=max_code,
@@ -709,18 +833,19 @@ def _local_search(
                 stall_fraction=stall_fraction,
                 iteration_cap=iteration_cap,
             )
-            current = codes.index_select(1, group_columns)
             moved = (group_codes != current).any(dim=1)
             # Algorithm 1 installs group proposals only if an integer moved
             # in at least one row. Otherwise the joint refit owns scale updates.
-            if bool(moved.any()):
-                changed = moved | (group_scale != scales[:, group_index])
-                changed_rows = changed.nonzero(as_tuple=False).squeeze(1)
+            changed = moved | (
+                (group_scale != scales[:, group_index]) & moved.any()
+            )
+            changed_rows = changed.nonzero(as_tuple=False).squeeze(1)
+            if changed_rows.numel():
+                changed_current = current.index_select(0, changed_rows)
+                changed_codes = group_codes.index_select(0, changed_rows)
+                changed_scale = group_scale.index_select(0, changed_rows).unsqueeze(1)
                 updated = reconstruction.index_select(0, changed_rows)
-                group_values = (
-                    (group_codes.index_select(0, changed_rows).to(weight.dtype) - zero)
-                    * group_scale.index_select(0, changed_rows).unsqueeze(1)
-                )
+                group_values = (changed_codes.to(weight.dtype) - zero) * changed_scale
                 updated[:, group_columns] = group_values
                 updated_phi = _row_objectives(
                     weight.index_select(0, changed_rows), updated, hessian
@@ -728,21 +853,33 @@ def _local_search(
                 # The curvature guard can return a zero scale for a
                 # nonzero group. Check the true objective before committing.
                 accept = updated_phi <= phi.index_select(0, changed_rows)
-                accepted_indices = accept.nonzero(as_tuple=False).squeeze(1)
-                accepted_rows = changed_rows.index_select(0, accepted_indices)
-                row_index = accepted_rows.unsqueeze(1)
+                row_index = changed_rows.unsqueeze(1)
                 column_index = group_columns.unsqueeze(0)
-                codes[row_index, column_index] = group_codes.index_select(0, accepted_rows)
-                scales[accepted_rows, group_index] = group_scale.index_select(0, accepted_rows)
-                mu[accepted_rows] += 1
-                phi[accepted_rows] = updated_phi.index_select(0, accepted_indices)
-                reconstruction[row_index, column_index] = group_values.index_select(0, accepted_indices)
+                codes[row_index, column_index] = torch.where(
+                    accept.unsqueeze(1), changed_codes, changed_current
+                )
+                current_scales = scales[changed_rows, group_index]
+                scales[changed_rows, group_index] = torch.where(
+                    accept, changed_scale.squeeze(1), current_scales
+                )
+                mu[changed_rows] = (
+                    mu.index_select(0, changed_rows) + accept.to(mu.dtype)
+                )
+                phi[changed_rows] = torch.where(
+                    accept, updated_phi, phi.index_select(0, changed_rows)
+                )
+                old_group_values = reconstruction.index_select(
+                    0, changed_rows
+                ).index_select(1, group_columns)
+                reconstruction[row_index, column_index] = torch.where(
+                    accept.unsqueeze(1), group_values, old_group_values
+                )
         selected = active & (
             (mu > re_solve_high * num_groups) | (mu < re_solve_low * num_groups)
         )
-        has_selected_rows = bool(selected.any())
+        selected_rows = selected.nonzero(as_tuple=False).squeeze(1)
+        has_selected_rows = selected_rows.numel() > 0
         if has_selected_rows:
-            selected_rows = selected.nonzero(as_tuple=False).squeeze(1)
             new_scales, new_phi = _joint_scale_solve(
                 weight.index_select(0, selected_rows),
                 codes.index_select(0, selected_rows),

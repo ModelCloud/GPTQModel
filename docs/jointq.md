@@ -229,6 +229,43 @@ The tail with fewer than `_INTEGER_SEARCH_BLOCK` rounds left runs
 and clears the round's moves, so the block returns the same codes, scale and
 cache as the original early exit.
 
+### Group-plan and Gram construction
+
+The group plan and joint scale solve run once per candidate and again at each
+local-search pass, so repeated device reads and Hessian gathers dominate small
+groups. The plan validates `g_idx` on the host in one transfer, caches group
+offsets and the grouped column order, and reuses contiguous Hessian views when
+the layout is already in natural order.
+
+| Area | Before | After |
+| --- | --- | --- |
+| Group-plan validation | Read `g_idx` bounds, counts, and empty groups as separate device scalars (`_build_group_plan`) | Copy `g_idx` to the host once, validate and sort there, then move the grouped order back to the device |
+| Local-search decisions | `bool(moved.any())`, `changed.nonzero()`, `accept.nonzero()`, `bool(selected.any())`, and `selected.nonzero()` per group/pass | One `changed.nonzero()` per group and one `selected.nonzero()` per pass; accepted rows use masked updates |
+| Joint scale solve | Per-row-chunk Python double loop with `hessian.index_select`, `projection.index_select`, and per-pair Gram assignment | Cache grouped layout and Hessian slices; batch the Gram block multiply and reduction across groups |
+| Results | - | Bit-identical on CPU and CUDA for uniform, permuted, and irregular group layouts |
+
+The local-search loop still resolves the per-group changed-row list and the
+per-pass refit list on the host, but no longer performs a separate
+`moved.any()` decision or an accepted-row `nonzero()` gather:
+
+```mermaid
+flowchart TD
+    A["Group proposal: integer search"] --> B["changed = moved or scale differs"]
+    B --> C["changed_rows = changed.nonzero()"]
+    C --> D{"changed_rows empty?"}
+    D -- Yes --> H["Next group"]
+    D -- No --> E["Evaluate row objective and accept mask"]
+    E --> F["Masked code, scale, mu, phi, reconstruction update"]
+    F --> H
+    H --> I{"All groups done?"}
+    I -- No --> A
+    I -- Yes --> J["selected_rows = selected.nonzero()"]
+    J --> K{"selected_rows empty?"}
+    K -- Yes --> L["Check active-row fraction"]
+    K -- No --> M["_joint_scale_solve on selected rows"]
+    M --> L
+```
+
 ## Flow
 
 The module looper passes the compiled projection roles to the JointQ task.
