@@ -167,6 +167,8 @@ Modeling code imports framework primitives from
 | `runtime.processing` | processor kwargs TypedDicts (`TextKwargs`, `ImagesKwargs`, `VideosKwargs`, `AudioKwargs`, `ProcessingKwargs`, `OmniModalProcessingKwargs`), `MultiModalData`, `_UNMARKED`, and the `BatchFeature` / `ProcessorMixin` / `OmniModalProcessorMixin` seams |
 | `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`) and the `AddedToken` / `BatchEncoding` / `PreTrainedTokenizerBase` / `PreTrainedTokenizer` / `TokenizersBackend` seams |
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
+| `runtime.rope_config` | package-owned `RotaryEmbeddingConfigMixin` (`standardize_rope_params`, `validate_rope`, `convert_rope_params_to_dict`) and `rope_config_validation` |
+| `runtime.heterogeneity` | package-owned `HeterogeneousConfigMixin` and `AmbiguousGlobalPerLayerAttributeError` (per-layer config overrides) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
 | `runtime.distributed` | `DistributedConfig` (parallel sizes and sharding plans), `DistributedDeviceMesh`, `initialize_distributed_mesh` and `prepare_distribute_model` (package-owned mesh creation) |
 | `runtime.distributed_apply` | package-owned parallel-plan resolution (`resolve_parallel_plans`) and `maybe_distribute_model` orchestration; applying the resolved tensor/expert/pipeline/FSDP plans still delegates lazily to the framework parallel modules until they are ported |
