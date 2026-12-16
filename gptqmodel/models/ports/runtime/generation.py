@@ -9,9 +9,9 @@ configuration objects and ``CompileConfig`` are package-owned in
 :mod:`runtime.generation_config`; the generate output dataclasses and union
 are package-owned in :mod:`runtime.generation_outputs`. The continuous-batching
 configuration is package-owned in :mod:`runtime.generation_config` with a
-compatibility subclass here. The decode loop (``GenerationMixin``) and the
-paged-attention cache remain framework-owned until generation itself is
-package-owned.
+compatibility subclass here. The decode loop (``GenerationMixin``) remains
+framework-owned until generation itself is package-owned; the paged-attention
+cache is package-owned in :mod:`runtime.paged_attention_cache`.
 """
 
 from transformers.generation import (
@@ -20,7 +20,6 @@ from transformers.generation import (
 from transformers.generation import (
     GenerationMixin,
 )
-from transformers.generation.continuous_batching.cache import PagedAttentionCache
 
 from .generation_config import (
     CompileConfig,
@@ -64,6 +63,7 @@ from .generation_primitives import (
     WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
 )
+from .paged_attention_cache import PagedAttentionCache
 
 
 class ContinuousBatchingConfig(_PackageContinuousBatchingConfig, _FrameworkContinuousBatchingConfig):
