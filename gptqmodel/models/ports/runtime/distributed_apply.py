@@ -5,8 +5,8 @@
 Adapted from ``transformers.distributed.mixin`` (Apache-2.0, Copyright 2026
 The HuggingFace Team). Plan validation, wildcard expansion and the
 ``maybe_distribute_model`` orchestration live here; applying the resolved
-tensor, expert, pipeline and FSDP plans still delegates to the framework's
-parallelism functions until those are ported.
+pipeline, tensor, expert and FSDP plans is package-owned in
+``distributed_pipeline``, ``distributed_parallel`` and ``distributed_fsdp``.
 """
 
 from __future__ import annotations
@@ -14,65 +14,30 @@ from __future__ import annotations
 from itertools import chain
 
 import pcre
-import torch
 
 from .conversion_utils import build_glob_alternation
 from .distributed import DistributedConfig, DistributedDeviceMesh
+from .distributed_fsdp import (
+    ALL_FSDP_STYLES,
+    _resolve_tied_embed_lm_head_plan,
+    apply_fully_sharded_data_parallelism,
+)
+from .distributed_parallel import (
+    ALL_PARALLEL_STYLES,
+    _get_parameter_plan,
+    _get_torch_distributed_rank,
+    apply_expert_parallelism,
+    apply_tensor_parallelism,
+    replace_layer_number_by_wildcard,
+)
+from .distributed_pipeline import apply_pipeline_parallelism
 from .logging import get_logger
 
 
 logger = get_logger(__name__)
 
-# Parallel styles registered by the framework's tensor/expert parallel modules
-# in Transformers 5.26. Kept as an explicit tuple so validation does not import
-# the framework; a test compares it against the framework registry.
-_ALL_PARALLEL_STYLES = (
-    "embedding_rowwise",
-    "embedding_colwise",
-    "colwise_gather_output",
-    "colwise_rep",
-    "colwise",
-    "unit_colwise",
-    "rowwise",
-    "unit_rowwise",
-    "rowwise_split_input",
-    "rowwise_rep",
-    "packed_colwise",
-    "packed_rowwise",
-    "sequence_parallel",
-    "replicated_with_grad_allreduce",
-    "mla_kv_a_proj",
-    "all_reduce",
-    "moe_tp_experts",
-    "local_params",
-    "replicate",
-    "grouped_gemm",
-    "ep_dispatch_experts",
-)
-
-# FSDP plan styles: whether a module frees its full weight after forward
-# (and re-gathers it for backward) or keeps it.
-_ALL_FSDP_STYLES = ("free_full_weight", "keep_full_weight")
-
-
-def _get_torch_distributed_rank() -> int:
-    if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
-        return 0
-    return torch.distributed.get_rank()
-
-
-def replace_layer_number_by_wildcard(name: str) -> str:
-    """Replace ``.0.`` style layer indices with ``.*.`` wildcards."""
-    return pcre.sub(r"\.\d+(\.|$)", lambda match: ".*" + match.group(1), name)
-
-
-def _get_parameter_plan(parameter_name: str, plan: dict[str, str], is_weight: bool = True) -> str | None:
-    generic_param_name = replace_layer_number_by_wildcard(parameter_name)
-    if generic_param_name in plan:
-        return plan[generic_param_name]
-    if is_weight and "." in generic_param_name and (module_name := generic_param_name.rsplit(".", 1)[0]) in plan:
-        return plan[module_name]
-    return None
+_ALL_PARALLEL_STYLES = ALL_PARALLEL_STYLES
+_ALL_FSDP_STYLES = ALL_FSDP_STYLES
 
 
 def _validate_parallel_plan(
@@ -112,37 +77,6 @@ def _expand_parallel_plan(model, plan: dict[str, str]) -> dict[str, str]:
             if module_style is not None:
                 expanded_plan[module_name] = module_style
     return expanded_plan
-
-
-def _get_input_output_embeddings(model):
-    input_embed = None
-    output_head = None
-    if hasattr(model, "get_input_embeddings"):
-        input_embed = model.get_input_embeddings()
-    if hasattr(model, "get_output_embeddings"):
-        output_head = model.get_output_embeddings()
-    return input_embed, output_head
-
-
-def _resolve_tied_embed_lm_head_plan(fsdp_plan: dict[str, str], model) -> dict[str, str]:
-    tied_keys = getattr(model, "all_tied_weights_keys", None) or {}
-    if not tied_keys:
-        return fsdp_plan
-
-    input_embed, output_head = _get_input_output_embeddings(model)
-    name_by_module = {module: name for name, module in model.named_modules()}
-    embed_module = name_by_module.get(input_embed)
-    head_module = name_by_module.get(output_head)
-
-    if embed_module is None or head_module is None:
-        return fsdp_plan
-
-    adapted_plan = fsdp_plan.copy()
-    adapted_plan.pop(embed_module, None)
-    if fsdp_plan.get(head_module) == "keep_full_weight":
-        adapted_plan.pop(head_module, None)
-        adapted_plan[embed_module] = "keep_full_weight"
-    return adapted_plan
 
 
 def resolve_parallel_plans(
@@ -231,30 +165,20 @@ def maybe_distribute_model(
     tp_plan, ep_plan, fsdp_plan = resolve_parallel_plans(model, distributed_config)
 
     if distributed_config.pp_size > 1:
-        # The apply helpers are still framework-owned; importing them lazily keeps
-        # the dependency off the import path until distributed loading is used.
-        from transformers.distributed.pipeline_parallel import apply_pipeline_parallelism
-
         model = apply_pipeline_parallelism(model, mesh_manager.get_mesh("pp"))
 
     if distributed_config.tp_size > 1:
-        from transformers.distributed.tensor_parallel import apply_tensor_parallelism
-
         model = apply_tensor_parallelism(model, mesh_manager.get_mesh("tp"), tp_plan)
 
     if distributed_config.ep_size > 1:
         tp_mesh = mesh_manager.get_mesh("tp")
         ep_mesh = mesh_manager.get_mesh("ep")
         if "ep_dispatch_experts" in ep_plan.values():
-            from transformers.distributed.expert_parallel import apply_expert_parallelism
-
             model = apply_expert_parallelism(
                 model, ep_mesh, tp_mesh, ep_plan, ep_implementation=distributed_config.ep_implementation
             )
 
     if distributed_config.dp_size > 1:
-        from transformers.distributed.fsdp import apply_fully_sharded_data_parallelism
-
         model = apply_fully_sharded_data_parallelism(model, mesh_manager, fsdp_plan, ep_plan)
 
     return model
