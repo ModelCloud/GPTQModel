@@ -833,7 +833,40 @@ def test_pairswap_bounds_host_reads_per_batch(device, improves):
     # The dispatcher also exposes the implicit scalar conversions made by
     # indexing a tensor with a 0-D tensor. A Python item() wrapper misses them.
     reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
-    assert reads == 2  # One gain per batch and one flip count per solve.
+    assert reads == 2  # One round-activity read and one flip count per solve.
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_bounds_host_reads_per_round(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    # Every pair improves toward the target, so each batch applies and both
+    # rounds run. Only the per-round activity check and the final flip count
+    # may read a scalar from the device.
+    weight = torch.full((1, 32), 3.5, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(32, device=device)
+    scale = torch.ones((1, 1), device=device)
+    grid = _Grid(0, 32, scale, torch.zeros_like(scale), None, None, 7)
+    config = _small_config(
+        group_size=-1,
+        pairswap_mode="always",
+        pairswap_rounds=2,
+        pairswap_batch=4,
+        pairswap_pairs=2,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, [grid])
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual, flips = solver._pairswap(weight, initial.clone(), hessian, [grid])
+
+    assert flips == expected_flips == 8
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads == int(config.pairswap_rounds) + 1
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")

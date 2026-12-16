@@ -107,6 +107,53 @@ def test_round_e2m1_midpoints_are_round_to_nearest_even():
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32))
+def test_round_e2m1_threshold_neighbors_and_saturation(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
+    midpoints = torch.tensor(
+        (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0), dtype=dtype, device=device
+    )
+    below = torch.nextafter(midpoints, torch.full_like(midpoints, float("-inf")))
+    above = torch.nextafter(midpoints, torch.full_like(midpoints, float("inf")))
+    # Exact midpoints round to the even E2M1 code; neighbors take the adjacent
+    # level, and magnitudes beyond six saturate.
+    expected_at = torch.tensor(
+        (0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0), dtype=dtype, device=device
+    )
+    expected_below = torch.tensor(
+        (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0), dtype=dtype, device=device
+    )
+    expected_above = torch.tensor(
+        (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0), dtype=dtype, device=device
+    )
+    saturation = torch.tensor(
+        (-float("inf"), -7.0, -6.0, -0.0, 0.0, 6.0, 7.0, float("inf")),
+        dtype=dtype,
+        device=device,
+    )
+
+    values = torch.cat((midpoints, below, above, saturation))
+    expected = torch.cat(
+        (
+            expected_at,
+            expected_below,
+            expected_above,
+            torch.tensor(
+                (-6.0, -6.0, -6.0, -0.0, 0.0, 6.0, 6.0, 6.0),
+                dtype=dtype,
+                device=device,
+            ),
+        )
+    )
+
+    for rounded in (round_e2m1(values), _e2m1_values_finite(values)):
+        assert torch.equal(rounded, expected)
+        assert torch.equal(rounded.signbit(), expected.signbit())
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
 @pytest.mark.parametrize("selector", ("rtn", "max", "schur_replay"))
 def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
     from gptqmodel.quantization.nvfp4 import _quantize_rtn, dequantize_nvfp4

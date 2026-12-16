@@ -117,8 +117,8 @@ def test_gptq_agq_tiny_moe_roundtrip(tmp_path: Path):
     assert model.quantize_config.moequant.agq is True
 
     rows = {str(row["module"]): row for row in model.quant_log}
-    assert "mlp.experts.0.gate_proj" in rows
-    assert "mlp.experts.0.down_proj" in rows
+    assert "mlp.experts.0.gate" in rows
+    assert "mlp.experts.0.down" in rows
 
     saved = tmp_path / "agq"
     model.save(str(saved))
@@ -232,9 +232,9 @@ def test_gptq_agq_changes_only_routed_expert_packing(tmp_path: Path):
             backend=BACKEND.TORCH,
         )
         expert = model.model.get_submodule(
-            "model.layers.0.mlp.experts.0.gate_proj"
+            "model.layers.0.mlp.experts.0.gate"
         )
-        dense = model.model.get_submodule("model.layers.0.self_attn.q_proj")
+        dense = model.model.get_submodule("model.layers.0.self_attn.q")
         return (
             expert.qweight.detach().clone(),
             dense.qweight.detach().clone(),

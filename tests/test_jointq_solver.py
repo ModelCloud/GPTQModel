@@ -67,6 +67,37 @@ def test_group_plan_rejects_missing_and_empty_groups():
         _build_group_plan(torch.tensor([0, 3], dtype=torch.int32), 3)
 
 
+def test_group_plan_avoids_cuda_scalar_reads(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    g_idx = torch.tensor([2, 0, 2, 1, 0, 2, 1, 1], dtype=torch.int32, device="cuda")
+    original_int = torch.Tensor.__int__
+    original_tolist = torch.Tensor.tolist
+
+    def guarded_int(tensor):
+        if tensor.is_cuda:
+            raise AssertionError("group plan read a CUDA scalar with int()")
+        return original_int(tensor)
+
+    def guarded_tolist(tensor):
+        if tensor.is_cuda:
+            raise AssertionError("group plan read a CUDA tensor with tolist()")
+        return original_tolist(tensor)
+
+    monkeypatch.setattr(torch.Tensor, "__int__", guarded_int)
+    monkeypatch.setattr(torch.Tensor, "tolist", guarded_tolist)
+
+    plan = _build_group_plan(g_idx, 3)
+
+    assert plan.device.type == "cuda"
+    assert [column.cpu().tolist() for column in plan.columns] == [
+        [1, 4],
+        [3, 6, 7],
+        [0, 2, 5],
+    ]
+
+
 def test_codes_from_reconstruction_mirrors_the_packer():
     plan = _build_group_plan(torch.tensor([0, 0, 1, 1], dtype=torch.int32), 2)
     scales = torch.tensor([[0.5, 2.0]])
@@ -274,6 +305,38 @@ def test_joint_scale_solve_zeros_inactive_groups():
     assert reconstruction[0, 2].item() == 0.0 and reconstruction[0, 3].item() == 0.0
 
 
+def test_joint_scale_solve_reuses_group_layout():
+    torch.manual_seed(31)
+    rows, columns, num_groups = 16, 32, 4
+    g_idx = torch.arange(columns, dtype=torch.int32) // (columns // num_groups)
+    plan = _build_group_plan(g_idx, num_groups)
+    weight = torch.rand(rows, columns, dtype=torch.float64) + 0.1
+    hessian = torch.eye(columns, dtype=torch.float64)
+    codes = torch.randint(9, 16, (rows, columns), dtype=torch.int64)
+    scales = torch.rand(rows, num_groups, dtype=torch.float64) + 0.1
+    kwargs = {
+        "tolerance": 1e-12,
+        "nsamples": 16,
+        "scale_bound": 65504.0,
+        "row_chunk": 8,
+    }
+
+    _joint_scale_solve(weight, codes, scales, hessian, plan, 8.0, **kwargs)
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU]
+    ) as profile:
+        _joint_scale_solve(weight, codes, scales, hessian, plan, 8.0, **kwargs)
+
+    selects = sum(
+        event.count
+        for event in profile.key_averages()
+        if event.key == "aten::index_select"
+    )
+    # Only the two scale expansions per row chunk remain; Hessian group slices
+    # and Gram blocks come from the cached plan layout.
+    assert selects <= 2 * ((rows + 7) // 8)
+
+
 def test_joint_scale_solve_keeps_previous_scale_for_negative_solution():
     weight = torch.tensor([[1.0, -2.0]], dtype=torch.float64)
     hessian = torch.eye(2, dtype=torch.float64)
@@ -438,6 +501,65 @@ def test_local_search_rebuilds_the_layer_once_regardless_of_group_count(monkeypa
         scale_bound=8190.0,
     )
     assert calls == [rows * columns]
+
+
+def test_local_search_avoids_per_group_host_decisions(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    torch.manual_seed(20261216)
+    rows, columns, group_size = 64, 64, 16
+    num_groups = columns // group_size
+    g_idx = torch.arange(columns, device="cuda", dtype=torch.int32) // group_size
+    plan = _build_group_plan(g_idx, num_groups)
+    weight = torch.randn(rows, columns, device="cuda", dtype=torch.float64)
+    hessian = torch.randn(columns, columns, device="cuda", dtype=torch.float64)
+    hessian = hessian @ hessian.T + 0.5 * torch.eye(
+        columns, device="cuda", dtype=torch.float64
+    )
+    codes = torch.randint(
+        0, 16, (rows, columns), device="cuda", dtype=torch.int64
+    )
+    scales = torch.rand(rows, num_groups, device="cuda", dtype=torch.float64) + 0.05
+    max_passes = 2
+    calls = {"bool": 0, "nonzero": 0}
+    original_bool = torch.Tensor.__bool__
+    original_nonzero = torch.Tensor.nonzero
+
+    def counted_bool(tensor):
+        calls["bool"] += 1
+        return original_bool(tensor)
+
+    def counted_nonzero(tensor, *args, **kwargs):
+        calls["nonzero"] += 1
+        return original_nonzero(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "__bool__", counted_bool)
+    monkeypatch.setattr(torch.Tensor, "nonzero", counted_nonzero)
+
+    _local_search(
+        weight,
+        hessian,
+        codes,
+        scales,
+        plan,
+        8.0,
+        15,
+        tolerance=1e-12,
+        stall_fraction=0.1,
+        active_fraction=0.0,
+        re_solve_low=-1.0,
+        re_solve_high=2.0,
+        iteration_cap=1,
+        max_passes=max_passes,
+        nsamples=16,
+        scale_bound=8190.0,
+    )
+
+    # One integer-search stop read per group and pass; the group install path
+    # no longer performs per-group bool() or accepted-row nonzero() reads.
+    assert calls["bool"] <= max_passes * num_groups
+    assert calls["nonzero"] <= max_passes * (num_groups + 1)
 
 
 def test_finalize_storage_pins_zero_scale_groups_and_keeps_fp16_representable():

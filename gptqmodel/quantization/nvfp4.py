@@ -51,11 +51,10 @@ NVFP4_GLOBAL_DIVISOR = E4M3_MAX * E2M1_MAX
 _MIN_GLOBAL_SCALE = 2.0**-140
 
 _E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
-# Midpoints between adjacent E2M1 magnitudes.  The trailing ``inf`` keeps the
-# bucket lookup in range for a saturating magnitude.
-_E2M1_MIDPOINTS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, float("inf"))
+# Midpoints between adjacent E2M1 magnitudes.
+_E2M1_MIDPOINT_VALUES = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
 # Exact-midpoint ties select the even encoded mantissa (codes 0, 2, 4, 6).
-_E2M1_TIE_CODES = (0, 2, 2, 4, 4, 6, 6, 7)
+_E2M1_TIE_CODES = (0, 2, 2, 4, 4, 6, 6)
 _DEFAULT_HALF_WINDOW = 4
 # The E4M3 positive grid has 126 points.  A half-window of 32 expands a group
 # to at most ``2 * 32 + 2 = 66`` candidates (the incoming scale plus a
@@ -151,17 +150,27 @@ def _e2m1_levels(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
 
 
 @lru_cache(maxsize=None)
-def _e2m1_midpoints(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-    """Read-only E2M1 midpoint table, cached per device and dtype."""
+def _e2m1_thresholds(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Read-only E2M1 bucket lower bounds, cached per device and dtype.
 
-    return torch.tensor(_E2M1_MIDPOINTS, dtype=dtype, device=device)
+    A tie that rounds down keeps the midpoint in the lower bucket, so the
+    upper bucket starts at the next representable value.  A tie that rounds
+    up starts the upper bucket at the midpoint itself.  ``searchsorted(...,
+    right=True)`` then selects the E2M1 magnitude index directly without a
+    midpoint gather, comparison, and tie-code gather.
+    """
 
-
-@lru_cache(maxsize=None)
-def _e2m1_tie_codes(device: torch.device) -> torch.Tensor:
-    """Read-only exact-midpoint tie targets, cached per device."""
-
-    return torch.tensor(_E2M1_TIE_CODES, dtype=torch.int64, device=device)
+    midpoints = torch.tensor(_E2M1_MIDPOINT_VALUES, dtype=dtype)
+    round_down = torch.tensor(
+        [tie == index for index, tie in enumerate(_E2M1_TIE_CODES)],
+        dtype=torch.bool,
+    )
+    thresholds = torch.where(
+        round_down,
+        torch.nextafter(midpoints, torch.full_like(midpoints, float("inf"))),
+        midpoints,
+    )
+    return thresholds.to(device=device)
 
 
 @lru_cache(maxsize=None)
@@ -184,19 +193,14 @@ def e4m3_positive_values(
 def _e2m1_index_finite(x: torch.Tensor) -> torch.Tensor:
     """E2M1 magnitude index for finite inputs.
 
-    One midpoint bucket lookup replaces the adjacent-level gather and the
-    midpoint comparison.  Only an exact midpoint needs the tie table.  The
-    hot callers pass finite values; the clamp keeps a NaN index in range for
-    the public wrapper, which then selects code zero.
+    ``_e2m1_thresholds`` encodes the round-to-nearest-even ties, so one
+    bucket lookup replaces the midpoint gather, comparison, and tie-code
+    gather.  Saturating magnitudes beyond six map to the last bucket without
+    a separate clamp.  The public wrapper replaces a NaN index with code zero.
     """
 
-    magnitude = x.abs().clamp_(max=E2M1_MAX)
-    midpoints = _e2m1_midpoints(x.device, x.dtype)
-    index = torch.searchsorted(midpoints, magnitude).clamp_(
-        0, len(_E2M1_MIDPOINTS) - 1
-    )
-    ties = _e2m1_tie_codes(x.device)
-    return torch.where(magnitude == midpoints[index], ties[index], index)
+    thresholds = _e2m1_thresholds(x.device, x.dtype)
+    return torch.searchsorted(thresholds, x.abs(), right=True)
 
 
 def _e2m1_index(x: torch.Tensor) -> torch.Tensor:
@@ -788,6 +792,8 @@ def gptq_nvfp4_quantize(
     changed = torch.zeros((), dtype=torch.int64, device=work.device)
     old_score_total = torch.zeros((), dtype=torch.float64, device=work.device)
     new_score_total = torch.zeros((), dtype=torch.float64, device=work.device)
+    # The clamped diagonal is fixed for the whole commit pass.
+    u_diagonal = u.diagonal().clamp_min(_SCORE_FLOOR)
 
     for group in range(groups):
         start = group * NVFP4_BLOCK
@@ -819,9 +825,11 @@ def gptq_nvfp4_quantize(
             unit = _e2m1_values_finite(current / selected)
             group_units.append(unit)
             q = unit * selected
-            error = (current - q).div_(u[column, column].clamp_min(_SCORE_FLOOR))
-            work[:, column:] -= error[:, None] * u[column, column:]
-        units[:, start:stop] = torch.stack(group_units, dim=1)
+            error = (current - q).div_(u_diagonal[column])
+            # The current column is never read again; update only the suffix.
+            if column + 1 < columns:
+                work[:, column + 1:] -= error[:, None] * u[column, column + 1:]
+        torch.stack(group_units, dim=1, out=units[:, start:stop])
 
     codes = e2m1_codes(units)
     scale_codes = _scale_codes_on_grid(scales, grid)
@@ -927,7 +935,6 @@ class NVFP4Task:
         self.lock = threading.Lock()
         self.hessian: Optional[torch.Tensor] = None
         self._device_partials: dict = {}
-        self._device_counts: dict = {}
         self._shared_hessian_cache: SharedHessianFactorCache | None = None
         self._captured_hessian: tuple[torch.Tensor, SharedHessianFactorCache] | None = None
 
@@ -936,7 +943,6 @@ class NVFP4Task:
         self._captured_hessian = None
         self.hessian = None
         self._device_partials.clear()
-        self._device_counts.clear()
 
     @torch.no_grad()
     def add_batch(self, inp: torch.Tensor, out: Optional[torch.Tensor] = None) -> None:
@@ -966,7 +972,6 @@ class NVFP4Task:
                 )
                 self._device_partials[device] = partial
             partial.addmm_(flat, flat.t(), beta=1.0, alpha=1.0)
-            self._device_counts[device] = self._device_counts.get(device, 0) + tokens
             self.nsamples += tokens
 
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
@@ -1030,7 +1035,6 @@ class NVFP4Task:
             self.hessian = self._materialize_hessian_locked(self.dev)
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
-            self._device_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
         """Return the live source weight; the solver owns the FP32 work copy."""
