@@ -6,6 +6,7 @@ import math
 import pcre
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import FITQConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
@@ -208,6 +209,66 @@ def test_row_scale_refit_does_not_saturate():
     s_row = torch.ones(2, dtype=torch.float16)
     fit = refit_row_scales(w, codes, s_row, torch.eye(16, dtype=torch.float64))
     assert not bool(torch.isfinite(fit).all())
+
+
+def _iter_tensors(value):
+    if isinstance(value, torch.Tensor):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_tensors(item)
+
+
+class _MaxFp64Allocation(TorchDispatchMode):
+    """Largest fresh FP64 tensor produced by one call."""
+
+    def __init__(self):
+        super().__init__()
+        self.max_numel = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        for tensor in _iter_tensors(output):
+            if tensor.dtype == torch.float64 and tensor._base is None:
+                self.max_numel = max(self.max_numel, tensor.numel())
+        return output
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_row_scale_refit_uses_bounded_fp64_workspace(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    monkeypatch.setattr(fitq_quant, "_REFIT_CHUNK_ELEMS", 256, raising=False)
+    torch.manual_seed(0)
+    rows, columns = 67, 16
+    weight = torch.randn(rows, columns, device=device)
+    codes = weight / 0.3 + 0.05 * torch.randn(rows, columns, device=device)
+    s_row = torch.full((rows,), 0.3, dtype=torch.float16, device=device)
+    decoded = codes * s_row.float().unsqueeze(1)
+    # Exercise both fallbacks: zero numerator and zero denominator.
+    weight[0].zero_()
+    decoded[1].zero_()
+    a = torch.randn(columns, columns, dtype=torch.float64, device=device)
+    hessian = a @ a.t() + torch.eye(columns, dtype=torch.float64, device=device)
+
+    # Independent full-matrix FP64 oracle.
+    codes64 = decoded.to(torch.float64) / s_row.to(torch.float64).unsqueeze(1)
+    hessian64 = hessian.to(torch.float64)
+    ch = codes64 @ hessian64
+    num = (weight.to(torch.float64) * ch).sum(1)
+    den = (codes64 * ch).sum(1)
+    base = s_row.to(torch.float64)
+    expected = torch.where(den > 0, num / den.clamp_min(1e-300), base)
+    expected = torch.where(expected > 0, expected, base)
+    expected = expected.clamp_min(2.0**-24).to(torch.float16)
+
+    tracker = _MaxFp64Allocation()
+    with tracker:
+        actual = refit_row_scales(weight, decoded, s_row, hessian)
+
+    assert tracker.max_numel > 0
+    assert tracker.max_numel <= 256
+    assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize("weight", (65000.0, 100000.0, 1e6, 3e38))

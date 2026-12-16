@@ -66,6 +66,11 @@ _STREAMS = threading.local()
 # scratch bounded instead of allocating another full-size matrix per column.
 _FEEDBACK_CHUNK_BYTES = 16 << 20
 
+# Row-scale refitting only needs independent per-row reductions. Bound the
+# FP64 workspace to one chunk instead of allocating several full-size matrices
+# for every scale candidate.
+_REFIT_CHUNK_ELEMS = 1 << 20
+
 
 def _worker_stream(device: torch.device) -> Optional[torch.cuda.Stream]:
     """One CUDA stream per (worker thread, device).
@@ -226,20 +231,26 @@ def refit_row_scales(
     scale, so ``s_r* = (w_r H c_r^T) / (c_r H c_r^T)``. Returns fp16 scales.
     """
 
-    codes = decoded.to(torch.float64) / s_row.to(torch.float64).unsqueeze(1)
     h = hessian_rot.to(torch.float64)
-    ch = codes @ h
-    num = (weight_rot.to(torch.float64) * ch).sum(1)
-    den = (codes * ch).sum(1)
-    refit = torch.where(den > 0, num / den.clamp_min(1e-300), s_row.to(torch.float64))
-    refit = torch.where(refit > 0, refit, s_row.to(torch.float64))
+    scales = s_row.to(torch.float64)
+    rows, columns = weight_rot.shape
+    chunk_rows = max(1, _REFIT_CHUNK_ELEMS // max(1, columns))
+    refit = torch.empty(rows, dtype=torch.float64, device=weight_rot.device)
+    for start in range(0, rows, chunk_rows):
+        end = min(start + chunk_rows, rows)
+        base = scales[start:end]
+        codes = decoded[start:end].to(torch.float64) / base.unsqueeze(1)
+        ch = codes @ h
+        num = (weight_rot[start:end].to(torch.float64) * ch).sum(1)
+        den = (codes * ch).sum(1)
+        row_refit = torch.where(den > 0, num / den.clamp_min(1e-300), base)
+        refit[start:end] = torch.where(row_refit > 0, row_refit, base)
     # Do not clamp the upper end: a refit above the fp16 maximum is not
     # representable in the stored format, and the caller must drop that
     # candidate instead of accepting a silently saturated scale. At the lower
     # end use the smallest positive FP16 value to keep the decoder's scale
     # positive. The final error check rejects inappropriate reconstruction.
-    refit = refit.clamp_min(_FP16_MIN_POSITIVE).to(torch.float16)
-    return refit
+    return refit.clamp_min(_FP16_MIN_POSITIVE).to(torch.float16)
 
 
 def _rotate_input_hessian(hessian: torch.Tensor, signs: torch.Tensor, block: int) -> torch.Tensor:
