@@ -565,6 +565,69 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native, s
     return scale, paths, finite, overflow, peak, decoded_values
 
 
+def _ldlq_factor(hessian, in_features, damp_percent, device):
+    """Upper Cholesky factor of the damped ``H^-1`` (the GPTQ / LDLQ feedback factor)."""
+    from .gptq import recover_damped_hessian_factor
+
+    if hessian.shape != (in_features, in_features):
+        raise ValueError(f"CPTC Hessian must be [{in_features}, {in_features}], got {tuple(hessian.shape)}")
+    hessian = hessian.to(device=device, dtype=torch.float32, copy=True)
+    if not bool(torch.isfinite(hessian).all()) or not bool(hessian.diagonal().sum() > 0):
+        raise ValueError("CPTC Hessian must be finite with a positive trace")
+    factor, _ = recover_damped_hessian_factor(hessian, damp_percent=damp_percent, damp_auto_increment=0.01)
+    if factor is None:
+        raise ValueError("CPTC Hessian is not positive definite after damping")
+    return factor.float()
+
+
+def _encode_ldlq(weight, spec, hessian, *, device, native, search_table, decoded, damp_percent, scales, values,
+                 units):
+    """Block LDLQ over the layout's own column blocks (see ``quantize_weight``)."""
+    from ..utils.triangular import solve_triangular
+
+    out_features, in_features = weight.shape
+    width = spec.block_size
+    if in_features % width:
+        raise ValueError("CPTC Hessian-weighted encoding needs in_features divisible by block_size")
+    factor = _ldlq_factor(hessian, in_features, damp_percent, device)
+    work = weight.to(device=device, dtype=torch.float32, copy=True)
+    if not bool(torch.isfinite(work).all()):
+        raise ValueError("CPTC cannot encode non-finite weights")
+    blocks_per_row = in_features // width
+    packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=device)
+    if scales is not None:
+        limits = _codebook_limits(decoded)
+        counts = torch.full((out_features,), width, device=device, dtype=torch.float32)
+    batch_rows = max(1, _encode_batch_size(spec))
+    overflow = torch.zeros((), device=device, dtype=torch.bool)
+    for column in range(blocks_per_row):
+        start, end = column * width, (column + 1) * width
+        block = work[:, start:end]
+        reconstructed = torch.empty_like(block)
+        for row in range(0, out_features, batch_rows):
+            stop = min(row + batch_rows, out_features)
+            rows = block[row:stop]
+            if scales is None:
+                paths = encode_absolute_blocks(rows, search_table, spec, native, units)
+                reconstructed[row:stop] = values[paths.long()]
+            else:
+                scale, paths, _, block_overflow, _, decoded_values = _encode_block_batch(
+                    rows, counts[row:stop], _TABLE_STORAGE_SCALE, limits, decoded, spec, native, search_table,
+                )
+                overflow |= block_overflow
+                scales[row:stop, column].copy_(scale)
+                reconstructed[row:stop] = decoded_values
+            packed[row:stop, column] = pack_states(paths, spec)
+        error = block - reconstructed
+        work[:, start:end] = reconstructed
+        if end < in_features:
+            scaled = solve_triangular(factor[start:end, start:end].t(), error.t(), upper=False).t()
+            work[:, end:] -= scaled @ factor[start:end, end:]
+    if bool(overflow) or not bool(torch.isfinite(work).all()):
+        raise ValueError("CPTC Hessian-weighted encoding produced a value outside the FP32 range")
+    return packed
+
+
 def _resolve_storage_device(weight_device, device, storage_device):
     """Resolve where the encoded CPTC payload is stored."""
     if storage_device is not None:
@@ -592,6 +655,8 @@ def quantize_weight(
     storage_device: torch.device | str | None = None,
     table=None,
     codebook_format: str = CPTC_CODEBOOK_E2M5,
+    hessian: torch.Tensor | None = None,
+    damp_percent: float = 0.01,
 ):
     """Encode weights into row-major packed blocks, with optional FP32 scales.
 
@@ -601,6 +666,15 @@ def quantize_weight(
     accelerator. When ``weight`` and ``device`` are different accelerator
     devices, ``storage_device`` must be explicit. The payload requires
     materialized storage, so a meta target raises ``ValueError``.
+
+    ``hessian`` (``[in_features, in_features]``, optional) switches the
+    search objective from weight MSE to the proxy output error
+    ``tr(E H E^T)`` without touching the layout: every row is still a run of
+    independent tail-biting blocks, but the block columns are encoded left to
+    right and each column's error is fed into the columns not yet encoded
+    through the Cholesky factor of ``H^-1`` (block LDLQ / GPTQ with
+    ``block_size``-wide steps). Supported for ``fitted_bf16`` and ``e2m5``;
+    ``in_features`` must be a multiple of ``block_size``.
     """
     from ..utils.cptc import encoder_ops
     from ..utils.torch import as_torch_device
@@ -647,6 +721,16 @@ def quantize_weight(
         scales = (anchor.to(storage_device) if instream else
                   torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device))
     search_table = prepare_encode_table(decoded, spec, native)
+    if hessian is not None:
+        if instream:
+            raise ValueError("CPTC Hessian-weighted encoding supports 'fitted_bf16' and 'e2m5' codebooks")
+        packed = _encode_ldlq(
+            weight, spec, hessian, device=device, native=native, search_table=search_table,
+            decoded=decoded, damp_percent=damp_percent, scales=scales,
+            values=_lookup(indices, decode_codebook(table)) if fitted else None,
+            units=units if fitted else None,
+        )
+        return packed.to(storage_device), table.to(storage_device).contiguous(), coeffs, scales
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)
     batch_size = _encode_batch_size(spec)
     padding = blocks_per_row * spec.block_size - in_features
