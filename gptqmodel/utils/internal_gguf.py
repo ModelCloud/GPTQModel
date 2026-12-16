@@ -165,6 +165,7 @@ _DENSE_DECODER_DIRECT_NAME_MAP = {
     "model.final_layernorm": "output_norm",
     "model.norm": "output_norm",
     "transformer.token_embedding": "token_embd",
+    "transformer.token_embedding_layernorm": "token_embd_norm",
     "transformer.wpe": "position_embd",
     "transformer.final_layernorm": "output_norm",
     "lm_head": "output",
@@ -224,6 +225,49 @@ _TENSOR_NAME_PATTERNS_BY_ARCH: dict[str, tuple[tuple[pcre.Pattern, str], ...]] =
     "qwen3": _DENSE_DECODER_BLOCK_PATTERNS,
     "phi3": _PHI3_BLOCK_PATTERNS,
     "gpt2": _GPT2_BLOCK_PATTERNS,
+}
+_TRANSFORMER_H_SUFFIX_MAP: dict[str, dict[str, str]] = {
+    "bloom": {
+        "input_layernorm": "attn_norm",
+        "self_attn.fused_qkv": "attn_qkv",
+        "self_attn.out": "attn_output",
+        "post_attention_layernorm": "ffn_norm",
+        "mlp.up": "ffn_up",
+        "mlp.down": "ffn_down",
+    },
+    "falcon": {
+        "input_layernorm": "attn_norm",
+        "ln_attn": "attn_norm_2",
+        "ln_mlp": "attn_norm",
+        "post_attention_layernorm": "ffn_norm",
+        "self_attn.fused_qkv": "attn_qkv",
+        "self_attn.out": "attn_output",
+        "mlp.up": "ffn_up",
+        "mlp.down": "ffn_down",
+    },
+}
+_MODEL_LAYER_SUFFIX_MAP: dict[str, dict[str, str]] = {
+    "stablelm": {
+        "self_attn.q": "attn_q",
+        "self_attn.k": "attn_k",
+        "self_attn.v": "attn_v",
+        "self_attn.out": "attn_output",
+        "mlp.gate": "ffn_gate",
+        "mlp.up": "ffn_up",
+        "mlp.down": "ffn_down",
+        "input_layernorm": "attn_norm",
+        "post_attention_layernorm": "ffn_norm",
+    },
+    "starcoder2": {
+        "self_attn.q": "attn_q",
+        "self_attn.k": "attn_k",
+        "self_attn.v": "attn_v",
+        "self_attn.out": "attn_output",
+        "mlp.up": "ffn_up",
+        "mlp.down": "ffn_down",
+        "input_layernorm": "attn_norm",
+        "post_attention_layernorm": "ffn_norm",
+    },
 }
 _QWEN3_LINEAR_TENSOR_RE = pcre.compile(
     r"^blk\.\d+\.(attn_q|attn_k|attn_v|attn_output|ffn_gate|ffn_up|ffn_down)\.weight$"
@@ -491,14 +535,28 @@ class _MinimalTensorNameMap:
         self.arch = arch
         self.n_blocks = n_blocks
 
-    def get_name(self, hf_name: str):
-        patterns = _TENSOR_NAME_PATTERNS_BY_ARCH.get(self.arch)
-        if patterns is None:
+    def _map_prefixed(self, name: str, prefix: str, suffix_map: dict[str, str]):
+        if not name.startswith(prefix):
             return None
+        layer, separator, suffix = name[len(prefix):].partition(".")
+        if not separator or not layer.isdigit() or int(layer) >= self.n_blocks:
+            return None
+        mapped = suffix_map.get(suffix)
+        return None if mapped is None else f"blk.{layer}.{mapped}"
 
+    def get_name(self, hf_name: str):
         direct = _DENSE_DECODER_DIRECT_NAME_MAP.get(hf_name)
         if direct is not None:
             return direct
+
+        if self.arch in _TRANSFORMER_H_SUFFIX_MAP:
+            return self._map_prefixed(hf_name, "transformer.h.", _TRANSFORMER_H_SUFFIX_MAP[self.arch])
+        if self.arch in _MODEL_LAYER_SUFFIX_MAP:
+            return self._map_prefixed(hf_name, "model.layers.", _MODEL_LAYER_SUFFIX_MAP[self.arch])
+
+        patterns = _TENSOR_NAME_PATTERNS_BY_ARCH.get(self.arch)
+        if patterns is None:
+            return None
 
         for pattern, template in patterns:
             match = pattern.fullmatch(hf_name)
