@@ -113,7 +113,7 @@ def _capture_projection(sketch, statistics_mask):
 
 
 @torch.inference_mode(False)
-def collect_hessian_sketches(model, projections, batches, *, device, seed, exclude_token_id=None):
+def collect_hessian_sketches(model, projections, batches, *, device, seed, exclude_token_ids=None):
     """Estimate partial traces of the model Fisher on a dense teacher."""
     parameters = list(model.parameters())
     requires_grad = [p.requires_grad for p in parameters]
@@ -144,8 +144,11 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
                     tokens = tokens[keep][None, :]
                     if tokens.numel() == 0:
                         continue
-                    if exclude_token_id is not None:
-                        keep_statistics = tokens.flatten() != exclude_token_id
+                    if exclude_token_ids is not None:
+                        flat_tokens = tokens.flatten()
+                        keep_statistics = torch.ones_like(flat_tokens, dtype=torch.bool)
+                        for token_id in exclude_token_ids:
+                            keep_statistics &= flat_tokens != token_id
                     logits = model(input_ids=tokens, use_cache=False).logits.flatten(0, 1)
                     with torch.no_grad():
                         target = torch.cat([
@@ -169,7 +172,7 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
 
 
 @torch.inference_mode(False)
-def collect_model_hessian_sketches(qmodel, batches, *, exclude_attention_sinks=False):
+def collect_model_hessian_sketches(qmodel, batches, *, exclude_token_ids=None):
     from ..utils.model import get_layers_with_prefixes
     from ..utils.offload import materialize_remaining_meta_modules
     from .cptc_yaqa import validate_tile_shape
@@ -209,7 +212,7 @@ def collect_model_hessian_sketches(qmodel, batches, *, exclude_attention_sinks=F
         model.to(device)
         return collect_hessian_sketches(
             model, projections, batches, device=device, seed=config.yaqa_seed,
-            exclude_token_id=qmodel.tokenizer.bos_token_id if exclude_attention_sinks else None,
+            exclude_token_ids=exclude_token_ids,
         )
     finally:
         model.to(original_device)

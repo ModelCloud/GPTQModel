@@ -14,7 +14,7 @@ import threading
 import weakref
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 from functools import total_ordering
@@ -413,31 +413,35 @@ def _require_optional_positive_int(name: str, value: Any) -> None:
 class AttentionSinkConfig:
     """Attention-sink row policy for calibration statistics.
 
-    Attention-sink tokens are the attended BOS positions (the leading one and
-    each document-boundary BOS of concatenated calibration; issue #4393).
-    Tokenizers without a BOS token have no sink, so the policy changes nothing.
-    The tokens still run through the forward, so later tokens keep attending
-    to them; only the per-token rows each processor accumulates (Hessians,
-    AWQ features, sample counts) are affected. Applied once, by
-    ``LoopProcessor.calibration_keep_mask`` and
+    A sink token is an attended calibration position whose token id is one of
+    ``token_ids``. ``token_ids=None`` (the default) uses the tokenizer's BOS
+    token: the leading BOS and each document-boundary BOS of concatenated
+    calibration (issue #4393). Tokenizers without a BOS token then have no
+    sink, so the policy changes nothing. The tokens still run through the
+    forward, so later tokens keep attending to them; only the per-token rows
+    each processor accumulates (Hessians, AWQ features, sample counts) are
+    affected. Applied once, by ``LoopProcessor.calibration_keep_mask`` and
     ``LoopProcessor.calibration_row_weights``.
 
-    ``exclude``: drop every attended BOS token from the calibration statistics
-    (``True``), keep them (``False``), or defer to the model definition
-    (``None``, the default). Off for every model unless its definition opts in
-    for the quantization method (Llama + GPTQ, issue #6498); an explicit
-    ``True`` / ``False`` always wins.
+    ``exclude``: drop every attended sink token from the calibration
+    statistics (``True``), keep them (``False``), or defer to the model
+    definition (``None``, the default). Off for every model unless its
+    definition opts in for the quantization method (Llama + GPTQ, issue
+    #6498); an explicit ``True`` / ``False`` always wins. The model default
+    applies only to the default BOS selection: with an explicit ``token_ids``,
+    pass ``exclude=True`` or ``exclude=False``.
 
-    ``weight``: keep every attended BOS row in the plain GPTQ Hessian at this
-    row weight instead of 1, so the solver reproduces the sink outputs more
-    closely. ``None`` (default) leaves every row at weight 1. Must be finite
-    and positive, and cannot be combined with ``exclude=True`` (that drops the
-    same rows). With a weight set, ``exclude=None`` resolves to ``False``,
-    also for models that exclude by default.
+    ``weight``: keep every attended sink-token row in the plain GPTQ Hessian
+    at this row weight instead of 1, so the solver reproduces the sink outputs
+    more closely. ``None`` (default) leaves every row at weight 1. Must be
+    finite and positive, and cannot be combined with ``exclude=True`` (that
+    drops the same rows). With a weight set, ``exclude=None`` resolves to
+    ``False``, also for models that exclude by default.
     """
 
     exclude: Optional[bool] = None
     weight: Optional[float] = None
+    token_ids: Optional[Tuple[int, ...]] = None
 
     def __post_init__(self):
         # Strict, like `QuantizeConfig._validate_bool_fields` (#4668):
@@ -461,6 +465,33 @@ class AttentionSinkConfig:
                     "AttentionSinkConfig.weight cannot be combined with "
                     "AttentionSinkConfig.exclude=True: the exclusion drops the rows the weight applies to."
                 )
+        if self.token_ids is not None:
+            raw = self.token_ids
+            if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+                raise TypeError(
+                    "AttentionSinkConfig.token_ids must be a sequence of token ids or None, "
+                    f"got {type(raw).__name__} ({raw!r})."
+                )
+            token_ids: List[int] = []
+            for value in raw:
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise TypeError(
+                        "AttentionSinkConfig.token_ids entries must be ints, "
+                        f"got {type(value).__name__} ({value!r})."
+                    )
+                if value < 0:
+                    raise ValueError(
+                        f"AttentionSinkConfig.token_ids entries must be non-negative, got {value}."
+                    )
+                if value not in token_ids:
+                    token_ids.append(value)
+            if not token_ids:
+                raise ValueError("AttentionSinkConfig.token_ids must not be empty.")
+            if self.exclude is None and self.weight is None:
+                raise ValueError(
+                    "AttentionSinkConfig.token_ids requires an explicit exclude or weight policy."
+                )
+            object.__setattr__(self, "token_ids", tuple(token_ids))
 
 
 @dataclass(frozen=True)

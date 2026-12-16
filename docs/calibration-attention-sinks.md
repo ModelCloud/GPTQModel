@@ -1,8 +1,14 @@
 # Calibration attention-sink policy
 
 `CalibrationConfig.attention_sink` is an `AttentionSinkConfig`. Its `exclude`
-field controls dropping the BOS attention-sink tokens; its `weight` field keeps
-them and weights their GPTQ Hessian rows. Exclusion removes the BOS
+field controls dropping the attention-sink tokens; its `weight` field keeps
+them and weights their GPTQ Hessian rows. `token_ids` selects which token ids
+are sinks: `None` (the default) uses the tokenizer's BOS token, the leading
+BOS and every document-boundary BOS of concatenated calibration; an explicit
+sequence (for example `(128009,)` for a model whose sink is another special
+token) selects those ids instead. An explicit `token_ids` requires an explicit
+`exclude` or `weight`, because the per-model default exclusion below is
+defined for BOS only. Exclusion removes the selected
 attention-sink tokens from every calibration statistic: Hessians (GPTQ,
 GPTAQ/FOEM `H` and `dXXT`, QQQ, MACaQ, the EXL3 capture), AWQ activation
 features (token-row sample, `x_mean`, scale-search loss),
@@ -159,8 +165,8 @@ model default turned it on); a run that resolves to off writes nothing.
 ## Weighting the sinks instead (`weight`)
 
 `quantize(CalibrationConfig(dataset=..., attention_sink=AttentionSinkConfig(weight=w)))` keeps every
-attended BOS row in the GPTQ Hessian and multiplies its contribution by `w`:
-`H = 2 X^T diag(r) X / n`, with `r = w` on the BOS rows and `1` on every other
+attended sink-token row in the GPTQ Hessian and multiplies its contribution by `w`:
+`H = 2 X^T diag(r) X / n`, with `r = w` on the sink rows and `1` on every other
 row. `n` still counts rows, so the padding mask, the token totals and the
 zero-sample threshold do not change. The positions are the ones that
 [exclusion](#which-tokens-are-sinks) would drop.

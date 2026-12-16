@@ -17,10 +17,12 @@ model.quantize(
         batch_size=1,
         min_length=10,              # drop rows with <= 10 non-padding tokens
         concat_separator=None,
-        # Attention-sink row policy; the default defers exclusion to the model.
+        # Attention-sink row policy; the default defers exclusion to the model
+        # and selects the tokenizer BOS token as the sink.
         attention_sink=AttentionSinkConfig(exclude=None),
-        # Or weight the BOS sink rows in plain GPTQ instead:
-        # attention_sink=AttentionSinkConfig(weight=16.0),
+        # Select other token ids, or weight the sink rows in plain GPTQ:
+        # attention_sink=AttentionSinkConfig(exclude=True, token_ids=(128009,)),
+        # attention_sink=AttentionSinkConfig(weight=16.0, token_ids=(128000,)),
     ),
     backend=BACKEND.AUTO,
 )
@@ -34,7 +36,7 @@ model.quantize(
 | `batch_size` | `1` | positive `int` (not `bool`) |
 | `min_length` | `10` | non-negative `int` (not `bool`) |
 | `concat_separator` | `None` | `None` or `str` |
-| `attention_sink` | `AttentionSinkConfig()` (`exclude=None`, `weight=None`) | `AttentionSinkConfig`: `exclude` is `None` or `bool` (default: on for Llama 3 GPTQ, off otherwise); `weight` is `None` or a finite number `> 0`, not `bool`, GPTQ only, not with `exclude=True` ([attention-sink policy](calibration-attention-sinks.md)) |
+| `attention_sink` | `AttentionSinkConfig()` (`exclude=None`, `weight=None`, `token_ids=None`) | `AttentionSinkConfig`: `exclude` is `None` or `bool` (default: on for Llama 3 GPTQ, off otherwise); `weight` is `None` or a finite number `> 0`, not `bool`, GPTQ only, not with `exclude=True`; `token_ids` is `None` (tokenizer BOS) or a non-empty sequence of non-negative token ids, and needs an explicit `exclude` or `weight` ([attention-sink policy](calibration-attention-sinks.md)) |
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
 | `spill_path` | `None` | `None` or a path ([spilling layer inputs](#spilling-layer-inputs-to-disk)) |
 

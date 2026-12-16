@@ -105,7 +105,7 @@ from ..quantization.rotation.rotation import (
     validate_rotation_dimensions,
 )
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_chat_template
-from ..utils.attn_mask import normalize_seq_mask, position_ids_from_mask
+from ..utils.attn_mask import attention_sink_token_ids, normalize_seq_mask, position_ids_from_mask
 from ..utils.backend import (
     BACKEND,
     awq_gemm_pack_backend,
@@ -1731,7 +1731,9 @@ def resolve_calibration_attention_sinks(
 
     ``AttentionSinkConfig.weight`` is accepted only for a calibrated GPTQ run
     that is not staged GSQ, and resolves a ``None`` exclusion to ``False``:
-    the two options treat the same rows.
+    the two options treat the same rows. The model default applies only to the
+    default BOS selection (``token_ids=None``); an explicit ``token_ids``
+    requires an explicit ``exclude`` or ``weight`` in ``AttentionSinkConfig``.
     """
 
     sink_policy = calibration.attention_sink
@@ -5026,8 +5028,14 @@ class BaseQModel(nn.Module):
                 batches = self._prepare_calibration_before_mutation(
                     calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
                 )
+                sink_policy = calibration.attention_sink
+                exclude_token_ids = (
+                    attention_sink_token_ids(self.tokenizer, sink_policy)
+                    if sink_policy.exclude
+                    else None
+                )
                 sketches = collect_model_hessian_sketches(
-                    self, batches, exclude_attention_sinks=calibration.attention_sink.exclude,
+                    self, batches, exclude_token_ids=exclude_token_ids,
                 )
             elif calibration.dataset is not None and not (
                 isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq

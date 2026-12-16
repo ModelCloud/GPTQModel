@@ -45,6 +45,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
 )
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.attn_mask import sink_token_positions
 
 
 BOS = 7
@@ -95,7 +96,7 @@ class _Unsupported(LoopProcessor):
         return "sink-weight-unsupported"
 
 
-def _loop_processor(cls=_Supported, *, weight=WEIGHT, bos_token_id=BOS):
+def _loop_processor(cls=_Supported, *, weight=WEIGHT, exclude=None, token_ids=None, bos_token_id=BOS):
     input_ids, attention_mask = _batch()
     dataset = [
         {"input_ids": input_ids, "attention_mask": attention_mask},
@@ -105,7 +106,8 @@ def _loop_processor(cls=_Supported, *, weight=WEIGHT, bos_token_id=BOS):
         tokenizer=SimpleNamespace(bos_token_id=bos_token_id),
         qcfg=QuantizeConfig(bits=4, group_size=8),
         calibration=CalibrationConfig(
-            dataset=dataset, attention_sink=AttentionSinkConfig(weight=weight)
+            dataset=dataset,
+            attention_sink=AttentionSinkConfig(exclude=exclude, weight=weight, token_ids=token_ids),
         ).bind(_identity_prepare),
     )
 
@@ -172,9 +174,79 @@ def test_weight_is_refused_outside_gptq():
         )
 
 
+@pytest.mark.parametrize(
+    ("token_ids", "error", "match"),
+    [
+        ([], ValueError, "must not be empty"),
+        ([-1], ValueError, "non-negative"),
+        ((True,), TypeError, "ints"),
+        (("64",), TypeError, "ints"),
+        ("64", TypeError, "sequence"),
+        (64, TypeError, "sequence"),
+    ],
+)
+def test_token_ids_validation(token_ids, error, match):
+    with pytest.raises(error, match=match):
+        AttentionSinkConfig(weight=WEIGHT, token_ids=token_ids)
+
+
+def test_token_ids_require_a_policy():
+    with pytest.raises(ValueError, match="requires an explicit exclude or weight policy"):
+        AttentionSinkConfig(token_ids=(11,))
+
+
+def test_token_ids_are_normalized_and_deduplicated():
+    config = AttentionSinkConfig(weight=WEIGHT, token_ids=[11, 11, 21])
+    assert config.token_ids == (11, 21)
+
+
+def test_custom_token_ids_keep_the_model_default_off():
+    gptq = GPTQConfig(bits=4, group_size=128)
+    weighted = resolve_calibration_attention_sinks(
+        LlamaQModel,
+        gptq,
+        CalibrationConfig(attention_sink=AttentionSinkConfig(weight=WEIGHT, token_ids=(11,))),
+        LLAMA3,
+    )
+    assert weighted.attention_sink.exclude is False
+    assert weighted.attention_sink.token_ids == (11,)
+    excluded = resolve_calibration_attention_sinks(
+        LlamaQModel,
+        gptq,
+        CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=True, token_ids=(11,))),
+        LLAMA3,
+    )
+    assert excluded.attention_sink.exclude is True
+
+
 # --------------------------------------------------------------------------
 # Row weights
 # --------------------------------------------------------------------------
+
+
+def test_sink_token_positions_selects_every_requested_token():
+    input_ids, attention_mask = _batch()
+    positions = sink_token_positions(input_ids, attention_mask, (11, 21))
+    assert positions is not None
+    assert torch.nonzero(positions).tolist() == [[0, 1], [1, 3]]
+    assert sink_token_positions(input_ids, attention_mask, (99,)) is None
+
+
+def test_row_weights_follow_explicit_token_ids():
+    processor = _loop_processor(token_ids=(11, 21))
+    expected = torch.ones(3, 5)
+    expected[0, 1] = WEIGHT
+    expected[1, 3] = WEIGHT
+    torch.testing.assert_close(processor.calibration_row_weights(0), expected)
+
+
+def test_exclusion_drops_explicit_token_ids_not_bos():
+    processor = _loop_processor(weight=None, exclude=True, token_ids=(11,))
+    assert processor.total_calibration_tokens == 14
+    padding = _batch()[1].bool()
+    keep = processor.calibration_keep_mask(padding, batch_index=0, layer_input=[torch.zeros(3, 5, HIDDEN)])
+    assert bool(keep[0, 0])  # BOS is kept
+    assert not bool(keep[0, 1])  # selected token is dropped
 
 
 def test_row_weights_mark_every_attended_bos():
