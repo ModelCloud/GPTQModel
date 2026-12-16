@@ -521,11 +521,41 @@ class QQQ:
 
         return tensor.narrow(tensor.dim() - 1, 0, trim).contiguous()
 
+    @staticmethod
+    def _require_finite(tensor: Optional[torch.Tensor], label: str) -> None:
+        if tensor is not None and not bool(torch.isfinite(tensor).all()):
+            raise ValueError(f"QQQ: {label} contains non-finite values")
+
+    def _validate_inputs(self, hessian_diag: Optional[torch.Tensor] = None) -> None:
+        """Reject non-finite source weights and Hessian state before fitting."""
+
+        self._require_finite(self.layer.weight, "source weight")
+        self._require_finite(getattr(self, "H", None), "Hessian")
+        self._require_finite(hessian_diag, "Hessian")
+
+    @staticmethod
+    def _validate_outputs(
+        Q: torch.Tensor,
+        scale: torch.Tensor,
+        zero: torch.Tensor,
+        scale_extra: Optional[torch.Tensor],
+    ) -> None:
+        for label, tensor in (
+            ("weight", Q),
+            ("scale", scale),
+            ("zero", zero),
+            ("channel scale", scale_extra),
+        ):
+            QQQ._require_finite(tensor, label)
+
     def _fallback_quantize(
         self,
         strategy: FallbackStrategy,
         hessian_diag: Optional[torch.Tensor] = None,
     ):
+        # ``_fallback_quantize`` is also called directly by tests and callers
+        # that bypass ``_quantize_impl``, so validate at this entry point too.
+        self._validate_inputs(hessian_diag=hessian_diag)
         maxq = 2 ** self.qcfg.bits - 1
         sigma = 3.0
         group_size = self.qcfg.group_size if self.qcfg.group_size != -1 else self.columns
@@ -717,6 +747,7 @@ class QQQ:
             quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
+        self._validate_outputs(Q, scale, zero, scale_extra)
         duration = time.time() - start_time
         mean_abs_err = (Q - self.layer.weight.data).abs().mean().item()
         avg_loss = f"fallback({strategy.value}): {mean_abs_err:.7f}"
@@ -922,6 +953,7 @@ class QQQ:
     def quantize(self, blocksize=128):
         if not self._gsq_enabled:
             return self._quantize_impl(blocksize=blocksize)
+        self._validate_inputs()
         from .gsq_qqq import qqq_codes_to_packer_weight, refine_qqq_codes
 
         if not self._gsq_moments:
@@ -977,6 +1009,7 @@ class QQQ:
     ):
         start = time.time()
         self._reject_unsupported_activation_order()
+        self._validate_inputs()
 
         from ..utils.fallback import (
             resolve_fallback_strategy,
@@ -1003,6 +1036,7 @@ class QQQ:
         # cached branch returns a device-corrected value without moving the
         # cache, so the return value is the one to quantize with.
         self.H = self.materialize_hessian(self.layer.weight.device)
+        self._require_finite(self.H, "Hessian")
 
         # No calibration rows reached this module (for example an unrouted
         # expert). A zero Hessian makes every column look calibration-dead, so
@@ -1529,6 +1563,7 @@ class QQQ:
             quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
+        self._validate_outputs(Q, scale, zero, scale_extra)
         duration = time.time() - start
 
         return Q, scale, zero, g_idx, duration, avg_loss, damp, scale_extra, self.nsamples
