@@ -27,7 +27,6 @@ from weakref import WeakValueDictionary
 
 from ._framework import (
     AutoTokenizer,
-    PreTrainedModel,
     PreTrainedTokenizerBase,
     PreTrainedTokenizerFast,
     get_class_from_dynamic_module,
@@ -623,14 +622,14 @@ class Tokenicer():
 
     def auto_fix_pad_token(
         self,
-        model_or_path: Optional[Union[str, PreTrainedModel]] = None,
+        model_or_path: Optional[Any] = None,
         pad_tokens: Optional[List[Union[str, int]]] = None,
         strict: bool = False,
     ):
         if model_or_path is not None:
             if isinstance(model_or_path, str):
                 model_config = auto_config(model_or_path, self.tokenizer.trust_remote_code)
-            elif isinstance(model_or_path, PreTrainedModel) or hasattr(model_or_path, "config"):
+            elif hasattr(model_or_path, "config"):
                 # Accept framework models and package-owned port models; both
                 # expose the config this boundary needs.
                 model_config = getattr(model_or_path, "config", None)
