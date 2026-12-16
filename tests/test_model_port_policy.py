@@ -318,12 +318,7 @@ def test_package_never_imports_transformers_model_families():
 
 # Sites that may look a non-literal name up on the ``transformers`` package,
 # keyed by file relative to gptqmodel/ -> number of such sites.
-DYNAMIC_TRANSFORMERS_LOOKUP_EXCEPTIONS = {
-    # ``resolve_framework_class``: framework-class lookup that first checks the
-    # lazy export table and refuses (without importing) anything under
-    # ``transformers.models``.
-    "models/ports/runtime/framework.py": 1,
-}
+DYNAMIC_TRANSFORMERS_LOOKUP_EXCEPTIONS = {}
 
 
 def _leading_text(node):

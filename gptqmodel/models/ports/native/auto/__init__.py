@@ -21,7 +21,7 @@ from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
 from ...runtime import PreTrainedConfig, transformers_version
 from ...runtime import SubConfigSpec as _FrameworkSubConfigSpec
-from ...runtime.framework import framework_export_names, resolve_framework_class
+from ...runtime.framework import known_tokenizer_class_names, resolve_framework_class
 from . import _local_registry as _local
 from . import _registry
 
@@ -656,7 +656,7 @@ class NativeTokenizer:
                 return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             auto_map = tokenizer_config.get("auto_map")
             if isinstance(auto_map, (list, tuple)) or (isinstance(auto_map, dict) and "AutoTokenizer" in auto_map):
-                exported = framework_export_names()
+                exported = known_tokenizer_class_names()
                 if hub_class not in exported and hub_class.removesuffix("Fast") not in exported:
                     # Checkpoint-Python tokenizer: tokenizer.json alone cannot
                     # reproduce it. Only the remote-tokenizer path may load it.

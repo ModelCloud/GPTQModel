@@ -157,7 +157,7 @@ Modeling code imports framework primitives from
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
 | `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, `to_numpy`, `to_py_obj`, torch/numpy type predicates |
 | `runtime.import_utils` | optional-dependency availability checks (`is_torch_available`, `is_vision_available`, `is_torchvision_available`, `is_rocm_platform`, ...), `transformers_version`, torch/torchvision/torchcodec version comparisons, `requires`, `requires_backends` |
-| `runtime.framework` | framework lazy-export lookup for the vendored auto registry (`resolve_framework_class`, `framework_export_names`); never resolves a `transformers.models.*` family |
+| `runtime.framework` | package-owned infrastructure class lookup for the vendored auto registry (`resolve_framework_class`, `known_tokenizer_class_names`); resolves runtime seams and never resolves a `transformers.models.*` family |
 | `runtime.constants` | image normalization constants and processor file names (`FEATURE_EXTRACTOR_NAME`, `IMAGE_PROCESSOR_NAME`, `PROCESSOR_NAME`, `VIDEO_PROCESSOR_NAME`) |
 | `runtime.io` | `safe_load_json_file` |
 | `runtime.type_validators` | `interval` (validated dataclass field bounds) |
