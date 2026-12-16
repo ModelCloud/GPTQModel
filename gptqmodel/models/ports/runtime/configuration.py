@@ -1103,10 +1103,6 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
                 from gptqmodel_torch.checkpoint_metadata import read_gguf_config
 
                 config_dict = read_gguf_config(resolved_config_file)
-                if config_dict is None:
-                    from transformers.modeling_gguf_pytorch_utils import load_gguf_checkpoint
-
-                    config_dict = load_gguf_checkpoint(resolved_config_file, return_tensors=False)["config"]
             else:
                 # Load config dict
                 config_dict = cls._dict_from_json_file(resolved_config_file)
