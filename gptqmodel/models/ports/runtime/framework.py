@@ -1,39 +1,77 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Framework class lookup for the vendored auto registry.
+"""Package-owned infrastructure class lookup for the vendored auto registry.
 
-The auto registry resolves checkpoint-declared class names to package-owned
-classes first, then falls back to framework infrastructure classes. It never
-resolves ``transformers.models.*`` families. This seam owns the framework's
-lazy export table access so the registry does not import Transformers directly.
+Checkpoint configs can name tokenizer, processor, feature-extractor and config
+classes. The auto registry resolves those names to vendored port classes
+first, then to the package runtime seams exposed by
+``gptqmodel.models.ports.runtime``. It never resolves a
+``transformers.models.*`` family and never reads the framework's lazy export
+table.
 """
 
+from importlib import import_module
 
-def framework_export_names() -> frozenset[str]:
-    """Return the names the framework exports lazily without importing them."""
-    import transformers
 
-    return frozenset(getattr(transformers, "_class_to_module", {}))
+_RUNTIME_MODULES = (
+    "base",
+    "cache",
+    "configuration",
+    "generation",
+    "image_processing",
+    "image_utils",
+    "processing",
+    "tokenization",
+    "tokenization_base",
+)
+
+_EXTRA_CLASSES = {
+    "SentencePieceBackend": (
+        "gptqmodel_torch.tokenization.engines.sentencepiece_backend",
+        "SentencePieceBackend",
+    ),
+}
+
+_INFRASTRUCTURE_CLASSES = None
+
+
+def _runtime_classes():
+    global _INFRASTRUCTURE_CLASSES
+    if _INFRASTRUCTURE_CLASSES is None:
+        classes = {}
+        for module_name in _RUNTIME_MODULES:
+            module = import_module(f"{__package__}.{module_name}")
+            for name in getattr(module, "__all__", ()):
+                value = getattr(module, name, None)
+                if isinstance(value, type):
+                    classes.setdefault(name, value)
+        _INFRASTRUCTURE_CLASSES = classes
+    return _INFRASTRUCTURE_CLASSES
 
 
 def resolve_framework_class(name: str):
-    """Resolve ``name`` to a framework infrastructure class, never a model family."""
-    import transformers
+    """Resolve ``name`` to a package runtime infrastructure class.
 
-    # Consult the lazy export table first: ``getattr`` on a model-family name
-    # (e.g. a checkpoint's ``tokenizer_class="BertTokenizer"``) would import
-    # that ``transformers.models`` module even though it is then rejected.
-    submodule = getattr(transformers, "_class_to_module", {}).get(name)
-    if not isinstance(submodule, str) or submodule == "models" or submodule.startswith("models."):
+    Model families under ``transformers.models`` are never returned; unknown
+    names and non-class exports resolve to ``None``.
+    """
+    if not isinstance(name, str):
         return None
-    try:
-        value = getattr(transformers, name, None)
-    except ImportError:
-        return None
-    module = getattr(value, "__module__", "")
-    if isinstance(value, type) and module.startswith("transformers.") and not module.startswith("transformers.models."):
+    value = _runtime_classes().get(name)
+    if value is None:
+        extra = _EXTRA_CLASSES.get(name)
+        if extra is not None:
+            value = getattr(import_module(extra[0]), extra[1])
+    if isinstance(value, type) and not getattr(value, "__module__", "").startswith("transformers.models."):
         return value
     return None
 
 
-__all__ = ["framework_export_names", "resolve_framework_class"]
+def known_tokenizer_class_names() -> frozenset[str]:
+    """Return tokenizer class names recognized by the Transformers 5.26 ABI."""
+    from gptqmodel_torch.tokenization._tokenizer_classes import FRAMEWORK_TOKENIZER_CLASS_NAMES
+
+    return FRAMEWORK_TOKENIZER_CLASS_NAMES
+
+
+__all__ = ["known_tokenizer_class_names", "resolve_framework_class"]

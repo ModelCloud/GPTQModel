@@ -355,4 +355,50 @@ TOKENIZER_MAPPING_NAMES = {
 }
 
 
-__all__ = ["TOKENIZER_MAPPING_NAMES", "tokenizer_class_from_name"]
+# Tokenizer classes exported by Transformers 5.26.0 (top-level lazy table).
+# Used by the auto registry to distinguish known framework tokenizer names
+# from checkpoint Python without importing Transformers.
+FRAMEWORK_TOKENIZER_CLASS_NAMES = frozenset({
+    "AddedToken", "AlbertTokenizer", "AutoTokenizer", "BartTokenizer",
+    "BartTokenizerFast", "BarthezTokenizer", "BartphoTokenizer", "BasicTokenizer",
+    "BatchEncoding", "BertGenerationTokenizer", "BertJapaneseTokenizer", "BertTokenizer",
+    "BertTokenizerLegacy", "BertweetTokenizer", "BigBirdTokenizer", "BioGptTokenizer",
+    "BlenderbotSmallTokenizer", "BlenderbotTokenizer", "ByT5Tokenizer", "CLIPTokenizer",
+    "CTRLTokenizer", "CamembertTokenizer", "CanineTokenizer", "CharSpan",
+    "CharacterTokenizer", "ClvpTokenizer", "CodeGenTokenizer", "CodeLlamaTokenizer",
+    "CodeLlamaTokenizerFast", "CohereTokenizer", "ConvBertTokenizer", "CpmAntTokenizer",
+    "CpmTokenizer", "CpmTokenizerFast", "DPRContextEncoderTokenizer", "DPRContextEncoderTokenizerFast",
+    "DPRQuestionEncoderTokenizer", "DPRQuestionEncoderTokenizerFast", "DPRReaderOutput", "DPRReaderTokenizer",
+    "DPRReaderTokenizerFast", "DebertaTokenizer", "DebertaV2Tokenizer", "DiaTokenizer",
+    "DistilBertTokenizer", "DistilBertTokenizerFast", "ErgoTokenizer", "EsmTokenizer",
+    "EsmcTokenizer", "FNetTokenizer", "FNetTokenizerFast", "FSMTTokenizer",
+    "FastSpeech2ConformerTokenizer", "FlaubertTokenizer", "FunnelTokenizer", "GPT2Tokenizer",
+    "GPTNeoXJapaneseTokenizer", "GPTNeoXTokenizer", "GPTSw3Tokenizer", "GemmaTokenizer",
+    "HerbertTokenizer", "HiggsAudioV2TokenizerConfig", "HiggsAudioV2TokenizerModel", "HiggsAudioV2TokenizerPreTrainedModel",
+    "LasrTokenizer", "LayoutLMv2Tokenizer", "LayoutLMv3Tokenizer", "LayoutLMv3TokenizerFast",
+    "LayoutXLMTokenizer", "LlamaTokenizer", "LlamaTokenizerFast", "LukeTokenizer",
+    "M2M100Tokenizer", "MBart50Tokenizer", "MBartTokenizer", "MLukeTokenizer",
+    "MPNetTokenizer", "MarianTokenizer", "MarkupLMTokenizer", "MarkupLMTokenizerFast",
+    "MecabTokenizer", "MgpstrTokenizer", "MobileBertTokenizer", "MobileBertTokenizerFast",
+    "MyT5Tokenizer", "NllbTokenizer", "NougatTokenizer", "OpenAIGPTTokenizer",
+    "PLBartTokenizer", "ParakeetTokenizer", "PegasusTokenizer", "PerceiverTokenizer",
+    "PhobertTokenizer", "PocketTTSAudioTokenizerConfig", "PocketTTSAudioTokenizerDecoderConfig", "PocketTTSAudioTokenizerDecoderModel",
+    "PocketTTSAudioTokenizerEncoderConfig", "PocketTTSAudioTokenizerEncoderModel", "PocketTTSAudioTokenizerModel", "PocketTTSAudioTokenizerPreTrainedModel",
+    "Pop2PianoTokenizer", "PreTrainedTokenizer", "PreTrainedTokenizerBase", "PreTrainedTokenizerFast",
+    "ProphetNetTokenizer", "PythonBackend", "Qwen2Tokenizer", "Qwen3_5Tokenizer",
+    "RagTokenizer", "ReformerTokenizer", "RemBertTokenizer", "RoCBertTokenizer",
+    "RoFormerTokenizer", "RoFormerTokenizerFast", "RobertaTokenizer", "RobertaTokenizerFast",
+    "SLOW_TO_FAST_CONVERTERS", "SeamlessM4TTokenizer", "SentencePieceBackend", "Siglip2Tokenizer",
+    "SiglipTokenizer", "Speech2TextTokenizer", "SpeechT5Tokenizer", "SplinterTokenizer",
+    "SqueezeBertTokenizer", "SqueezeBertTokenizerFast", "T5Tokenizer", "TOKENIZER_MAPPING",
+    "TapasTokenizer", "Tipsv2Tokenizer", "TokenSpan", "TokenizersBackend",
+    "UdopTokenizer", "VibeVoiceAcousticTokenizerConfig", "VibeVoiceAcousticTokenizerDecoderConfig", "VibeVoiceAcousticTokenizerDecoderModel",
+    "VibeVoiceAcousticTokenizerEncoderConfig", "VibeVoiceAcousticTokenizerEncoderModel", "VibeVoiceAcousticTokenizerFeatureExtractor", "VibeVoiceAcousticTokenizerModel",
+    "VibeVoiceAcousticTokenizerPreTrainedModel", "VideoPrismTokenizer", "VitsTokenizer", "Wav2Vec2CTCTokenizer",
+    "Wav2Vec2PhonemeCTCTokenizer", "WavTokenizerConfig", "WavTokenizerEncoderConfig", "WavTokenizerEncoderModel",
+    "WavTokenizerFeatureExtractor", "WavTokenizerModel", "WavTokenizerPreTrainedModel", "WhisperTokenizer",
+    "WordpieceTokenizer", "XGLMTokenizer", "XLMRobertaTokenizer", "XLMTokenizer",
+    "XLNetTokenizer", "convert_slow_tokenizer",
+})
+
+__all__ = ["FRAMEWORK_TOKENIZER_CLASS_NAMES", "TOKENIZER_MAPPING_NAMES", "tokenizer_class_from_name"]

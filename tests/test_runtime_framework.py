@@ -1,18 +1,24 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The framework-class seam keeps framework lookups out of the ports."""
+"""The auto registry resolves infrastructure classes from package runtime seams."""
 
 import ast
 from pathlib import Path
 
-import transformers
+from gptqmodel.models.ports.runtime import (
+    DynamicCache,
+    PreTrainedConfig,
+    PreTrainedModel,
+    PreTrainedTokenizerBase,
+    framework,
+)
 
-from gptqmodel.models.ports.runtime import framework
 
-
-def test_resolve_framework_class_returns_infrastructure_classes():
-    assert framework.resolve_framework_class("PreTrainedModel") is transformers.PreTrainedModel
-    assert framework.resolve_framework_class("DynamicCache") is transformers.DynamicCache
+def test_resolve_framework_class_returns_runtime_infrastructure_classes():
+    assert framework.resolve_framework_class("PreTrainedModel") is PreTrainedModel
+    assert framework.resolve_framework_class("DynamicCache") is DynamicCache
+    assert framework.resolve_framework_class("PreTrainedConfig") is PreTrainedConfig
+    assert framework.resolve_framework_class("PreTrainedTokenizerBase") is PreTrainedTokenizerBase
 
 
 def test_resolve_framework_class_rejects_model_families_and_unknown_names():
@@ -21,9 +27,21 @@ def test_resolve_framework_class_rejects_model_families_and_unknown_names():
     assert framework.resolve_framework_class("NotARealClass") is None
 
 
-def test_framework_export_names_matches_the_lazy_export_table():
-    expected = frozenset(getattr(transformers, "_class_to_module", {}))
-    assert framework.framework_export_names() == expected
+def test_known_tokenizer_class_names_are_package_owned():
+    names = framework.known_tokenizer_class_names()
+    assert {"PreTrainedTokenizerFast", "TokenizersBackend", "LlamaTokenizer", "BertTokenizer"} <= names
+    assert "EvilTokenizer" not in names
+
+
+def test_known_tokenizer_class_names_match_framework_tokenization_exports():
+    import transformers
+
+    expected = frozenset(
+        name
+        for name, module in getattr(transformers, "_class_to_module", {}).items()
+        if "tokeniz" in module
+    )
+    assert framework.known_tokenizer_class_names() == expected
 
 
 def test_ports_do_not_import_transformers_outside_runtime():
