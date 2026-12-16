@@ -35,6 +35,45 @@ correlated channels and a nonzero teacher residual when testing correction.
   devices, test the destination's autocast scope too. The
   [native correction tests](../../../tests/test_gptaq_foem_batch.py) isolate both stages.
 
+## Per-device calibration reductions
+
+Worker arrival can change floating-point sums even when every worker
+contributes exactly once. Hold the device-to-payload mapping fixed and
+rebuild fresh state for all six insertion orders of three devices.
+
+- Give devices 0, 1 and 2 the Gram matrices of rows `[1e10, 1e10]`,
+  `[1e10, -1e10]` and `[1, 1]`. Check the fixture first. Summing the
+  off-diagonals in order 0, 1, 2 gives 1. Order 0, 2, 1 loses it.
+- Compare the materialized tensor and counts against an explicit 0, 1, 2
+  loop in the same working dtype on the same backend. Check bits and
+  preserve where scaling occurs. GPTQ applies `alpha=2/n` inside each
+  addition, while QQQ scales the completed Hessian by `2/n`.
+- Exercise each independent merge. Pass distinct Hessian and cross-moment
+  values through [QQQ GSQ refinement](../../../tests/test_hessian_device_reduction_order.py)
+  and inspect both inputs to the refiner. For [EoRA](../../../tests/test_eora_merge.py),
+  vary segment lengths and divide the sum by total tokens. CPU tensors
+  keyed by logical device IDs exercise ordering. Verify placement and
+  synchronization separately on real devices.
+
+## Row-normalized codebook fitting
+
+Test assignment and centroid updates independently. A scale shared by
+all members of a cluster cancels from that component's mean, so varying
+scales only within a vector can hide an incorrect update.
+
+- **Assignment.** For `[0, 0]` and centers `[1, 0]` and `[0, 2]`, changing
+  component scales from `[1, 1]` to `[3, 1]` changes squared distances
+  from `[1, 4]` to `[9, 4]`. Check the winning index and distance.
+- **Update.** Force one cluster with equally weighted vectors `[0, 0]`
+  and `[2, 2]` and respective scales `[1, 3]` and `[3, 1]`. Each
+  component uses its own weights `wᵢ × sᵢⱼ²` in both numerator and
+  denominator. Expect `[1.8, 0.2]`. Equal scales give `[1, 1]`.
+- **Solver.** In a [VPTQ fit](../../../tests/test_vptq.py), vary scale
+  patterns across row blocks. Reconstruct the objective in FP64 from
+  stored scales and offsets. For a converged fit, bound the improvement
+  from one independent weighted assignment and mean update. Check main
+  and residual codebooks against their respective targets.
+
 ## Paper and reference fidelity
 
 1. Identify the exact paper version, experiment, reference revision and

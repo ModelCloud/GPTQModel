@@ -423,6 +423,12 @@ calibration objectives and candidate ranking, use the
 - Vary [ambient autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve)
   independently during first capture, later accumulation and solve. Check
   moment values and selected codes. FP32 storage can hide a rounded product.
+- For [per-device reductions](../gptqmodel-quantization-quality/SKILL.md#per-device-calibration-reductions),
+  permute arrival with fixed partials. Prove an unordered sum loses a
+  residual and check each statistic where the solver consumes it.
+- For [row-normalized codebooks](../gptqmodel-quantization-quality/SKILL.md#row-normalized-codebook-fitting),
+  use a ranking reversal to test assignment and a single cluster with
+  unequal member scales to isolate the centroid update.
 
 #### AWQ affine rounding
 
