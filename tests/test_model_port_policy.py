@@ -517,12 +517,12 @@ FRAMEWORK_MODELING_MODULES = (
     "transformers.modeling_flash_attention_utils",
 )
 
-# The checkpoint-boundary bridge is the single modeling-facing framework import.
 # The Accelerate isolation shim deliberately imports the framework module it
-# rebinds and is not modeling code.
+# rebinds and is not modeling code. No modeling-facing framework import is
+# allowed anywhere else in the package.
 FRAMEWORK_MODELING_BRIDGES = frozenset({
-    "models/ports/runtime/_framework_io.py",
     "_accelerate_isolation.py",
+    "models/ports/runtime/_framework_io.py",
 })
 
 

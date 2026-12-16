@@ -31,10 +31,10 @@ from ..runtime import (
     MultimodalMoeBaseModelOutputWithPast,
     can_return_tuple,
     create_causal_mask,
+    load_pretrained_model,
     merge_with_config_defaults,
     use_experts_implementation,
 )
-from ..runtime._framework_io import load_pretrained_model
 from .checkpoint import checkpoint_mapping
 from .configuration import HYV4VLConfig, HYV4VLTextConfig, HYV4VLVisionConfig
 

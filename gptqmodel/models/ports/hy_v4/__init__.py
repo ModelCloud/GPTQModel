@@ -11,8 +11,7 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32PreTrainedModel,
     DeepseekV32RotaryEmbedding,
 )
-from ..runtime import can_return_tuple
-from ..runtime._framework_io import load_pretrained_model
+from ..runtime import can_return_tuple, load_pretrained_model
 
 
 class HYV4Config(HYV4VLTextConfig):

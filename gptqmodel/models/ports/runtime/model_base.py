@@ -5,9 +5,8 @@
 This replaces the framework model base as the class ports inherit. It owns the
 construction/initialization contract: config storage, ``post_init`` weight
 initialization, tied-weight resolution, embedding accessors, device/dtype
-introspection and the loss dispatch. Checkpoint load/save stay behind
-``runtime._framework_io`` at the boundary; that module is the only remaining
-place the framework model loader is referenced.
+introspection and the loss dispatch. Checkpoint load/save live in
+``runtime.checkpoint_io``, the package-owned boundary module.
 """
 
 from __future__ import annotations
@@ -218,7 +217,7 @@ class PreTrainedModel(nn.Module, DistributedMixin):
         return attn_implementation
 
     def resize_token_embeddings(self, *args, **kwargs):
-        from ._framework_io import resize_token_embeddings
+        from .checkpoint_io import resize_token_embeddings
 
         return resize_token_embeddings(self, *args, **kwargs)
 
@@ -568,23 +567,23 @@ class PreTrainedModel(nn.Module, DistributedMixin):
 
     @classmethod
     def _from_config(cls, config, **kwargs):
-        from ._framework_io import from_config
+        from .checkpoint_io import from_config
 
         return from_config(cls, config, **kwargs)
 
     @classmethod
     def from_pretrained(cls, *args, **kwargs):
-        from ._framework_io import from_pretrained
+        from .checkpoint_io import from_pretrained
 
         return from_pretrained(cls, *args, **kwargs)
 
     def save_pretrained(self, *args, **kwargs):
-        from ._framework_io import save_pretrained
+        from .checkpoint_io import save_pretrained
 
         return save_pretrained(self, *args, **kwargs)
 
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
-        from ._framework_io import load_pretrained_model
+        from .checkpoint_io import load_pretrained_model
 
         return load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys)
