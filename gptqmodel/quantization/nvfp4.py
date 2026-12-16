@@ -927,7 +927,6 @@ class NVFP4Task:
         self.lock = threading.Lock()
         self.hessian: Optional[torch.Tensor] = None
         self._device_partials: dict = {}
-        self._device_counts: dict = {}
         self._shared_hessian_cache: SharedHessianFactorCache | None = None
         self._captured_hessian: tuple[torch.Tensor, SharedHessianFactorCache] | None = None
 
@@ -936,7 +935,6 @@ class NVFP4Task:
         self._captured_hessian = None
         self.hessian = None
         self._device_partials.clear()
-        self._device_counts.clear()
 
     @torch.no_grad()
     def add_batch(self, inp: torch.Tensor, out: Optional[torch.Tensor] = None) -> None:
@@ -966,7 +964,6 @@ class NVFP4Task:
                 )
                 self._device_partials[device] = partial
             partial.addmm_(flat, flat.t(), beta=1.0, alpha=1.0)
-            self._device_counts[device] = self._device_counts.get(device, 0) + tokens
             self.nsamples += tokens
 
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
@@ -1030,7 +1027,6 @@ class NVFP4Task:
             self.hessian = self._materialize_hessian_locked(self.dev)
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
-            self._device_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
         """Return the live source weight; the solver owns the FP32 work copy."""
