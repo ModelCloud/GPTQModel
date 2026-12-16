@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""`CalibrationConfig.attention_sink_weight`.
+"""`AttentionSinkConfig.weight`.
 
-Every later token attends to the BOS attention sink. ``exclude_attention_sinks``
+Every later token attends to the BOS attention sink. ``AttentionSinkConfig.exclude``
 drops the sink rows from the calibration statistics (issue #4393); this option
 keeps them in the GPTQ Hessian with a larger row weight instead, so GPTQ fits
 the sink outputs more closely. These tests pin:
@@ -38,6 +38,7 @@ from gptqmodel.models.base import resolve_calibration_attention_sinks
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization.config import (
     META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT,
+    AttentionSinkConfig,
     AWQConfig,
     CalibrationConfig,
     GPTQConfig,
@@ -103,7 +104,9 @@ def _loop_processor(cls=_Supported, *, weight=WEIGHT, bos_token_id=BOS):
     return cls(
         tokenizer=SimpleNamespace(bos_token_id=bos_token_id),
         qcfg=QuantizeConfig(bits=4, group_size=8),
-        calibration=CalibrationConfig(dataset=dataset, attention_sink_weight=weight).bind(_identity_prepare),
+        calibration=CalibrationConfig(
+            dataset=dataset, attention_sink=AttentionSinkConfig(weight=weight)
+        ).bind(_identity_prepare),
     )
 
 
@@ -114,38 +117,58 @@ def _loop_processor(cls=_Supported, *, weight=WEIGHT, bos_token_id=BOS):
 
 @pytest.mark.parametrize("value", [True, "64", [64.0]])
 def test_weight_type_is_checked(value):
-    with pytest.raises(TypeError, match="attention_sink_weight"):
-        CalibrationConfig(attention_sink_weight=value)
+    with pytest.raises(TypeError, match="weight"):
+        AttentionSinkConfig(weight=value)
+
+
+@pytest.mark.parametrize("value", [1, "exclude"])
+def test_exclude_type_is_checked(value):
+    with pytest.raises(TypeError, match="exclude"):
+        AttentionSinkConfig(exclude=value)
 
 
 @pytest.mark.parametrize("value", [0, 0.0, -1.0, float("nan"), float("inf")])
 def test_weight_must_be_finite_and_positive(value):
     with pytest.raises(ValueError, match="finite and positive"):
-        CalibrationConfig(attention_sink_weight=value)
+        AttentionSinkConfig(weight=value)
 
 
 def test_weight_and_exclusion_are_exclusive():
     with pytest.raises(ValueError, match="cannot be combined"):
-        CalibrationConfig(attention_sink_weight=WEIGHT, exclude_attention_sinks=True)
-    config = CalibrationConfig(attention_sink_weight=64, exclude_attention_sinks=False)
-    assert config.attention_sink_weight == 64
+        AttentionSinkConfig(weight=WEIGHT, exclude=True)
+    config = AttentionSinkConfig(weight=64, exclude=False)
+    assert config.weight == 64
+    assert CalibrationConfig(attention_sink=config).attention_sink == config
+
+
+def test_calibration_rejects_the_old_flat_fields():
+    with pytest.raises(TypeError, match="attention_sink_weight"):
+        CalibrationConfig(attention_sink_weight=WEIGHT)
+    with pytest.raises(TypeError, match="exclude_attention_sinks"):
+        CalibrationConfig(exclude_attention_sinks=True)
 
 
 def test_weight_turns_off_the_model_default_exclusion():
     gptq = GPTQConfig(bits=4, group_size=128)
     default = resolve_calibration_attention_sinks(LlamaQModel, gptq, CalibrationConfig(), LLAMA3)
-    assert default.exclude_attention_sinks is True
+    assert default.attention_sink.exclude is True
     weighted = resolve_calibration_attention_sinks(
-        LlamaQModel, gptq, CalibrationConfig(attention_sink_weight=WEIGHT), LLAMA3
+        LlamaQModel,
+        gptq,
+        CalibrationConfig(attention_sink=AttentionSinkConfig(weight=WEIGHT)),
+        LLAMA3,
     )
-    assert weighted.exclude_attention_sinks is False
-    assert weighted.attention_sink_weight == WEIGHT
+    assert weighted.attention_sink.exclude is False
+    assert weighted.attention_sink.weight == WEIGHT
 
 
 def test_weight_is_refused_outside_gptq():
     with pytest.raises(ValueError, match="calibrated GPTQ only; it is not supported with method `awq`"):
         resolve_calibration_attention_sinks(
-            LlamaQModel, AWQConfig(bits=4, group_size=128), CalibrationConfig(attention_sink_weight=WEIGHT), LLAMA3
+            LlamaQModel,
+            AWQConfig(bits=4, group_size=128),
+            CalibrationConfig(attention_sink=AttentionSinkConfig(weight=WEIGHT)),
+            LLAMA3,
         )
 
 
@@ -188,7 +211,7 @@ def test_no_row_weights_without_the_option_or_a_bos_token():
 
 
 def test_processors_without_support_refuse_the_weight():
-    with pytest.raises(ValueError, match="does not support CalibrationConfig.attention_sink_weight"):
+    with pytest.raises(ValueError, match="does not support AttentionSinkConfig.weight"):
         _loop_processor(cls=_Unsupported)
     assert _loop_processor(cls=_Unsupported, weight=None).calibration_row_weights(0) is None
     assert GPTQProcessor.supports_attention_sink_weight is True
@@ -216,7 +239,7 @@ def _linear() -> nn.Linear:
 
 def _gptq_processor(task: GPTQ, weight=WEIGHT) -> GPTQProcessor:
     processor = object.__new__(GPTQProcessor)
-    processor.calibration = CalibrationConfig(attention_sink_weight=weight)
+    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(weight=weight))
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
     processor.attention_sink_positions = processor._compute_attention_sink_positions(
@@ -322,7 +345,13 @@ def _quantize(path, weight, stale_meta=False):
         model.quantize_config.meta_set(key=META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT, value=2.0)
     # Every row starts with BOS (id 0); 12 rows of 16 tokens.
     rows = [{"input_ids": [0] + [4 + (index + step) % 60 for step in range(15)]} for index in range(12)]
-    model.quantize(CalibrationConfig(dataset=rows, batch_size=4, attention_sink_weight=weight))
+    model.quantize(
+        CalibrationConfig(
+            dataset=rows,
+            batch_size=4,
+            attention_sink=AttentionSinkConfig(weight=weight),
+        )
+    )
     assert model.quantized
     return model
 

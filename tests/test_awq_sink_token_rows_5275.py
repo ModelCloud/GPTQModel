@@ -5,7 +5,7 @@
 ``attention_sink_positions_for_batch`` returns a ``[B, S]`` boolean mask of BOS
 positions. ``_extract_cache_batch_lengths`` subtracted ``numel()`` from the
 batch's token count, which removed every token of the batch and zeroed every
-planned length whenever ``exclude_attention_sinks=True`` (#5275). A zero budget
+planned length whenever ``AttentionSinkConfig(exclude=True)`` (#5275). A zero budget
 then sent every dense module through the hard-coded 906-row reservoir instead
 of the documented ``max(largest_batch, batches)`` plan.
 """
@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import torch
 
 from gptqmodel.looper.awq_processor import AWQProcessor
-from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.quantization.config import AttentionSinkConfig, CalibrationConfig
 
 
 SEQ_LEN = 8
@@ -48,7 +48,7 @@ def _processor(*, exclude_sinks: bool, sinks=None) -> AWQProcessor:
     processor._scale_feature_by_module = {}
     processor._nsamples_total = 1
     processor.inputs_cache = cache
-    processor.calibration = CalibrationConfig(exclude_attention_sinks=exclude_sinks)
+    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=exclude_sinks))
     if sinks is not None:
         processor.attention_sink_positions = sinks
     processor.gptq_model = SimpleNamespace()

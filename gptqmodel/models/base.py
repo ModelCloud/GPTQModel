@@ -68,6 +68,7 @@ from ..quantization.config import (
     META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
     METHOD,
     QUANTIZE_BLACK_LIST,
+    AttentionSinkConfig,
     AutoDtypeCast,
     AutoModuleDecoderConfig,
     BaseQuantizeConfig,
@@ -1716,7 +1717,7 @@ def _global_state_reader(method):
 def resolve_calibration_attention_sinks(
     model_cls, quantize_config, calibration: CalibrationConfig, model_config=None,
 ) -> CalibrationConfig:
-    """Resolve ``CalibrationConfig.exclude_attention_sinks=None`` to the model default.
+    """Resolve ``AttentionSinkConfig.exclude=None`` to the model default.
 
     Off unless the model definition itself (its own class body, not a base
     class) lists the run's quantization method in
@@ -1728,13 +1729,14 @@ def resolve_calibration_attention_sinks(
     runs (no calibration rows) and staged GSQ (which does not support the
     option) resolve to ``False``.
 
-    ``attention_sink_weight`` is accepted only for a calibrated GPTQ run that
-    is not staged GSQ, and resolves a ``None`` exclusion to ``False``: the two
-    options treat the same rows.
+    ``AttentionSinkConfig.weight`` is accepted only for a calibrated GPTQ run
+    that is not staged GSQ, and resolves a ``None`` exclusion to ``False``:
+    the two options treat the same rows.
     """
 
+    sink_policy = calibration.attention_sink
     staged_gsq = getattr(quantize_config, "gsq_training", None)
-    if calibration.attention_sink_weight is not None:
+    if sink_policy.weight is not None:
         method = getattr(quantize_config, "method", None)
         if method != METHOD.GPTQ:
             unsupported = f"method `{getattr(method, 'value', method)}`"
@@ -1746,12 +1748,14 @@ def resolve_calibration_attention_sinks(
             unsupported = None
         if unsupported is not None:
             raise ValueError(
-                "CalibrationConfig.attention_sink_weight applies to calibrated GPTQ only; "
+                "AttentionSinkConfig.weight applies to calibrated GPTQ only; "
                 f"it is not supported with {unsupported}."
             )
-        if calibration.exclude_attention_sinks is None:
-            return dataclasses.replace(calibration, exclude_attention_sinks=False)
-    if calibration.exclude_attention_sinks is not None:
+        if sink_policy.exclude is None:
+            return dataclasses.replace(
+                calibration, attention_sink=dataclasses.replace(sink_policy, exclude=False)
+            )
+    if sink_policy.exclude is not None:
         return calibration
     methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
     enabled = bool(
@@ -1764,12 +1768,14 @@ def resolve_calibration_attention_sinks(
     if enabled:
         log.info(
             "Calibration: %s excludes BOS attention-sink tokens from calibration statistics by "
-            "default for %s (issue #6498); pass `CalibrationConfig(exclude_attention_sinks=False)` "
-            "to keep them.",
+            "default for %s (issue #6498); pass "
+            "`CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=False))` to keep them.",
             model_cls.__name__,
             getattr(quantize_config.method, "value", quantize_config.method),
         )
-    return dataclasses.replace(calibration, exclude_attention_sinks=enabled)
+    return dataclasses.replace(
+        calibration, attention_sink=dataclasses.replace(sink_policy, exclude=enabled)
+    )
 
 
 def _generate_prompt_device(model: nn.Module) -> torch.device:
@@ -3495,7 +3501,8 @@ class BaseQModel(nn.Module):
                 # one module, so a per-module rule would silently do nothing.
                 raise ValueError(
                     f"QuantizeConfig: `dynamic['{pattern}'].exclude_attention_sinks` is not a "
-                    "per-module option; use `CalibrationConfig(exclude_attention_sinks=True)`."
+                    "per-module option; use "
+                    "`CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=True))`."
                 )
         vram_devices = _quantize_vram_devices(self.quantize_config)
         _reset_peak_vram_stats(vram_devices)
@@ -3612,8 +3619,8 @@ class BaseQModel(nn.Module):
                             "CalibrationConfig.adapter_dataset": calibration.adapter_dataset,
                             "embed_quant_config": embed_quant_config,
                             "checkpoint": checkpoint,
-                            "CalibrationConfig.exclude_attention_sinks": (
-                                True if calibration.exclude_attention_sinks else None
+                            "AttentionSinkConfig.exclude": (
+                                True if calibration.attention_sink.exclude else None
                             ),
                         },
                     )
@@ -3969,10 +3976,13 @@ class BaseQModel(nn.Module):
 
                 self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
             if run_plan.weight_only:
-                if calibration.exclude_attention_sinks and not self.quantize_config.requires_calibration_dataset():
+                if (
+                    calibration.attention_sink.exclude
+                    and not self.quantize_config.requires_calibration_dataset()
+                ):
                     log.warn(
-                        "Quantize: `CalibrationConfig.exclude_attention_sinks` has no effect on "
-                        "weight-only quantization, which uses no calibration rows."
+                        "Quantize: `AttentionSinkConfig.exclude` has no effect on weight-only "
+                        "quantization, which uses no calibration rows."
                     )
                 result = self._quantize_weight_only(
                     run_plan=run_plan,
@@ -3990,7 +4000,8 @@ class BaseQModel(nn.Module):
                 # Record the calibration row policy for provenance. The key is
                 # absent for the default policy, so a default run never changes
                 # the serialized config.
-                if calibration.exclude_attention_sinks:
+                sink_policy = calibration.attention_sink
+                if sink_policy.exclude:
                     self.quantize_config.meta_set(
                         key=META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, value=True
                     )
@@ -3998,10 +4009,10 @@ class BaseQModel(nn.Module):
                     self.quantize_config.meta.pop(
                         META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, None
                     )
-                if calibration.attention_sink_weight is not None:
+                if sink_policy.weight is not None:
                     self.quantize_config.meta_set(
                         key=META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT,
-                        value=float(calibration.attention_sink_weight),
+                        value=float(sink_policy.weight),
                     )
                 elif isinstance(self.quantize_config.meta, dict):
                     self.quantize_config.meta.pop(
@@ -4245,15 +4256,15 @@ class BaseQModel(nn.Module):
         if calibration.dataset is None:
             raise ValueError("Norm tuning requires CalibrationConfig.dataset.")
         if (
-            calibration.exclude_attention_sinks
-            or calibration.attention_sink_weight is not None
+            calibration.attention_sink.exclude
+            or calibration.attention_sink.weight is not None
             or calibration.adapter_dataset is not None
         ):
             # Norm tuning distills whole-sequence logits; it has no per-row
             # calibration statistics and no adapter pass.
             raise ValueError(
-                "Norm tuning does not support CalibrationConfig.exclude_attention_sinks, "
-                "CalibrationConfig.attention_sink_weight or CalibrationConfig.adapter_dataset."
+                "Norm tuning does not support AttentionSinkConfig.exclude, "
+                "AttentionSinkConfig.weight or CalibrationConfig.adapter_dataset."
             )
 
         names = self.norm_module_names(norm.types, norm.skip)
@@ -4790,8 +4801,7 @@ class BaseQModel(nn.Module):
                             else prepared_dataset
                         ),
                         batch_size=adapter_batch_size or run_plan.batch_size,
-                        exclude_attention_sinks=False,
-                        attention_sink_weight=None,
+                        attention_sink=AttentionSinkConfig(),
                     )
                     processors.append(factory(
                         tokenizer=self.tokenizer,
@@ -5017,7 +5027,7 @@ class BaseQModel(nn.Module):
                     calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
                 )
                 sketches = collect_model_hessian_sketches(
-                    self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
+                    self, batches, exclude_attention_sinks=calibration.attention_sink.exclude,
                 )
             elif calibration.dataset is not None and not (
                 isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
@@ -5083,15 +5093,15 @@ class BaseQModel(nn.Module):
         if calibration.dataset is None:
             raise ValueError("EoRA generation requires CalibrationConfig.dataset.")
         if (
-            calibration.exclude_attention_sinks
-            or calibration.attention_sink_weight is not None
+            calibration.attention_sink.exclude
+            or calibration.attention_sink.weight is not None
             or calibration.adapter_dataset is not None
         ):
             # Post-quantization generation has a single calibration pass and
             # accumulates no quantizer statistics.
             raise ValueError(
                 "EoRA generation uses CalibrationConfig.dataset only; "
-                "exclude_attention_sinks, attention_sink_weight and adapter_dataset do not apply."
+                "AttentionSinkConfig and adapter_dataset do not apply."
             )
         if self.quantized:
             raise EnvironmentError("eora_generate() is called a model that is already quantized")

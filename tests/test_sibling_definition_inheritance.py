@@ -88,7 +88,7 @@ def test_llama_only_opt_ins_do_not_reach_composite_gemma(definition, model_type)
     resolved = resolve_calibration_attention_sinks(
         definition, QuantizeConfig(bits=4, group_size=128), CalibrationConfig(), model_config=config
     )
-    assert resolved.exclude_attention_sinks is False
+    assert resolved.attention_sink.exclude is False
 
 
 def test_composite_gemma3n_has_no_fusion_admission():

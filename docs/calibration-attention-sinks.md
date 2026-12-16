@@ -1,7 +1,9 @@
-# Calibration attention-sink exclusion
+# Calibration attention-sink policy
 
-`quantize(CalibrationConfig(dataset=..., exclude_attention_sinks=True))`
-removes the BOS attention-sink tokens from every calibration statistic: Hessians (GPTQ,
+`CalibrationConfig.attention_sink` is an `AttentionSinkConfig`. Its `exclude`
+field controls dropping the BOS attention-sink tokens; its `weight` field keeps
+them and weights their GPTQ Hessian rows. Exclusion removes the BOS
+attention-sink tokens from every calibration statistic: Hessians (GPTQ,
 GPTAQ/FOEM `H` and `dXXT`, QQQ, MACaQ, the EXL3 capture), AWQ activation
 features (token-row sample, `x_mean`, scale-search loss),
 and the token totals used for averaging and the zero-sample fallback threshold.
@@ -10,7 +12,7 @@ them.
 
 ## Default: per model, off unless measured (#6498)
 
-`exclude_attention_sinks` defaults to `None`, which defers to the model
+`AttentionSinkConfig.exclude` defaults to `None`, which defers to the model
 definition. A definition opts in by listing quantization methods in
 `attention_sink_exclusion_methods` in its **own** class body (subclasses do not
 inherit it) and may narrow it with an `attention_sink_exclusion_applies(config)`
@@ -44,7 +46,7 @@ about 0.4-0.5 perplexity.
 
 ```mermaid
 flowchart TD
-    A["CalibrationConfig.exclude_attention_sinks"] --> B{"value"}
+    A["AttentionSinkConfig.exclude"] --> B{"value"}
     B -- "True / False" --> Z["use it"]
     B -- "None (default)" --> C{"definition's own<br/>attention_sink_exclusion_methods<br/>has the run's method?"}
     C -- no --> F["False: unchanged quantization"]
@@ -82,7 +84,7 @@ raised GPTQ wikitext-2 perplexity from 21.17 to 23.26 (issue #4459).
 
 ```mermaid
 flowchart TD
-    Q["BaseQModel.quantize(CalibrationConfig(exclude_attention_sinks=True))"] --> C["BaseQModel._quantize_with_calibration<br/>CalibrationConfig.bind(prepare_dataset)"]
+    Q["BaseQModel.quantize(CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=True)))"] --> C["BaseQModel._quantize_with_calibration<br/>CalibrationConfig.bind(prepare_dataset)"]
     C --> P["LoopProcessor.__init__<br/>_compute_attention_sink_positions: per-batch [B,S] BOS positions<br/>total_calibration_tokens -= excluded"]
     P --> F["ForwardExecutor / forward_batch_worker<br/>keep_mask = normalize_seq_mask(attention_mask)"]
     F --> K["LoopProcessor.calibration_keep_mask<br/>utils.attn_mask.exclude_attention_sinks"]
@@ -121,7 +123,7 @@ flowchart LR
       B1 -. rejected .-> B3["GPTAQ / FOEM / QQQ / VPTQ / AWQ<br/>Paro / EXL3 / MACaQ / ..."]
     end
     subgraph After
-      A1["CalibrationConfig.exclude_attention_sinks"] --> A2["LoopProcessor.calibration_keep_mask<br/>drop every attended BOS"]
+      A1["AttentionSinkConfig.exclude"] --> A2["LoopProcessor.calibration_keep_mask<br/>drop every attended BOS"]
       A2 --> A3["every calibration processor hook"]
       A1 -. rejected .-> A4["VPTQ / Paro / staged GSQ"]
     end
@@ -139,7 +141,7 @@ model default turned it on); a run that resolves to off writes nothing.
   its Hessian made perplexity 4.5-4.7x worse (table below). Paro optimizes
   whole replayed layer outputs, not per-token rows, and raises too. Staged GSQ
   rejects it with its other unsupported `quantize()` arguments. The EoRA pass
-  binds a copy with `exclude_attention_sinks=False` and is unaffected; weight-only methods warn that it has
+  binds a copy with `attention_sink=AttentionSinkConfig()` and is unaffected; weight-only methods warn that it has
   no effect.
 * **Natively routed MoE experts** see `[routed_rows, H]` inputs whose rows
   cannot be mapped back to a sequence position, so their statistics keep the
@@ -151,12 +153,12 @@ model default turned it on); a run that resolves to off writes nothing.
   padding rows stay, as with the option off.
 * **VLMs that expand placeholders inside the forward** produce a layer sequence
   longer than `input_ids`. The BOS positions cannot be placed, so that batch
-  keeps its default mask (`exclude_attention_sinks` shape check).
+  keeps its default mask (`AttentionSinkConfig.exclude` shape check).
 * **NVFP4 activation ranges** keep the sink rows: inference sees them.
 
-## Weighting the sinks instead (`attention_sink_weight`)
+## Weighting the sinks instead (`weight`)
 
-`quantize(CalibrationConfig(dataset=..., attention_sink_weight=w))` keeps every
+`quantize(CalibrationConfig(dataset=..., attention_sink=AttentionSinkConfig(weight=w)))` keeps every
 attended BOS row in the GPTQ Hessian and multiplies its contribution by `w`:
 `H = 2 X^T diag(r) X / n`, with `r = w` on the BOS rows and `1` on every other
 row. `n` still counts rows, so the padding mask, the token totals and the
@@ -175,7 +177,7 @@ tokens' KV cache lossless helps quantized models.
   `ValueError` for any other method (ADMM-Q and TWLA included), a weight-only
   run and staged GSQ. A GPTQ run with GPTAQ, FOEM, JointQ, G2PTQ or MoEQuant
   AGQ raises too: the option is validated for the plain GPTQ Hessian only.
-* **Not with exclusion.** `exclude_attention_sinks=True` and a weight raise a
+* **Not with exclusion.** `exclude=True` and a weight raise a
   `ValueError`. A weight resolves the model default (`None`) to `False`, so the
   Llama 3 default exclusion is off for that run.
 * **Every row-aligned capture is weighted.** A batch without padding gets an
@@ -190,11 +192,11 @@ tokens' KV cache lossless helps quantized models.
 
 ```mermaid
 flowchart TD
-    A["CalibrationConfig(attention_sink_weight=w)"] --> B{"__post_init__: finite, > 0, not bool,<br/>exclude_attention_sinks is not True?"}
+    A["AttentionSinkConfig(weight=w)"] --> B{"__post_init__: finite, > 0, not bool,<br/>exclude is not True?"}
     B -- no --> X1["TypeError / ValueError"]
     B -- yes --> C{"resolve_calibration_attention_sinks:<br/>calibrated METHOD.GPTQ, not staged GSQ?"}
     C -- no --> X2["ValueError"]
-    C -- yes --> D["exclude_attention_sinks: None resolves to False"]
+    C -- yes --> D["exclude: None resolves to False"]
     D --> E{"processor.supports_attention_sink_weight?<br/>(GPTQProcessor only; not MoEQuant AGQ)"}
     E -- no --> X3["ValueError at construction"]
     E -- yes --> P{"GPTQProcessor.preprocess:<br/>task is plain GPTQ?"}

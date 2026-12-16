@@ -20,7 +20,7 @@ import torch
 
 from gptqmodel import GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
-from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.quantization.config import FORMAT, AttentionSinkConfig, AWQConfig, CalibrationConfig
 from gptqmodel.utils.attn_mask import normalize_seq_mask
 from tests.test_awq_deepseek_v4_hash_moe_4880 import _build_tiny_model, _enable_hash_moe_scale_search
 from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -39,7 +39,7 @@ def _calibration(lengths):
         text = " ".join(_WORDS[index % len(_WORDS)] for index in range(length))
         encoded = tokenizer(text, return_tensors="pt")
         # The bare word-level tokenizer has no post-processor, so prepend the
-        # BOS explicitly: `exclude_attention_sinks` keys off the BOS position.
+        # BOS explicitly: `AttentionSinkConfig.exclude` keys off the BOS position.
         ids = torch.cat([torch.tensor([[bos]]), encoded["input_ids"]], dim=-1)
         rows.append(
             {
@@ -61,9 +61,8 @@ def _kept_grid_truth(processor, provenance, batch_indices):
     """
 
     cache = processor.inputs_cache
-    exclude_sinks = bool(
-        getattr(getattr(processor, "calibration", None), "exclude_attention_sinks", False)
-    )
+    sink_policy = getattr(getattr(processor, "calibration", None), "attention_sink", None)
+    exclude_sinks = bool(sink_policy is not None and sink_policy.exclude)
     truth = []
     for source_index, row_index in provenance:
         batch_index = batch_indices[source_index]
@@ -111,7 +110,7 @@ def _run_awq(tmp_path, monkeypatch, *, batch_size, exclude_sinks=False):
             dataset=_calibration((9, 14, 6, 11, 17, 8, 13, 10)),
             batch_size=batch_size,
             min_length=1,
-            exclude_attention_sinks=exclude_sinks,
+            attention_sink=AttentionSinkConfig(exclude=exclude_sinks),
         )
     )
     return seen

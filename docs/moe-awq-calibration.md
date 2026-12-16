@@ -189,7 +189,7 @@ transformers' MLA attention calls `kv_b_proj` on `[B, 1, S, kv_lora_rank]`
 mask by the leading dims, so `shape[:2]` was `(B, 1)` and the masked path never
 ran: at `batch_size > 1` the padded positions of the whole layer entered that
 one projection's sample while its siblings dropped them, and
-`exclude_attention_sinks` was ignored there too (#5389).
+`AttentionSinkConfig.exclude` was ignored there too (#5389).
 
 `gptqmodel/utils/attn_mask.py::align_single_head_capture` is the one place that
 recognizes the layout: it squeezes the unit head axis when the batch and

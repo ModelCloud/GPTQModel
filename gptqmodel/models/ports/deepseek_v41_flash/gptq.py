@@ -209,8 +209,8 @@ def quantize_projections(wrapper, calibration, projections):
     if not isinstance(calibration, CalibrationConfig) or calibration.dataset is None:
         raise TypeError("DeepSeek V4.1 quantization requires CalibrationConfig with a dataset")
     if (
-        calibration.exclude_attention_sinks
-        or calibration.attention_sink_weight is not None
+        calibration.attention_sink.exclude
+        or calibration.attention_sink.weight is not None
         or calibration.adapter_dataset is not None
     ):
         raise ValueError("DeepSeek V4.1 projection calibration supports the supplied token rows directly")

@@ -129,10 +129,10 @@ META_FIELD_TRUE_SEQUENTIAL = "true_sequential"
 META_FIELD_MSE = "mse"
 META_FIELD_ACT_GROUP_AWARE = "act_group_aware"
 
-# Provenance of `CalibrationConfig(exclude_attention_sinks=True)`. Written
-# only when the option was on, so a default run's config stays byte-identical.
+# Provenance of `AttentionSinkConfig(exclude=True)`. Written only when the
+# option was on, so a default run's config stays byte-identical.
 META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS = "calibration_exclude_attention_sinks"
-# Provenance of `CalibrationConfig(attention_sink_weight=w)`: the weight, written
+# Provenance of `AttentionSinkConfig(weight=w)`: the weight, written
 # only when the option was set.
 META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT = "calibration_attention_sink_weight"
 
@@ -410,6 +410,60 @@ def _require_optional_positive_int(name: str, value: Any) -> None:
 
 
 @dataclass(frozen=True)
+class AttentionSinkConfig:
+    """Attention-sink row policy for calibration statistics.
+
+    Attention-sink tokens are the attended BOS positions (the leading one and
+    each document-boundary BOS of concatenated calibration; issue #4393).
+    Tokenizers without a BOS token have no sink, so the policy changes nothing.
+    The tokens still run through the forward, so later tokens keep attending
+    to them; only the per-token rows each processor accumulates (Hessians,
+    AWQ features, sample counts) are affected. Applied once, by
+    ``LoopProcessor.calibration_keep_mask`` and
+    ``LoopProcessor.calibration_row_weights``.
+
+    ``exclude``: drop every attended BOS token from the calibration statistics
+    (``True``), keep them (``False``), or defer to the model definition
+    (``None``, the default). Off for every model unless its definition opts in
+    for the quantization method (Llama + GPTQ, issue #6498); an explicit
+    ``True`` / ``False`` always wins.
+
+    ``weight``: keep every attended BOS row in the plain GPTQ Hessian at this
+    row weight instead of 1, so the solver reproduces the sink outputs more
+    closely. ``None`` (default) leaves every row at weight 1. Must be finite
+    and positive, and cannot be combined with ``exclude=True`` (that drops the
+    same rows). With a weight set, ``exclude=None`` resolves to ``False``,
+    also for models that exclude by default.
+    """
+
+    exclude: Optional[bool] = None
+    weight: Optional[float] = None
+
+    def __post_init__(self):
+        # Strict, like `QuantizeConfig._validate_bool_fields` (#4668):
+        # `bool("False")` would silently turn the option on.
+        if self.exclude is not None and not isinstance(self.exclude, bool):
+            raise TypeError(
+                "AttentionSinkConfig.exclude must be a bool or None, "
+                f"got {type(self.exclude).__name__} ({self.exclude!r})."
+            )
+        if self.weight is not None:
+            weight = self.weight
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+                raise TypeError(
+                    "AttentionSinkConfig.weight must be a float or None, "
+                    f"got {type(weight).__name__} ({weight!r})."
+                )
+            if not math.isfinite(weight) or weight <= 0:
+                raise ValueError(f"AttentionSinkConfig.weight must be finite and positive, got {weight!r}.")
+            if self.exclude:
+                raise ValueError(
+                    "AttentionSinkConfig.weight cannot be combined with "
+                    "AttentionSinkConfig.exclude=True: the exclusion drops the rows the weight applies to."
+                )
+
+
+@dataclass(frozen=True)
 class CalibrationConfig:
     """Calibration data and preparation policy for ``quantize()``/``requantize()``.
 
@@ -435,27 +489,9 @@ class CalibrationConfig:
     min_length: int = 10
     # Text inserted between samples joined by ``concat_size``.
     concat_separator: Optional[str] = None
-    # Drop attention-sink tokens (every attended BOS token: the leading one
-    # and each document-boundary BOS of concatenated calibration) from every
-    # calibration statistic (issue #4393). Tokenizers without a BOS token have
-    # no sink to drop, so nothing changes for them (issue #4459). The tokens
-    # still run through the forward, so later tokens keep attending to them;
-    # only the per-token rows each processor accumulates (Hessians, AWQ
-    # features, sample counts) skip them. Applied once, by
-    # ``LoopProcessor.calibration_keep_mask``.
-    #
-    # ``None`` (default) defers to the model definition: off for every model
-    # unless its definition opts in for the quantization method (Llama + GPTQ,
-    # issue #6498). ``True`` / ``False`` always win over the model default.
-    exclude_attention_sinks: Optional[bool] = None
-    # Keep every attended BOS position (the rows ``exclude_attention_sinks``
-    # drops) in the GPTQ Hessian with this row weight instead of 1, so the
-    # solver reproduces the outputs of the sink token more closely; every later
-    # token attends to it. ``None`` (default) leaves every row at weight 1.
-    # Plain GPTQ only, and never together with ``exclude_attention_sinks=True``
-    # (that option drops the same rows). With a weight set, a ``None``
-    # exclusion resolves to ``False``, also for models that exclude by default.
-    attention_sink_weight: Optional[float] = None
+    # Attention-sink row policy: exclusion from, or weighting inside, the
+    # calibration statistics. See ``AttentionSinkConfig``.
+    attention_sink: AttentionSinkConfig = field(default_factory=AttentionSinkConfig)
     # EoRA adapter samples, prepared with this same policy. ``None`` reuses
     # ``dataset``. Only valid with a ``Lora`` adapter.
     adapter_dataset: Any = None
@@ -503,29 +539,11 @@ class CalibrationConfig:
                 "CalibrationConfig.concat_separator must be a str or None, "
                 f"got {type(self.concat_separator).__name__}."
             )
-        # Strict, like `QuantizeConfig._validate_bool_fields` (#4668):
-        # `bool("False")` would silently turn the option on.
-        if self.exclude_attention_sinks is not None and not isinstance(self.exclude_attention_sinks, bool):
+        if not isinstance(self.attention_sink, AttentionSinkConfig):
             raise TypeError(
-                "CalibrationConfig.exclude_attention_sinks must be a bool or None, "
-                f"got {type(self.exclude_attention_sinks).__name__} ({self.exclude_attention_sinks!r})."
+                "CalibrationConfig.attention_sink must be an AttentionSinkConfig, "
+                f"got {type(self.attention_sink).__name__} ({self.attention_sink!r})."
             )
-        if self.attention_sink_weight is not None:
-            weight = self.attention_sink_weight
-            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-                raise TypeError(
-                    "CalibrationConfig.attention_sink_weight must be a float or None, "
-                    f"got {type(weight).__name__} ({weight!r})."
-                )
-            if not math.isfinite(weight) or weight <= 0:
-                raise ValueError(
-                    f"CalibrationConfig.attention_sink_weight must be finite and positive, got {weight!r}."
-                )
-            if self.exclude_attention_sinks:
-                raise ValueError(
-                    "CalibrationConfig.attention_sink_weight cannot be combined with "
-                    "exclude_attention_sinks=True: the exclusion drops the rows the weight applies to."
-                )
         if self.spill_path is not None and not isinstance(self.spill_path, (str, os.PathLike)):
             raise TypeError(
                 "CalibrationConfig.spill_path must be a path or None, "
@@ -5683,7 +5701,8 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
         # option that does apply it (#4393).
         raise ValueError(
             f"{owner.__class__.__name__}: `dynamic['{layer_name}'].exclude_attention_sinks` is "
-            "not a per-module option; use `CalibrationConfig(exclude_attention_sinks=True)`."
+            "not a per-module option; use "
+            "`CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=True))`."
         )
     if "moequant" in layer_dict:
         raise ValueError(
@@ -8892,8 +8911,9 @@ class GPTQConfig(PreProcessorConfig):
                 "channels are ordered first and their quantization error saturates the columns correlated "
                 "with them (issue #4742). A row-norm cap on the Hessian is applied by default for this "
                 "case (`HessianConfig.sink_row_cap_median_multiple`); consider "
-                "`CalibrationConfig(exclude_attention_sinks=True)` as well, and validate the checkpoint "
-                "before shipping it. Set `act_group_aware=False` explicitly to silence this warning."
+                "`CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=True))` as well, and "
+                "validate the checkpoint before shipping it. Set `act_group_aware=False` explicitly "
+                "to silence this warning."
             )
             self.act_group_aware = False
 

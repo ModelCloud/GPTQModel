@@ -21,7 +21,7 @@ from torch import nn
 
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState, _TokenRowPlan
 from gptqmodel.looper.paro_processor import ParoProcessor, _ParoLayerState
-from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.quantization.config import AttentionSinkConfig, CalibrationConfig
 
 
 def _create_mock_cache(batch_lengths, hidden=64):
@@ -64,7 +64,7 @@ def _create_awq_processor(cache, policy_mode="token_rows", max_tokens=None):
     processor._scale_feature_by_module = {}
     processor._nsamples_total = 1
     processor.inputs_cache = cache
-    processor.calibration = CalibrationConfig(exclude_attention_sinks=False)
+    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=False))
 
     gptq_model = SimpleNamespace()
     gptq_model.awq_input_feature_aggregation = lambda name: {

@@ -21,7 +21,14 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, CodeBookSearchConfig, GPTQModel, LLVQConfig
+from gptqmodel import (
+    BACKEND,
+    AttentionSinkConfig,
+    CalibrationConfig,
+    CodeBookSearchConfig,
+    GPTQModel,
+    LLVQConfig,
+)
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -130,7 +137,9 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
         ids[:, 0] = model.tokenizer.bos_token_id
         ids[0, 12] = model.tokenizer.bos_token_id
     model.quantize(CalibrationConfig(
-        dataset=[{"input_ids": row} for row in ids], min_length=1, exclude_attention_sinks=exclude_sinks,
+        dataset=[{"input_ids": row} for row in ids],
+        min_length=1,
+        attention_sink=AttentionSinkConfig(exclude=exclude_sinks),
     ))
 
     before = _packed_state(model)

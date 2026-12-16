@@ -34,7 +34,7 @@ from gptqmodel.eora.eora import eora_process_input
 from gptqmodel.looper.eora_processor import EoraProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
-from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.quantization.config import AttentionSinkConfig, CalibrationConfig
 
 
 BOS = 7
@@ -99,7 +99,7 @@ def _processor(*, exclude_sinks: bool) -> EoraProcessor:
     processor._module_target_devices = {NAME: torch.device("cpu")}
     processor._batch_tls = SimpleNamespace(index=0)
     processor.eora_process_input = eora_process_input
-    processor.calibration = CalibrationConfig(exclude_attention_sinks=exclude_sinks)
+    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=exclude_sinks))
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
     processor.attention_sink_positions = (
