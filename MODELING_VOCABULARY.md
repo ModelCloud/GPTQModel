@@ -163,7 +163,7 @@ Modeling code imports framework primitives from
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
-| `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `ConversionOps`, `PrefixChange`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `apply_renamings`, `build_glob_alternation`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned) |
+| `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `PrefixChange`, `apply_renamings`, `build_glob_alternation`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned); tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`) are package-owned in `runtime.conversion_ops` |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos` |
 | `runtime.audio_utils` | `AudioInput`, `load_audio`, `load_audio_as`, `make_list_of_audio`, `mel_filter_bank`, `window_function`, `spectrogram`, `power_to_db`, `amplitude_to_db` |
@@ -181,10 +181,12 @@ Modeling code imports framework primitives from
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
 `PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
-and saving are package-owned in `runtime/checkpoint_io.py`; only the state-dict
-conversion engine and conversion primitives still come from the framework
-(`transformers.core_model_loading` / `transformers.conversion_mapping`) until
-that engine is migrated. Tensor, pipeline, expert and FSDP loading
+and saving are package-owned in `runtime/checkpoint_io.py`; the tensor
+conversion operations are package-owned in `runtime/conversion_ops.py`, while
+the state-dict conversion engine, its transform wrappers and conversion
+mappings still come from the framework (`transformers.core_model_loading` /
+`transformers.conversion_mapping`) until that engine is migrated. Tensor,
+pipeline, expert and FSDP loading
 (`tp_plan`, `tp_size`, `device_mesh`, `distributed_config`) uses the
 framework's distributed infrastructure (`transformers.distributed`) directly
 from `runtime/checkpoint_io.py`; no modeling file imports
