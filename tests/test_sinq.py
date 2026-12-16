@@ -3290,6 +3290,108 @@ def test_sinq_awq_search_keeps_plain_sinq_when_no_candidate_wins(monkeypatch):
     assert scale is None
 
 
+def test_sinq_awq_uniform_search_skips_fp16_unrepresentable_scale():
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64) * 1e4)
+        linear.weight[:, :8] *= 10.0
+        linear.weight[:, 8:16] *= 0.1
+    activations = torch.randn(128, 64)
+    activations[:, :8] *= 10.0
+    activations[:, 8:16] *= 0.1
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=64,
+        codebook="uniform",
+        awq=True,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+
+    scale, _loss = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8, search="full"
+    )
+
+    assert scale is not None
+    task = SINQ(linear, qcfg, awq_scale=scale)
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+    stored = scales.to(torch.float16)
+    assert torch.isfinite(stored).all()
+    assert (stored > 0).all()
+
+    module = SinqLinear(
+        bits=4,
+        group_size=64,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        codebook="uniform",
+    )
+    source = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.copy_(replay)
+    module.pack(source, scales, zeros, g_idx, s_extra=task.sinq_scale)
+    module.post_init()
+
+
+def test_sinq_awq_uniform_search_falls_back_when_candidate_scale_overflows(
+    monkeypatch,
+):
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64) * 1e4)
+        linear.weight[:, :8] *= 10.0
+        linear.weight[:, 8:16] *= 0.1
+    activations = torch.randn(128, 64)
+    activations[:, :8] *= 10.0
+    activations[:, 8:16] *= 0.1
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=64,
+        codebook="uniform",
+        awq=True,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+    weight = linear.weight.detach().float()
+    bad_scale = list(
+        awq_scale_candidates(
+            activations.abs().mean(dim=0),
+            _awq_weight_mean(weight, 64),
+            n_grid=8,
+        )
+    )[-1]
+    task = SINQ(linear, qcfg)
+    bad_tiles = task._quantize_tensor(
+        weight,
+        linear.weight.dtype,
+        awq_scale=bad_scale,
+        group_size=64,
+        validate=False,
+    )
+    bad_stored = bad_tiles.scale.to(torch.float16)
+    assert not bool(
+        (torch.isfinite(bad_stored) & (bad_stored > 0)).all()
+    ), "fixture must produce an FP16-unrepresentable scale"
+    monkeypatch.setattr(
+        "gptqmodel.quantization.sinq_awq.awq_scale_candidates",
+        lambda *args, **kwargs: iter([bad_scale]),
+    )
+
+    scale, _loss = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8, search="full"
+    )
+
+    assert scale is None
+
+
 def test_sinq_awq_search_reduces_reconstruction_error():
     torch.manual_seed(0)
     linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
