@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Processor keyword TypedDicts and multimodal metadata shared by the processing ports."""
+"""Processor keyword TypedDicts and multimodal metadata shared by the processing ports.
+
+``ProcessorMixin``, ``OmniModalProcessorMixin`` and ``is_processor`` live in
+``runtime.processor_mixin`` and are re-exported lazily here so the kwargs module
+does not import the processor implementation.
+"""
 
 import copy
 import inspect
@@ -10,13 +15,6 @@ from typing import Annotated, Any, Literal, TypedDict, Union
 
 import numpy as np
 import torch
-
-# ``ProcessorMixin`` and ``OmniModalProcessorMixin`` stay framework-backed seams:
-# framework entry points check ``isinstance(processor, ProcessorMixin)``. The
-# package subclasses below adapt those bases to the package-owned
-# ``BatchFeature`` and feature-extractor classes.
-from transformers.processing_utils import OmniModalProcessorMixin as _FrameworkOmniModalProcessorMixin
-from transformers.processing_utils import ProcessorMixin as _FrameworkProcessorMixin
 
 from .chat_templates import _CONTROL_TOKEN_START
 from .feature_extraction import BatchFeature, FeatureExtractionMixin, PushToHubMixin
@@ -150,19 +148,6 @@ class _OwnedProcessorSupport:
         return output
 
 
-class ProcessorMixin(_OwnedProcessorSupport, _FrameworkProcessorMixin):
-    pass
-
-
-class OmniModalProcessorMixin(_OwnedProcessorSupport, _FrameworkOmniModalProcessorMixin):
-    pass
-
-
-def is_processor(value) -> bool:
-    """Whether ``value`` is a package or framework processor."""
-    return isinstance(value, _FrameworkProcessorMixin)
-
-
 class TextKwargs(TypedDict, total=False):
     text_pair: TextInput | PreTokenizedInput | list[TextInput] | list[PreTokenizedInput] | None
     text_target: TextInput | PreTokenizedInput | list[TextInput] | list[PreTokenizedInput] | None
@@ -281,19 +266,30 @@ class MultiModalData:
         raise AttributeError(f"{self.__class__.__name__} has no attribute {key}")
 
 
+_LAZY_PROCESSOR_EXPORTS = frozenset({"OmniModalProcessorMixin", "ProcessorMixin", "is_processor"})
+
+
+def __getattr__(name):
+    if name in _LAZY_PROCESSOR_EXPORTS:
+        from . import processor_mixin
+
+        return getattr(processor_mixin, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "AudioKwargs",
     "BatchFeature",
     "ImagesKwargs",
     "MultiModalData",
-    "OmniModalProcessorMixin",
+    "OmniModalProcessorMixin",  # noqa: F822 - provided by module __getattr__
     "OmniModalProcessingKwargs",
     "PreTokenizedInput",
     "ProcessingKwargs",
-    "ProcessorMixin",
+    "ProcessorMixin",  # noqa: F822 - provided by module __getattr__
     "TextInput",
     "TextKwargs",
     "VideosKwargs",
     "_UNMARKED",
-    "is_processor",
+    "is_processor",  # noqa: F822 - provided by module __getattr__
 ]

@@ -166,7 +166,7 @@ Modeling code imports framework primitives from
 | `runtime.image_transforms` | `to_channel_dimension_format`, `resize`, `rescale`, `normalize`, `center_crop`, `pad`/`PaddingMode`, `to_pil_image`, `convert_to_rgb`, `flip_channel_order`, `safe_squeeze`, bbox format conversion and panoptic RGB id helpers, `divide_to_patches`, `split_to_tiles`, `group_images_by_shape`, `reorder_images` |
 | `runtime.feature_extraction` | package-owned `BatchFeature`, `FeatureExtractionMixin`, `SequenceFeatureExtractor` and `PushToHubMixin` (Hub save/load for feature extractors) |
 | `runtime.image_processing` | package-owned processor bases (`ImageProcessingMixin`, `BaseImageProcessor`, `PilBackend`, `TorchvisionBackend`, `BaseVideoProcessor`, `VideoProcessorMixin` in `runtime.image_processing_base` / `runtime.image_processing_utils` / `runtime.image_processing_backends` / `runtime.video_processing_utils`), re-exported `FeatureExtractionMixin` / `SequenceFeatureExtractor`, and size helpers (`get_size_dict`, `convert_to_size_dict`, `is_valid_size_dict`, `select_best_resolution`, `get_patch_output_size`) |
-| `runtime.processing` | processor kwargs TypedDicts (`TextKwargs`, `ImagesKwargs`, `VideosKwargs`, `AudioKwargs`, `ProcessingKwargs`, `OmniModalProcessingKwargs`), `MultiModalData`, `_UNMARKED`, package-owned `BatchFeature`, and the `ProcessorMixin` / `OmniModalProcessorMixin` framework-backed adapters |
+| `runtime.processing` | processor kwargs TypedDicts (`TextKwargs`, `ImagesKwargs`, `VideosKwargs`, `AudioKwargs`, `ProcessingKwargs`, `OmniModalProcessingKwargs`), `MultiModalData`, `_UNMARKED`, package-owned `BatchFeature`, and package-owned `ProcessorMixin` / `OmniModalProcessorMixin` (`runtime.processor_mixin`, with a compatibility metaclass accepting framework processor instances) |
 | `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`), package-owned `BatchEncoding`, `_get_prepend_scheme`, `PreTrainedTokenizerBase` (`runtime.tokenization_base`, with framework-tokenizer compatibility metaclass) and `PythonBackend` / `PreTrainedTokenizer` (`runtime.tokenization_python`, with framework slow-tokenizer compatibility metaclass), package-owned chat-template helpers (`runtime.chat_template_utils`, `runtime.chat_parsing`), and the `AddedToken` / `TokenizersBackend` seams |
 | `runtime.configuration` | package-owned `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types`, and config serialization/loading helpers (`to_dict`, `to_diff_dict`, `from_dict`, `from_pretrained`, `save_pretrained`, `get_configuration_file`, `recursive_diff_dict`, `get_head_shapes`, `layer_type_validation`); package `PushToHubMixin`/`hf_api` live in `runtime.hub_mixin` |
 | `runtime.rope_config` | package-owned `RotaryEmbeddingConfigMixin` (`standardize_rope_params`, `validate_rope`, `convert_rope_params_to_dict`) and `rope_config_validation` |
@@ -241,7 +241,6 @@ class identity and break `isinstance` against values the framework creates.
 | Module | Why it must stay the framework's class |
 | --- | --- |
 | `transformers.generation` | `GenerationMixin` owns the decode loop and constructs caches. `GenerationMixin` is re-exported through `runtime.generation`; `GenerationConfig`, `CompileConfig`, `ContinuousBatchingConfig`, the watermarking configuration/processors, the generation-mode enum, cache-implementation constants, logits processors, stopping criteria, streamers, generate output dataclasses and `PagedAttentionCache` (`runtime.paged_attention_cache`) are package-owned. `ContinuousBatchingConfig` subclasses the framework class only so framework continuous-batching entry points accept it during the transition. Framework continuous batching still constructs the framework `PagedAttentionCache`; the package class accepts framework instances through its compatibility metaclass, while package instances are not yet accepted by framework `isinstance(cache, PagedAttentionCache)` checks until generation itself is package-owned. |
-| `transformers.processing_utils` | Port processors subclass the package `ProcessorMixin` / `OmniModalProcessorMixin`, which subclass the framework classes so framework `isinstance(processor, ProcessorMixin)` checks still pass. `runtime.processing` accepts package feature extractors and image/video processors and normalizes returned `BatchFeature` objects. The feature-extraction trio, `SizeDict`, and the image/video processor bases are package-owned through `runtime.feature_extraction`, `runtime.image_utils`, and `runtime.image_processing`; only the processor mixins remain a framework seam. |
 
 The package-owned KV-cache classes in `runtime.cache` use a compatibility
 metaclass and a `__class__` adapter so framework cache instances (which
@@ -250,6 +249,16 @@ and package cache instances satisfy framework checks. Copying a framework class
 without such an adapter would split class identity and silently reject one
 side's cache; any future shared-object copy needs an equivalent contract before
 it is made package-owned.
+
+`ProcessorMixin` and `OmniModalProcessorMixin` are package-owned in
+`runtime.processor_mixin` (re-exported by `runtime.processing`). Their
+compatibility metaclass makes framework processor instances and classes satisfy
+package `isinstance`/`issubclass` checks, and the package mixins accept both
+package and framework feature extractors, image/video processors and
+tokenizers. The reverse check is the remaining seam: framework entry points
+that test `isinstance(processor, transformers.ProcessorMixin)` (Trainer,
+pipelines and CLI serving) do not recognize package processors; GPT-QModel's
+own `is_processor` accepts both.
 
 ## Registered modules and parameters
 

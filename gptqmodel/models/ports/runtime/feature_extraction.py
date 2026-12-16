@@ -4,9 +4,9 @@
 
 ``BatchFeature``, ``FeatureExtractionMixin``, ``SequenceFeatureExtractor`` and
 the small ``PushToHubMixin`` helper replace the framework feature-extraction
-bases. ``ProcessorMixin`` and ``OmniModalProcessorMixin`` stay framework-backed
-seams in :mod:`runtime.processing`; that module adapts the feature-extractor
-identity checks and ``BatchFeature`` return values to these classes.
+bases. ``ProcessorMixin`` and ``OmniModalProcessorMixin`` are package-owned in
+:mod:`runtime.processor_mixin` and accept these feature-extraction classes
+(and their framework counterparts) at the processor boundary.
 """
 
 from __future__ import annotations
