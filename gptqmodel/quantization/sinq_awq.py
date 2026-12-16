@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Callable, Dict, Iterable, List, Optional
 
 import torch
@@ -37,6 +38,10 @@ from .sinq import SINQ, _kurtosis_tensor, apply_sinq_scale
 
 # A-SINQ calibrates both projection layouts the weight-only looper quantizes.
 _TARGET_TYPES = (nn.Linear, Conv1D)
+# Upper bound for captured calibration rows held on the host at once. Larger
+# models replay the calibration batches in target chunks instead of keeping
+# every projection's rows resident until the search finishes.
+_CAPTURE_BUDGET_BYTES = 1024 * 1024 * 1024
 
 
 @dataclass
@@ -393,7 +398,12 @@ def capture_linear_inputs(
     forward_module: Optional[nn.Module] = None,
     is_routed: Optional[Callable[[str], bool]] = None,
 ) -> tuple[Dict[str, torch.Tensor], int, int]:
-    """Capture native rows from at most `max_samples` calibration batches."""
+    """Capture native rows from at most `max_samples` calibration batches.
+
+    ``device`` is the execution device that receives each calibration batch.
+    Captured rows are copied to host CPU memory in the model compute dtype so
+    accelerator memory holds only one batch at a time.
+    """
 
     captured: Dict[str, List[torch.Tensor]] = {name: [] for name in targets}
     snapshots: Dict[tuple[int, int, bool], tuple[torch.Tensor, torch.Tensor]] = {}
@@ -475,7 +485,51 @@ def capture_linear_inputs(
             if key not in combined:
                 combined[key] = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
             features[name] = combined[key]
+        chunks.clear()
     return features, samples, tokens
+
+
+def _capture_rows_upper_bound(batches: List[Dict[str, torch.Tensor]]) -> Optional[int]:
+    """Return the total token rows the calibration batches can contribute."""
+
+    rows = 0
+    for batch in batches:
+        input_ids = batch.get("input_ids")
+        mask = batch.get("attention_mask")
+        if torch.is_tensor(input_ids):
+            rows += input_ids.numel()
+        elif torch.is_tensor(mask):
+            rows += mask.numel()
+        else:
+            return None
+    return rows
+
+
+def _capture_target_chunks(
+    targets: Dict[str, nn.Module],
+    *,
+    rows: int,
+    dtype_bytes: int,
+    budget_bytes: int,
+) -> List[Dict[str, nn.Module]]:
+    """Split target projections into groups bounded by estimated host bytes."""
+
+    chunks: List[Dict[str, nn.Module]] = []
+    current: Dict[str, nn.Module] = {}
+    current_bytes = 0
+    rows = max(rows, 1)
+    for name, module in targets.items():
+        in_features = module.weight.shape[0] if isinstance(module, Conv1D) else module.in_features
+        estimate = rows * max(int(in_features), 1) * dtype_bytes
+        if current and current_bytes + estimate > budget_bytes:
+            chunks.append(current)
+            current = {}
+            current_bytes = 0
+        current[name] = module
+        current_bytes += estimate
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def compute_sinq_awq_scales(
@@ -488,13 +542,24 @@ def compute_sinq_awq_scales(
     grid: int = AWQ_SCALE_GRID,
     logger=None,
     is_routed: Optional[Callable[[str], bool]] = None,
+    capture_budget_bytes: Optional[int] = None,
 ) -> SinqAwqCalibration:
-    """Run the A-SINQ calibration pass and return per-module scales."""
+    """Run the A-SINQ calibration pass and return per-module scales.
+
+    Target projections are captured in chunks whose estimated host rows fit
+    ``capture_budget_bytes``. Each chunk is searched and released before the
+    next one is captured, so peak host memory does not grow with model depth.
+    """
 
     if max_samples <= 0:
         raise ValueError(f"A-SINQ max_samples must be positive, got {max_samples}.")
     if grid < 2:
         raise ValueError(f"A-SINQ grid must be at least 2, got {grid}.")
+    budget_bytes = _CAPTURE_BUDGET_BYTES if capture_budget_bytes is None else capture_budget_bytes
+    if type(budget_bytes) is not int or budget_bytes <= 0:
+        raise ValueError(
+            f"A-SINQ capture budget must be a positive integer, got {budget_bytes!r}."
+        )
 
     result = SinqAwqCalibration(grid=grid, search=qcfg.awq_search)
     targets = _target_linears(model, lm_head=bool(qcfg.lm_head), qcfg=qcfg)
@@ -516,57 +581,82 @@ def compute_sinq_awq_scales(
         if all(id(module) in decoder_modules for module in targets.values()):
             forward_module = decoder
 
-    capture_started = time.perf_counter()
-    features, samples, tokens = capture_linear_inputs(
-        model,
-        batches,
+    batches = list(islice(batches, max_samples))
+    rows = _capture_rows_upper_bound(batches)
+    if rows is None:
+        # Tensor-only calibration rows do not expose a token count. Assume the
+        # default 512-token window per batch when splitting targets.
+        rows = max(len(batches), 1) * 512
+    compute_dtype = next(model.parameters()).dtype
+    chunks = _capture_target_chunks(
         targets,
-        device=device,
-        max_samples=max_samples,
-        forward_module=forward_module,
-        is_routed=is_routed,
+        rows=rows,
+        dtype_bytes=torch.empty((), dtype=compute_dtype).element_size(),
+        budget_bytes=budget_bytes,
     )
-    result.capture_seconds = time.perf_counter() - capture_started
+
+    capture_seconds = 0.0
+    search_seconds = 0.0
+    samples = 0
+    tokens = 0
+    for chunk_index, chunk_targets in enumerate(chunks):
+        capture_started = time.perf_counter()
+        features, chunk_samples, chunk_tokens = capture_linear_inputs(
+            model,
+            batches,
+            chunk_targets,
+            device=device,
+            max_samples=max_samples,
+            forward_module=forward_module,
+            is_routed=is_routed,
+        )
+        capture_seconds += time.perf_counter() - capture_started
+        if chunk_index == 0:
+            samples, tokens = chunk_samples, chunk_tokens
+
+        search_started = time.perf_counter()
+        for name, module in chunk_targets.items():
+            activation = features.pop(name, None)
+            try:
+                if activation is None:
+                    result.skipped.append(name)
+                    continue
+                resolved = qcfg.resolve_module_config(name)
+                in_features = module.weight.shape[0] if isinstance(module, Conv1D) else module.in_features
+                module_config = clone_weight_only_config_for_module(
+                    qcfg, name, resolved_cfg=resolved, in_features=in_features,
+                )
+                if module_config is None:
+                    continue
+                try:
+                    scale, _loss = compute_sinq_awq_scale(
+                        module,
+                        activation,
+                        module_config,
+                        grid=grid,
+                        search=module_config.awq_search,
+                        topk=module_config.awq_topk,
+                    )
+                except ValueError as exc:
+                    # A layout the search cannot represent (for example a fused module
+                    # whose captured input width differs) keeps plain SINQ. Numerical
+                    # and memory failures still propagate.
+                    if logger is not None:
+                        logger.warn(f"A-SINQ: skipping `{name}`: {exc}")
+                    result.skipped.append(name)
+                    continue
+                if scale is None:
+                    result.plain.append(name)
+                else:
+                    result.scales[name] = scale
+            finally:
+                del activation
+        search_seconds += time.perf_counter() - search_started
+
+    result.capture_seconds = capture_seconds
     result.samples = samples
     result.tokens = tokens
-
-    search_started = time.perf_counter()
-    for name, module in targets.items():
-        activation = features.get(name)
-        if activation is None:
-            result.skipped.append(name)
-            continue
-        resolved = qcfg.resolve_module_config(name)
-        in_features = module.weight.shape[0] if isinstance(module, Conv1D) else module.in_features
-        module_config = clone_weight_only_config_for_module(
-            qcfg, name, resolved_cfg=resolved, in_features=in_features,
-        )
-        if module_config is None:
-            continue
-        try:
-            scale, _loss = compute_sinq_awq_scale(
-                module,
-                activation,
-                module_config,
-                grid=grid,
-                search=module_config.awq_search,
-                topk=module_config.awq_topk,
-            )
-        except ValueError as exc:
-            # A layout the search cannot represent (for example a fused module
-            # whose captured input width differs) keeps plain SINQ. Numerical
-            # and memory failures still propagate.
-            if logger is not None:
-                logger.warn(f"A-SINQ: skipping `{name}`: {exc}")
-            result.skipped.append(name)
-            continue
-        if scale is None:
-            result.plain.append(name)
-        else:
-            result.scales[name] = scale
-        features[name] = None
-        del activation
-    result.search_seconds = time.perf_counter() - search_started
+    result.search_seconds = search_seconds
 
     if device.type == "cuda":
         result.peak_mib = torch.cuda.max_memory_allocated(device) / (1 << 20)

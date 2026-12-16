@@ -3878,6 +3878,98 @@ def test_sinq_awq_capture_drops_left_and_right_padding(flatten, routed):
     torch.testing.assert_close(features["proj"], model.embed(ids.flatten() if routed else test_rows))
 
 
+def test_sinq_awq_capture_chunks_bound_resident_inputs(monkeypatch):
+    import gptqmodel.quantization.sinq_awq as sinq_awq
+
+    class TinyModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(16, 8)
+            self.first = nn.Linear(8, 8, bias=False)
+            self.second = nn.Linear(8, 8, bias=False)
+            self.third = nn.Linear(8, 8, bias=False)
+
+        def forward(self, input_ids):
+            hidden = self.embed(input_ids)
+            return self.third(self.second(self.first(hidden)))
+
+    torch.manual_seed(0)
+    model = TinyModel().eval()
+    batch_list = [
+        {"input_ids": torch.tensor([[1, 2, 3, 4]])},
+        {"input_ids": torch.tensor([[5, 6, 7, 8]])},
+    ]
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=8,
+        awq=True,
+        awq_samples=2,
+        awq_grid=2,
+        awq_search="full",
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+
+    # 8 captured rows times 8 input channels times FP32 bytes: 256 per target.
+    # A 300-byte budget fits one target at a time.
+    budget = 300
+    monkeypatch.setattr(sinq_awq, "_CAPTURE_BUDGET_BYTES", budget, raising=False)
+    original_capture = sinq_awq.capture_linear_inputs
+    calls = []
+
+    def recording_capture(*args, **kwargs):
+        features, samples, tokens = original_capture(*args, **kwargs)
+        unique = {id(tensor): tensor for tensor in features.values()}
+        live = sum(tensor.numel() * tensor.element_size() for tensor in unique.values())
+        calls.append((tuple(features), live))
+        return features, samples, tokens
+
+    monkeypatch.setattr(sinq_awq, "capture_linear_inputs", recording_capture)
+
+    result = compute_sinq_awq_scales(
+        model,
+        iter(batch_list),
+        qcfg,
+        device=torch.device("cpu"),
+        max_samples=2,
+        grid=2,
+    )
+
+    assert len(calls) == 3
+    assert [names for names, _ in calls] == [
+        ("first",),
+        ("second",),
+        ("third",),
+    ]
+    assert max(live for _, live in calls) <= budget
+    assert result.samples == 2
+    assert result.tokens == 8
+
+    ids = torch.cat([batch["input_ids"] for batch in batch_list], dim=0)
+    with torch.no_grad():
+        first_input = model.embed(ids).reshape(-1, 8)
+        second_input = model.first(first_input)
+        third_input = model.second(second_input)
+    expected = {}
+    for name, module, activations in (
+        ("first", model.first, first_input),
+        ("second", model.second, second_input),
+        ("third", model.third, third_input),
+    ):
+        expected[name], _ = compute_sinq_awq_scale(
+            module, activations, qcfg, grid=2, search="full"
+        )
+    assert not result.skipped
+    assert set(result.scales) | set(result.plain) == set(expected)
+    for name, scale in expected.items():
+        if scale is None:
+            assert name in result.plain
+            assert name not in result.scales
+        else:
+            assert name in result.scales
+            torch.testing.assert_close(result.scales[name], scale, rtol=0, atol=0)
+
+
 def test_sinq_awq_capture_executes_requested_native_lm_head():
     from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
     from gptqmodel.models.ports.nanbeige.modeling_nanbeige import NanbeigeForCausalLM
