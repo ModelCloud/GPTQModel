@@ -25,7 +25,7 @@ def packed_minicpm5(request, tmp_path_factory):
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(1917)
         model = MiniCPM5MoeForCausalLM(config).half().eval()
-        router = model.model.layers[1].mlp.gate.float()
+        router = model.model.layers[1].mlp.router.float()
         router.e_score_correction_bias.copy_(torch.tensor([0.03, -0.09, 0.10, -0.05]))
     weights = model.state_dict()
     if request.param == "convert":
@@ -48,7 +48,7 @@ def test_minicpm5_moe_packed_cache_and_interleaving(packed_minicpm5, tmp_path, d
 
     check_packed_moe(packed_minicpm5, tmp_path, device, 26)
     model = load_checkpoint(packed_minicpm5, device=device)
-    assert model.model.layers[1].mlp.gate.e_score_correction_bias.dtype == torch.float32
+    assert model.model.layers[1].mlp.router.e_score_correction_bias.dtype == torch.float32
     compare_request_state(model, device, atol=2e-3, rtol=4e-3)
 
 

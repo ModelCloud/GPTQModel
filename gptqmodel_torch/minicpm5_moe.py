@@ -57,8 +57,13 @@ class StandaloneMiniCPM5MoE(_GroupedQueryExpertDecoder):
         return fixed_row_projection(hidden, super().project_logits, CUDA_PROJECTION_TILE_ROWS)
 
     def normalize_checkpoint_index(self, index):
-        # Released dense and packed checkpoints name the fused query and gate projection q.
-        index = rename_checkpoint_keys(
-            index, lambda name: name.replace(".self_attn.q.", ".self_attn.q_gate_proj."), "MiniCPM5 MoE",
-        )
+        # Published checkpoints name the fused query and gate projection ``q`` or
+        # ``q_proj``; both map onto the canonical ``q_gate_proj`` module.
+        def normalize_query(name):
+            return (
+                name.replace(".self_attn.q_proj.", ".self_attn.q_gate_proj.")
+                .replace(".self_attn.q.", ".self_attn.q_gate_proj.")
+            )
+
+        index = rename_checkpoint_keys(index, normalize_query, "MiniCPM5 MoE")
         return super().normalize_checkpoint_index(index)
