@@ -16,7 +16,6 @@ from itertools import cycle
 import pcre
 import torch
 from torch import nn
-from transformers.distributed.mixin import DistributedMixin
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .attention import ALL_ATTENTION_FUNCTIONS, attention_backend_name
@@ -33,7 +32,88 @@ def _initialize(tensor: torch.Tensor, op, *args, **kwargs) -> None:
         op(tensor, *args, **kwargs)
 
 
-class PreTrainedModel(nn.Module, DistributedMixin):
+class _ParallelPlanMixin:
+    """Package-owned parallel-plan storage for the model base.
+
+    Ports declare ``_tp_plan`` / ``_ep_plan`` / ``_pp_plan`` / ``_fsdp_plan``
+    (or config ``base_model_*_plan`` fields); ``post_init`` collects them onto
+    the instance so a distributed loader can consume them. Applying the plans
+    stays with the loader boundary.
+    """
+
+    _device_mesh = None
+    _is_distributed_loading_by_transformers = False
+    _mesh_manager = None
+    _tp_plan = None
+    _ep_plan = None
+    _pp_plan = None
+    _fsdp_plan = None
+    _tp_size = None
+    _fsdp_size = None
+
+    @property
+    def is_distributed_loading_by_transformers(self) -> bool:
+        return self._is_distributed_loading_by_transformers
+
+    def init_parallel_plans(self) -> None:
+        model_cls = type(self)
+        self._tp_plan = dict(getattr(model_cls, "_tp_plan", None) or {})
+        self._ep_plan = dict(getattr(model_cls, "_ep_plan", None) or {})
+        self._pp_plan = dict(getattr(model_cls, "_pp_plan", None) or {})
+        self._fsdp_plan = dict(getattr(model_cls, "_fsdp_plan", None) or {})
+
+        if self.base_model is self:
+            self._pp_plan.update(self.config.base_model_pp_plan or {})
+            self._tp_plan.update(self.config.base_model_tp_plan or {})
+            self._ep_plan.update(self.config.base_model_ep_plan or {})
+            self._fsdp_plan.update(self.config.base_model_fsdp_plan or {})
+            if self._tp_plan and isinstance(getattr(self, "embed_tokens", None), nn.Embedding):
+                self._tp_plan = {"embed_tokens": "embedding_rowwise", **self._tp_plan}
+
+        for name, module in self.named_children():
+            if plan := getattr(module, "_ep_plan", None):
+                self._ep_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
+            if plan := getattr(module, "_tp_plan", None):
+                self._tp_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
+            if plan := getattr(module, "_pp_plan", None):
+                self._pp_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
+            if plan := getattr(module, "_fsdp_plan", None):
+                self._fsdp_plan.update({f"{name}.{k}": v for k, v in plan.copy().items()})
+
+    @property
+    def tp_plan(self) -> dict[str, str]:
+        return self._tp_plan
+
+    @tp_plan.setter
+    def tp_plan(self, plan: dict[str, str] | None):
+        self._tp_plan = {} if plan is None else plan
+
+    @property
+    def ep_plan(self) -> dict[str, str]:
+        return self._ep_plan
+
+    @ep_plan.setter
+    def ep_plan(self, plan: dict[str, str] | None):
+        self._ep_plan = {} if plan is None else plan
+
+    @property
+    def fsdp_plan(self) -> dict[str, str]:
+        return self._fsdp_plan
+
+    @fsdp_plan.setter
+    def fsdp_plan(self, plan: dict[str, str] | None):
+        self._fsdp_plan = {} if plan is None else plan
+
+    @property
+    def pp_plan(self) -> dict[str, tuple[str, str]]:
+        return self._pp_plan
+
+    @pp_plan.setter
+    def pp_plan(self, plan: dict[str, tuple[str, str]] | None):
+        self._pp_plan = {} if plan is None else plan
+
+
+class PreTrainedModel(_ParallelPlanMixin, nn.Module):
     """Minimal package-owned model base used by all ports."""
 
     config_class = None
