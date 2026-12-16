@@ -298,8 +298,8 @@ def test_agq_down_only_capture_matches_routed_hessian(dispatch, mask, batched_ro
             self.act_fn = torch.nn.functional.silu
             for idx in range(self.num_experts):
                 expert = nn.Module()
-                expert.up_proj = nn.Linear(6, COLS, bias=True)
-                expert.down_proj = nn.Linear(COLS, 6, bias=False)
+                expert.up = nn.Linear(6, COLS, bias=True)
+                expert.down = nn.Linear(COLS, 6, bias=False)
                 self.add_module(str(idx), expert)
 
         def forward(self, hidden_states, top_k_index, top_k_weights):
@@ -309,8 +309,8 @@ def test_agq_down_only_capture_matches_routed_hessian(dispatch, mask, batched_ro
     layer.experts = Experts()
     layer.eval()
     expert = layer.experts.get_submodule("2")
-    name = "experts.2.down_proj"
-    named = NamedModule(expert.down_proj, name=name, full_name=f"model.layers.0.{name}", layer_index=0)
+    name = "experts.2.down"
+    named = NamedModule(expert.down, name=name, full_name=f"model.layers.0.{name}", layer_index=0)
     named.state.update(is_routed_expert=True, moe_container="experts", moe_expert_index=2)
     processor = GPTQProcessor(
         tokenizer=None,
@@ -323,18 +323,18 @@ def test_agq_down_only_capture_matches_routed_hessian(dispatch, mask, batched_ro
         processor, keep.reshape(mask_shape), padding_mask=padding.reshape(mask_shape)
     )
 
-    plan = ModulePlan.from_tree(["layers", "#", {"experts:moe": {"#": ("up_proj:0", "down_proj:1")}}])
+    plan = ModulePlan.from_tree(["layers", "#", {"experts:moe": {"#": ("up:0", "down:1")}}])
     model = SimpleNamespace(module_plan=lambda: plan)
     handles = []
     try:
         processor.install_moe_affinity_hooks(layer, {name: named}, handles, model=model)
-        handles.append(expert.down_proj.register_forward_hook(processor.pre_process_fwd_hook(name)))
+        handles.append(expert.down.register_forward_hook(processor.pre_process_fwd_hook(name)))
         with torch.no_grad():
             if dispatch is linear_loop_experts_forward and mask is None:
                 def stop_before_down(_module, _args):
                     raise StopForward()
 
-                stop = expert.down_proj.register_forward_pre_hook(stop_before_down)
+                stop = expert.down.register_forward_pre_hook(stop_before_down)
                 try:
                     with pytest.raises(StopForward):
                         layer.experts(hidden, index, weights)
@@ -358,7 +358,7 @@ def test_agq_down_only_capture_matches_routed_hessian(dispatch, mask, batched_ro
         if expert_id == 2 and keep[token]
     ))
     with torch.no_grad():
-        rows = torch.nn.functional.silu(expert.up_proj(hidden[list(tokens)])).double()
+        rows = torch.nn.functional.silu(expert.up(hidden[list(tokens)])).double()
     affinity = weights[tokens, slots].double()
     expected = (rows.T @ (affinity[:, None] * rows)) * (2 / len(tokens))
     task = processor.tasks[name]
