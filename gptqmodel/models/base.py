@@ -30,8 +30,6 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
     AutoModelForCausalLM,
     AutoProcessor,
     PreTrainedModel,
-    PreTrainedTokenizerBase,
-    ProcessorMixin,
 )
 
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
@@ -219,6 +217,7 @@ from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
 from .module_plan import ModulePlan, iter_variants, split_spec
+from .ports.runtime import PreTrainedTokenizerBase, ProcessorMixin
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
