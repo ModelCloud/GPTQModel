@@ -38,14 +38,42 @@ def test_seams_preserve_framework_compatibility():
     assert runtime.ProcessorMixin is not framework_processing.ProcessorMixin
     assert issubclass(runtime.OmniModalProcessorMixin, framework_processing.OmniModalProcessorMixin)
     assert runtime.OmniModalProcessorMixin is not framework_processing.OmniModalProcessorMixin
-    assert runtime.BaseImageProcessor is framework_utils.BaseImageProcessor
-    assert runtime.ImageProcessingMixin is framework_base.ImageProcessingMixin
-    assert runtime.TorchvisionBackend is framework_backends.TorchvisionBackend
-    assert runtime.PilBackend is framework_backends.PilBackend
-    assert runtime.BaseVideoProcessor is framework_video.BaseVideoProcessor
+    assert runtime.BaseImageProcessor is not framework_utils.BaseImageProcessor
+    assert runtime.ImageProcessingMixin is not framework_base.ImageProcessingMixin
+    assert runtime.TorchvisionBackend is not framework_backends.TorchvisionBackend
+    assert runtime.PilBackend is not framework_backends.PilBackend
+    assert runtime.BaseVideoProcessor is not framework_video.BaseVideoProcessor
     assert runtime.FeatureExtractionMixin is not framework_features.FeatureExtractionMixin
     assert runtime.SequenceFeatureExtractor is not framework_sequence.SequenceFeatureExtractor
-    assert runtime.SizeDict is framework_image_utils.SizeDict
+    assert runtime.SizeDict is not framework_image_utils.SizeDict
+
+
+def test_size_dict_matches_the_framework():
+    kwargs = {"height": 16, "width": 24, "longest_edge": 32, "shortest_edge": 8, "max_pixels": 4096}
+    ours = runtime.SizeDict(**kwargs)
+    theirs = framework_image_utils.SizeDict(**kwargs)
+    assert dict(ours) == dict(theirs)
+    assert ours == dict(theirs)
+    assert ours.get("height") == theirs.get("height")
+    assert ours.get("missing", 7) == theirs.get("missing", 7)
+    assert (ours | {"height": 32}).height == 32
+    assert ({"height": 32} | ours)["height"] == 16
+    assert hash(ours) == hash(framework_image_utils.SizeDict(**kwargs))
+
+
+def test_package_image_processor_serialization_round_trip(tmp_path):
+    class TinyImageProcessor(runtime.BaseImageProcessor):
+        do_resize = True
+        size = {"height": 8, "width": 8}
+
+        def preprocess(self, images, **kwargs):
+            return runtime.BatchFeature(data={"pixel_values": images})
+
+    processor = TinyImageProcessor()
+    processor.save_pretrained(tmp_path)
+    loaded = TinyImageProcessor.from_pretrained(tmp_path)
+    assert loaded.size == processor.size
+    assert loaded.to_dict()["image_processor_type"] == "TinyImageProcessor"
 
 
 @pytest.mark.parametrize(
@@ -116,3 +144,23 @@ def test_ports_do_not_import_processing_bases_from_transformers():
             if isinstance(node, ast.ImportFrom) and node.module in banned:
                 offenders.append(f"{path}:{node.lineno}:{node.module}")
     assert offenders == []
+
+
+def test_runtime_image_processing_modules_do_not_import_transformers():
+    modules = (
+        "gptqmodel/models/ports/runtime/image_processing.py",
+        "gptqmodel/models/ports/runtime/image_processing_base.py",
+        "gptqmodel/models/ports/runtime/image_processing_backends.py",
+        "gptqmodel/models/ports/runtime/image_processing_utils.py",
+        "gptqmodel/models/ports/runtime/video_processing_utils.py",
+        "gptqmodel/models/ports/runtime/image_utils.py",
+    )
+    for module in modules:
+        tree = ast.parse(Path(module).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("transformers"):
+                raise AssertionError(f"{module} imports {node.module}")
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("transformers"):
+                        raise AssertionError(f"{module} imports {alias.name}")

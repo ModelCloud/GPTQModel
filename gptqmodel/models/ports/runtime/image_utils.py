@@ -7,17 +7,12 @@ from __future__ import annotations
 import base64
 import os
 from collections.abc import Iterable
+from dataclasses import astuple, dataclass, fields
 from functools import partial
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Union
 
 import numpy as np
-
-# Seam: framework image-processing bases check ``isinstance(size, SizeDict)``
-# in ``_standardize_kwargs`` and ``get_size_dict``, and ``SizeDict.__eq__`` /
-# ``__or__`` compare against the same class. The runtime must keep the exact
-# framework class until those bases are package-owned.
-from transformers.image_utils import SizeDict
 
 from . import logging
 from .generic import ExplicitEnum, is_numpy_array, is_torch_tensor
@@ -419,6 +414,70 @@ def validate_kwargs(valid_processor_keys: list[str], captured_kwargs: list[str])
     if unused_keys:
         unused_key_str = ", ".join(unused_keys)
         logger.warning(f"Unused or unrecognized kwargs: {unused_key_str}.")
+
+
+@dataclass()
+class SizeDict:
+    """Hashable dictionary-like holder for image size information."""
+
+    height: int | None = None
+    width: int | None = None
+    longest_edge: int | None = None
+    shortest_edge: int | None = None
+    max_height: int | None = None
+    max_width: int | None = None
+    min_pixels: int | None = None
+    max_pixels: int | None = None
+
+    def __getitem__(self, key):
+        if hasattr(self, key):
+            return getattr(self, key)
+        raise KeyError(f"Key {key} not found in SizeDict.")
+
+    def get(self, key, default=None):
+        if hasattr(self, key) and getattr(self, key) is not None:
+            return getattr(self, key)
+        return default
+
+    def __iter__(self):
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if value is not None:
+                yield field.name, value
+
+    def __hash__(self):
+        return hash(astuple(self))
+
+    def __contains__(self, key):
+        return hasattr(self, key) and getattr(self, key) is not None
+
+    def __setitem__(self, key, value):
+        if not hasattr(self, key):
+            raise KeyError(f"Key {key} is not a valid field of SizeDict.")
+        object.__setattr__(self, key, value)
+
+    def __eq__(self, other):
+        if isinstance(other, dict):
+            return dict(self) == other
+        if isinstance(other, SizeDict):
+            return tuple(getattr(self, field.name) for field in fields(self)) == tuple(
+                getattr(other, field.name) for field in fields(self)
+            )
+        return NotImplemented
+
+    def __or__(self, other) -> "SizeDict":
+        if isinstance(other, dict | SizeDict):
+            merged = dict(self)
+            merged.update(dict(other))
+            return SizeDict(**merged)
+        return NotImplemented
+
+    def __ror__(self, other) -> dict:
+        if isinstance(other, dict):
+            merged = dict(other)
+            merged.update(dict(self))
+            return merged
+        return NotImplemented
 
 
 __all__ = [

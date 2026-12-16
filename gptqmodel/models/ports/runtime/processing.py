@@ -84,6 +84,16 @@ class _OwnedProcessorSupport:
     def check_argument_for_proper_class(self, argument_name, argument):
         if isinstance(argument, FeatureExtractionMixin) and _is_feature_extractor_attribute(argument_name):
             return FeatureExtractionMixin
+        if "image_processor" in argument_name:
+            from .image_processing_base import ImageProcessingMixin
+
+            if isinstance(argument, ImageProcessingMixin):
+                return ImageProcessingMixin
+        if "video_processor" in argument_name:
+            from .video_processing_utils import VideoProcessorMixin
+
+            if isinstance(argument, VideoProcessorMixin):
+                return VideoProcessorMixin
         return super().check_argument_for_proper_class(argument_name, argument)
 
     def __call__(self, *args, **kwargs):
