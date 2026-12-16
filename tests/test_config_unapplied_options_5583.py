@@ -28,13 +28,16 @@ from gptqmodel.quantization.config import (
     ADMMQConfig,
     AWQConfig,
     BitsAndBytesConfig,
+    FITQConfig,
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
+    LLVQConfig,
     MSEConfig,
     QQQConfig,
     QuantizeConfig,
     RTNConfig,
+    TetraConfig,
 )
 
 
@@ -390,6 +393,9 @@ OPTION_MATRIX = [
     (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
     (QQQConfig, "gptaq", {"alpha": 0.25}, None),
     (QQQConfig, "act_group_aware", True, False),
+    (TetraConfig, "static_groups", True, False),
+    (LLVQConfig, "static_groups", True, False),
+    (FITQConfig, "static_groups", True, False),
 ]
 
 

@@ -6867,6 +6867,24 @@ _UNAPPLIED_OPTION_RULES = (
         lambda value: value is True,
         "QQQ has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
     ),
+    (
+        METHOD.TETRA,
+        "static_groups",
+        lambda value: value is True,
+        "Tetra uses fixed 24-weight blocks with a per-row scale; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.LLVQ,
+        "static_groups",
+        lambda value: value is True,
+        "LLVQ uses fixed 24-weight blocks with a per-row scale; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.FITQ,
+        "static_groups",
+        lambda value: value is True,
+        "FITQ uses fixed 16x16 tiles with a per-row scale; leave `static_groups=False` (the default).",
+    ),
 )
 
 
