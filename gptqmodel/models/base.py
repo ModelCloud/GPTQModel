@@ -6593,7 +6593,7 @@ class BaseQModel(nn.Module):
         if layer_types is None:
             return None
         source = object.__getattribute__(self, "__dict__").get("_layer_type_replay_source")
-        # Processor-based definitions return `transformers.BatchFeature`
+        # Processor-based definitions return a `BatchFeature`
         # (`UserDict`) batches; the captured source must be read through any
         # Mapping so their per-layer-type masks are rebuilt too (issue #6138).
         if not isinstance(source, Mapping):

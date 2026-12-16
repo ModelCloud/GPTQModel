@@ -74,6 +74,32 @@ def is_numpy_array(x) -> bool:
     return isinstance(x, np.ndarray)
 
 
+def is_tensor_or_array_like(value) -> bool:
+    """Whether ``value`` is a tensor, array, scalar, or nested list of those."""
+    if is_numpy_array(value) or is_torch_tensor(value):
+        return True
+    if isinstance(value, (int, float, bool, np.number)):
+        return True
+    if isinstance(value, (list, tuple)):
+        if len(value) == 0:
+            return True
+        return is_tensor_or_array_like(value[0])
+    return False
+
+
+def to_numpy(obj):
+    """Convert a PyTorch tensor, NumPy array or Python list to a NumPy array."""
+    if isinstance(obj, (dict, UserDict)):
+        return {key: to_numpy(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return np.array(obj)
+    if is_torch_tensor(obj):
+        return obj.detach().cpu().numpy()
+    if is_numpy_array(obj):
+        return obj
+    return obj
+
+
 def to_py_obj(obj):
     """Convert tensors, numpy arrays and containers to plain Python objects."""
 
@@ -189,9 +215,11 @@ __all__ = [
     "TruncationStrategy",
     "is_flash_attention_requested",
     "is_numpy_array",
+    "is_tensor_or_array_like",
     "is_torch_device",
     "is_torch_dtype",
     "is_torch_tensor",
     "maybe_autocast",
     "to_py_obj",
+    "to_numpy",
 ]

@@ -10,10 +10,12 @@ OPENAI_CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073]
 OPENAI_CLIP_STD = [0.26862954, 0.26130258, 0.27577711]
 
 IMAGE_PROCESSOR_NAME = "preprocessor_config.json"
+FEATURE_EXTRACTOR_NAME = "preprocessor_config.json"
 PROCESSOR_NAME = "processor_config.json"
 VIDEO_PROCESSOR_NAME = "video_preprocessor_config.json"
 
 __all__ = [
+    "FEATURE_EXTRACTOR_NAME",
     "IMAGENET_DEFAULT_MEAN",
     "IMAGENET_DEFAULT_STD",
     "IMAGENET_STANDARD_MEAN",

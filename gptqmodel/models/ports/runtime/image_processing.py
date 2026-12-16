@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Image and video processor bases and size helpers shared by the ports.
 
-The processor bases stay framework-owned: ports subclass them directly, and
-framework mixins check ``isinstance(size, SizeDict)`` (see
+The image/video processor bases stay framework-owned: ports subclass them
+directly, and framework mixins check ``isinstance(size, SizeDict)`` (see
 ``ImageProcessingMixin._standardize_kwargs``) and type-check processor
 instances. A package copy of ``SizeDict`` would make framework-produced sizes
 foreign to the port processors, so ``SizeDict`` is re-exported from
 ``runtime.image_utils`` and only the pure size helpers are package-owned.
+The feature-extraction bases live in ``runtime.feature_extraction`` and are
+package-owned.
 """
 
 from __future__ import annotations
@@ -15,14 +17,13 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 
-from transformers.feature_extraction_sequence_utils import SequenceFeatureExtractor
-from transformers.feature_extraction_utils import FeatureExtractionMixin
 from transformers.image_processing_backends import PilBackend, TorchvisionBackend
 from transformers.image_processing_base import ImageProcessingMixin
 from transformers.image_processing_utils import BaseImageProcessor
 from transformers.video_processing_utils import BaseVideoProcessor
 
 from . import logging
+from .feature_extraction import FeatureExtractionMixin, SequenceFeatureExtractor
 from .image_utils import SizeDict, get_image_size
 
 

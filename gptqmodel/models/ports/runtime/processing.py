@@ -2,22 +2,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """Processor keyword TypedDicts and multimodal metadata shared by the processing ports."""
 
+import copy
+import inspect
+from collections import UserDict
 from dataclasses import dataclass
-from typing import Annotated, Literal, TypedDict, Union
+from typing import Annotated, Any, Literal, TypedDict, Union
 
 import numpy as np
 import torch
 
-# Seams: framework processors construct and return ``BatchFeature`` and other
-# framework entry points check ``isinstance(value, BatchFeature)`` /
-# ``isinstance(processor, ProcessorMixin)``. ``ProcessorMixin`` and
-# ``OmniModalProcessorMixin`` are the behavior-carrying bases every ported
-# processor subclasses. A package copy would split class identity, so they stay
-# framework-owned until the processor bases themselves are package-owned.
-from transformers.feature_extraction_utils import BatchFeature
-from transformers.processing_utils import OmniModalProcessorMixin, ProcessorMixin
+# ``ProcessorMixin`` and ``OmniModalProcessorMixin`` stay framework-backed seams:
+# framework entry points check ``isinstance(processor, ProcessorMixin)``. The
+# package subclasses below adapt those bases to the package-owned
+# ``BatchFeature`` and feature-extractor classes.
+from transformers.processing_utils import OmniModalProcessorMixin as _FrameworkOmniModalProcessorMixin
+from transformers.processing_utils import ProcessorMixin as _FrameworkProcessorMixin
 
 from .chat_templates import _CONTROL_TOKEN_START
+from .feature_extraction import BatchFeature, FeatureExtractionMixin, PushToHubMixin
 from .generic import PaddingStrategy, TensorType, TruncationStrategy
 from .image_utils import ChannelDimension, PILImageResampling
 from .type_validators import (
@@ -38,6 +40,112 @@ TextInput = str
 PreTokenizedInput = list[str]
 
 _UNMARKED = f"(?<!{_CONTROL_TOKEN_START})"
+
+_PROCESSOR_MODALITIES = (
+    "image_processor",
+    "video_processor",
+    "feature_extractor",
+    "audio_processor",
+    "tokenizer",
+)
+
+
+def _processor_modality(attribute_name: str) -> str:
+    for modality in _PROCESSOR_MODALITIES:
+        if modality in attribute_name:
+            return modality
+    raise ValueError(
+        f"Cannot determine modality for attribute '{attribute_name}'. "
+        f"Attribute name must contain one of: {list(_PROCESSOR_MODALITIES)}"
+    )
+
+
+def _is_feature_extractor_attribute(attribute_name: str) -> bool:
+    return "feature_extractor" in attribute_name or "audio_processor" in attribute_name
+
+
+def _is_hub_mixin(value) -> bool:
+    if isinstance(value, PushToHubMixin):
+        return True
+    return any(base.__name__ == "PushToHubMixin" for base in type(value).__mro__)
+
+
+def _adopt_batch_feature(value):
+    if isinstance(value, BatchFeature):
+        return value
+    if isinstance(value, dict | UserDict) and hasattr(value, "skip_tensor_conversion"):
+        return BatchFeature(dict(value), skip_tensor_conversion=value.skip_tensor_conversion)
+    return value
+
+
+class _OwnedProcessorSupport:
+    """Adapt the framework processor base to package feature-extraction objects."""
+
+    def check_argument_for_proper_class(self, argument_name, argument):
+        if isinstance(argument, FeatureExtractionMixin) and _is_feature_extractor_attribute(argument_name):
+            return FeatureExtractionMixin
+        return super().check_argument_for_proper_class(argument_name, argument)
+
+    def __call__(self, *args, **kwargs):
+        return _adopt_batch_feature(super().__call__(*args, **kwargs))
+
+    def to_dict(self) -> dict[str, Any]:
+        tokenizer_attributes = set()
+        for attribute in self.__class__.get_attributes():
+            if attribute in self.__dict__:
+                if _processor_modality(attribute) == "tokenizer":
+                    tokenizer_attributes.add(attribute)
+
+        dict_to_copy = {k: v for k, v in self.__dict__.items() if k not in tokenizer_attributes}
+        output = copy.deepcopy(dict_to_copy)
+
+        sig = inspect.signature(self.__init__)
+        attrs_to_save = list(sig.parameters) + self.__class__.get_attributes()
+        attrs_to_save += ["auto_map"]
+
+        if "chat_template" in output:
+            del output["chat_template"]
+
+        def cast_array_to_list(dictionary):
+            for key, value in dictionary.items():
+                if isinstance(value, np.ndarray):
+                    dictionary[key] = value.tolist()
+                elif isinstance(value, dict):
+                    dictionary[key] = cast_array_to_list(value)
+            return dictionary
+
+        if "audio_tokenizer" in output:
+            audio_tokenizer_dict = {
+                "audio_tokenizer_class": self.audio_tokenizer.__class__.__name__,
+                "audio_tokenizer_name_or_path": self.audio_tokenizer.name_or_path,
+            }
+            output["audio_tokenizer"] = audio_tokenizer_dict
+
+        output = {
+            k: v.to_dict() if _is_hub_mixin(v) else v
+            for k, v in output.items()
+            if (
+                k in attrs_to_save
+                and v.__class__.__name__ != "BeamSearchDecoderCTC"
+            )
+        }
+        output = cast_array_to_list(output)
+        output["processor_class"] = self.__class__.__name__
+
+        return output
+
+
+class ProcessorMixin(_OwnedProcessorSupport, _FrameworkProcessorMixin):
+    pass
+
+
+class OmniModalProcessorMixin(_OwnedProcessorSupport, _FrameworkOmniModalProcessorMixin):
+    pass
+
+
+def is_processor(value) -> bool:
+    """Whether ``value`` is a package or framework processor."""
+    return isinstance(value, _FrameworkProcessorMixin)
 
 
 class TextKwargs(TypedDict, total=False):
@@ -172,4 +280,5 @@ __all__ = [
     "TextKwargs",
     "VideosKwargs",
     "_UNMARKED",
+    "is_processor",
 ]
