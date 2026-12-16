@@ -6,21 +6,21 @@
 // Structure follows the CUDA kernel in gptqmodel_ext/allspark:
 //   * split-K over the K dimension, non-fused fp32 partials + reduce kernel
 //   * a tile parameter struct (BlockTileSplitkParams)
-//   * per-N scale / zero-point applied to the dequantised weight fragment
+//   * group-major scale / zero-point applied to the dequantised weight fragment
 //   * identical torch op signatures (see allspark_torch_hip.cpp)
 //
 // What had to be rewritten (see allspark_utils_hip.cuh for the full table):
-//   * cp.async -> global->register->ds_write staging, NSTAGE deep
-//   * ldmatrix  -> plain 16B LDS reads (the repack already emits fragment order)
+//   * cp.async  -> register-resident prefetch; no shared-memory staging
+//   * ldmatrix  -> direct 16B global loads (the repack already emits fragment
+//                  order, so no lane permutation is needed)
 //   * mma.sync  -> v_wmma_f32_16x16x16_{f16,bf16}_w32_gfx12
 //   * prmt      -> v_perm_b32
-//   * cuBLAS    -> not used; M > 16 falls back to an explicit dequant + matmul
-//                  in Python (temporary, never cached)
+//   * cuBLAS    -> not used; large-M wide-N prefill falls back to an explicit
+//                  dequant + matmul in Python (temporary, never cached)
 //
-// gfx1250 hook: gfx1250 has `global_load_async_to_lds_b128` +
-// `s_waitcnt vmcnt`, so the staging below can become a true cp.async-style
-// pipeline there. The staging function is isolated (`stage_async_hook`) and
-// marked, but only the synchronous gfx12 path is implemented.
+// gfx1250 note: gfx1250 exposes `global_load_async_to_lds_b128`; a future
+// staging path can replace the register prefetch there, but only the gfx12
+// register-resident path is implemented today.
 
 #include "allspark_utils_hip.cuh"
 
@@ -37,11 +37,17 @@ constexpr int kWarps = kBlock / 32;
 constexpr int kNPerWarp = 32;        // one (n-tile pair) = 2 x 16 columns
 constexpr int kNtile = kWarps * kNPerWarp;  // 128 columns per block
 constexpr int kKTile = 16;           // k per WMMA step
-constexpr int kNStage = 4;           // LDS staging depth
 
 constexpr int kBytesPerPairTile = 512;  // 32 n x 16 k uint8, fragment ordered
-constexpr int kSmemB = kNtile * kKTile; // 2048 bytes per stage
-constexpr int kSmemA = 16 * 16;         // 256 elements per stage
+
+// Pick the M tile for a launch: small batches stay on one 16-row tile while
+// larger batches reuse each dequantised weight tile across up to four tiles.
+inline int pick_mtile(int M) {
+  if (M <= 16) return 16;
+  if (M <= 32) return 32;
+  if (M <= 64) return 64;
+  return 32;
+}
 
 // Sentinel written by the kernel; the host verifies it once at load time so a
 // silently-empty kernel body (the `#if __CUDA_ARCH__` failure mode) is caught.
@@ -88,24 +94,31 @@ union U4FragBF {
 // false. Note this differs from the CUDA AllSpark kernel, which subtracts the
 // zero point after the bias-128 conversion and therefore needs a
 // pre-adjusted (zero - 128) input; the HIP entry point takes the code as-is.
+// Group-constant dequantisation parameters, prepared once when the k-loop
+// enters a new scale/zero group so no conversion happens inside the loop.
+struct DequantParams {
+  __half2 scale_h2;
+  __half2 zero_h2;
+  float scale;
+  float bias;  // 2^23 + zero code (bf16 path)
+};
+
 template <typename FType, bool HAS_ZP>
 __device__ __forceinline__ void dequant_pair(uint32_t w0, uint32_t w1,
-                                             float scale, float zero,
+                                             const DequantParams& q,
                                              typename WmmaTraits<FType>::vec_t& out) {
   uint32_t o[4];
   if constexpr (__is_same(FType, f16_t)) {
     cvt_8bx4_to_16bx4_bias128(w0, o[0], o[1]);
     cvt_8bx4_to_16bx4_bias128(w1, o[2], o[3]);
-    const __half2 s2 = __half2half2(__float2half_rn(scale));
-    // cvt() already removed 128, so fold the remaining offset in here:
-    //   (code - 128) - (zero - 128) == code - zero.
-    const __half2 z2 = __half2half2(__float2half_rn(zero - 128.0f));
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
       U32Half2 t;
       t.u = o[i];
-      if constexpr (HAS_ZP) t.h2 = __hsub2(t.h2, z2);
-      t.h2 = __hmul2(t.h2, s2);
+      // cvt() already removed 128, so fold the remaining offset in here:
+      //   (code - 128) - (zero - 128) == code - zero.
+      if constexpr (HAS_ZP) t.h2 = __hsub2(t.h2, q.zero_h2);
+      t.h2 = __hmul2(t.h2, q.scale_h2);
       o[i] = t.u;
     }
     U4Frag16 f;
@@ -114,8 +127,9 @@ __device__ __forceinline__ void dequant_pair(uint32_t w0, uint32_t w1,
   } else {
     // The zero point is applied before the scale inside the fp32 conversion,
     // so bf16 sees (code - zero) * scale with no double rounding.
-    cvt_8bx4_to_16bx4_bf16_scaled(w0, scale, HAS_ZP ? zero : 128.0f, o[0], o[1]);
-    cvt_8bx4_to_16bx4_bf16_scaled(w1, scale, HAS_ZP ? zero : 128.0f, o[2], o[3]);
+    const float bias = HAS_ZP ? q.bias : (kTwoPow23 + 128.0f);
+    cvt_8bx4_to_16bx4_bf16_scaled_bias(w0, q.scale, bias, o[0], o[1]);
+    cvt_8bx4_to_16bx4_bf16_scaled_bias(w1, q.scale, bias, o[2], o[3]);
     U4FragBF f;
     f.u = make_uint4(o[0], o[1], o[2], o[3]);
     out = f.v;
@@ -125,14 +139,28 @@ __device__ __forceinline__ void dequant_pair(uint32_t w0, uint32_t w1,
 // ---------------------------------------------------------------------------
 // GEMM kernel
 // ---------------------------------------------------------------------------
-template <typename FType, bool HAS_ZP>
+// Register-resident W8A16 GEMM.  The repack already emits WMMA fragment order,
+// so each lane loads its 16-byte A and B fragments directly from global memory
+// (one coalesced 512-byte transaction per warp and k-tile for B) and pipelines
+// the next k-tile in registers while the tensor cores consume the current one.
+// No shared memory and no block-wide barriers are needed.
+//
+// MTILE is the number of 16-row output tiles computed by one block.  Every
+// warp owns a 32-column pair and all MTILE row tiles, so the dequantised B
+// fragment is reused across the row tiles (larger M amortises the weight read
+// and the dequantisation work).
+template <typename FType, bool HAS_ZP, int MTILE>
 __global__ __launch_bounds__(kBlock) void allspark_w8a16_kernel(
     SM8x_GEMM_W8A16_Splitk_Params<FType, uint8_t> p, uint32_t* ran) {
+  static_assert(MTILE == 16 || MTILE == 32 || MTILE == 64,
+                "MTILE must be 16, 32 or 64");
+  constexpr int kMTiles = MTILE / 16;
+
   const int tid = threadIdx.x;
   const int lane = tid % kWarpSize;
   const int warp = tid / kWarpSize;
 
-  const int m0 = blockIdx.x * 16;
+  const int m0 = blockIdx.x * MTILE;
   const int n0 = blockIdx.y * kNtile;
   const int split = blockIdx.z;
 
@@ -148,9 +176,6 @@ __global__ __launch_bounds__(kBlock) void allspark_w8a16_kernel(
     *ran = kRanMagic;
   }
 
-  __shared__ uint8_t sB[kNStage][kSmemB];
-  __shared__ FType sA[kNStage][kSmemA];
-
   // This block owns n in [n0, n0 + kNtile). Warp w owns the 32-column pair
   // (n0 + 32*w). The repack stores each (pair, kt) tile as 512 contiguous
   // bytes in WMMA fragment order, so lane l reads bytes [l*16, l*16+16).
@@ -161,108 +186,119 @@ __global__ __launch_bounds__(kBlock) void allspark_w8a16_kernel(
       p.B_ptr + static_cast<size_t>(pair) * kt_total * kBytesPerPairTile +
       lane * 16;
 
-  // Per-lane output columns: n-tile pair column offset is lane%16, and the two
-  // 16-column tiles of the pair are 16 apart.
+  // Per-lane output columns: the pair's first 16-column tile is lane%16, the
+  // second is 16 columns further.
   const int n_a = n0 + warp * kNPerWarp + (lane % 16);
   const int n_b = n_a + 16;
 
-  // Scale/zero are per-output-channel and live in natural N order. GPTQ 8-bit
-  // has scale only; AWQ 8-bit adds a zero point. Both are one row per N (one
-  // group over all of K), so they are loaded once here and reused for every
-  // k-tile: no per-tile reload and no group arithmetic in the k-loop.
-  const float scale_a = static_cast<float>(p.B_scale_ptr[n_a]);
-  const float scale_b = static_cast<float>(p.B_scale_ptr[n_b]);
-  const float zero_a = HAS_ZP ? static_cast<float>(p.B_zero_ptr[n_a]) : 128.0f;
-  const float zero_b = HAS_ZP ? static_cast<float>(p.B_zero_ptr[n_b]) : 128.0f;
-
-  const int a_row = m0 + (lane % 16);
+  const int a_row_lane = lane % 16;
   const int a_koff = (lane / 16) * 8;
-  const bool a_ok = a_row < p.M;
-
-  const int a_thd_m = tid / 2;   // threads 0..31 stage the 16x16 A tile
-  const int a_thd_k = tid % 2;
-  const bool a_stage_ok = a_thd_m < 16 && (m0 + a_thd_m) < p.M;
 
   auto load_b = [&](int kt) -> uint4 {
     if (!pair_ok) return make_uint4(0, 0, 0, 0);
-    return *reinterpret_cast<const uint4*>(bptr + static_cast<size_t>(kt) * kBytesPerPairTile);
+    return *reinterpret_cast<const uint4*>(
+        bptr + static_cast<size_t>(kt) * kBytesPerPairTile);
   };
-  auto load_a = [&](int kt) -> uint4 {
-    if (!a_stage_ok) return make_uint4(0, 0, 0, 0);
-    const FType* src = p.A_ptr + static_cast<size_t>(m0 + a_thd_m) * p.K +
-                       kt * kKTile + a_thd_k * 8;
+  auto load_a = [&](int kt, int mt) -> uint4 {
+    const int row = m0 + mt * 16 + a_row_lane;
+    if (row >= p.M) return make_uint4(0, 0, 0, 0);
+    const FType* src = p.A_ptr + static_cast<size_t>(row) * p.K +
+                       kt * kKTile + a_koff;
     return *reinterpret_cast<const uint4*>(src);
   };
 
-  // ---- prologue: fill kNStage-1 stages --------------------------------
-#pragma unroll
-  for (int s = 0; s < kNStage - 1; ++s) {
-    const int kt = kt_begin + s;
-    const uint4 b = (kt < kt_end) ? load_b(kt) : make_uint4(0, 0, 0, 0);
-    *reinterpret_cast<uint4*>(sB[s] + warp * kBytesPerPairTile + lane * 16) = b;
-    if (tid < 32) {
-      const uint4 a = (kt < kt_end) ? load_a(kt) : make_uint4(0, 0, 0, 0);
-      *reinterpret_cast<uint4*>(sA[s] + a_thd_m * 16 + a_thd_k * 8) = a;
+  // Grouped scale/zero live group-major at [group * N32 + n]. One group spans
+  // group_tiles k-tiles; reload only when the pipeline crosses a boundary.
+  const int group_tiles = p.GroupSize / kKTile;
+  int loaded_group = -1;
+  DequantParams qa{}, qb{};
+  auto load_group = [&](int group) {
+    const size_t base = static_cast<size_t>(group) * p.N32;
+    const float scale_a = static_cast<float>(p.B_scale_ptr[base + n_a]);
+    const float scale_b = static_cast<float>(p.B_scale_ptr[base + n_b]);
+    float zero_a = 128.0f, zero_b = 128.0f;
+    if constexpr (HAS_ZP) {
+      zero_a = static_cast<float>(p.B_zero_ptr[base + n_a]);
+      zero_b = static_cast<float>(p.B_zero_ptr[base + n_b]);
     }
-  }
-  __syncthreads();
-
-  typename WmmaTraits<FType>::vec_t acc_a, acc_b;
-  v8f32 c0, c1;
-#pragma unroll
-  for (int j = 0; j < kFragElems; ++j) {
-    c0[j] = 0.0f;
-    c1[j] = 0.0f;
-  }
-
-  const FType* a_frag_src = sA[0] + (lane % 16) * 16 + (lane / 16) * 8;
-
-  for (int i = 0; i < nkt; ++i) {
-    const int slot = i % kNStage;
-    const int pf = kt_begin + i + (kNStage - 1);
-    // Issue the global loads first so they overlap the WMMA of this stage.
-    const uint4 nb = (pf < kt_end) ? load_b(pf) : make_uint4(0, 0, 0, 0);
-    const uint4 na = (pf < kt_end && tid < 32) ? load_a(pf) : make_uint4(0, 0, 0, 0);
-
-    // ---- compute the stage staged kNStage-1 iterations ago -------------
-
-    U4Frag16 a4;
-    a4.u = *reinterpret_cast<const uint4*>(a_frag_src + slot * kSmemA);
-    U4Frag16 b4;
-    b4.u = *reinterpret_cast<const uint4*>(sB[slot] + warp * kBytesPerPairTile +
-                                          lane * 16);
-
-    typename WmmaTraits<FType>::vec_t bv;
     if constexpr (__is_same(FType, f16_t)) {
-      dequant_pair<FType, HAS_ZP>(b4.u.x, b4.u.y, scale_a, zero_a, bv);
-      acc_a = a4.v;
-      c0 = WmmaTraits<FType>::mm(acc_a, bv, c0);
-      dequant_pair<FType, HAS_ZP>(b4.u.z, b4.u.w, scale_b, zero_b, bv);
-      c1 = WmmaTraits<FType>::mm(acc_a, bv, c1);
+      qa.scale_h2 = __half2half2(__float2half_rn(scale_a));
+      qb.scale_h2 = __half2half2(__float2half_rn(scale_b));
+      if constexpr (HAS_ZP) {
+        qa.zero_h2 = __half2half2(static_cast<__half>(zero_a - 128.0f));
+        qb.zero_h2 = __half2half2(static_cast<__half>(zero_b - 128.0f));
+      }
     } else {
-      U4FragBF ab;
-      ab.u = a4.u;
-      dequant_pair<FType, HAS_ZP>(b4.u.x, b4.u.y, scale_a, zero_a, bv);
-      acc_b = ab.v;
-      c0 = WmmaTraits<FType>::mm(acc_b, bv, c0);
-      dequant_pair<FType, HAS_ZP>(b4.u.z, b4.u.w, scale_b, zero_b, bv);
-      c1 = WmmaTraits<FType>::mm(acc_b, bv, c1);
+      qa.scale = scale_a;
+      qb.scale = scale_b;
+      qa.bias = kTwoPow23 + zero_a;
+      qb.bias = kTwoPow23 + zero_b;
+    }
+  };
+
+  v8f32 c0[kMTiles], c1[kMTiles];
+#pragma unroll
+  for (int mt = 0; mt < kMTiles; ++mt) {
+#pragma unroll
+    for (int j = 0; j < kFragElems; ++j) {
+      c0[mt][j] = 0.0f;
+      c1[mt][j] = 0.0f;
+    }
+  }
+
+  using VecT = typename WmmaTraits<FType>::vec_t;
+  uint4 b_cur = load_b(kt_begin);
+  uint4 a_cur[kMTiles];
+#pragma unroll
+  for (int mt = 0; mt < kMTiles; ++mt) a_cur[mt] = load_a(kt_begin, mt);
+
+#pragma unroll 4
+  for (int i = 0; i < nkt; ++i) {
+    const int kt = kt_begin + i;
+    const int g = kt / group_tiles;
+    if (g != loaded_group) {
+      load_group(g);
+      loaded_group = g;
     }
 
-    // ---- commit the prefetched stage -----------------------------------
-    if (pf < kt_end) {
-      const int wslot = (i + kNStage - 1) % kNStage;
-      *reinterpret_cast<uint4*>(sB[wslot] + warp * kBytesPerPairTile + lane * 16) = nb;
-      if (tid < 32) {
-        *reinterpret_cast<uint4*>(sA[wslot] + a_thd_m * 16 + a_thd_k * 8) = na;
-      }
+    // Dequantise B once and reuse it for every row tile.
+    VecT bv0, bv1;
+    dequant_pair<FType, HAS_ZP>(b_cur.x, b_cur.y, qa, bv0);
+    dequant_pair<FType, HAS_ZP>(b_cur.z, b_cur.w, qb, bv1);
+
+    uint4 b_next = make_uint4(0, 0, 0, 0);
+    uint4 a_next[kMTiles];
+#pragma unroll
+    for (int mt = 0; mt < kMTiles; ++mt) a_next[mt] = make_uint4(0, 0, 0, 0);
+    if (i + 1 < nkt) {
+      b_next = load_b(kt + 1);
+#pragma unroll
+      for (int mt = 0; mt < kMTiles; ++mt) a_next[mt] = load_a(kt + 1, mt);
     }
-    __syncthreads();
+
+#pragma unroll
+    for (int mt = 0; mt < kMTiles; ++mt) {
+      VecT av;
+      if constexpr (__is_same(FType, f16_t)) {
+        U4Frag16 au;
+        au.u = a_cur[mt];
+        av = au.v;
+      } else {
+        U4FragBF au;
+        au.u = a_cur[mt];
+        av = au.v;
+      }
+      c0[mt] = WmmaTraits<FType>::mm(av, bv0, c0[mt]);
+      c1[mt] = WmmaTraits<FType>::mm(av, bv1, c1[mt]);
+    }
+
+    b_cur = b_next;
+#pragma unroll
+    for (int mt = 0; mt < kMTiles; ++mt) a_cur[mt] = a_next[mt];
   }
 
   // ---- epilogue ---------------------------------------------------------
   // C is column-distributed: lane l owns rows (l/16)*8 + j for column l%16.
-  const int c_row0 = m0 + (lane / 16) * 8;
   const int c_col_a = n_a;
   const int c_col_b = n_b;
   const bool store_split = p.SplitK > 1;
@@ -289,39 +325,43 @@ __global__ __launch_bounds__(kBlock) void allspark_w8a16_kernel(
     }
   }
 
-  if (store_split) {
-    float* base = p.C_tmp_ptr + static_cast<size_t>(split) * split_stride;
 #pragma unroll
-    for (int j = 0; j < kFragElems; ++j) {
-      const int row = c_row0 + j;
-      if (row < p.M) {
-        if (c_col_a < p.N) base[static_cast<size_t>(row) * p.N + c_col_a] = c0[j];
-        if (c_col_b < p.N) base[static_cast<size_t>(row) * p.N + c_col_b] = c1[j];
-      }
-    }
-  } else if (out32) {
+  for (int mt = 0; mt < kMTiles; ++mt) {
+    const int c_row0 = m0 + mt * 16 + (lane / 16) * 8;
+    if (store_split) {
+      float* base = p.C_tmp_ptr + static_cast<size_t>(split) * split_stride;
 #pragma unroll
-    for (int j = 0; j < kFragElems; ++j) {
-      const int row = c_row0 + j;
-      if (row < p.M) {
-        if (c_col_a < p.N) p.C32_ptr[static_cast<size_t>(row) * p.N + c_col_a] = c0[j];
-        if (c_col_b < p.N) p.C32_ptr[static_cast<size_t>(row) * p.N + c_col_b] = c1[j];
-      }
-    }
-  } else {
-#pragma unroll
-    for (int j = 0; j < kFragElems; ++j) {
-      const int row = c_row0 + j;
-      if (row < p.M) {
-        if (c_col_a < p.N) {
-          const float v = apply_bias ? c0[j] + bias_a : c0[j];
-          p.C_ptr[static_cast<size_t>(row) * p.N + c_col_a] =
-              static_cast<FType>(v);
+      for (int j = 0; j < kFragElems; ++j) {
+        const int row = c_row0 + j;
+        if (row < p.M) {
+          if (c_col_a < p.N) base[static_cast<size_t>(row) * p.N + c_col_a] = c0[mt][j];
+          if (c_col_b < p.N) base[static_cast<size_t>(row) * p.N + c_col_b] = c1[mt][j];
         }
-        if (c_col_b < p.N) {
-          const float v = apply_bias ? c1[j] + bias_b : c1[j];
-          p.C_ptr[static_cast<size_t>(row) * p.N + c_col_b] =
-              static_cast<FType>(v);
+      }
+    } else if (out32) {
+#pragma unroll
+      for (int j = 0; j < kFragElems; ++j) {
+        const int row = c_row0 + j;
+        if (row < p.M) {
+          if (c_col_a < p.N) p.C32_ptr[static_cast<size_t>(row) * p.N + c_col_a] = c0[mt][j];
+          if (c_col_b < p.N) p.C32_ptr[static_cast<size_t>(row) * p.N + c_col_b] = c1[mt][j];
+        }
+      }
+    } else {
+#pragma unroll
+      for (int j = 0; j < kFragElems; ++j) {
+        const int row = c_row0 + j;
+        if (row < p.M) {
+          if (c_col_a < p.N) {
+            const float v = apply_bias ? c0[mt][j] + bias_a : c0[mt][j];
+            p.C_ptr[static_cast<size_t>(row) * p.N + c_col_a] =
+                static_cast<FType>(v);
+          }
+          if (c_col_b < p.N) {
+            const float v = apply_bias ? c1[mt][j] + bias_b : c1[mt][j];
+            p.C_ptr[static_cast<size_t>(row) * p.N + c_col_b] =
+                static_cast<FType>(v);
+          }
         }
       }
     }
@@ -394,10 +434,13 @@ __global__ void repack_kernel(const uint8_t* __restrict__ B,
 template <typename FType>
 __global__ void pad_scale_kernel(const FType* __restrict__ src,
                                  FType* __restrict__ dst, int N, int N32,
-                                 FType pad) {
-  const int n = blockIdx.x * blockDim.x + threadIdx.x;
-  if (n >= N32) return;
-  dst[n] = (n < N) ? src[n] : pad;
+                                 int groups, FType pad) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int total = groups * N32;
+  if (idx >= total) return;
+  const int g = idx / N32;
+  const int n = idx % N32;
+  dst[idx] = (n < N) ? src[g * N + n] : pad;
 }
 
 // ---------------------------------------------------------------------------
@@ -408,7 +451,8 @@ template <typename FType>
 __global__ void unpack_kernel(const uint8_t* __restrict__ Bq,
                               const FType* __restrict__ Bs,
                               const FType* __restrict__ Bz, FType* __restrict__ B,
-                              int K, int N, int N32, int kt_total) {
+                              int K, int N, int N32, int kt_total,
+                              int group_size) {
   const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const int64_t per_pair = static_cast<int64_t>(kt_total) * 64;
   const int64_t total = static_cast<int64_t>(N32 / 32) * per_pair;
@@ -426,8 +470,10 @@ __global__ void unpack_kernel(const uint8_t* __restrict__ Bq,
   const int kbase = kt * 16 + (lane / 16) * 8;
   const uint8_t* src = Bq + (static_cast<int64_t>(p) * kt_total + kt) * 512 +
                        lane * 16 + q * 8;
-  const float s = static_cast<float>(Bs[n]);
-  const float z = (Bz != nullptr) ? static_cast<float>(Bz[n]) : 128.0f;
+  const int group = (kt * 16) / group_size;
+  const size_t sbase = static_cast<size_t>(group) * N32 + n;
+  const float s = static_cast<float>(Bs[sbase]);
+  const float z = (Bz != nullptr) ? static_cast<float>(Bz[sbase]) : 128.0f;
 #pragma unroll
   for (int j = 0; j < 8; ++j) {
     const int k = kbase + j;
@@ -454,13 +500,18 @@ size_t allspark_hip_workspace_bytes(int M, int N, int splitk) {
 }
 
 int allspark_hip_pick_splitk(int M, int N, int N32, int K, int sm_count) {
-  const int nblocks = (N32 + kNtile - 1) / kNtile;
+  const int mtile = pick_mtile(M);
+  const int nblocks =
+      ((M + mtile - 1) / mtile) * ((N32 + kNtile - 1) / kNtile);
   const int kt_total = K / kKTile;
+  // Single-token decode is latency bound and benefits from more split-K
+  // parallelism; larger batches already fill the machine and keep the split
+  // count low so the reduction pass stays cheap.
+  const int target = sm_count * (M <= 1 ? 8 : 3);
   int best = 1;
-  // Aim for ~3 blocks per CU so the tail of the launch is not a partial wave.
   for (int s = 1; s <= 8; ++s) {
     if (kt_total / s < 16) break;  // keep at least 16 k-tiles per split
-    if (nblocks * s <= sm_count * 3) best = s;
+    if (nblocks * s <= target) best = s;
   }
   return best;
 }
@@ -468,13 +519,15 @@ int allspark_hip_pick_splitk(int M, int N, int N32, int K, int sm_count) {
 void allspark_hip_launch(const void* A, const void* Bq, const void* Bs,
                          const void* Bz, void* C, void* ws, int M, int N,
                          int N32, int K, int splitk, int dtype, int out_fp32,
-                         const void* bias, int bias32, void* stream,
+                         const void* bias, int bias32, int group_size,
+                         void* stream,
                          uint32_t* ran) {
   hipStream_t s = reinterpret_cast<hipStream_t>(stream);
   const int kt_total = K / kKTile;
   const int kt_per_split = (kt_total + splitk - 1) / splitk;
   const int grid_z = (kt_total + kt_per_split - 1) / kt_per_split;
-  dim3 grid((M + 15) / 16, (N32 + kNtile - 1) / kNtile, grid_z);
+  const int mtile = pick_mtile(M);
+  dim3 grid((M + mtile - 1) / mtile, (N32 + kNtile - 1) / kNtile, grid_z);
   SM8x_GEMM_W8A16_Splitk_Params<f16_t, uint8_t> pf;
   SM8x_GEMM_W8A16_Splitk_Params<__bf16, uint8_t> pb;
 
@@ -494,25 +547,41 @@ void allspark_hip_launch(const void* A, const void* Bq, const void* Bs,
     (P).C32_ptr = out_fp32 ? reinterpret_cast<float*>(C) : nullptr;           \
     (P).red_count_ptr = nullptr;                                              \
     (P).N32 = N32;                                                            \
+    (P).GroupSize = group_size;                                               \
     (P).C_bias_ptr = (bias);                                                  \
     (P).C_bias_f32 = (bias32);                                                \
   } while (0)
 
-  if (dtype == 0) {
-    ALLSPARK_FILL(pf, f16_t);
-    if (Bz == nullptr) {
-      allspark_w8a16_kernel<f16_t, false><<<grid, kBlock, 0, s>>>(pf, ran);
-    } else {
-      allspark_w8a16_kernel<f16_t, true><<<grid, kBlock, 0, s>>>(pf, ran);
-    }
+#define ALLSPARK_LAUNCH_MTILE(MT)                                             \
+  do {                                                                        \
+    if (dtype == 0) {                                                         \
+      ALLSPARK_FILL(pf, f16_t);                                               \
+      if (Bz == nullptr) {                                                    \
+        allspark_w8a16_kernel<f16_t, false, MT>                               \
+            <<<grid, kBlock, 0, s>>>(pf, ran);                                \
+      } else {                                                                \
+        allspark_w8a16_kernel<f16_t, true, MT>                                \
+            <<<grid, kBlock, 0, s>>>(pf, ran);                                \
+      }                                                                       \
+    } else {                                                                  \
+      ALLSPARK_FILL(pb, __bf16);                                              \
+      if (Bz == nullptr) {                                                    \
+        allspark_w8a16_kernel<__bf16, false, MT>                              \
+            <<<grid, kBlock, 0, s>>>(pb, ran);                                \
+      } else {                                                                \
+        allspark_w8a16_kernel<__bf16, true, MT>                               \
+            <<<grid, kBlock, 0, s>>>(pb, ran);                                \
+      }                                                                       \
+    }                                                                         \
+  } while (0)
+  if (mtile == 16) {
+    ALLSPARK_LAUNCH_MTILE(16);
+  } else if (mtile == 32) {
+    ALLSPARK_LAUNCH_MTILE(32);
   } else {
-    ALLSPARK_FILL(pb, __bf16);
-    if (Bz == nullptr) {
-      allspark_w8a16_kernel<__bf16, false><<<grid, kBlock, 0, s>>>(pb, ran);
-    } else {
-      allspark_w8a16_kernel<__bf16, true><<<grid, kBlock, 0, s>>>(pb, ran);
-    }
+    ALLSPARK_LAUNCH_MTILE(64);
   }
+#undef ALLSPARK_LAUNCH_MTILE
 #undef ALLSPARK_FILL
 
   if (grid_z > 1) {
@@ -537,13 +606,14 @@ void allspark_hip_launch(const void* A, const void* Bq, const void* Bs,
 
 void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
                                 void* Bq_out, void* Bs_out, void* Bz_out, int K,
-                                int N, int N32, int dtype, void* stream) {
+                                int N, int N32, int groups, int dtype,
+                                void* stream) {
   hipStream_t s = reinterpret_cast<hipStream_t>(stream);
   const int kt_total = K / kKTile;
   const int64_t total = static_cast<int64_t>(N32 / 32) * kt_total * 64;
   const int block = 256;
   const int grid = static_cast<int>((total + block - 1) / block);
-  const int sgrid = (N32 + block - 1) / block;
+  const int sgrid = (groups * N32 + block - 1) / block;
 
   repack_kernel<<<grid, block, 0, s>>>(reinterpret_cast<const uint8_t*>(B),
                                        reinterpret_cast<uint8_t*>(Bq_out), K, N,
@@ -555,20 +625,21 @@ void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
   if (dtype == 0) {
     pad_scale_kernel<f16_t><<<sgrid, block, 0, s>>>(
         reinterpret_cast<const f16_t*>(Bs), reinterpret_cast<f16_t*>(Bs_out),
-        N, N32, f16_t(1.0f));
+        N, N32, groups, f16_t(1.0f));
     if (Bz != nullptr) {
       pad_scale_kernel<f16_t><<<sgrid, block, 0, s>>>(
           reinterpret_cast<const f16_t*>(Bz), reinterpret_cast<f16_t*>(Bz_out),
-          N, N32, f16_t(0.0f));
+          N, N32, groups, f16_t(0.0f));
     }
   } else {
     pad_scale_kernel<__bf16><<<sgrid, block, 0, s>>>(
         reinterpret_cast<const __bf16*>(Bs),
-        reinterpret_cast<__bf16*>(Bs_out), N, N32, static_cast<__bf16>(1.0f));
+        reinterpret_cast<__bf16*>(Bs_out), N, N32, groups,
+        static_cast<__bf16>(1.0f));
     if (Bz != nullptr) {
       pad_scale_kernel<__bf16><<<sgrid, block, 0, s>>>(
           reinterpret_cast<const __bf16*>(Bz),
-          reinterpret_cast<__bf16*>(Bz_out), N, N32,
+          reinterpret_cast<__bf16*>(Bz_out), N, N32, groups,
           static_cast<__bf16>(0.0f));
     }
   }
@@ -576,7 +647,7 @@ void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
 
 void allspark_hip_launch_unpack(const void* Bq, const void* Bs, const void* Bz,
                                 void* B, int K, int N, int N32, int dtype,
-                                void* stream) {
+                                int group_size, void* stream) {
   hipStream_t s = reinterpret_cast<hipStream_t>(stream);
   const int kt_total = K / kKTile;
   const int64_t total = static_cast<int64_t>(N32 / 32) * kt_total * 64;
@@ -586,12 +657,12 @@ void allspark_hip_launch_unpack(const void* Bq, const void* Bs, const void* Bz,
     unpack_kernel<f16_t><<<grid, block, 0, s>>>(
         reinterpret_cast<const uint8_t*>(Bq), reinterpret_cast<const f16_t*>(Bs),
         reinterpret_cast<const f16_t*>(Bz), reinterpret_cast<f16_t*>(B), K, N, N32,
-        kt_total);
+        kt_total, group_size);
   } else {
     unpack_kernel<__bf16><<<grid, block, 0, s>>>(
         reinterpret_cast<const uint8_t*>(Bq), reinterpret_cast<const __bf16*>(Bs),
         reinterpret_cast<const __bf16*>(Bz), reinterpret_cast<__bf16*>(B), K,
-        N, N32, kt_total);
+        N, N32, kt_total, group_size);
   }
 }
 

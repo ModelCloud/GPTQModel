@@ -159,10 +159,6 @@ class AllSparkLinear(GPTQQuantLinear):
                 f"group_size ({self.group_size})."
             )
         self._num_groups = in_features // self.group_size
-        if self._hip and self.requested_group_size not in (-1, in_features):
-            raise NotImplementedError(
-                "AllSpark grouped W8A16 is CUDA-only in this draft; the RDNA4 port is pending."
-            )
         # GPTQ layout: 4 codes per int32 along the input dimension.
         self.register_parameter(
             "qweight",
@@ -294,7 +290,8 @@ class AllSparkLinear(GPTQQuantLinear):
                 if not prewarm_allspark_hip_extension():
                     raise RuntimeError("AllSpark HIP extension failed to build")
                 packed, packed_scales, _ = allspark_hip_repack(
-                    codes.contiguous(), scales, self.out_features, self.in_features
+                    codes.contiguous(), scales, self.out_features, self.in_features,
+                    group_size=self.requested_group_size,
                 )
         else:
             if not prewarm_allspark_extension():
@@ -325,6 +322,7 @@ class AllSparkLinear(GPTQQuantLinear):
                 self.qweight_packed,
                 self.scales_packed,
                 self.out_features,
+                group_size=self.requested_group_size,
                 bias=bias,
             )
         else:

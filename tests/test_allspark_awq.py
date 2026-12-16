@@ -23,6 +23,8 @@ import torch
 
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
 from gptqmodel.utils.allspark_hip import (
+    ALLSPARK_HIP_FALLBACK_MIN_N,
+    ALLSPARK_HIP_MAX_M,
     allspark_hip_gemm,
     allspark_hip_gemm_f32,
     allspark_hip_repack_awq,
@@ -103,8 +105,8 @@ def _check(out, raw32, ref64, dtype, label):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("m", [1, 4, 16])
 def test_awq_8bit_matches_fp64_oracle(dtype, m):
-    # group_size=-1 only: AWQ's qzeros are per output channel, which is the one
-    # layout the kernel can load outside the k-loop.
+    # Per-channel baseline; grouped AWQ coverage lives in
+    # tests/test_allspark_hip_group_size.py.
     group_size = -1
     n, k = 256, 256
     qweight, qzeros, scales, codes, zeros, a, g = _awq_case(n, k, m, group_size, dtype,
@@ -156,8 +158,8 @@ def test_awq_non_aligned_n(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_awq_prefill_fallback(dtype):
-    """M > 16 goes through the unpack + matmul fallback and must not cache."""
-    n, k, m = 256, 256, 32
+    """Large-M wide-N prefill goes through unpack + matmul and must not cache."""
+    n, k, m = ALLSPARK_HIP_FALLBACK_MIN_N + 16, 32, ALLSPARK_HIP_MAX_M + 1
     qweight, qzeros, scales, codes, zeros, a, g = _awq_case(n, k, m, -1, dtype, seed=17)
     packed, packed_scales, packed_zeros = allspark_hip_repack_awq(
         qweight, qzeros, scales, n, k, -1
@@ -170,8 +172,11 @@ def test_awq_prefill_fallback(dtype):
     ref64 = a.to(torch.float64) @ _round_weights(codes, zeros, scales, g, dtype)
     independent_weights = _round_weights(codes, zeros, scales, g, dtype).to(dtype)
     raw32 = a.float() @ independent_weights.float()
-    _assert_visible_midpoint_neighbors(out, raw32, ref64, "AWQ prefill",
-                                      matmul_reference=a @ independent_weights)
+    # The fallback is torch.matmul on the unpacked weight: it must match an
+    # independently unpacked same-dtype matmul exactly, while the fp32 oracle
+    # stays within the arithmetic gate and the visible output within one ULP.
+    torch.testing.assert_close(out, a @ independent_weights, rtol=0, atol=0)
+    torch.testing.assert_close(raw32.double(), ref64, rtol=RTOL, atol=ATOL)
     vis = (out.to(torch.float64) - ref64).abs()
     ulp = _ulp_of(dtype, ref64)
     assert (vis > ulp + ATOL).sum().item() == 0, (
@@ -375,28 +380,9 @@ def test_awq_backend_registered():
     assert AllSparkAwqLinear.SUPPORTS_GROUP_SIZE == [-1, 32, 64, 128]
 
 
-@pytest.mark.parametrize("group_size", [32, 64, 128])
-def test_rocm_rejects_grouped_allspark_modules(group_size):
-    """Grouped W8A16 is CUDA-only in this draft; ROCm must reject at construction."""
-    from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
-    from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
-
-    with pytest.raises(NotImplementedError, match="CUDA-only"):
-        AllSparkLinear(
-            bits=8, group_size=group_size, desc_act=False, sym=True,
-            in_features=256, out_features=128, bias=False, dtype=torch.float16,
-        )
-    with pytest.raises(NotImplementedError, match="CUDA-only"):
-        AllSparkAwqLinear(
-            bits=8, group_size=group_size, sym=True, desc_act=False,
-            in_features=256, out_features=128, bias=False,
-            register_buffers=True, dtype=torch.float16,
-        )
-
-
-@pytest.mark.parametrize("group_size", [-1, 256])
-def test_rocm_accepts_per_channel_and_k_alias(group_size):
-    """The per-channel alias (``-1`` and ``K``) stays supported on RDNA4."""
+@pytest.mark.parametrize("group_size", [-1, 256, 32, 64, 128])
+def test_rocm_accepts_allspark_group_sizes(group_size):
+    """RDNA4 supports per-channel (``-1`` / ``K``) and grouped W8A16."""
     from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
     from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
 
@@ -445,13 +431,13 @@ def test_awq_explicit_full_k_group(dtype, m):
         _check(out, raw, ref, dtype, f"full-K AWQ M={m}")
 
 
-@pytest.mark.parametrize("group_size", [0, -2, 16])
+@pytest.mark.parametrize("group_size", [0, -2, 16, 48])
 def test_awq_rejects_group_before_unpack(monkeypatch, group_size):
     from gptqmodel.quantization.awq.utils import packing_utils
     def forbidden(*args, **kwargs):
         pytest.fail("invalid grouping reached unpack_awq")
     monkeypatch.setattr(packing_utils, "unpack_awq", forbidden)
-    with pytest.raises(ValueError, match="group_size=-1 or K"):
+    with pytest.raises(ValueError, match="group_size"):
         allspark_hip_repack_awq(None, None, None, 128, 32, group_size)
 
 

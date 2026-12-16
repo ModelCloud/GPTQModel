@@ -8,10 +8,10 @@
 // that includes torch must stay host-only (see allspark_torch_hip.cpp).
 //
 // Porting notes (vs the CUDA Ampere kernel in gptqmodel_ext/allspark):
-//   * cp.async          -> plain global->register loads + ds_write (gfx12 has no
-//                          async copy to LDS; gfx1250 does, see hook below)
-//   * ldmatrix          -> plain 16B LDS reads; the repack stores the exact WMMA
-//                          fragment order so no lane permutation is needed
+//   * cp.async          -> global->register prefetch; the kernel keeps the
+//                          current and next k-tile fragments in registers
+//   * ldmatrix          -> direct 16B global loads; the repack stores the exact
+//                          WMMA fragment order so no lane permutation is needed
 //   * mma.sync m16n8k16 -> v_wmma_f32_16x16x16_{f16,bf16}_w32_gfx12
 //   * prmt.b32          -> v_perm_b32 (__builtin_amdgcn_perm); NOTE the AMD
 //                          selector semantics are reversed vs NVIDIA
@@ -88,8 +88,10 @@ struct SM8x_GEMM_W8A16_Splitk_Params {
   int K;
   int N32;  // N padded to a multiple of 32 (packed-weight column count)
   int SplitK;
-  // Scale/zero are per-output-channel (one group over all of K), so there is no
-  // group index to track: the kernel reads B_scale_ptr[n] / B_zero_ptr[n] once.
+  // Scale/zero are group-major: group g occupies [g * N32, (g + 1) * N32).
+  // GroupSize divides K and is a multiple of the 16-wide k-tile; -1 (per
+  // channel) is normalized to K by the host before launch.
+  int GroupSize;
   FType* C_split_ptr;       // non-fused split-K workspace (low precision)
   float* C_tmp_ptr;         // split-K fp32 partials (non-fused reduce)
   float* C32_ptr;           // when set, write fp32 accumulators here instead
@@ -181,14 +183,16 @@ __device__ __forceinline__ uint32_t cvt_pk_bf16_rne(uint32_t u0, uint32_t u1) {
 // code, so this is one subtract plus one multiply per element with no
 // cancellation loss.
 constexpr float kTwoPow23 = 8388608.0f;
-__device__ __forceinline__ void cvt_8bx4_to_16bx4_bf16_scaled(
-    const uint32_t& idata, float scale, float zero, uint32_t& o0,
+
+// Same conversion with the 2^23 + zero bias precomputed by the caller (the
+// scale/zero are group-constant, so the add does not belong in the k-loop).
+__device__ __forceinline__ void cvt_8bx4_to_16bx4_bf16_scaled_bias(
+    const uint32_t& idata, float scale, float bias, uint32_t& o0,
     uint32_t& o1) {
   // 0x4B000000 has bytes {00,00,00,4B}. Selector bytes, low to high:
   //   4+i (src0.byte i), 0 (src1.b0 = 00), 1 (src1.b1 = 00), 3 (src1.b3 = 4B)
   constexpr uint32_t kSel[4] = {0x03010004u, 0x03010005u, 0x03010006u,
                                 0x03010007u};
-  const float bias = kTwoPow23 + zero;
   float f[4];
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
@@ -197,6 +201,12 @@ __device__ __forceinline__ void cvt_8bx4_to_16bx4_bf16_scaled(
   }
   o0 = cvt_pk_bf16_rne(__float_as_uint(f[0]), __float_as_uint(f[1]));
   o1 = cvt_pk_bf16_rne(__float_as_uint(f[2]), __float_as_uint(f[3]));
+}
+
+__device__ __forceinline__ void cvt_8bx4_to_16bx4_bf16_scaled(
+    const uint32_t& idata, float scale, float zero, uint32_t& o0,
+    uint32_t& o1) {
+  cvt_8bx4_to_16bx4_bf16_scaled_bias(idata, scale, kTwoPow23 + zero, o0, o1);
 }
 
 // Back-compat shim: GPTQ 8-bit neutral zero point is 128.
