@@ -60,6 +60,39 @@ Projections that receive the same version of a tensor and the same row policy
 now share a CPU snapshot. Mutations or distinct views retain independent
 snapshots. Concatenated CPU storage is shared only when the complete ordered
 snapshot sequence is identical. Every projection still searches its own weight.
+The `device` argument to `capture_linear_inputs` is the execution device that
+receives each calibration batch; captured rows are always staged to host CPU
+memory in the model compute dtype.
+
+### Bounded capture memory
+
+`compute_sinq_awq_scales` plans target chunks from the captured row upper bound
+and the model compute dtype, then captures, searches, and releases one chunk at
+a time. The default host budget is 1 GiB; a projection larger than the budget
+still runs alone. Calibration batches are replayed for each chunk, so peak host
+memory is bounded by the chunk instead of growing with model depth.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Capture lifetime | Every target's rows stay resident until the search loop reaches it | One budgeted chunk is resident; rows are released after that chunk's search |
+| Peak host memory | Grows with target count and `awq_samples` | Bounded by the capture budget plus one projection's rows |
+| Calibration forward | One pass over the calibration batches | One pass per target chunk |
+
+```mermaid
+flowchart TD
+    A["compute_sinq_awq_scales"] --> B["Bound batches to max_samples"]
+    B --> C["Estimate rows and dtype bytes"]
+    C --> D["_capture_target_chunks<br/>split targets by capture_budget_bytes"]
+    D --> E["capture_linear_inputs for one chunk"]
+    E --> F{"target has captured rows?"}
+    F -- no --> S["Record target as skipped"]
+    F -- yes --> G["compute_sinq_awq_scale for each target"]
+    G --> P["Record scale, or plain SINQ when no candidate wins"]
+    P --> H{"more chunks?"}
+    S --> H
+    H -- yes --> E
+    H -- no --> R["Return scales, plain and skipped lists"]
+```
 
 ## What ships
 
