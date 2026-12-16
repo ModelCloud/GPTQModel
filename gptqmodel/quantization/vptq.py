@@ -956,6 +956,10 @@ class VPTQ:
         num_res_centroids = [int(item) for item in qcfg.num_res_centroids]
         target_dtype = target_dtype if target_dtype is not None else self._target_dtype()
         self.fallback_used = False
+        if not bool(torch.isfinite(weight).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` weight contains non-finite values."
+            )
 
         outlier_size, group_size, group_num = vptq_group_setting(
             columns,
@@ -1015,18 +1019,60 @@ class VPTQ:
         assignment_row_scale = None
         if qcfg.enable_norm:
             norm_dim = int(qcfg.norm_dim)
+            weight_dtype = weight.dtype
             weight_min = weight.amin(dim=norm_dim)
             weight_max = weight.amax(dim=norm_dim)
-            scale = (weight_max - weight_min).clamp_min(_EPS)
-            weight_scale = scale
-            weight_bias = weight_min
+            # The subtraction can overflow in the source dtype even though the
+            # endpoints are finite (for example -65504 and +65504 in FP16).
+            span = weight_max.to(torch.float64) - weight_min.to(torch.float64)
+            if not bool(torch.isfinite(span).all()):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` normalization span is non-finite."
+                )
+            scale = span.clamp_min(_EPS)
+            scale_target = scale.to(dtype=target_dtype)
+            bias_target = weight_min.to(dtype=target_dtype)
+            if not bool(torch.isfinite(scale_target).all()) or not bool(
+                (scale_target > 0).all()
+            ):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` normalization scale cannot be represented "
+                    f"as a finite positive {target_dtype} value."
+                )
+            if not bool(torch.isfinite(bias_target).all()):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` normalization bias cannot be represented "
+                    f"as a finite {target_dtype} value."
+                )
+            # Keep the source dtype when it can represent the validated values;
+            # otherwise promote the stored affine fields to the target dtype.
+            weight_scale = scale.to(dtype=weight_dtype)
+            if not bool(torch.isfinite(weight_scale).all()) or not bool(
+                (weight_scale > 0).all()
+            ):
+                weight_scale = scale_target
+            weight_bias = weight_min.to(dtype=weight_dtype)
+            if not bool(torch.isfinite(weight_bias).all()):
+                weight_bias = bias_target
+
+            compute_dtype = torch.promote_types(weight.dtype, target_dtype)
+            weight_compute = weight.to(dtype=compute_dtype)
             if norm_dim == 1:
                 # Different components of one vector use different stored
                 # affine parameters. Normalize in that stored coordinate system.
-                assignment_row_scale = scale.to(target_dtype).float()
-                scale = torch.where(assignment_row_scale != 0, assignment_row_scale, 1.0)
-                weight_min = weight_min.to(target_dtype).float()
-            weight = (weight - weight_min.unsqueeze(norm_dim)) / scale.unsqueeze(norm_dim)
+                assignment_row_scale = scale_target.float()
+                norm_scale = torch.where(
+                    assignment_row_scale != 0, assignment_row_scale, 1.0
+                )
+                norm_bias = bias_target.float()
+            else:
+                norm_scale = scale.to(dtype=compute_dtype)
+                norm_bias = weight_min.to(dtype=compute_dtype)
+            weight = (
+                weight_compute - norm_bias.unsqueeze(norm_dim)
+            ) / norm_scale.unsqueeze(norm_dim)
+            if norm_dim != 1:
+                weight = weight.to(dtype=weight_dtype)
 
         perm = None
         if qcfg.enable_perm:
@@ -1096,6 +1142,13 @@ class VPTQ:
             # runtime dequantization see identical codebook values.
             centroids[cidx] = group_centroids.to(dtype=target_dtype)
             working_centroids[cidx] = centroids[cidx].to(dtype=torch.float32)
+            if not bool(torch.isfinite(centroids[cidx]).all()) or not bool(
+                torch.isfinite(working_centroids[cidx]).all()
+            ):
+                raise ValueError(
+                    f"VPTQ: `{self.name}` codebook for group {cidx} cannot be "
+                    f"represented as finite {target_dtype} values."
+                )
 
         res_centroids: Dict[int, Optional[torch.Tensor]] = dict.fromkeys(centroids)
         working_res_centroids: Dict[int, Optional[torch.Tensor]] = dict.fromkeys(centroids)
@@ -1146,6 +1199,13 @@ class VPTQ:
                 )
                 res_centroids[cidx] = group_res_centroids.to(dtype=target_dtype)
                 working_res_centroids[cidx] = res_centroids[cidx].to(dtype=torch.float32)
+                if not bool(torch.isfinite(res_centroids[cidx]).all()) or not bool(
+                    torch.isfinite(working_res_centroids[cidx]).all()
+                ):
+                    raise ValueError(
+                        f"VPTQ: `{self.name}` residual codebook for group {cidx} "
+                        f"cannot be represented as finite {target_dtype} values."
+                    )
 
             quantized, qerror, indices, res_indices = self._vptq_pass(
                 weight=weight,
@@ -1173,11 +1233,26 @@ class VPTQ:
                 quantized.float() * scale.unsqueeze(norm_dim) + bias.unsqueeze(norm_dim)
             ).to(dtype=torch.float32)
 
+        if not bool(torch.isfinite(quantized).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` produced a non-finite quantized weight."
+            )
+
         # Remove the solve-only placeholder before scoring calibration outputs.
         hessian.diagonal().masked_fill_(dead, 0.0)
         loss = self.hessian_weighted_error(
             weight_original=weight_original, quantized=quantized, hessian=hessian
         )
+        if not math.isfinite(loss):
+            raise ValueError(
+                f"VPTQ: `{self.name}` produced a non-finite Hessian-weighted loss."
+            )
+        quantized = quantized.to(dtype=target_dtype)
+        if not bool(torch.isfinite(quantized).all()):
+            raise ValueError(
+                f"VPTQ: `{self.name}` quantized weight cannot be represented as "
+                f"finite {target_dtype} values."
+            )
 
         result = VPTQQuantResult(
             centroids=centroids,
@@ -1193,7 +1268,7 @@ class VPTQ:
             index_bits=vptq_index_bits(num_centroids[1]),
             res_index_bits=vptq_index_bits(num_res_centroids[1]) if enable_residual else 0,
         )
-        result.quantized_weight = quantized.to(dtype=target_dtype)
+        result.quantized_weight = quantized
         result.stats["fallback"] = self.fallback_used
         return result, loss
 

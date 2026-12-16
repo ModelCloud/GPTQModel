@@ -1705,6 +1705,178 @@ def test_vptq_norm_scale_clamp_matches_independent_oracle():
     )
 
 
+@pytest.mark.parametrize("norm_dim", [0, 1])
+def test_vptq_norm_rejects_unrepresentable_fp16_span(norm_dim):
+    """Finite FP16 endpoints must not overflow the stored normalization scale."""
+
+    weight = torch.zeros((8, 16), dtype=torch.float16)
+    if norm_dim == 1:
+        weight[:, 0] = -65504.0
+        weight[:, 1] = 65504.0
+    else:
+        weight[0, :] = -65504.0
+        weight[1, :] = 65504.0
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=norm_dim,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16)
+
+    with pytest.raises(ValueError, match="normalization scale cannot be represented"):
+        quantizer.quantize_weight(weight, hessian, target_dtype=torch.float16)
+
+
+@pytest.mark.parametrize("norm_dim", [0, 1])
+def test_vptq_norm_rejects_fp16_scale_underflow(norm_dim):
+    """A zero span clamped to FP16 must fail instead of dividing by zero."""
+
+    weight = torch.zeros((8, 16), dtype=torch.float16)
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=norm_dim,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16)
+
+    with pytest.raises(ValueError, match="normalization scale cannot be represented"):
+        quantizer.quantize_weight(weight, hessian, target_dtype=torch.float16)
+
+
+@pytest.mark.parametrize("norm_dim", [0, 1])
+def test_vptq_norm_accepts_max_representable_fp16_span(norm_dim):
+    """The largest representable FP16 span must still quantize and pack cleanly."""
+
+    weight = (
+        torch.linspace(-1.0, 1.0, 8 * 16, dtype=torch.float32)
+        .reshape(8, 16)
+        .to(torch.float16)
+    )
+    if norm_dim == 1:
+        weight[:, 0] = -32752.0
+        weight[:, 1] = 32752.0
+    else:
+        weight[0, :] = -32752.0
+        weight[1, :] = 32752.0
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        num_res_centroids=[-1, -1],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=norm_dim,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16, use_fallback=False)
+    result, loss = quantizer.quantize_weight(
+        weight, hessian, target_dtype=torch.float16
+    )
+
+    assert math.isfinite(loss)
+    assert torch.isfinite(result.quantized_weight).all()
+    assert torch.isfinite(result.weight_scale).all()
+    assert bool((result.weight_scale > 0).all())
+    assert torch.isfinite(result.weight_bias).all()
+    assert torch.isfinite(result.centroids[1]).all()
+
+    module = build_module(qcfg, 16, 8, dtype=torch.float16, register_buffers=False)
+    module.pack(linear=quantizer.layer, vptq_result=result)
+    assert torch.isfinite(module.weight_scale).all()
+    assert torch.isfinite(module.dequantize()).all()
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), -float("inf")])
+def test_vptq_rejects_nonfinite_weight(bad_value):
+    """Non-finite source weights must fail before quantization can hide them."""
+
+    weight = torch.randn(8, 16)
+    weight[0, 0] = bad_value
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=False,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg)
+
+    with pytest.raises(ValueError, match="weight contains non-finite values"):
+        quantizer.quantize_weight(weight, hessian)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("weight_scale", "weight_scale"),
+        ("weight_bias", "weight_bias"),
+        ("codebook", "codebook for group 1"),
+        ("quantized_weight", "quantized_weight"),
+        ("loss", "loss.*must be finite"),
+    ],
+)
+def test_vptq_pack_rejects_nonfinite_result_without_mutating_module(field, message):
+    """Directly constructed non-finite results must not replace packed buffers."""
+
+    generator = torch.Generator().manual_seed(901)
+    weight = torch.randn(8, 16, generator=generator).to(torch.float16) * 0.1
+    hessian = torch.eye(16, dtype=torch.float64)
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        num_res_centroids=[-1, -1],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=True,
+        norm_dim=1,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg, dtype=torch.float16)
+    result, loss = quantizer.quantize_weight(
+        weight, hessian, target_dtype=torch.float16
+    )
+    result.stats["loss"] = loss
+
+    module = build_module(qcfg, 16, 8, dtype=torch.float16)
+    module.pack(linear=quantizer.layer, vptq_result=result)
+    before = {
+        name: tensor.detach().clone()
+        for name, tensor in module.named_buffers()
+    }
+
+    bad = copy.deepcopy(result)
+    if field == "weight_scale":
+        bad.weight_scale = bad.weight_scale.clone()
+        bad.weight_scale[0] = float("inf")
+    elif field == "weight_bias":
+        bad.weight_bias = bad.weight_bias.clone()
+        bad.weight_bias[0] = float("inf")
+    elif field == "codebook":
+        bad.centroids[1] = bad.centroids[1].clone()
+        bad.centroids[1][0, 0] = float("inf")
+    elif field == "quantized_weight":
+        bad.quantized_weight = bad.quantized_weight.clone()
+        bad.quantized_weight[0, 0] = float("inf")
+    elif field == "loss":
+        bad.stats["loss"] = float("inf")
+    else:
+        raise AssertionError(f"unknown field {field}")
+
+    with pytest.raises(ValueError, match=message):
+        module.pack(linear=quantizer.layer, vptq_result=bad)
+
+    for name, tensor in module.named_buffers():
+        assert torch.equal(tensor, before[name]), name
+
+
 def test_vptq_codebook_larger_than_available_vectors():
     """A codebook bigger than the vector count keeps its configured size.
 

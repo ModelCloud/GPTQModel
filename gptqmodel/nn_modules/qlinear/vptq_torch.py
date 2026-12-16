@@ -540,17 +540,44 @@ class VPTQLinear(WeightOnlyQuantLinear):
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
         """Copy a `VPTQQuantResult` into this module's buffers."""
 
+        if not hasattr(result, "centroids") or not hasattr(result, "indices"):
+            raise ValueError(
+                f"VPTQLinear `{self.name}`: `vptq_result` must provide codebooks and indices."
+            )
+        quantized_weight = getattr(result, "quantized_weight", None)
+        if quantized_weight is not None and not bool(
+            torch.isfinite(quantized_weight).all()
+        ):
+            raise ValueError(
+                f"VPTQLinear `{self.name}`: `quantized_weight` contains non-finite values."
+            )
+        stats = getattr(result, "stats", None)
+        if isinstance(stats, dict) and stats.get("loss") is not None:
+            try:
+                loss_value = float(stats["loss"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `loss` must be a finite scalar."
+                ) from exc
+            if not math.isfinite(loss_value):
+                raise ValueError(f"VPTQLinear `{self.name}`: `loss` must be finite.")
+
         device = self.centroids.weight.device
         codebooks = []
         for cidx in range(1, self.group_num + 1):
             codebook = result.centroids.get(cidx)
             if codebook is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing codebook for group {cidx}.")
-            codebooks.append(codebook.to(device=device, dtype=self.codebook_dtype))
-        self.centroids.weight.data.copy_(
-            torch.stack(codebooks, dim=0).reshape(self.group_num, -1)
-        )
+            converted = codebook.to(device=device, dtype=self.codebook_dtype)
+            if not bool(torch.isfinite(converted).all()):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: codebook for group {cidx} cannot be "
+                    f"represented as finite {self.codebook_dtype} values."
+                )
+            codebooks.append(converted)
+        codebook_buffer = torch.stack(codebooks, dim=0).reshape(self.group_num, -1)
 
+        res_codebook_buffer = None
         if self.enable_residual:
             res_codebooks = []
             for cidx in range(1, self.group_num + 1):
@@ -559,18 +586,29 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     raise ValueError(
                         f"VPTQLinear `{self.name}`: missing residual codebook for group {cidx}."
                     )
-                res_codebooks.append(codebook.to(device=device, dtype=self.codebook_dtype))
-            self.res_centroids.weight.data.copy_(
-                torch.stack(res_codebooks, dim=0).reshape(self.group_num, -1)
-            )
+                converted = codebook.to(device=device, dtype=self.codebook_dtype)
+                if not bool(torch.isfinite(converted).all()):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: residual codebook for group {cidx} "
+                        f"cannot be represented as finite {self.codebook_dtype} values."
+                    )
+                res_codebooks.append(converted)
+            res_codebook_buffer = torch.stack(res_codebooks, dim=0).reshape(self.group_num, -1)
 
+        outlier_codebook_buffer = None
+        outlier_indices_buffer = None
         if self.enable_outlier:
             codebook = result.centroids.get(0)
             if codebook is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing outlier codebook.")
-            self.outlier_centroids.weight.data.copy_(
-                codebook.to(device=device, dtype=self.codebook_dtype).reshape(1, -1)
-            )
+            outlier_codebook_buffer = codebook.to(
+                device=device, dtype=self.codebook_dtype
+            ).reshape(1, -1)
+            if not bool(torch.isfinite(outlier_codebook_buffer).all()):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: outlier codebook cannot be represented "
+                    f"as finite {self.codebook_dtype} values."
+                )
             outlier_indices = result.indices.get(0)
             if outlier_indices is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing outlier indices.")
@@ -579,10 +617,10 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     f"VPTQLinear `{self.name}`: outlier index exceeds the "
                     f"{self.outlier_num_centroids}-entry outlier codebook."
                 )
-            self.outlier_indices.data.copy_(
-                outlier_indices.to(device=device, dtype=torch.int32).reshape(
-                    1, self.outlier_num_indices, self.outlier_size
-                )
+            outlier_indices_buffer = outlier_indices.to(
+                device=device, dtype=torch.int32
+            ).reshape(
+                1, self.outlier_num_indices, self.outlier_size
             )
 
         from ...utils.vptq import pack_vptq_indices
@@ -621,22 +659,51 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     res_bits=self.res_index_bits,
                 )
             )
-        self.indices.data.copy_(torch.stack(index_rows, dim=0).to(device=device, dtype=torch.int32))
+        index_buffer = torch.stack(index_rows, dim=0).to(
+            device=device, dtype=torch.int32
+        )
 
+        weight_scale_buffer = None
+        weight_bias_buffer = None
         if self.enable_norm:
-            self.weight_scale.data.copy_(
-                result.weight_scale.to(device=device, dtype=self.codebook_dtype)
+            if result.weight_scale is None:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: missing `weight_scale` for a normalized layer."
+                )
+            if result.weight_bias is None:
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: missing `weight_bias` for a normalized layer."
+                )
+            weight_scale_buffer = result.weight_scale.to(
+                device=device, dtype=self.codebook_dtype
             )
-            self.weight_bias.data.copy_(
-                result.weight_bias.to(device=device, dtype=self.codebook_dtype)
+            if not bool(torch.isfinite(weight_scale_buffer).all()) or not bool(
+                (weight_scale_buffer > 0).all()
+            ):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `weight_scale` must remain finite and positive "
+                    f"when stored as {self.codebook_dtype}."
+                )
+            weight_bias_buffer = result.weight_bias.to(
+                device=device, dtype=self.codebook_dtype
             )
+            if not bool(torch.isfinite(weight_bias_buffer).all()):
+                raise ValueError(
+                    f"VPTQLinear `{self.name}`: `weight_bias` cannot be represented as "
+                    f"finite {self.codebook_dtype} values."
+                )
+        perm_buffer = None
+        inverse_perm_buffer = None
         if self.enable_perm:
             perm = result.perm
             if perm is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing permutation.")
-            self.perm.data.copy_(perm.to(device=device, dtype=torch.int32))
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
+            perm_buffer = perm.to(device=device, dtype=torch.int32)
+            inverse_perm_buffer = torch.argsort(
+                perm_buffer.to(torch.int64), stable=True
+            ).to(torch.int32)
 
+        bias_buffer = None
         if bias is not None:
             if getattr(self, "bias", None) is None:
                 raise ValueError(
@@ -652,7 +719,23 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     f"VPTQLinear `{self.name}`: bias values cannot be stored exactly "
                     f"as {self.bias.dtype}."
                 )
-            self.bias.data.copy_(stored)
+            bias_buffer = stored
+
+        self.centroids.weight.data.copy_(codebook_buffer)
+        if res_codebook_buffer is not None:
+            self.res_centroids.weight.data.copy_(res_codebook_buffer)
+        if outlier_codebook_buffer is not None:
+            self.outlier_centroids.weight.data.copy_(outlier_codebook_buffer)
+            self.outlier_indices.data.copy_(outlier_indices_buffer)
+        self.indices.data.copy_(index_buffer)
+        if weight_scale_buffer is not None:
+            self.weight_scale.data.copy_(weight_scale_buffer)
+            self.weight_bias.data.copy_(weight_bias_buffer)
+        if perm_buffer is not None:
+            self.perm.data.copy_(perm_buffer)
+            self.inverse_perm.copy_(inverse_perm_buffer)
+        if bias_buffer is not None:
+            self.bias.data.copy_(bias_buffer)
 
         # ``.data.copy_`` does not bump the version counter of an inference
         # tensor, so any derived key over these buffers must be dropped here
