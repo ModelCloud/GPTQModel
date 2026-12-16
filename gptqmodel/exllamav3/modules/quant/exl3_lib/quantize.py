@@ -966,6 +966,37 @@ def fallback_quant(
 finalize_capture_H_mutex = threading.Lock()
 
 
+def prior_hessian_data(H: torch.Tensor) -> dict:
+    """Wrap a data-free proxy input Hessian for ``quantize_exl3``'s LDLQ path.
+
+    ``quantize_exl3`` expects a *captured* ``H_data`` whose ``H`` is a sum of
+    ``count`` activation outer products. A zero ``count`` means "no activations"
+    and selects the uncalibrated ``fallback_quant`` path (independent tile
+    quantization, no error feedback). A data-free proxy Hessian (e.g. built
+    from the weights of neighbouring modules, without any calibration data) is
+    already a normalized second-moment estimate, so it is passed as ``count=1``
+    on a private single-use capture: EXL3 then regularizes it with
+    ``sigma_reg``, conjugates it with its own sign/Hadamard transform and runs
+    block-LDLQ exactly as for a calibrated capture. The stored format and the
+    inference kernels are unchanged; only the encoder objective differs.
+
+    ``H`` must be a finite symmetric ``[in_features, in_features]`` matrix with
+    a positive mean diagonal, in the original input-channel basis.
+    """
+    if not isinstance(H, torch.Tensor) or H.ndim != 2 or H.shape[0] != H.shape[1]:
+        raise ValueError("EXL3 prior Hessian must be a square 2-D tensor")
+    H = H.detach().to(dtype=torch.float32).clone()
+    if not bool(torch.isfinite(H).all()):
+        raise ValueError("EXL3 prior Hessian must be finite")
+    scale = H.abs().max().clamp_min(1e-30)
+    if float((H - H.transpose(0, 1)).abs().max() / scale) > 1e-4:
+        raise ValueError("EXL3 prior Hessian must be symmetric")
+    if not float(H.diagonal().mean()) > 0.0:
+        raise ValueError("EXL3 prior Hessian must have a positive mean diagonal")
+    return {"H": H, "count": 1, "single_use": True, "finalized": False, "source": "prior"}
+
+
+
 def _capture_H_lock(H_data: dict):
     """Serialize shared H_data transitions while letting private single_use Hessians run concurrently."""
     return contextlib.nullcontext() if H_data.get("single_use") else finalize_capture_H_mutex
@@ -2304,6 +2335,7 @@ def _quantize_exl3_body(
                 None if q_fallback else "fp32_pre_fp16_cast"
             ),
             "hessian_sample_count": int(H_data["count"]),
+            "hessian_source": H_data.get("source", "capture"),
             "hessian_regularization_sigma": float(quant_args.get("sigma_reg", 0.025)),
             "hessian_numerical_contract": quant_args.get(
                 "hessian_numerical_contract"
