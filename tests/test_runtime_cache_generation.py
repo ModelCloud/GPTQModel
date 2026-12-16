@@ -27,6 +27,7 @@ from gptqmodel.models.ports.runtime import (
     generation_config,
     generation_outputs,
     generation_primitives,
+    paged_attention_cache,
 )
 
 
@@ -36,12 +37,16 @@ GENERATION_SOURCES = {
     "transformers.generation.configuration_utils": importlib.import_module(
         "transformers.generation.configuration_utils"
     ),
-    "transformers.generation.continuous_batching.cache": importlib.import_module(
-        "transformers.generation.continuous_batching.cache"
-    ),
     "transformers.generation.logits_process": importlib.import_module("transformers.generation.logits_process"),
     "transformers.generation.utils": importlib.import_module("transformers.generation.utils"),
 }
+
+PACKAGE_OWNED_GENERATION_CONFIG = (
+    "CompileConfig",
+    "GenerationConfig",
+    "SynthIDTextWatermarkingConfig",
+    "WatermarkingConfig",
+)
 
 
 @pytest.mark.parametrize("name", cache.__all__)
@@ -64,7 +69,6 @@ _PACKAGE_GENERATION_CONFIG_NAMES = frozenset({
 
 _FRAMEWORK_GENERATION_SEAM_NAMES = frozenset({
     "GenerationMixin",
-    "PagedAttentionCache",
 })
 
 
@@ -86,6 +90,9 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
     if name in _PACKAGE_GENERATION_CONFIG_NAMES:
         assert getattr(generation, name) is getattr(generation_config, name)
         return
+    if name == "PagedAttentionCache":
+        assert generation.PagedAttentionCache is paged_attention_cache.PagedAttentionCache
+        return
     if name in _FRAMEWORK_GENERATION_SEAM_NAMES:
         expected = None
         for module in GENERATION_SOURCES.values():
@@ -96,6 +103,17 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
         assert getattr(generation, name) is expected
         return
     raise AssertionError(f"unclassified generation export: {name}")
+
+
+def test_paged_attention_cache_is_package_owned_and_framework_compatible():
+    from transformers.generation.continuous_batching.cache import (
+        PagedAttentionCache as FrameworkPagedAttentionCache,
+    )
+
+    assert generation.PagedAttentionCache is paged_attention_cache.PagedAttentionCache
+    assert generation.PagedAttentionCache is not FrameworkPagedAttentionCache
+    assert issubclass(FrameworkPagedAttentionCache, generation.PagedAttentionCache)
+    assert isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttentionCache)
 
 
 def test_generation_mixin_is_the_one_generation_builds_caches_with():

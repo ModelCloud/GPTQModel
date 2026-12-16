@@ -34,7 +34,6 @@ _REMAINING_IMPORTS = {
     },
     "gptqmodel/models/ports/runtime/generation.py": {
         "transformers.generation",
-        "transformers.generation.continuous_batching.cache",
     },
     "gptqmodel/models/ports/runtime/processing.py": {
         "transformers.processing_utils",

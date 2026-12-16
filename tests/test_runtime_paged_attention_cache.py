@@ -1,0 +1,187 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Focused tests for the package-owned paged-attention cache."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+from transformers.generation.continuous_batching.cache import (
+    PagedAttentionCache as FrameworkPagedAttentionCache,
+)
+
+from gptqmodel.models.ports.runtime import masking
+from gptqmodel.models.ports.runtime.generation_config import ContinuousBatchingConfig
+from gptqmodel.models.ports.runtime.paged_attention_cache import (
+    FULL_ATTENTION,
+    SLIDING_ATTENTION,
+    DistributedHelper,
+    PagedAttentionCache,
+    RequestState,
+)
+
+
+def _config(
+    *,
+    layer_types=("full_attention",),
+    num_key_value_heads=1,
+    num_attention_heads=2,
+    head_dim=4,
+    hidden_size=8,
+    vocab_size=32,
+    sliding_window=None,
+    kv_lora_rank=None,
+):
+    return SimpleNamespace(
+        num_hidden_layers=len(layer_types),
+        layer_types=list(layer_types),
+        num_attention_heads=num_attention_heads,
+        num_key_value_heads=num_key_value_heads,
+        head_dim=head_dim,
+        hidden_size=hidden_size,
+        vocab_size=vocab_size,
+        sliding_window=sliding_window,
+        kv_lora_rank=kv_lora_rank,
+        _attn_implementation="eager",
+    )
+
+
+def _cb_config(**overrides):
+    values = {
+        "page_size": 4,
+        "num_blocks": 4,
+        "max_batch_tokens": 8,
+        "max_memory_percent": 0.9,
+        "max_blocks_per_request": 4,
+        "allow_block_sharing": True,
+        "use_async_batching": False,
+        "return_logprobs": False,
+    }
+    values.update(overrides)
+    return ContinuousBatchingConfig(**values)
+
+
+def _cache(config=None, cb_config=None, dtype=torch.float32):
+    config = config or _config()
+    cb_config = cb_config or _cb_config()
+    return PagedAttentionCache(config, cb_config, "cpu", DistributedHelper(None, None), dtype=dtype)
+
+
+def test_construction_builds_allocators_pool_and_cache_tensor():
+    config = _config(layer_types=("full_attention", "full_attention"))
+    cache = _cache(config)
+
+    assert list(cache.cache_allocators) == [FULL_ATTENTION]
+    allocator = cache.cache_allocators[FULL_ATTENTION]
+    assert cache.layer_to_allocator == {0: allocator, 1: allocator}
+    assert cache.max_batch_tokens == 8
+    assert cache.num_sectors == 4
+    assert cache.num_blocks == 4
+    assert cache.cache_tensor.dtype == torch.uint8
+    assert cache.cache_tensor.numel() == (cache.num_sectors + 2) * cache.bytes_per_sector
+    assert cache.pool.num_free_sectors == 4
+    assert cache.allow_block_sharing is True
+    assert cache.use_prefix_sharing is True
+    assert cache.read_cache_limit is None
+    assert cache.max_decode_fast_path_length == 16
+
+
+def test_full_attention_allocator_and_update_round_trip():
+    cache = _cache()
+    allocator = cache.cache_allocators[FULL_ATTENTION]
+    state = RequestState(request_id="req", initial_tokens=[1, 2, 3], position_offset=3)
+
+    assert cache.can_store_request_tokens(state, 1)
+    assert len(allocator.block_table["req"]) == 1
+    assert allocator.get_seqlen_k(past_length=3, query_length=1) == 4
+
+    read_index = [[]]
+    write_index = [[]]
+    cache.extend_read_and_write_indices("req", past_length=3, query_length=1, read_index=read_index, write_index=write_index)
+    assert len(read_index[0]) == 4
+    assert len(write_index[0]) == 1
+
+    keys = torch.full((1, 1, 1, 4), 3.0)
+    values = torch.full((1, 1, 1, 4), 7.0)
+    kwargs = {
+        "cu_seq_lens_k": {FULL_ATTENTION: torch.tensor([0, 4])},
+        "max_length_k": {FULL_ATTENTION: 4},
+        "read_index": [torch.tensor(read_index[0], dtype=torch.long)],
+        "write_index": [torch.tensor(write_index[0], dtype=torch.long)],
+    }
+    out_keys, out_values = cache.update(keys, values, layer_idx=0, kwargs=kwargs)
+
+    assert out_keys.shape == (1, 1, 4, 4)
+    assert out_values.shape == (1, 1, 4, 4)
+    assert torch.equal(out_keys[0, 0, :3], torch.zeros(3, 4))
+    assert torch.equal(out_keys[0, 0, 3], torch.full((4,), 3.0))
+    assert torch.equal(out_values[0, 0, 3], torch.full((4,), 7.0))
+    assert kwargs["cu_seq_lens_k"].dtype == torch.int32
+    assert kwargs["max_length_k"] == 4
+
+
+def test_update_write_only_path_returns_new_states():
+    cache = _cache()
+    state = RequestState(request_id="req", initial_tokens=[1, 2, 3], position_offset=3)
+    assert cache.can_store_request_tokens(state, 1)
+    write_index = [[]]
+    cache.extend_read_and_write_indices("req", past_length=3, query_length=1, read_index=None, write_index=write_index)
+
+    keys = torch.arange(4, dtype=torch.float32).view(1, 1, 1, 4)
+    values = keys + 10
+    kwargs = {
+        "cu_seq_lens_k": {FULL_ATTENTION: torch.tensor([0, 4])},
+        "max_length_k": {FULL_ATTENTION: 4},
+        "read_index": [torch.empty(0, dtype=torch.long)],
+        "write_index": [torch.tensor(write_index[0], dtype=torch.long)],
+    }
+    out_keys, out_values = cache.update(keys, values, layer_idx=0, kwargs=kwargs)
+
+    assert out_keys.shape == keys.shape
+    assert out_values.shape == values.shape
+    assert torch.equal(out_keys, keys)
+    assert torch.equal(out_values, values)
+
+
+def test_sliding_attention_allocator_and_prefix_sharing_disabled():
+    config = _config(layer_types=("sliding_attention",), sliding_window=3)
+    cache = _cache(config, _cb_config(page_size=2, num_blocks=2))
+
+    allocator = cache.cache_allocators[SLIDING_ATTENTION]
+    assert allocator.get_seqlen_k(past_length=5, query_length=1) == 3
+    assert cache.read_cache_limit == 3
+    assert cache.max_decode_fast_path_length == 0
+    assert cache.use_prefix_sharing is False
+
+
+def test_free_blocks_and_reset_restore_capacity():
+    cache = _cache()
+    state = RequestState(request_id="req", initial_tokens=[1, 2, 3], position_offset=3)
+    assert cache.can_store_request_tokens(state, 1)
+    assert cache.compute_free_capacity() < 1.0
+
+    cache.free_blocks("req")
+    assert cache.compute_free_capacity() == 1.0
+
+    assert cache.can_store_request_tokens(state, 1)
+    cache.reset()
+    assert cache.compute_free_capacity() == 1.0
+    assert cache.pool.num_free_sectors == cache.num_sectors
+
+
+def test_isinstance_compatibility_with_framework_paged_cache():
+    framework_cache = object.__new__(FrameworkPagedAttentionCache)
+    package_cache = _cache()
+
+    assert isinstance(package_cache, PagedAttentionCache)
+    assert issubclass(FrameworkPagedAttentionCache, PagedAttentionCache)
+    assert isinstance(framework_cache, PagedAttentionCache)
+
+
+@pytest.mark.parametrize("framework_instance", [False, True])
+def test_masking_accepts_package_and_framework_paged_caches(framework_instance):
+    cache = object.__new__(FrameworkPagedAttentionCache) if framework_instance else _cache()
+    config = SimpleNamespace(_attn_implementation="eager", layer_types=None, is_causal=True)
+    embeds = torch.randn(1, 2, 8)
+
+    assert masking.create_causal_mask(config, embeds, None, cache) is None

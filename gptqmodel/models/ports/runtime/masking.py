@@ -4,9 +4,9 @@
 
 Each ``create_*`` helper turns a cache, an attention mask and the layer pattern
 into the additive/boolean mask a backend consumes. The functions are pure
-tensor math; the only framework objects they touch are the cache classes and
-``PagedAttentionCache``, which stay framework-owned because generation builds
-them.
+tensor math; the cache classes remain framework-owned, while
+``PagedAttentionCache`` is package-owned and accepts framework instances
+through its compatibility metaclass.
 
 Adapted from ``transformers.masking_utils`` (Apache-2.0, Copyright 2025 The
 HuggingFace Inc. team) so modeling code does not import the framework for mask
@@ -27,9 +27,9 @@ from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .configuration import PreTrainedConfig
 from .decorators import deprecate_kwarg
-from .generation import PagedAttentionCache
 from .generic import GeneralInterface, is_flash_attention_requested
 from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
+from .paged_attention_cache import PagedAttentionCache
 
 
 if is_torch_flex_attn_available():
