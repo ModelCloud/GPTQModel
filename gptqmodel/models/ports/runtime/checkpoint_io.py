@@ -40,7 +40,7 @@ from .checkpoint import (
     get_checkpoint_conversion_mapping,
 )
 from .checkpoint_engine import is_prefix_change, is_weight_converter, is_weight_renaming
-from .distributed import DistributedConfig
+from .distributed import DistributedConfig, prepare_distribute_model
 from .logging import get_logger
 
 
@@ -998,9 +998,7 @@ def from_pretrained(
     elif isinstance(distributed_config, dict):
         distributed_config = DistributedConfig.from_dict(distributed_config)
     if distributed_config is not None:
-        from transformers.distributed.mixin import DistributedMixin
-
-        distributed_config, device_map, mesh_manager = DistributedMixin.prepare_distribute_model(
+        distributed_config, device_map, mesh_manager = prepare_distribute_model(
             distributed_config, device_map=device_map
         )
         if device_map is not None:
@@ -1073,6 +1071,8 @@ def from_pretrained(
     config = copy.deepcopy(config)
     model_cls = cls
     if mesh_manager is not None:
+        # Plan application (pipeline/tensor/expert/FSDP) is still owned by the
+        # framework distributed mixin; the mesh itself is package-owned.
         from transformers.distributed.mixin import DistributedMixin
 
         model_cls = type(cls.__name__, (cls, DistributedMixin), {"__module__": cls.__module__})
