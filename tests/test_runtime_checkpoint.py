@@ -11,7 +11,7 @@ import transformers.core_model_loading as framework_core
 from torch import nn
 
 from gptqmodel.models.ports import runtime
-from gptqmodel.models.ports.runtime import checkpoint, conversion_ops
+from gptqmodel.models.ports.runtime import checkpoint, conversion_ops, conversion_utils
 
 
 _OWNED_OPERATIONS = (
@@ -28,10 +28,15 @@ _FRAMEWORK_SEAM_NAMES = (
     "PrefixChange",
     "WeightConverter",
     "WeightRenaming",
-    "apply_renamings",
-    "build_glob_alternation",
     "get_checkpoint_conversion_mapping",
     "register_checkpoint_conversion_mapping",
+)
+
+_OWNED_HELPERS = (
+    "apply_converters",
+    "apply_renamings",
+    "build_glob_alternation",
+    "dot_natural_key",
 )
 
 
@@ -53,6 +58,49 @@ def test_checkpoint_seam_reexports_the_framework_objects():
             framework_object = getattr(framework_conversion, name)
         assert getattr(checkpoint, name) is framework_object, name
         assert getattr(runtime, name) is framework_object, name
+
+
+def test_checkpoint_seam_owns_conversion_helpers():
+    for name in _OWNED_HELPERS:
+        assert hasattr(checkpoint, name), name
+        assert getattr(checkpoint, name) is getattr(conversion_utils, name), name
+        assert getattr(framework_core, name) is not getattr(conversion_utils, name), name
+    assert runtime.apply_renamings is conversion_utils.apply_renamings
+    assert runtime.build_glob_alternation is conversion_utils.build_glob_alternation
+
+
+def test_owned_apply_renamings_and_converters_match_framework_objects():
+    rename = framework_core.WeightRenaming(r"^old\.(.*)", r"new.\1")
+    converter = framework_core.WeightConverter(
+        "source.weight",
+        "target.weight",
+        operations=[checkpoint.Transpose(dim0=0, dim1=1)],
+    )
+
+    key = "old.model.weight"
+    assert checkpoint.apply_renamings(key, [rename]) == framework_core.apply_renamings(key, [rename])
+
+    key = "source.weight"
+    assert checkpoint.apply_converters(key, [converter]) == framework_core.apply_converters(key, [converter])
+    assert checkpoint.apply_converters("other.weight", [converter]) == ("other.weight", None)
+
+
+def test_owned_build_glob_alternation_accepts_transforms_and_strings():
+    rename = framework_core.WeightRenaming(r"^old\.", "new.")
+    alternation, sources, targets = checkpoint.build_glob_alternation([rename, "literal.*.weight"])
+    assert alternation.search("old.layer.weight") is not None
+    assert alternation.search("literal.layer.weight") is not None
+    assert set(sources.values()) == {r"^old\.", "literal.*.weight"}
+    assert set(targets.values()) == {"new.", "literal.*.weight"}
+
+
+def test_owned_dot_natural_key_orders_numeric_parts():
+    names = ["layers.10.mlp.weight", "layers.2.mlp.weight", "layers.1.mlp.weight"]
+    assert sorted(names, key=checkpoint.dot_natural_key) == [
+        "layers.1.mlp.weight",
+        "layers.2.mlp.weight",
+        "layers.10.mlp.weight",
+    ]
 
 
 def test_modeling_code_imports_checkpoint_conversions_from_the_runtime():

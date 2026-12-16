@@ -17,11 +17,7 @@ from transformers.core_model_loading import (
     PrefixChange,
     WeightConverter,
     WeightRenaming,
-    apply_converters,
-    apply_renamings,
-    build_glob_alternation,
     convert_and_load_state_dict_in_model,
-    dot_natural_key,
 )
 
 from .conversion_ops import (
@@ -33,6 +29,7 @@ from .conversion_ops import (
     Split,
     Transpose,
 )
+from .conversion_utils import apply_converters, apply_renamings, build_glob_alternation, dot_natural_key
 
 
 __all__ = [
