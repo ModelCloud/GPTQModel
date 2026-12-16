@@ -150,6 +150,7 @@ from ..utils.model import (
     simple_dispatch_model,
     validate_checkpoint_qweights,
 )
+from ..utils.remote_code import get_class_from_dynamic_module
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
 from .ports.runtime import PretrainedConfig, is_flash_attn_2_available
@@ -4459,7 +4460,6 @@ def ModelLoader(cls):
                     auto_map = getattr(config, "auto_map", None) or {}
                     class_ref = auto_map.get("AutoModelForCausalLM")
                     if isinstance(class_ref, str):
-                        from transformers.dynamic_module_utils import get_class_from_dynamic_module
                         get_class_from_dynamic_module(
                             class_ref,
                             str(getattr(config, "_name_or_path", "")),
