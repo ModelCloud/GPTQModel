@@ -60,6 +60,9 @@ create_repo = huggingface_hub.create_repo
 list_repo_tree = huggingface_hub.list_repo_tree
 snapshot_download = snapshot_download
 
+CHAT_TEMPLATE_FILE = "chat_template.jinja"
+CHAT_TEMPLATE_DIR = "additional_chat_templates"
+
 # Reuse the shared Hugging Face Hub client exposed by huggingface_hub.
 _HF_API = list_repo_tree.__self__
 
@@ -79,6 +82,45 @@ def repo_info(*args, **kwargs):
 def disable_progress_bar() -> None:
     """Disable the Hub progress bars in this process."""
     disable_progress_bars()
+
+
+def list_repo_templates(
+    repo_id: str,
+    *,
+    local_files_only: bool,
+    revision: str | None = None,
+    cache_dir: str | None = None,
+    token: str | bool | None = None,
+) -> list[str]:
+    """List additional chat-template files from a repo or its local cache."""
+    if not local_files_only:
+        try:
+            return [
+                entry.path.removeprefix(f"{CHAT_TEMPLATE_DIR}/")
+                for entry in _HF_API.list_repo_tree(
+                    repo_id=repo_id,
+                    revision=revision,
+                    path_in_repo=CHAT_TEMPLATE_DIR,
+                    recursive=False,
+                    token=token,
+                )
+                if entry.path.endswith(".jinja")
+            ]
+        except (GatedRepoError, RepositoryNotFoundError, RevisionNotFoundError):
+            raise
+        except (HfHubHTTPError, OfflineModeIsEnabled, httpx.NetworkError):
+            pass
+
+    try:
+        snapshot_dir = _HF_API.snapshot_download(
+            repo_id=repo_id, revision=revision, cache_dir=cache_dir, local_files_only=True
+        )
+    except LocalEntryNotFoundError:
+        return []
+    templates_dir = Path(snapshot_dir, CHAT_TEMPLATE_DIR)
+    if not templates_dir.is_dir():
+        return []
+    return [entry.stem for entry in templates_dir.iterdir() if entry.is_file() and entry.name.endswith(".jinja")]
 
 
 def _http_user_agent(user_agent=None) -> str:

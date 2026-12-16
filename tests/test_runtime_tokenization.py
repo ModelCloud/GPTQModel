@@ -34,7 +34,9 @@ def test_tokenization_aliases_match_the_framework():
 def test_tokenization_seams_preserve_framework_identity():
     assert runtime.AddedToken is tokenizers.AddedToken
     assert runtime.AddedToken is tokenization_utils_base.AddedToken
-    assert runtime.PreTrainedTokenizerBase is tokenization_utils_base.PreTrainedTokenizerBase
+    assert runtime.PreTrainedTokenizerBase is tokenization_base.PreTrainedTokenizerBase
+    assert runtime.PreTrainedTokenizerBase is not tokenization_utils_base.PreTrainedTokenizerBase
+    assert issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.PreTrainedTokenizerBase)
     assert runtime.TokenizersBackend is tokenization_utils_tokenizers.TokenizersBackend
     assert runtime.PreTrainedTokenizerFast is tokenization_utils_tokenizers.PreTrainedTokenizerFast
     assert runtime.PythonBackend is tokenization_python.PythonBackend
