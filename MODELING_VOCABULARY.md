@@ -162,6 +162,7 @@ Modeling code imports framework primitives from
 | `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`) and the `AddedToken` / `BatchEncoding` / `PreTrainedTokenizerBase` / `PreTrainedTokenizer` / `TokenizersBackend` seams |
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
+| `runtime.distributed` | `DistributedConfig` (package-owned parallel sizes and sharding plans; the framework distributed mixin still applies them) |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `PrefixChange`, `apply_renamings`, `build_glob_alternation`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned); tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`) are package-owned in `runtime.conversion_ops` |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
@@ -186,11 +187,11 @@ conversion operations are package-owned in `runtime/conversion_ops.py`, while
 the state-dict conversion engine, its transform wrappers and conversion
 mappings still come from the framework (`transformers.core_model_loading` /
 `transformers.conversion_mapping`) until that engine is migrated. Tensor,
-pipeline, expert and FSDP loading
-(`tp_plan`, `tp_size`, `device_mesh`, `distributed_config`) uses the
-framework's distributed infrastructure (`transformers.distributed`) directly
-from `runtime/checkpoint_io.py`; no modeling file imports
-`transformers.modeling_*`.
+pipeline, expert and FSDP loading (`tp_plan`, `tp_size`, `device_mesh`,
+`distributed_config`) takes its configuration from the package-owned
+`runtime/distributed.py` and delegates mesh creation and plan application to
+the framework's distributed mixin (`transformers.distributed`) from
+`runtime/checkpoint_io.py`; no modeling file imports `transformers.modeling_*`.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the
