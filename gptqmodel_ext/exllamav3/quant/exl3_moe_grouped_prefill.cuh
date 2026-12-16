@@ -328,7 +328,9 @@ __global__ void __launch_bounds__(NTHR, 2) w13_kernel(const PrefillArgs a)
 #define EXL3P_W2_BN 256     // output columns per CTA (two Hadamard blocks)
 #define EXL3P_W2_BK 128     // reduction step = one input Hadamard block
 #define EXL3P_W2_NTHR 256
-#define EXL3P_W2_SLD 132    // fp32 epilogue staging row pitch (words)
+// fp32 epilogue staging row pitch (words). 136 == 8 (mod 32): a lane's row offset
+// (g8 * pitch) and column offset (2 * t4) then cover all 32 banks without overlap.
+#define EXL3P_W2_SLD 136
 
 __device__ __forceinline__ int a_off(int r, int c) { return r * (EXL3P_W2_BK * 2) + ((c ^ (r & 7)) << 4); }
 
