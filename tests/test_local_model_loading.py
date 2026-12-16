@@ -499,7 +499,7 @@ def test_native_config_reads_gguf_metadata_without_config_json(
     ).__name__ == definition
 
 
-@pytest.mark.parametrize("architecture", ["llama", "qwen2", "qwen3", "phi3"])
+@pytest.mark.parametrize("architecture", ["llama", "mistral", "gemma2", "qwen2", "qwen3", "phi3"])
 def test_typed_gguf_config_uses_package_reader(tmp_path, monkeypatch, architecture):
     import transformers.modeling_gguf_pytorch_utils as framework_gguf
 

@@ -4,7 +4,8 @@
 
 A dense GGUF checkpoint is read through ``internal_gguf`` and mapped onto the
 port's canonical parameter names. The framework quantizer must not be needed
-for the architectures the package name map covers (llama, qwen2, qwen3).
+for the architectures the package name map covers (llama, mistral, gemma2,
+qwen2, qwen3).
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ import pytest
 import torch
 
 from gptqmodel import GPTQModel
+from gptqmodel.models.ports.native.gemma2 import configuration_gemma2, modeling_gemma2
 from gptqmodel.models.ports.native.llama import configuration_llama, modeling_llama
+from gptqmodel.models.ports.native.mistral import configuration_mistral, modeling_mistral
 from gptqmodel.models.ports.runtime.gguf_quantizer import (
     GgufConfig,
     GgufQuantizer,
@@ -27,6 +30,23 @@ _LLAMA_GGUF_TENSORS = (
     ("output.weight", "lm_head.weight"),
     ("blk.0.attn_norm.weight", "model.layers.0.input_layernorm.weight"),
     ("blk.0.ffn_norm.weight", "model.layers.0.post_attention_layernorm.weight"),
+    ("blk.0.attn_q.weight", "model.layers.0.self_attn.q.weight"),
+    ("blk.0.attn_k.weight", "model.layers.0.self_attn.k.weight"),
+    ("blk.0.attn_v.weight", "model.layers.0.self_attn.v.weight"),
+    ("blk.0.attn_output.weight", "model.layers.0.self_attn.out.weight"),
+    ("blk.0.ffn_gate.weight", "model.layers.0.mlp.gate.weight"),
+    ("blk.0.ffn_up.weight", "model.layers.0.mlp.up.weight"),
+    ("blk.0.ffn_down.weight", "model.layers.0.mlp.down.weight"),
+)
+
+_GEMMA2_GGUF_TENSORS = (
+    ("token_embd.weight", "model.token_embedding.weight"),
+    ("output_norm.weight", "model.norm.weight"),
+    ("output.weight", "lm_head.weight"),
+    ("blk.0.attn_norm.weight", "model.layers.0.input_layernorm.weight"),
+    ("blk.0.post_attention_norm.weight", "model.layers.0.post_attention_layernorm.weight"),
+    ("blk.0.ffn_norm.weight", "model.layers.0.pre_feedforward_layernorm.weight"),
+    ("blk.0.post_ffw_norm.weight", "model.layers.0.post_feedforward_layernorm.weight"),
     ("blk.0.attn_q.weight", "model.layers.0.self_attn.q.weight"),
     ("blk.0.attn_k.weight", "model.layers.0.self_attn.k.weight"),
     ("blk.0.attn_v.weight", "model.layers.0.self_attn.v.weight"),
@@ -54,6 +74,61 @@ def _tiny_llama():
     return config, modeling_llama.LlamaForCausalLM(config).eval()
 
 
+def _tiny_mistral():
+    torch.manual_seed(0)
+    config = configuration_mistral.MistralConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=64,
+        rms_norm_eps=1e-5,
+        tie_word_embeddings=False,
+    )
+    return config, modeling_mistral.MistralForCausalLM(config).eval()
+
+
+def _tiny_gemma2():
+    torch.manual_seed(0)
+    config = configuration_gemma2.Gemma2Config(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=64,
+        rms_norm_eps=1e-5,
+        sliding_window=32,
+        tie_word_embeddings=False,
+    )
+    model = modeling_gemma2.Gemma2ForCausalLM(config).eval()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm.weight"):
+                parameter.normal_(mean=0.0, std=0.1)
+    return config, model
+
+
+def _forward_permute_qk(weight: torch.Tensor, num_heads: int) -> torch.Tensor:
+    dim = weight.shape[0] // num_heads // 2
+    return weight.reshape(num_heads, 2, dim, *weight.shape[1:]).transpose(1, 2).reshape(weight.shape).contiguous()
+
+
+def _add_tokenizer_metadata(writer):
+    tokens = [chr(33 + index) for index in range(32)]
+    writer.add_tokenizer_model("gpt2")
+    writer.add_token_list(tokens)
+    writer.add_token_merges([])
+    writer.add_token_scores([0.0] * 32)
+    writer.add_bos_token_id(0)
+    writer.add_eos_token_id(1)
+
+
 def _write_tiny_llama_gguf(path, model):
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), "llama")
@@ -66,17 +141,71 @@ def _write_tiny_llama_gguf(path, model):
     writer.add_rope_dimension_count(8)
     writer.add_layer_norm_rms_eps(1e-5)
     writer.add_vocab_size(32)
-    tokens = [chr(33 + index) for index in range(32)]
-    writer.add_tokenizer_model("gpt2")
-    writer.add_token_list(tokens)
-    writer.add_token_merges([])
-    writer.add_token_scores([0.0] * 32)
-    writer.add_bos_token_id(0)
-    writer.add_eos_token_id(1)
+    _add_tokenizer_metadata(writer)
 
     state_dict = model.state_dict()
     for gguf_name, parameter_name in _LLAMA_GGUF_TENSORS:
-        writer.add_tensor(gguf_name, state_dict[parameter_name].detach().numpy())
+        tensor = state_dict[parameter_name].detach()
+        if gguf_name in {"blk.0.attn_q.weight", "blk.0.attn_k.weight"}:
+            tensor = _forward_permute_qk(tensor, num_heads=2)
+        writer.add_tensor(gguf_name, tensor.numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+def _write_tiny_mistral_gguf(path, model, *, architecture="mistral", name=None):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), architecture)
+    if name is not None:
+        writer.add_name(name)
+    writer.add_context_length(64)
+    writer.add_embedding_length(16)
+    writer.add_block_count(1)
+    writer.add_feed_forward_length(32)
+    writer.add_head_count(2)
+    writer.add_head_count_kv(2)
+    writer.add_rope_dimension_count(8)
+    writer.add_layer_norm_rms_eps(1e-5)
+    writer.add_vocab_size(32)
+    _add_tokenizer_metadata(writer)
+
+    state_dict = model.state_dict()
+    for gguf_name, parameter_name in _LLAMA_GGUF_TENSORS:
+        tensor = state_dict[parameter_name].detach()
+        if gguf_name in {"blk.0.attn_q.weight", "blk.0.attn_k.weight"}:
+            tensor = _forward_permute_qk(tensor, num_heads=2)
+        writer.add_tensor(gguf_name, tensor.numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+def _write_tiny_gemma2_gguf(path, model):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), "gemma2")
+    writer.add_context_length(64)
+    writer.add_embedding_length(16)
+    writer.add_block_count(1)
+    writer.add_feed_forward_length(32)
+    writer.add_head_count(2)
+    writer.add_head_count_kv(2)
+    writer.add_key_length(8)
+    writer.add_layer_norm_rms_eps(1e-5)
+    writer.add_sliding_window(32)
+    writer.add_vocab_size(32)
+    _add_tokenizer_metadata(writer)
+
+    state_dict = model.state_dict()
+    for gguf_name, parameter_name in _GEMMA2_GGUF_TENSORS:
+        tensor = state_dict[parameter_name].detach()
+        if "norm.weight" in gguf_name:
+            tensor = tensor + 1.0
+        writer.add_tensor(gguf_name, tensor.numpy())
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
@@ -106,6 +235,56 @@ def test_dense_gguf_load_matches_source_model(tmp_path):
     assert isinstance(quantization_config, GgufConfig)
     assert quantization_config.quant_method == "gguf"
     assert loaded.model.is_quantized is True
+
+
+def _assert_dense_gguf_matches_source(model, path, *, rtol=0.0, atol=0.0):
+    source_state = {key: value.detach().clone() for key, value in model.state_dict().items()}
+    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32)
+
+    loaded_state = loaded.model.state_dict()
+    assert set(loaded_state) == set(source_state)
+    for name, expected in source_state.items():
+        torch.testing.assert_close(loaded_state[name], expected, rtol=rtol, atol=atol)
+
+    ids = torch.tensor([[1, 2, 3]])
+    with torch.inference_mode():
+        expected_logits = model(ids).logits
+        actual_logits = loaded.model(ids).logits
+    torch.testing.assert_close(actual_logits, expected_logits, rtol=rtol, atol=atol)
+    return loaded
+
+
+def test_dense_gguf_mistral_round_trip(tmp_path):
+    config, model = _tiny_mistral()
+    path = _write_tiny_mistral_gguf(tmp_path / "mistral.gguf", model)
+
+    quantizer, _ = get_gguf_quantizer(config, "mistral.gguf", str(path), weights_only=True)
+    assert isinstance(quantizer, GgufQuantizer)
+    loaded = _assert_dense_gguf_matches_source(model, path)
+    assert isinstance(loaded.model.config.quantization_config, GgufConfig)
+
+
+def test_dense_gguf_llama_architecture_named_mistral_uses_mistral_config(tmp_path):
+    _, model = _tiny_mistral()
+    path = _write_tiny_mistral_gguf(
+        tmp_path / "llama-named-mistral.gguf",
+        model,
+        architecture="llama",
+        name="Tiny Mistral",
+    )
+
+    loaded = _assert_dense_gguf_matches_source(model, path)
+    assert loaded.model.config.model_type == "mistral"
+
+
+def test_dense_gguf_gemma2_round_trip(tmp_path):
+    config, model = _tiny_gemma2()
+    path = _write_tiny_gemma2_gguf(tmp_path / "gemma2.gguf", model)
+
+    quantizer, _ = get_gguf_quantizer(config, "gemma2.gguf", str(path), weights_only=True)
+    assert isinstance(quantizer, GgufQuantizer)
+    loaded = _assert_dense_gguf_matches_source(model, path, rtol=1e-6, atol=1e-6)
+    assert isinstance(loaded.model.config.quantization_config, GgufConfig)
 
 
 def test_gguf_auto_dtype_resolves_to_float32(tmp_path):

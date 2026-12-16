@@ -39,6 +39,23 @@ _GGUF_CONFIG_FIELDS = {
         "rope.dimension_count": "head_dim",
         "rope.freq_base": "rope_theta",
     },
+    "mistral": _GGUF_COMMON_FIELDS | {
+        "rope.dimension_count": "head_dim",
+        "rope.freq_base": "rope_theta",
+    },
+    "gemma2": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "intermediate_size",
+        "embedding_length": "hidden_size",
+        "rope.freq_base": "rope_theta",
+        "attention.key_length": "head_dim",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_key_value_heads",
+        "attention.layer_norm_rms_epsilon": "rms_norm_eps",
+        "attention.sliding_window": "sliding_window",
+        "vocab_size": "vocab_size",
+    },
     "qwen2": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
     "qwen3": _GGUF_COMMON_FIELDS | {
         "attention.key_length": "head_dim",
@@ -131,6 +148,7 @@ def read_gguf_config(path):
 
     wanted_fields = {
         "general.architecture",
+        "general.name",
         "tokenizer.ggml.bos_token_id",
         "tokenizer.ggml.eos_token_id",
         "tokenizer.ggml.padding_token_id",
@@ -146,7 +164,10 @@ def read_gguf_config(path):
     if fields is None:
         return None
 
-    payload = {"model_type": architecture}
+    model_type = architecture
+    if architecture == "llama" and "mistral" in str(metadata.get("general.name", "")).lower():
+        model_type = "mistral"
+    payload = {"model_type": model_type}
     for source, target in fields.items():
         key = f"{architecture}.{source}"
         if key in metadata:

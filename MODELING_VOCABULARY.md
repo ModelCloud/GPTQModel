@@ -179,7 +179,7 @@ Modeling code imports framework primitives from
 | `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | package-owned checkpoint conversion engine (`convert_and_load_state_dict_in_model`), transform classes (`WeightConverter`, `WeightRenaming`, `PrefixChange`, `GroupWeightRename`, `Inkling2IndexOffsetWeightRename`, `LayerPairCollapse`), tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `PermuteForRope`, `ErnieFuseAndSplitTextVisionExperts`, `ErnieSplitAndDecoupleTextVisionExperts`, `Inkling2LoopDequantizeExperts`, `Inkling2LoopMergeMessageQueries`, `Inkling2UnpadVocab`), the conversion mapping table (`get_checkpoint_conversion_mapping`, `register_checkpoint_conversion_mapping`, `USER_REGISTERED_MAPPINGS`), and apply/sort helpers (`apply_converters`, `apply_renamings`, `build_glob_alternation`, `dot_natural_key` in `runtime.conversion_utils`) |
-| `runtime.gguf_quantizer` | package-owned dense GGUF loader (`GgufQuantizer`, `GgufConfig`, `get_gguf_quantizer`): reads GGUF tensors through `internal_gguf` and maps them onto canonical parameter names; other architectures keep a lazy framework fallback |
+| `runtime.gguf_quantizer` | package-owned dense GGUF loader (`GgufQuantizer`, `GgufConfig`, `get_gguf_quantizer`): reads GGUF tensors through `internal_gguf`, maps them onto canonical parameter names, and applies the architecture's tensor transforms (llama/mistral Q/K permutation, gemma2 offset norms); other architectures keep a lazy framework fallback |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos` |
 | `runtime.audio_utils` | `AudioInput`, `load_audio`, `load_audio_as`, `make_list_of_audio`, `mel_filter_bank`, `window_function`, `spectrogram`, `power_to_db`, `amplitude_to_db` |
@@ -213,9 +213,10 @@ plans lives in `runtime/distributed_pipeline.py`,
 No modeling file imports `transformers.modeling_*`.
 
 Dense GGUF loading lives in `runtime/gguf_quantizer.py`: architectures
-covered by the package tensor name map (`llama`, `qwen2`, `qwen3`) read and
-dequantize through `internal_gguf`, while other architectures delegate
-lazily to the framework quantizer.
+covered by the package tensor name map (`llama`, `mistral`, `gemma2`, `qwen2`,
+`qwen3`) read and dequantize through `internal_gguf` and apply the
+architecture's tensor processor, while other architectures delegate lazily to
+the framework quantizer.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the
