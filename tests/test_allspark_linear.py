@@ -174,14 +174,27 @@ def test_biased_splitk_prefill_past_int32_workspace_boundary():
 
     from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
 
-    # Pick a grid whose K-split selection (which depends on the SM count) fails
-    # the n_slice=1 balance test, so the fused split-K path is really taken.
+    # Pick a grid whose K-split selection (which depends on the SM count and
+    # architecture) takes the fused split-K path, so the 64-bit C_tmp offsets
+    # are actually exercised.
     sm_count = properties.multi_processor_count
+    sm_version = properties.major * 10 + properties.minor
     grid_y = 65
     for grid_x in range(2017, 2017 + sm_count + 1):
         blocks = grid_x * grid_y
-        if blocks * 16384 > 2**31 and (blocks % sm_count) * 2 < sm_count:
-            break
+        if blocks * 16384 <= 2**31:
+            continue
+        if sm_version >= 120:
+            # sm_120 uses Mtile=64 / Ntile=128 for this large M: 2x the
+            # (64, 256) tile count.
+            tiles = blocks * 2
+            remainder = tiles % sm_count
+            if 0 < remainder <= sm_count // 2:
+                break
+        else:
+            remainder = blocks % sm_count
+            if 0 < remainder < sm_count // 2:
+                break
     else:
         pytest.skip("no split-K shape triggers the workspace boundary on this SM count")
     m, k, n = grid_x * 64, 512, grid_y * 256
