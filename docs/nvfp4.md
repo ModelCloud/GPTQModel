@@ -94,20 +94,25 @@ flowchart TD
     A["gptq_nvfp4_quantize"] --> B["_initialize_scale_grid reduces the largest block peak on device"]
     B --> C{"Peak above 2^16?"}
     C -->|Yes| D["Scale owned weights and block grid by a common power of two"]
-    C -->|No| E["Run max or Schur GPTQ feedback"]
-    D --> E
+    C -->|No| S["Obtain inverse Hessian factor"]
+    D --> S
+    S -->|Success| E["Run max or Schur GPTQ feedback"]
+    S -->|Failure| V["Validate weight peak"]
+    V -->|Non-finite| X["ValueError"]
+    V -->|Finite| Y["Raise Hessian error"]
     E --> F["Encode selected scales in the feedback grid"]
     F --> G["Finalize: validate peak and restore physical scales and Schur scores"]
     G -->|Non-finite peak| X["ValueError"]
     G -->|Finite| H["NVFP4QuantResult"]
     classDef error fill:#fee,stroke:#a00
-    class X error
+    class X,Y error
 ```
 
 | Stage | Previous arithmetic | Current arithmetic |
 | --- | --- | --- |
 | Scale-grid initialization | Host scalar read of the largest block peak | Device-side peak reduction; validation is batched into the final scalar read |
 | Error feedback | Physical weight units for every input | Power-of-two units for large magnitudes, physical units otherwise |
+| Hessian factorization fails | The weight peak was already validated | Validate the peak before propagating the Hessian error |
 | Checkpoint and replay | Use the physical block scales | Encode on the solver grid, then restore the physical block scales before replay |
 | Schur diagnostics | Restore Hessian units | Restore both Hessian units and squared weight units |
 

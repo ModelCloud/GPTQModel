@@ -228,6 +228,13 @@ def _e2m1_values_finite(x: torch.Tensor) -> torch.Tensor:
     return torch.copysign(levels[_e2m1_index_finite(x)], x)
 
 
+def _validate_peak(peak: float) -> None:
+    if not math.isfinite(peak):
+        raise ValueError("NVFP4 global scale requires a finite weight maximum")
+    if peak < 0.0:
+        raise ValueError("NVFP4 global scale requires a non-negative weight maximum")
+
+
 def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     """Return the per-tensor multiplier applied to E4M3 block scales.
 
@@ -239,14 +246,8 @@ def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     if not torch.is_tensor(amax):
         amax = torch.tensor(float(amax), dtype=torch.float32)
     amax = amax.to(torch.float32)
-    return _global_scale_from_peak(amax, float(amax))
-
-
-def _global_scale_from_peak(amax: torch.Tensor, peak: float) -> torch.Tensor:
-    if not math.isfinite(peak):
-        raise ValueError("NVFP4 global scale requires a finite weight maximum")
-    if peak < 0.0:
-        raise ValueError("NVFP4 global scale requires a non-negative weight maximum")
+    peak = float(amax)
+    _validate_peak(peak)
     if peak == 0.0:
         return torch.ones((), dtype=torch.float32, device=amax.device)
     return (amax / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE)
@@ -471,14 +472,6 @@ def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torc
     grid = e4m3_positive_values(device=block_amax.device) * global_scale
     scales = grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)]
     return global_scale, grid, scales, peak
-
-
-def _validate_peak(peak: torch.Tensor) -> None:
-    value = float(peak)
-    if not math.isfinite(value):
-        raise ValueError("NVFP4 global scale requires a finite weight maximum")
-    if value < 0.0:
-        raise ValueError("NVFP4 global scale requires a non-negative weight maximum")
 
 
 def _candidate_indices(
@@ -757,8 +750,7 @@ def gptq_nvfp4_quantize(
     # scales; ``abs()`` on the whole matrix would allocate a second copy.
     block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
     global_scale, grid, initial_scales, peak = _initialize_scale_grid(block_amax)
-    peak_finite = torch.isfinite(peak)
-    large_peak = peak_finite & (peak > 2.0**16)
+    large_peak = torch.isfinite(peak) & (peak > 2.0**16)
     _, replay_exponent = torch.frexp(torch.where(large_peak, peak, 1.0))
     # The inverse-factor diagonal division can amplify column errors by up
     # to 1 / _SCORE_FLOOR. Keep substantial FP32 headroom for the following
@@ -775,15 +767,21 @@ def gptq_nvfp4_quantize(
     initial_scales.div_(replay_divisor)
     replay_global_scale = global_scale / replay_divisor
     hessian = hessian.to(work.device)
-    if _factor_cache is None:
-        u, hessian_scale = _solve_factor(hessian, damp_percent)
-    else:
-        # The capture cohort fixes the Hessian values. Device and damping
-        # still vary with each projection's effective configuration.
-        (u, hessian_scale) = _factor_cache.get_or_compute(
-            (work.device, damp_percent),
-            lambda: _solve_factor(hessian, damp_percent),
-        )
+    try:
+        if _factor_cache is None:
+            u, hessian_scale = _solve_factor(hessian, damp_percent)
+        else:
+            # The capture cohort fixes the Hessian values. Device and damping
+            # still vary with each projection's effective configuration.
+            u, hessian_scale = _factor_cache.get_or_compute(
+                (work.device, damp_percent),
+                lambda: _solve_factor(hessian, damp_percent),
+            )
+    except (ValueError, RuntimeError):
+        # Factorization can fail before finalization reads the peak. Preserve
+        # the weight error for this projection outside the shared factor cache.
+        _validate_peak(float(peak))
+        raise
 
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     units = torch.empty((rows, columns), dtype=torch.float32, device=work.device)
@@ -834,24 +832,22 @@ def gptq_nvfp4_quantize(
 
     stats = None
     if selector == "schur_replay":
-        valid_peak = peak_finite & (peak >= 0)
         replay_square = replay_divisor.double().square()
-        payload = torch.stack((
-            valid_peak.to(torch.float64),
+        weight_peak, changed_groups, old_score, new_score = torch.stack((
+            peak.double(),
             changed.to(torch.float64),
             old_score_total * replay_square,
             new_score_total * replay_square,
         )).tolist()
-        if not payload[0]:
-            _validate_peak(peak)
+        _validate_peak(weight_peak)
         stats = SchurReplayStats(
             groups=groups * rows,
-            changed_groups=int(payload[1]),
-            old_score=payload[2] * hessian_scale,
-            new_score=payload[3] * hessian_scale,
+            changed_groups=int(changed_groups),
+            old_score=old_score * hessian_scale,
+            new_score=new_score * hessian_scale,
         )
     else:
-        _validate_peak(peak)
+        _validate_peak(float(peak))
     return NVFP4QuantResult(
         weight=units,
         packed=pack_e2m1_codes(codes),
@@ -875,7 +871,7 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
         global_scale=global_scale.detach(),
         stats=None,
     )
-    _validate_peak(peak)
+    _validate_peak(float(peak))
     return result
 
 

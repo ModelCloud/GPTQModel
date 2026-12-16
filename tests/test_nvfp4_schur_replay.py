@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from gptqmodel.quantization.config import NVFP4Config
+from gptqmodel.quantization.gptq import SharedHessianFactorCache
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4_MAX_HALF_WINDOW,
@@ -190,6 +191,25 @@ def test_nvfp4_rejects_non_finite_weight_peak(device, bad):
         gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
     with pytest.raises(ValueError, match="finite weight maximum"):
         _quantize_rtn(weight)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("shared_factor", [False, True])
+def test_nvfp4_reports_non_finite_weight_when_factorization_fails(device, shared_factor):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.ones(4, 32, device=device)
+    weight[0, 0] = float("nan")
+    hessian = torch.eye(32, device=device)
+    hessian[0, 1] = hessian[1, 0] = 4.0
+    cache = SharedHessianFactorCache(0, "test") if shared_factor else None
+
+    with pytest.raises(ValueError, match="finite weight maximum"):
+        gptq_nvfp4_quantize(weight, hessian, _factor_cache=cache)
+
+    weight[0, 0] = 1.0
+    with pytest.raises(RuntimeError, match="Hessian inverse failed"):
+        gptq_nvfp4_quantize(weight, hessian, _factor_cache=cache)
 
 
 def test_commit_matches_manual_max_commit():
