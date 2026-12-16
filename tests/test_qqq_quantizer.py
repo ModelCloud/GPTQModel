@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
+
 import pytest
 import torch
 from torch import nn
@@ -711,6 +713,87 @@ def test_qqq_fused_block_update_uses_the_same_finite_codes_as_eager(
     assert torch.isfinite(fused[0]).all()
     for eager_value, fused_value in zip(eager[:3], fused[:3]):
         assert torch.equal(eager_value, fused_value)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("group_size", [32, 48])
+def test_qqq_fused_static_groups_visit_each_group_once(monkeypatch, group_size):
+    """A 128-column fused block must not resolve one static group per column."""
+
+    from gptqmodel.quantization import gptq_cuda
+    from gptqmodel.utils.kernel import KernelConfig, configure_kernel, reset_kernel_config
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    original_block_update = gptq_cuda.gptq_block_update
+
+    class _CountingQuantizer:
+        def __init__(self, inner, counter):
+            object.__setattr__(self, "_inner", inner)
+            object.__setattr__(self, "_counter", counter)
+
+        def __getattr__(self, name):
+            if name == "scale":
+                self._counter["scale"] += 1
+            return getattr(self._inner, name)
+
+    def run(fused, count_lookups=False):
+        configure_kernel(KernelConfig(gptq_fused_block_update=fused))
+        launches = []
+
+        def counted(*args, **kwargs):
+            launches.append(1)
+            return original_block_update(*args, **kwargs)
+
+        monkeypatch.setattr(gptq_cuda, "gptq_block_update", counted)
+        counter = {"scale": 0}
+        if count_lookups:
+            original_deepcopy = copy.deepcopy
+
+            def counting_deepcopy(obj, memo=None):
+                cloned = original_deepcopy(obj, memo)
+                if isinstance(cloned, Quantizer):
+                    return _CountingQuantizer(cloned, counter)
+                return cloned
+
+            monkeypatch.setattr(copy, "deepcopy", counting_deepcopy)
+
+        torch.manual_seed(6076)
+        layer = nn.Linear(256, 64, bias=False, dtype=torch.float16, device=device)
+        with torch.no_grad():
+            layer.weight.normal_(0, 1)
+        qcfg = QQQConfig(
+            bits=4,
+            group_size=group_size,
+            sym=True,
+            static_groups=True,
+            desc_act=False,
+            offload_to_disk=False,
+        )
+        task = QQQ(layer, qcfg)
+        task.quantizer.configure(4, perchannel=True, sym=True, groupsize=group_size)
+        task.add_batch(torch.eye(256, dtype=torch.float16, device=device).unsqueeze(0), None)
+        result = task.quantize(blocksize=128)
+        torch.cuda.synchronize(device)
+        return result[:3], len(launches), counter["scale"]
+
+    try:
+        eager, eager_launches, _ = run(False)
+        fused, fused_launches, scale_reads = run(True, count_lookups=True)
+    finally:
+        reset_kernel_config()
+
+    # Two 128-column blocks, each spanning several static groups.
+    assert eager_launches == 0
+    assert fused_launches == 2
+    for eager_value, fused_value in zip(eager, fused):
+        assert torch.equal(eager_value.cpu(), fused_value.cpu())
+    # Setup reads one scale per group; the block pass must also read one per
+    # group. The old per-column loop read one per column plus one per group.
+    group_count = (256 + group_size - 1) // group_size
+    assert scale_reads <= 4 * group_count, scale_reads
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
