@@ -3,6 +3,8 @@
 
 from os import fspath
 
+import torch
+
 from ...quantization.config import METHOD, QuantizeConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
 from ...utils.hf import (
@@ -140,6 +142,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
             model, quantized=quantized, quantize_config=quantize_config, tokenizer=tokenizer, model_local_path=local_path,
         ).eval()
 
+    @torch.compiler.disable
     def quantize(self, calibration=None, *, projections=None):
         from ..ports.deepseek_v41_flash.gptq import quantize_projections
 

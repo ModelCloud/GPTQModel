@@ -3415,6 +3415,7 @@ class BaseQModel(nn.Module):
         model = AutoModelForCausalLM.from_pretrained(reference, torch_dtype=torch.bfloat16)
         return model.to(target)
 
+    @torch.compiler.disable
     @with_quantization_device_telemetry
     @_isolate_from_accelerate
     def quantize(
@@ -4080,6 +4081,7 @@ class BaseQModel(nn.Module):
             return QuantizeEmbedConfig(embed_quant_mode=embed_quant_mode)
         return None
 
+    @torch.compiler.disable
     def requantize(
         self,
         calibration: CalibrationConfig,
