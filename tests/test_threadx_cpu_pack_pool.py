@@ -4,6 +4,7 @@
 """Tests for the GIL-aware CPU packing process pool in ``utils.threadx``."""
 
 import os
+import time
 
 import pytest
 
@@ -37,6 +38,19 @@ def _worker_thread_count(_value: int) -> int:
 
 
 def _order_key(value: int) -> tuple:
+    return (value, os.getpid())
+
+
+def _barrier_order_key(task: tuple) -> tuple:
+    value, directory, parties = task
+    marker = os.path.join(directory, f"{os.getpid()}.pid")
+    with open(marker, "w", encoding="utf-8"):
+        pass
+    deadline = time.monotonic() + 15.0
+    while len(os.listdir(directory)) < parties:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.005)
     return (value, os.getpid())
 
 
@@ -124,14 +138,15 @@ def test_parallel_map_matches_serial_and_preserves_order():
     assert parallel == [value * value for value in items]
 
 
-def test_parallel_map_runs_in_separate_processes():
+def test_parallel_map_runs_in_separate_processes(tmp_path):
     items = list(range(16))
-    results = cpu_parallel_map(_order_key, items, workers=3)
+    tasks = [(value, str(tmp_path), 3) for value in items]
+    results = cpu_parallel_map(_barrier_order_key, tasks, workers=3)
     # Results keep their input slot even though workers complete out of order.
     assert [value for value, _pid in results] == items
     pids = {pid for _value, pid in results}
     assert os.getpid() not in pids
-    assert 1 < len(pids) <= 3
+    assert len(pids) == 3
 
 
 def test_parallel_map_serial_when_disabled():
