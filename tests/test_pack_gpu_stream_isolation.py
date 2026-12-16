@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""``pack_gpu`` must not drain unrelated streams on the same device."""
+"""GPU packing returns ready host buffers without a device-wide barrier."""
 
 import pytest
 import torch
 import torch.nn as nn
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.utils import host as host_utils
 
 
 def _make_module() -> TorchLinear:
@@ -36,58 +37,43 @@ def _inputs():
     return linear, scales, zeros, g_idx
 
 
-def _pack_gpu(linear, scales, zeros, g_idx) -> TorchLinear:
-    module = _make_module()
-    module.pack_gpu(
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/ROCm device required for pack_gpu")
+@pytest.mark.parametrize("force_pinned", [False, True], ids=["default-copy", "pinned-staging"])
+def test_pack_gpu_uses_current_stream_without_device_sync(monkeypatch, force_pinned):
+    device = torch.device("cuda", torch.cuda.current_device())
+    linear, scales, zeros, g_idx = _inputs()
+
+    cpu_module = _make_module()
+    cpu_module.pack_block(
         linear=linear,
         scales=scales.clone(),
         zeros=zeros.clone(),
         g_idx=g_idx.clone(),
-        device="cuda",
-    )
-    return module
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/ROCm device required for pack_gpu")
-def test_pack_gpu_does_not_drain_unrelated_stream():
-    torch.cuda.set_device(0)
-    linear_cpu, scales_cpu, zeros_cpu, g_idx_cpu = _inputs()
-
-    cpu_module = _make_module()
-    cpu_module.pack_block(
-        linear=linear_cpu,
-        scales=scales_cpu.clone(),
-        zeros=zeros_cpu.clone(),
-        g_idx=g_idx_cpu.clone(),
         block_in=128,
         workers=1,
     )
 
-    linear = linear_cpu.to("cuda")
-    scales = scales_cpu.to("cuda")
-    zeros = zeros_cpu.to("cuda")
-    g_idx = g_idx_cpu.to("cuda")
+    def reject_device_sync(*args, **kwargs):
+        pytest.fail("pack_gpu called torch.cuda.synchronize")
 
-    # Warm kernel loading and the allocator before measuring stream isolation.
-    _pack_gpu(linear, scales, zeros, g_idx)
-    torch.cuda.synchronize()
+    # Catch the device-wide barrier directly. A timed side stream can finish
+    # on its own while the host thread is descheduled.
+    monkeypatch.setattr(torch.cuda, "synchronize", reject_device_sync)
+    if force_pinned:
+        monkeypatch.setattr(host_utils, "requires_pinned_d2h", lambda device: device.type == "cuda")
 
-    side = torch.cuda.Stream()
-    side_done = torch.cuda.Event()
-    with torch.cuda.stream(side):
-        torch.cuda._sleep(3_000_000_000)
-        side_done.record(side)
-
-    try:
-        module = _pack_gpu(linear, scales, zeros, g_idx)
-        drained_unrelated_stream = side_done.query()
-
-        assert not drained_unrelated_stream, (
-            "pack_gpu waited for work on an unrelated stream"
+    module = _make_module()
+    stream = torch.cuda.Stream(device=device)
+    with torch.cuda.stream(stream):
+        module.pack_gpu(
+            linear=linear.to(device),
+            scales=scales.to(device),
+            zeros=zeros.to(device),
+            g_idx=g_idx.to(device),
+            device=device,
         )
-        assert module.qweight.device.type == "cpu"
-        assert module.qzeros.device.type == "cpu"
-        assert torch.equal(module.qweight, cpu_module.qweight)
-        assert torch.equal(module.qzeros, cpu_module.qzeros)
-    finally:
-        side.synchronize()
+
+    assert module.qweight.device.type == "cpu"
+    assert module.qzeros.device.type == "cpu"
+    assert torch.equal(module.qweight, cpu_module.qweight)
+    assert torch.equal(module.qzeros, cpu_module.qzeros)
