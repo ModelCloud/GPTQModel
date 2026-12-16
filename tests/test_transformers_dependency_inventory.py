@@ -78,10 +78,6 @@ _REMAINING_IMPORTS = {
     "gptqmodel/utils/torch.py": {
         "transformers",
     },
-    "gptqmodel_torch/defusing/model_registry.py": {
-        "transformers.conversion_mapping",
-        "transformers.core_model_loading",
-    },
     "gptqmodel_torch/tokenization/_framework.py": {
         "transformers",
     },
@@ -121,3 +117,13 @@ def test_transformers_imports_match_the_removal_inventory():
     }
     assert not added, f"New Transformers imports outside the vendored ports: {added}"
     assert not stale, f"Stale inventory entries; remove them from _REMAINING_IMPORTS: {stale}"
+
+
+def test_defusing_conversion_mapping_uses_package_transforms():
+    from gptqmodel.models.ports.runtime.checkpoint_engine import WeightConverter, WeightRenaming
+    from gptqmodel_torch.defusing import get_checkpoint_conversion_mapping
+
+    for model_type in ("mixtral", "glm4v", "qwen2_moe"):
+        mapping = get_checkpoint_conversion_mapping(model_type)
+        assert mapping
+        assert all(isinstance(transform, (WeightConverter, WeightRenaming)) for transform in mapping)

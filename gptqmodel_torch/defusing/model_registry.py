@@ -234,13 +234,14 @@ MODEL_CONFIG = {
 
 
 def get_checkpoint_conversion_mapping(model_type):
-    """Return fresh checkpoint rules without changing Transformers' registries."""
+    """Return fresh checkpoint rules from the package-owned conversion table."""
+    from gptqmodel.models.ports.runtime.checkpoint_engine import WeightConverter, WeightRenaming
+    from gptqmodel.models.ports.runtime.conversion_mapping import (
+        get_checkpoint_conversion_mapping as get_package_mapping,
+    )
+
     if model_type not in {"mixtral", "glm4v"}:
-        from transformers.conversion_mapping import get_checkpoint_conversion_mapping as get_framework_mapping
-
-        return get_framework_mapping(model_type)
-
-    from transformers.core_model_loading import WeightConverter, WeightRenaming
+        return get_package_mapping(model_type)
 
     from .checkpoint_ops import OwnedChunk, SplitFusedExpertDownProj, SplitFusedExpertGateUpProj
 
