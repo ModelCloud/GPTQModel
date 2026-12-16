@@ -808,7 +808,7 @@ def test_v41_hyper_connection_mixes_input_streams_into_each_output():
     torch.testing.assert_close(expand_streams(hidden, residual, post_mix, residual_mix), expected)
 
 
-def _replace_v41_experts(checkpoint, *, bits, all_experts=False):
+def _replace_v41_experts(checkpoint, *, bits, all_experts=False, codebook="q4nx"):
     from gptqmodel.exllamav3.q4nx import Q4NX_MULTIPLIER
     from gptqmodel.quantization.config import EXL3Config
 
@@ -825,8 +825,11 @@ def _replace_v41_experts(checkpoint, *, bits, all_experts=False):
         for name in published
     ]
     config["gptqmodel_v41_source_quantization"] = config["quantization_config"]
-    config["quantization_config"] = EXL3Config(bits=bits, codebook="q4nx").to_dict()
-    config["gptqmodel_v41_projections"] = {name: {"bits": bits, "codebook": "q4nx"} for name in names}
+    config["quantization_config"] = EXL3Config(bits=bits, codebook=codebook).to_dict()
+    config["gptqmodel_v41_projections"] = {name: {"bits": bits, "codebook": codebook} for name in names}
+    markers = {
+        "q4nx": Q4NX_MULTIPLIER - (1 << 32), "mcg": 0xCBAC1FED - (1 << 32), "mul1": 0x83DCD12D - (1 << 32),
+    }
     generator = torch.Generator().manual_seed(97)
     tensors = {}
     for name, source in zip(names, published, strict=True):
@@ -839,8 +842,9 @@ def _replace_v41_experts(checkpoint, *, bits, all_experts=False):
             ),
             f"{source}.suh": (2 * torch.randint(2, (width,), generator=generator) - 1).half(),
             f"{source}.svh": (torch.rand(width, generator=generator) * 0.07 + 0.01).half(),
-            f"{source}.q4nx": torch.tensor(Q4NX_MULTIPLIER - (1 << 32), dtype=torch.int32),
         })
+        if codebook in markers:
+            tensors[f"{source}.{codebook}"] = torch.tensor(markers[codebook], dtype=torch.int32)
     save_file(tensors, checkpoint / "experts-q4nx.safetensors")
     index["weight_map"].update(dict.fromkeys(tensors, "experts-q4nx.safetensors"))
     config_path.write_text(json.dumps(config))
@@ -1079,3 +1083,63 @@ def test_dspark_config_resolves_draft_overrides_and_round_trips(tmp_path):
         assert checkpoint_dimensions(normalized, source=source)["text_config"] == ({"dspark_block_size": 3} if text else {})
     with pytest.raises(ValueError, match="Conflicting dspark_block_size"):
         DeepSeekV41TextConfig(dspark={"block_size": 4}, dspark_block_size=2)
+
+
+@pytest.mark.parametrize("v41_checkpoint", [256], indirect=True)
+@pytest.mark.parametrize("bits,codebook", [(2, "mcg"), (3, "mul1"), (2, "3inst")])
+def test_v41_exl3_grouped_routing_matches_expert_order(v41_checkpoint, bits, codebook):
+    if not torch.cuda.is_available() or torch.version.hip or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("DeepSeek V4.1 grouped EXL3 routing requires NVIDIA SM80+")
+    from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import reconstruct_exl3_tensors
+    from gptqmodel.models.ports.deepseek_v41_flash.exl3 import _GroupedTables
+
+    tensors = _replace_v41_experts(v41_checkpoint, bits=bits, all_experts=True, codebook=codebook)
+    model = GPTQModel.load(v41_checkpoint, device="cuda", backend="exl3_exllama_v3")
+    assert model.quantize_config.codebook == codebook
+    layer = model.model.layers[0].mlp
+    leaves = ("trellis", "suh", "svh", codebook)
+    packed_weights = [
+        [
+            reconstruct_exl3_tensors(
+                {leaf: tensors[f"layers.0.ffn.experts.{expert}.w{index}.{leaf}"]
+                 for leaf in leaves if f"layers.0.ffn.experts.{expert}.w{index}.{leaf}" in tensors},
+                device="cuda", dtype=torch.float32,
+            ).double()
+            for index in (1, 3, 2)
+        ]
+        for expert in range(3)
+    ]
+
+    def reference(hidden):
+        x = hidden.flatten(0, 1)
+        sel, rw = layer.router(x, None)
+        result = torch.zeros_like(x, dtype=torch.float32)
+        for expert, (gate, up, down) in enumerate(packed_weights):
+            rows, slots = torch.where(sel == expert)
+            values = x[rows].double()
+            limit = layer.experts[expert].limit
+            g = (values @ gate).bfloat16().float().clamp(max=limit)
+            u = (values @ up).bfloat16().float().clamp(-limit, limit)
+            activation = (torch.nn.functional.silu(g) * u * rw[rows, slots, None]).bfloat16()
+            result.index_add_(0, rows, (activation.double() @ down).bfloat16().float())
+        return (result + layer.shared_experts(x)).bfloat16().reshape_as(hidden)
+
+    def rel(a, b):
+        return ((a.float() - b.float()).norm() / b.float().norm()).item()
+
+    generator = torch.Generator(device="cuda").manual_seed(3)
+    with torch.inference_mode():
+        # 1-4 rows run the grouped decode GEMV; 40 rows (80 routed pairs) the prefill GEMM.
+        for rows in (1, 4, 40):
+            x = (0.4 * torch.randn((1, rows, 256), generator=generator, device="cuda")).bfloat16()
+            actual = layer(x, None)
+            assert isinstance(layer._q4nx_tables, _GroupedTables)
+            # One-ulp BF16 flips of the rounded projection outputs bound the difference.
+            assert rel(actual, reference(x)) <= 1e-2
+        previous_tables = layer._q4nx_tables
+        projection = layer.experts[0].gate
+        projection.svh = projection.svh.neg()
+        assert layer._q4nx_tables is None
+        packed_weights[0][0].neg_()
+        assert rel(layer(x, None), reference(x)) <= 1e-2
+        assert layer._q4nx_tables is not previous_tables

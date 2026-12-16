@@ -108,9 +108,13 @@ def _source_files() -> list[str]:
     if torch.version.hip is None:
         source_files += [
             "moe_coop_bindings.cpp",
+            "moe_grouped_bindings.cpp",
             "quant/exl3_gemv.cu",
             "quant/exl3_gemv_int8.cu",
             "quant/exl3_moe_coop.cu",
+            "quant/exl3_moe_grouped.cu",
+            "quant/comp_units/exl3_moe_grouped_k2.cu",
+            "quant/comp_units/exl3_moe_grouped_k3.cu",
             "quant/q4nx_quant.cu",
             "quant/comp_units/exl3_gemv_half_inst.cu",
         ]
@@ -206,7 +210,10 @@ _EXLLAMAV3_TORCH_OPS_EXTENSION = TorchOpsJitExtension(
         "bc_linear_exl3_run",
         "bc_linear_exl3_run_configured",
         "bc_linear_exl3_run_hip_gemv",
-    ) + (("exl3_moe_coop", "quantize_tiles_q4nx", "pack_trellis_q4nx") if torch.version.hip is None else ()),
+    ) + (
+        ("exl3_moe_coop", "exl3_moe_grouped", "quantize_tiles_q4nx", "pack_trellis_q4nx")
+        if torch.version.hip is None else ()
+    ),
     sources=_source_files,
     build_root_env="GPTQMODEL_EXLLAMAV3_BUILD_ROOT",
     default_build_root=lambda: default_torch_ops_build_root("exllamav3"),

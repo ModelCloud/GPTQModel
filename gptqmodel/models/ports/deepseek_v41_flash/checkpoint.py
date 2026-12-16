@@ -316,10 +316,10 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     for filename in files.values():
         validate_safetensors_file(index_path.parent, filename)
     if packed_exl3:
-        expected_markers = {path + ".q4nx" for path in specs}
+        expected_markers = {f"{path}.{spec['codebook']}" for path, spec in specs.items() if spec["codebook"] != "3inst"}
         actual_markers = {
             _runtime_key(name) for filename in files.values() for name in _read_safetensors_header(filename)[1]
-            if name.endswith(".q4nx")
+            if name.rpartition(".")[2] in ("q4nx", "mcg", "mul1")
         }
         if missing := expected_markers - actual_markers:
             raise ValueError(f"Missing DeepSeek V4.1 checkpoint tensor {min(missing)}")
