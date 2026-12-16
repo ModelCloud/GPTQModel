@@ -12,11 +12,40 @@ def test_framework_seam_preserves_framework_identities():
     from transformers import AutoTokenizer, PreTrainedTokenizerBase
     from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+    from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
+
     assert _framework.AutoTokenizer is AutoTokenizer
     assert _framework.PreTrainedTokenizerBase is PreTrainedTokenizerBase
     assert _framework.TokenizersBackend is TokenizersBackend
-    assert _framework.resolve_tokenizer_class("AutoTokenizer") is AutoTokenizer
-    assert _framework.resolve_tokenizer_class("MissingTokenizer") is None
+    assert tokenizer_class_from_name("PreTrainedTokenizerFast") is TokenizersBackend
+    assert tokenizer_class_from_name("MissingTokenizer") is None
+
+
+def test_owned_tokenizer_registry_matches_framework():
+    from transformers.models.auto.tokenization_auto import (
+        TOKENIZER_MAPPING_NAMES as framework_names,
+    )
+    from transformers.models.auto.tokenization_auto import (
+        tokenizer_class_from_name as framework_lookup,
+    )
+
+    from gptqmodel_torch.tokenization._tokenizer_classes import (
+        TOKENIZER_MAPPING_NAMES,
+        tokenizer_class_from_name,
+    )
+
+    assert TOKENIZER_MAPPING_NAMES == framework_names
+    for name in (
+        "LlamaTokenizer",
+        "LlamaTokenizerFast",
+        "PreTrainedTokenizerFast",
+        "PreTrainedTokenizer",
+        "BloomTokenizer",
+        "TokenizersBackend",
+        "MistralCommonBackend",
+        "MissingTokenizer",
+    ):
+        assert tokenizer_class_from_name(name) is framework_lookup(name), name
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():

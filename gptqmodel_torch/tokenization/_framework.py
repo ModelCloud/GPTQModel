@@ -9,22 +9,20 @@ in a single place while the package-owned replacements are built out.
 
 from importlib import import_module
 
+from ._tokenizer_classes import TOKENIZER_MAPPING_NAMES, tokenizer_class_from_name
+
 
 _EXPORTS = {
     "AutoConfig": ("transformers", "AutoConfig"),
     "AutoTokenizer": ("transformers", "AutoTokenizer"),
-    "PreTrainedTokenizer": ("transformers.tokenization_python", "PreTrainedTokenizer"),
     "PreTrainedTokenizerBase": ("transformers", "PreTrainedTokenizerBase"),
-    "PreTrainedTokenizerFast": ("transformers", "PreTrainedTokenizerFast"),
     "PythonBackend": ("transformers.tokenization_python", "PythonBackend"),
     "SLOW_TO_FAST_CONVERTERS": ("transformers.convert_slow_tokenizer", "SLOW_TO_FAST_CONVERTERS"),
     "SentencePieceExtractor": ("transformers.convert_slow_tokenizer", "SentencePieceExtractor"),
     "SpmConverter": ("transformers.convert_slow_tokenizer", "SpmConverter"),
-    "TOKENIZER_MAPPING_NAMES": ("transformers.models.auto.tokenization_auto", "TOKENIZER_MAPPING_NAMES"),
     "TikTokenConverter": ("transformers.convert_slow_tokenizer", "TikTokenConverter"),
     "TokenizersBackend": ("transformers.tokenization_utils_tokenizers", "TokenizersBackend"),
     "get_class_from_dynamic_module": ("transformers.dynamic_module_utils", "get_class_from_dynamic_module"),
-    "tokenizer_class_from_name": ("transformers.models.auto.tokenization_auto", "tokenizer_class_from_name"),
 }
 
 
@@ -38,11 +36,4 @@ def __getattr__(name):
     return value
 
 
-def resolve_tokenizer_class(name):
-    """Return a named framework tokenizer class, or ``None`` when absent."""
-    import transformers
-
-    return getattr(transformers, name, None)
-
-
-__all__ = sorted(_EXPORTS) + ["resolve_tokenizer_class"]
+__all__ = sorted(_EXPORTS) + ["TOKENIZER_MAPPING_NAMES", "tokenizer_class_from_name"]

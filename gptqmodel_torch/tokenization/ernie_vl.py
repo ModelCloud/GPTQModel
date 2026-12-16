@@ -50,7 +50,7 @@ _UNREAD = object()
 
 
 def load_ernie_vl(path, *, declared_class=_UNREAD, **kwargs):
-    from ._framework import PreTrainedTokenizerFast
+    from ._framework import TokenizersBackend
     from ._hf_assets import load_provider
 
     config = kwargs.get("config")
@@ -66,7 +66,7 @@ def load_ernie_vl(path, *, declared_class=_UNREAD, **kwargs):
     values.pop("config", None)
     values.pop("code_revision", None)
     values["trust_remote_code"] = False
-    tokenizer = normalize_ernie_vl(load_provider(PreTrainedTokenizerFast, path, **values))
+    tokenizer = normalize_ernie_vl(load_provider(TokenizersBackend, path, **values))
     tokenizer._tokenicer_native_ernie_vl = True
     return tokenizer
 
