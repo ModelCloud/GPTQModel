@@ -15,8 +15,9 @@
 
 Adapted from ``transformers.generation.configuration_utils`` (Apache-2.0,
 Copyright 2022 The HuggingFace Team). The package owns ``GenerationConfig``,
-the watermarking configuration objects and ``CompileConfig`` so the runtime no
-longer imports the framework generation-configuration module.
+the watermarking configuration objects, ``CompileConfig`` and
+``ContinuousBatchingConfig`` so the runtime no longer imports the framework
+generation-configuration module.
 """
 
 import copy
@@ -1672,3 +1673,95 @@ class CompileConfig:
         return copy.deepcopy({key: value for key, value in self.__dict__.items() if key != "_compile_all_devices"})
 
 
+
+
+@dataclass
+class ContinuousBatchingConfig:
+    """Package-owned configuration for continuous batching.
+
+    The fields and behavior mirror Transformers 5.26's
+    ``ContinuousBatchingConfig``; the compatibility adapter in
+    :mod:`runtime.generation` inherits the framework class so existing
+    framework continuous-batching entry points accept instances during the
+    transition.
+    """
+
+    page_size: int = 256
+    num_blocks: int | None = None
+    max_batch_tokens: int | None = None
+    max_memory_percent: float | None = None
+    max_requests_per_batch: int | None = None
+    max_blocks_per_request: int | None = None
+    allow_block_sharing: bool = True
+    use_async_batching: bool | None = None
+    use_cuda_graph: bool | tuple[bool, bool] | None = None
+    q_padding_interval_size: int = 0
+    kv_padding_interval_size: int = 0
+    varlen_compile_config: CompileConfig | None = None
+    decode_compile_config: CompileConfig | None = None
+    default_compile_level: int = 0
+    scheduler_type: str = "fifo"
+    safety_margin: float | None = None
+    return_logprobs: bool = False
+    seed: int | None = None
+    auto_switch_to_flash: bool = True
+    cpu_offload_space: float | None = 0.0
+    cpu_offload_space_safety_threshold: float = 0.8
+    max_queue_size: int = 0
+    per_request_processors: bool = False
+    drop_unsupported_processors: bool = True
+    disable_nccl_graph_mixing: bool = True
+    cpu_group_timeout: float | None = 300.0
+    use_default_compile_configs: bool | None = None
+    max_cached_graphs: int | None = None
+    block_size: int | None = None
+
+    def __post_init__(self):
+        if isinstance(self.varlen_compile_config, dict):
+            self.varlen_compile_config = CompileConfig(**self.varlen_compile_config)
+        if isinstance(self.decode_compile_config, dict):
+            self.decode_compile_config = CompileConfig(**self.decode_compile_config)
+
+        graph_mixing_supported = os.environ.get("NCCL_GRAPH_MIXING_SUPPORT", "1") == "1"
+        distributed = int(os.environ.get("WORLD_SIZE", "1")) > 1
+        if self.disable_nccl_graph_mixing and graph_mixing_supported and distributed:
+            logger.warning(
+                "Setting NCCL_GRAPH_MIXING_SUPPORT = 0 because disable_nccl_graph_mixing is True and WORLD_SIZE > 1."
+            )
+            os.environ.setdefault("NCCL_GRAPH_MIXING_SUPPORT", "0")
+
+        if self.use_default_compile_configs is not None:
+            if self.use_default_compile_configs:
+                level_msg = "setting default_compile_level to 3. Consider using a lower level for faster warmup time."
+                self.default_compile_level = 3
+            else:
+                level_msg = "setting default_compile_level to 0."
+                self.default_compile_level = 0
+            logger.warning(
+                "use_default_compile_configs is deprecated: please use default_compile_level instead. For backwards "
+                f"compatibility, {level_msg}"
+            )
+        if self.max_cached_graphs is not None:
+            logger.warning(
+                "max_cached_graphs is deprecated: maximum number of graph is no longer an issue. Deprecated in 5.13."
+            )
+        if self.block_size is not None:
+            logger.warning(
+                "block_size is deprecated: please use page_size instead. For backwards compatibility, block_size will "
+                "be used as the full attention page size."
+            )
+            self.page_size = self.block_size
+
+    @property
+    def cuda_graph_booleans(self) -> tuple[bool, bool]:
+        """The cuda graph booleans for the varlen and decode paths."""
+        if self.use_cuda_graph is None:
+            return False, False
+        if isinstance(self.use_cuda_graph, bool):
+            return self.use_cuda_graph, self.use_cuda_graph
+        return self.use_cuda_graph
+
+    @property
+    def fallback_max_blocks_per_request(self) -> int:
+        """Fallback if no user-hint is given and decode path is available."""
+        return 32

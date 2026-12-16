@@ -7,13 +7,17 @@ stopping criteria and streamers are package-owned in
 :mod:`runtime.generation_primitives`; ``GenerationConfig``, the watermarking
 configuration objects and ``CompileConfig`` are package-owned in
 :mod:`runtime.generation_config`; the generate output dataclasses and union
-are package-owned in :mod:`runtime.generation_outputs`. The decode loop
-(``GenerationMixin``) and the continuous-batching config/cache objects stay
-framework-owned until generation itself is package-owned.
+are package-owned in :mod:`runtime.generation_outputs`. The continuous-batching
+configuration is package-owned in :mod:`runtime.generation_config` with a
+compatibility subclass here. The decode loop (``GenerationMixin``) and the
+paged-attention cache remain framework-owned until generation itself is
+package-owned.
 """
 
 from transformers.generation import (
-    ContinuousBatchingConfig,
+    ContinuousBatchingConfig as _FrameworkContinuousBatchingConfig,
+)
+from transformers.generation import (
     GenerationMixin,
 )
 from transformers.generation.continuous_batching.cache import PagedAttentionCache
@@ -23,6 +27,9 @@ from .generation_config import (
     GenerationConfig,
     SynthIDTextWatermarkingConfig,
     WatermarkingConfig,
+)
+from .generation_config import (
+    ContinuousBatchingConfig as _PackageContinuousBatchingConfig,
 )
 from .generation_outputs import (
     GenerateBeamDecoderOnlyOutput,
@@ -57,6 +64,10 @@ from .generation_primitives import (
     WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
 )
+
+
+class ContinuousBatchingConfig(_PackageContinuousBatchingConfig, _FrameworkContinuousBatchingConfig):
+    """Package-owned continuous-batching config with framework isinstance compatibility."""
 
 
 __all__ = [
