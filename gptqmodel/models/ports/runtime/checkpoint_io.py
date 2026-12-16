@@ -42,6 +42,7 @@ from .checkpoint import (
 from .checkpoint_engine import is_prefix_change, is_weight_converter, is_weight_renaming
 from .distributed import DistributedConfig, prepare_distribute_model
 from .distributed_apply import maybe_distribute_model
+from .gguf_quantizer import get_gguf_quantizer
 from .logging import get_logger
 
 
@@ -278,6 +279,8 @@ def _state_dict_dtype(state_dict) -> torch.dtype:
 
 def _checkpoint_dtype(checkpoint_files, weights_only: bool) -> torch.dtype:
     for file in checkpoint_files:
+        if str(file).endswith(".gguf"):
+            return torch.float32
         if str(file).endswith(".safetensors"):
             from ....weight_loader import safe_open
 
@@ -335,34 +338,6 @@ def _resolve_dtype(dtype, checkpoint_files, config, sharded_metadata, state_dict
         if sub_config is not None:
             sub_config.dtype = main_dtype
     return config, main_dtype
-
-
-def _get_gguf_quantizer(config, gguf_file: str, weights_only: bool):
-    from transformers.quantizers import AutoHfQuantizer
-    from transformers.quantizers.quantizer_gguf import GgufConfig
-
-    quantization_config = GgufConfig(gguf_file=gguf_file)
-    quantization_from_config = getattr(config, "quantization_config", None)
-    pre_quantized = quantization_from_config is not None and AutoHfQuantizer.supports_quant_method(
-        quantization_from_config
-    )
-    if pre_quantized:
-        config.quantization_config = AutoHfQuantizer.merge_quantization_configs(
-            quantization_from_config, quantization_config
-        )
-    else:
-        config.quantization_config = quantization_config
-    hf_quantizer = AutoHfQuantizer.from_config(config.quantization_config, pre_quantized=pre_quantized)
-    quant_method = hf_quantizer.quantization_config.quant_method
-    if getattr(quant_method, "value", quant_method) != "gguf":
-        raise ValueError(
-            "You cannot combine Quantization and loading a model from a GGUF file, try again by making sure "
-            "you did not pass a `quantization_config`."
-        )
-    hf_quantizer.validate_environment(device_map=None, weights_only=weights_only)
-    hf_quantizer.update_device_map(None)
-    config = hf_quantizer.update_attn_implementation(config)
-    return hf_quantizer, config
 
 
 def _get_dtype_plan(model, dtype: torch.dtype) -> dict:
@@ -1056,7 +1031,7 @@ def from_pretrained(
 
     hf_quantizer = None
     if gguf_file is not None:
-        hf_quantizer, config = _get_gguf_quantizer(config, gguf_file, weights_only)
+        hf_quantizer, config = get_gguf_quantizer(config, gguf_file, checkpoint_files[0], weights_only)
         hf_quantizer.read_header(checkpoint_files[0])
 
     config, dtype = _resolve_dtype(
