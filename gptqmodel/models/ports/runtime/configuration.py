@@ -1104,7 +1104,9 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
 
                 config_dict = read_gguf_config(resolved_config_file)
                 if config_dict is None:
-                    raise OSError(f"Unsupported GGUF architecture in '{resolved_config_file}'.")
+                    from transformers.modeling_gguf_pytorch_utils import load_gguf_checkpoint
+
+                    config_dict = load_gguf_checkpoint(resolved_config_file, return_tensors=False)["config"]
             else:
                 # Load config dict
                 config_dict = cls._dict_from_json_file(resolved_config_file)
@@ -1549,7 +1551,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
     def is_custom_code(cls) -> bool:
         """Return whether the current config is custom code, i.e. either code loaded from the hub, or defined in any
         user-specific module/session."""
-        return cls.is_remote_code() or not cls.__module__.startswith("transformers.")
+        return cls.is_remote_code()
 
     @classmethod
     def default_config_fields(cls):
