@@ -1235,6 +1235,46 @@ if tl is not None:
                 pack=1,
             )
             code = window & 1023
+        elif D >= 128 and B == 3 and DIRECT_WORDS:
+            # A 3-bit row is D*3/32 words: D/32 groups of three words, each
+            # holding 32 ten-bit windows. Expand the groups in registers
+            # instead of gathering D columns from the loaded words.
+            words: tl.constexpr = 3 * D // 32
+            groups: tl.constexpr = D // 32
+            base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
+            g = tl.arange(0, groups)
+            if STRIP <= 8:
+                k = tl.arange(0, 4)
+                index = g[:, None] * 3 + k[None, :]
+                index = tl.where(index < words, index, 0)
+                payload = tl.load(base[:, :, None] + index[None, :, :], valid[:, None, None], 0)
+                pair0, pair1 = tl.split(tl.reshape(payload, (token.shape[0], groups, 2, 2)))
+                w0, w2 = tl.split(pair0)
+                w1, nw = tl.split(pair1)
+            else:
+                g_next = tl.where(g < groups - 1, g + 1, 0)
+                w0 = tl.load(base + (g * 3)[None, :], valid[:, None], 0)
+                w1 = tl.load(base + (g * 3 + 1)[None, :], valid[:, None], 0)
+                w2 = tl.load(base + (g * 3 + 2)[None, :], valid[:, None], 0)
+                nw = tl.load(base + (g_next * 3)[None, :], valid[:, None], 0)
+            j = tl.arange(0, 32)
+            widx = (j * 3 // 32)[None, None, :]
+            shift = (j * 3 % 32)[None, None, :]
+            w0 = tl.broadcast_to(w0[:, :, None], (token.shape[0], groups, 32))
+            w1 = tl.broadcast_to(w1[:, :, None], (token.shape[0], groups, 32))
+            w2 = tl.broadcast_to(w2[:, :, None], (token.shape[0], groups, 32))
+            nw = tl.broadcast_to(nw[:, :, None], (token.shape[0], groups, 32))
+            lo = tl.where(widx == 0, w0, tl.where(widx == 1, w1, w2))
+            hi = tl.where(widx == 0, w1, tl.where(widx == 1, w2, nw))
+            window = tl.inline_asm_elementwise(
+                "shf.r.wrap.b32 $0, $1, $2, $3;",
+                constraints="=r,r,r,r",
+                args=[lo, hi, tl.broadcast_to(shift, lo.shape)],
+                dtype=tl.uint32,
+                is_pure=True,
+                pack=1,
+            )
+            code = tl.reshape(window & 1023, (token.shape[0], D))
         elif D == 128 or (D >= 32 and B != 3):
             words: tl.constexpr = B * D // 32
             base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
@@ -1420,12 +1460,29 @@ if tl is not None:
             pin_book = KB == 2 or VB == 2
             k = _unseal_tile(
                 KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D,
-                # Three-bit keys only win with aligned word loads when values
-                # stay at two bits; wider value presets are faster gathered.
-                KB == 4 or (KB == 3 and VB == 2), stream, pin_book, STRIP,
+                # Three-bit keys expand faster than gathering their windows,
+                # except at 64 dimensions and with four-bit values at wider
+                # heads, where the key expansion spills.
+                KB == 4 or (
+                    KB == 3 and D >= 128 and (D == 128 or VB != 4)
+                ),
+                stream, pin_book, STRIP,
             )
+            # Three-bit value expansion wins at every strip for K3V3 and wide
+            # heads, through strip 8 for K2V3 at 128 dimensions, and on short
+            # strips for K4V3.
             v = _unseal_tile(
-                VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, VB == 4,
+                VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D,
+                VB == 4 or (
+                    VB == 3
+                    and D >= 128
+                    and (
+                        D >= 256
+                        or KB == 3
+                        or STRIP <= 2
+                        or (KB == 2 and STRIP <= 8)
+                    )
+                ),
                 stream, pin_book, STRIP,
             )
         if WIDE_DOT:
