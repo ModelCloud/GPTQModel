@@ -179,10 +179,6 @@ class AllSparkAwqLinear(AWQuantLinear):
                 f"AWQ AllSpark requires in_features ({in_features}) to be divisible by "
                 f"group_size ({self.group_size})."
             )
-        if self._hip and self.requested_group_size not in (-1, in_features):
-            raise NotImplementedError(
-                "AWQ AllSpark grouped W8A16 is CUDA-only in this draft; the RDNA4 port is pending."
-            )
 
     def _apply(self, fn, recurse=True):
         """Move an FP32 checkpoint bias without narrowing its stored values."""
