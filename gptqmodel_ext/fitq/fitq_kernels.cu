@@ -509,13 +509,19 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
                                  static_cast<float>((rb >> 8) & 255u) - centre_int);
       packed.w = pair_exact<F16>(static_cast<float>((rb >> 16) & 255u) - centre_int,
                                  static_cast<float>(rb >> 24) - centre_int);
-      *reinterpret_cast<uint4*>(&wt[warp][lane >> 1][8 * (lane & 1)]) = packed;
+      // Swizzle the 8-element (16-byte) column chunks by bit 2 of the row so
+      // the MMA fragment loads from rows g and g + 4 land on disjoint banks
+      // while each 16-byte store phase still covers all 32 banks once.
+      const int wt_row = lane >> 1;
+      const int wt_chunk = (lane & 1) ^ ((wt_row >> 2) & 1);
+      *reinterpret_cast<uint4*>(&wt[warp][wt_row][8 * wt_chunk]) = packed;
     }
     warp_sync();
     const int kc = tj * kTile;
 #if defined(__HIP_PLATFORM_AMD__)
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    const Short8 a = *reinterpret_cast<const Short8*>(&wt[warp][col][half]);
+    const Short8 a = *reinterpret_cast<const Short8*>(
+        &wt[warp][col][half ^ (((col >> 2) & 1) << 3)]);
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt) {
       const int m = m_base + mt * kTokTile + col;
@@ -531,10 +537,11 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
     }
 #endif
 #else
-    const uint32_t a0 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][2 * tq]);
-    const uint32_t a1 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][2 * tq]);
-    const uint32_t a2 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][2 * tq + 8]);
-    const uint32_t a3 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][2 * tq + 8]);
+    const int wt_swz = ((g >> 2) & 1) * 8;
+    const uint32_t a0 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][wt_swz + 2 * tq]);
+    const uint32_t a1 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][wt_swz + 2 * tq]);
+    const uint32_t a2 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][(wt_swz ^ 8) + 2 * tq]);
+    const uint32_t a3 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][(wt_swz ^ 8) + 2 * tq]);
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt) {
       const int m = m_base + mt * kTokTile + g;
