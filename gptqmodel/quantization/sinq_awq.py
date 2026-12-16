@@ -32,7 +32,7 @@ from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
 from .awq.search import candidate_scales as awq_scale_candidates
 from .config import SINQConfig, clone_weight_only_config_for_module
-from .sinq import SINQ, _kurtosis, apply_sinq_scale
+from .sinq import SINQ, _kurtosis_tensor, apply_sinq_scale
 
 
 # A-SINQ calibrates both projection layouts the weight-only looper quantizes.
@@ -91,14 +91,14 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
     return torch.cat((weight_mean([prefix], effective), weight_mean([suffix], -1))).float()
 
 
-def _candidate_step_error(
+def _candidate_step_error_tensor(
     weight: torch.Tensor,
     x_mean: torch.Tensor,
     scale: torch.Tensor,
     group_size: int,
     maxq: int,
-) -> float:
-    """Rank one A-SINQ candidate without running the affine fit.
+) -> torch.Tensor:
+    """Score one A-SINQ candidate on its device without running the affine fit.
 
     The proxy is the AWQ activation-weighted quantization-step variance.  It
     folds the candidate scale, measures the affine grid step of every group,
@@ -106,6 +106,9 @@ def _candidate_step_error(
     captured per-channel activation magnitude.  It is only a ranking
     heuristic: the selected candidates are always scored with the real
     quantizer before one is chosen.
+
+    Returning a scalar tensor keeps candidate ranking on the device. Reading
+    the value back to the host happens once, after the grid is ranked.
     """
 
     folded = torch.empty_like(weight, dtype=torch.result_type(weight, scale), memory_format=torch.contiguous_format)
@@ -135,9 +138,19 @@ def _candidate_step_error(
     if remainder:
         step = (tail_max.to(score_dtype) - tail_min) / maxq
         numerator = numerator + step.square().sum() * column_weight[full_width:].sum()
-    return float(numerator / (12.0 * out_features * in_features))
+    return numerator / (12.0 * out_features * in_features)
 
 
+def _candidate_step_error(
+    weight: torch.Tensor,
+    x_mean: torch.Tensor,
+    scale: torch.Tensor,
+    group_size: int,
+    maxq: int,
+) -> float:
+    """Return the scalar proxy score for one A-SINQ candidate."""
+
+    return float(_candidate_step_error_tensor(weight, x_mean, scale, group_size, maxq).item())
 
 def _top_candidates(
     weight: torch.Tensor,
@@ -149,12 +162,16 @@ def _top_candidates(
 ) -> List[int]:
     """Return the ascending grid indices of the proxy's top ``topk`` candidates."""
 
-    ranked = [
-        (_candidate_step_error(weight, x_mean, scale, group_size, maxq), index)
-        for index, scale in enumerate(candidates)
-    ]
-    ranked.sort(key=lambda item: (item[0], item[1]))
-    return sorted(index for _, index in ranked[: min(topk, len(candidates))])
+    if not candidates:
+        return []
+    scores = torch.stack([
+        _candidate_step_error_tensor(weight, x_mean, scale, group_size, maxq)
+        for scale in candidates
+    ])
+    # The proxy accumulates in FP64 on CPU/CUDA, so a stable sort preserves
+    # exact tie order without narrowing the scores to a 32-bit top-k key.
+    ranked = torch.sort(scores, stable=True).indices[: min(topk, len(candidates))]
+    return torch.sort(ranked, stable=True).values.tolist()
 
 
 @torch.inference_mode()
@@ -199,7 +216,11 @@ def compute_sinq_awq_scale(
 
     absolute = flat.abs()
     low_weight, high_weight = weight.aminmax()
-    activation_peak, weight_peak = torch.stack((absolute.amax(), torch.maximum(low_weight.abs(), high_weight.abs()))).tolist()
+    activation_peak, weight_peak, kurtosis = torch.stack((
+        absolute.amax(),
+        torch.maximum(low_weight.abs(), high_weight.abs()),
+        _kurtosis_tensor(weight),
+    )).tolist()
     peak_product = activation_peak * weight_peak
     fp32 = torch.finfo(torch.float32)
     # Reserve room for both projections' residuals and their squared sum.
@@ -231,15 +252,16 @@ def compute_sinq_awq_scale(
     codebook = qcfg.codebook != "uniform"
     task = SINQ(linear, qcfg, replay_stored_codebook_scale=codebook)
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
-    kurtosis = _kurtosis(weight)
+    weight_finite = torch.isfinite(weight).all()
 
-    def score(scale: Optional[torch.Tensor]) -> float:
+    def score(scale: Optional[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         tiles = task._quantize_tensor(
             weight,
             linear.weight.dtype,
             awq_scale=scale,
             kurtosis=kurtosis,
             group_size=group_size,
+            validate=False,
         )
         effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
         with torch.autocast(device_type=weight.device.type, enabled=False):
@@ -250,8 +272,18 @@ def compute_sinq_awq_scale(
             stored = tiles.scale.to(torch.float16)
             valid = (torch.isfinite(stored) & (stored > 0)).all()
             error = torch.where(valid, error, float("inf"))
+        fit_valid = (
+            torch.isfinite(tiles.replay).all()
+            & torch.isfinite(tiles.scale).all()
+            & torch.isfinite(tiles.zero).all()
+            & torch.isfinite(tiles.sinq_scale).all()
+            & (tiles.sinq_scale > 0).all()
+            & weight_finite
+        )
+        if scale is not None:
+            fit_valid = fit_valid & torch.isfinite(scale).all() & (scale > 0).all()
         del tiles, effective
-        return float(error.item())
+        return error, fit_valid
 
     if search not in ("full", "two-stage"):
         raise ValueError(
@@ -282,14 +314,44 @@ def compute_sinq_awq_scale(
 
     # Plain SINQ is a candidate so the calibration pass can never pick a
     # scale that scores worse than the calibration-free path.
-    best_error = score(None)
-    best_scale: Optional[torch.Tensor] = None
+    plain_error, plain_valid = score(None)
+    errors = [plain_error]
+    candidate_valid = torch.ones((), dtype=torch.bool, device=weight.device)
     for index in selected:
-        scale = candidates[index]
-        value = score(scale)
+        value, valid = score(candidates[index])
+        errors.append(value)
+        candidate_valid = candidate_valid & valid
+
+    # Transfer the scores and fit-validity flags together: one host sync for
+    # the whole search instead of one per candidate.
+    errors_tensor = torch.stack(errors)
+    payload = torch.cat((
+        torch.stack((plain_valid, candidate_valid)).to(errors_tensor.dtype),
+        errors_tensor,
+    )).cpu().tolist()
+    if payload[0] == 0.0:
+        raise ValueError(
+            "SINQ fit produced non-finite values or a non-positive column scale."
+        )
+    if payload[1] == 0.0:
+        raise ValueError(
+            "SINQ A-SINQ scale fold produced non-finite values or a "
+            "non-positive column scale; awq_scale is outside the "
+            "representable range."
+        )
+    values = payload[2:]
+    best_error = values[0]
+    best_index = 0
+    for offset, value in enumerate(values[1:], start=1):
         if value < best_error:
             best_error = value
-            best_scale = scale.detach().to(device="cpu", dtype=torch.float32)
+            best_index = offset
+    if best_index == 0:
+        best_scale: Optional[torch.Tensor] = None
+    else:
+        best_scale = candidates[selected[best_index - 1]].detach().to(
+            device="cpu", dtype=torch.float32
+        )
 
     return best_scale, best_error * (activation_unit * weight_unit) ** 2
 
