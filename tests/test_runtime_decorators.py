@@ -106,14 +106,32 @@ def test_fusion_strips_the_framework_decorators():
     assert _parent_template(_FrameworkDecoratedParent.forward, ("q", "k", "v")) is not None
 
 
-def test_supported_forward_wrappers_cover_package_and_framework_decorators():
+def test_forward_wrapper_callback_covers_package_and_framework_decorators():
     from gptqmodel.models.ports.runtime import decorators
 
-    codes = {code for code, _ in decorators.supported_forward_wrappers()}
-    assert deprecate_kwarg("_deprecated", "0")(lambda: None).__code__ in codes
-    assert can_return_tuple(lambda self: None).__code__ in codes
-    assert framework_deprecate_kwarg("_deprecated", "0")(lambda: None).__code__ in codes
-    assert framework_can_return_tuple(lambda self: None).__code__ in codes
+    assert decorators.forward_wrapper_callback(
+        deprecate_kwarg("_deprecated", "0")(lambda: None)
+    ) == "func"
+    assert decorators.forward_wrapper_callback(can_return_tuple(lambda self: None)) == "func"
+    assert decorators.forward_wrapper_callback(
+        framework_deprecate_kwarg("_deprecated", "0")(lambda: None)
+    ) == "func"
+    assert decorators.forward_wrapper_callback(
+        framework_can_return_tuple(lambda self: None)
+    ) == "func"
+    assert decorators.forward_wrapper_callback(lambda: None) is None
+
+
+def test_runtime_decorators_do_not_import_transformers():
+    path = Path("gptqmodel/models/ports/runtime/decorators.py")
+    tree = ast.parse(path.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("transformers"):
+            raise AssertionError(f"{path} imports {node.module}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("transformers"):
+                    raise AssertionError(f"{path} imports {alias.name}")
 
 
 def test_fusion_does_not_import_transformers():

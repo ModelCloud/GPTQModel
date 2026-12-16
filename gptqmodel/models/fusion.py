@@ -35,7 +35,7 @@ from ..utils.torch import dynamo_is_compiling
 from ._const import DEVICE, normalize_device
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
-from .ports.runtime.decorators import supported_forward_wrappers
+from .ports.runtime.decorators import forward_wrapper_callback
 
 
 _FIELDS = (
@@ -46,8 +46,6 @@ _FIELDS = (
 _TENSORS = ("qweight", "qzeros", "scales", "bias", "g_idx", "g_idx_sort_indices")
 _SHARED_OPERANDS = (("qweight", 1), ("qzeros", 1), ("scales", 1), ("bias", 0))
 
-
-_FORWARD_WRAPPERS = supported_forward_wrappers()
 
 
 def _set_operand(module, name, tensor):
@@ -92,11 +90,12 @@ def _parent_template(forward, names):
     """Find the parent body and rewrite only its declared projection calls."""
     original = forward
     wrappers = []
-    for code, callback in _FORWARD_WRAPPERS:
-        if original.__code__ is not code:
-            continue
+    while True:
+        callback = forward_wrapper_callback(original)
+        if callback is None:
+            break
         inner = getattr(original, "__wrapped__", None)
-        cells = dict(zip(code.co_freevars, original.__closure__ or ()))
+        cells = dict(zip(original.__code__.co_freevars, original.__closure__ or ()))
         cell = cells.get(callback)
         # The wrapper must dispatch to the advertised function.
         if not isinstance(inner, FunctionType) or cell is None or cell.cell_contents is not inner:
