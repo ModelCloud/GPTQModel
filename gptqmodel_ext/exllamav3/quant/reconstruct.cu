@@ -37,9 +37,15 @@ void reconstruct_kernel
     FragB frag[2];
     dq_dispatch<K, cb, half_k>(s_packed[warp_id], lane_id * 8, frag[0], frag[1]);
 
-    // Shuffle from tensor core layout to row major tile
-//    __shared__ half tile[16 * 8 * 16];
-    __shared__ half2 tile[16][8][8];
+    // Shuffle from tensor core layout to row major tile. A row is 64 half2
+    // (16 rows x 64 = 1024 half2); pad it to 68 half2 so the four rows
+    // written by each lane group land on distinct banks, while keeping
+    // every 4-half2 (int4) row group 16-byte aligned. The padded layout
+    // pays extra address arithmetic, which loses on the shortest K=1/2
+    // dequant paths where the tile copy dominates; keep the compact layout
+    // there and pad for K >= 3.
+    constexpr int kTileRowStride = (K >= 3) ? 68 : 64;
+    __shared__ __align__(16) half2 tile[16 * kTileRowStride];
 
     // __activemask() is the active-lane set with the right width on both CUDA
     // and HIP (a 32-bit literal fails HIP's 64-bit shuffle-mask static_assert).
@@ -64,23 +70,26 @@ void reconstruct_kernel
         int r3 = r0 + 9;
         int c0 = lane_id / 8;
         int c1 = c0 + 4;
-        tile[r0][warp_id][c0] = m0;
-        tile[r1][warp_id][c0] = m1;
-        tile[r2][warp_id][c0] = m2;
-        tile[r3][warp_id][c0] = m3;
-        tile[r0][warp_id][c1] = m4;
-        tile[r1][warp_id][c1] = m5;
-        tile[r2][warp_id][c1] = m6;
-        tile[r3][warp_id][c1] = m7;
+        const int base = r0 * kTileRowStride + warp_id * 8 + c0;
+        constexpr int kRow = kTileRowStride;
+        constexpr int kHalf = 4;
+        tile[base] = m0;
+        tile[base + kRow] = m1;
+        tile[base + 8 * kRow] = m2;
+        tile[base + 9 * kRow] = m3;
+        tile[base + kHalf] = m4;
+        tile[base + kRow + kHalf] = m5;
+        tile[base + 8 * kRow + kHalf] = m6;
+        tile[base + 9 * kRow + kHalf] = m7;
     }
     __syncthreads();
 
     // Store unpacked tile
     int r = t / 16;
     int c = t % 16;
-    int4* tile_int4 = (reinterpret_cast<int4*> (tile));
+    int4* tile_int4 = reinterpret_cast<int4*>(tile);
     int4* out_int4 = ((int4*) g_unpacked) + ((int64_t) k * 16 + r) * 2 * blocks_n + n * 2 + c;
-    *out_int4 = tile_int4[t];
+    *out_int4 = tile_int4[t + r * (kTileRowStride / 4 - 16)];
 }
 
 #define __(i, cb) reconstruct_kernel<i, cb>
