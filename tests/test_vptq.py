@@ -1814,6 +1814,27 @@ def test_vptq_rejects_nonfinite_weight(bad_value):
         quantizer.quantize_weight(weight, hessian)
 
 
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), -float("inf")])
+def test_vptq_rejects_nonfinite_hessian(bad_value):
+    """Non-finite calibration Hessians must fail instead of silently falling back."""
+
+    weight = torch.randn(8, 16)
+    hessian = torch.eye(16, dtype=torch.float64)
+    hessian[0, 1] = bad_value
+    hessian[1, 0] = bad_value
+    qcfg = VPTQConfig(
+        num_centroids=[-1, 16],
+        vector_lens=[-1, 4],
+        kmeans_iters=2,
+        enable_norm=False,
+        enable_perm=False,
+    )
+    quantizer = build_quantizer(weight, qcfg)
+
+    with pytest.raises(ValueError, match="Hessian contains non-finite values"):
+        quantizer.quantize_weight(weight, hessian)
+
+
 @pytest.mark.parametrize(
     ("field", "message"),
     [
