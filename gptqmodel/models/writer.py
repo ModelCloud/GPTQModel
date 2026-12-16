@@ -18,7 +18,6 @@ from typing import Any, Dict, List, Optional, Union
 
 import pcre
 import torch
-from transformers.dynamic_module_utils import custom_object_save
 
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
@@ -104,6 +103,7 @@ from ..utils.model_dequant import (
     _correct_legacy_int3_qzeros,
     _revert_gptq_v1_qzeros_correction,
 )
+from ..utils.remote_code import custom_object_save
 from ..utils.safe import safetensors_save_file as save_file
 from ..utils.sharding import parse_max_shard_size as _parse_max_shard_size
 from ..utils.tied_weights import (
