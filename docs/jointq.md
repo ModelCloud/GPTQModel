@@ -131,7 +131,7 @@ and `H~ = H + n * lambda * R`. GPTQ capture stores `H_gptq = 2 H / n`.
    scale
 
    ```text
-   sigma = (a_t H~ r_t^T) / (a_t H~ a_t^T),
+   sigma = max(a_t H~ r_t^T, 0) / (a_t H~ a_t^T),
    ```
 
    where `r_t` is the residual left by the other groups. The search accepts
@@ -145,8 +145,9 @@ and `H~ = H + n * lambda * R`. GPTQ capture stores `H_gptq = 2 H / n`.
    ```
 
    and zero for inactive groups. Singular or FP16-unrepresentable rows are
-   retried with diagonal damping; a row that still fails keeps its previous
-   scale. A candidate is installed only when it lowers that row's objective.
+   retried with diagonal damping. A nonpositive active scale is also rejected:
+   the row is retried damped and, if it still fails, keeps its previous scales.
+   A candidate is installed only when it lowers that row's objective.
 4. **Candidate selection.** Both candidates are refit with step 3 and compared
    per output row on the exact row objective. The clipping candidate wins ties.
 5. **Local search (Algorithm 1).** Groups are visited in order. Each group runs
@@ -165,13 +166,14 @@ and `H~ = H + n * lambda * R`. GPTQ capture stores `H_gptq = 2 H / n`.
    FP32 arithmetic, `round((W + zero * scale) / scale)`. JointQ reconstructs
    replay weights using the FP16 scales that packing stores. Zero-scale groups
    use the fixed zero code and a scale of `2**-24`. Groups with unstorable
-   scales use their GPTQ candidate. For FP16 replay, scale rounding respects
-   the finite range of the selected codes.
+   or nonpositive scales use their GPTQ candidate. For FP16 replay, scale
+   rounding respects the finite range of the selected codes.
 
-Scales may be negative: the paper allows `s_t` in the reals (Section 3.1), and
-the GPTQ layout stores them as FP16 and applies them multiplicatively. The
-Torch, Marlin and TritonV2 kernels were exercised with a negative scale and
-match the same dequantized reference as with a positive scale.
+The paper allows `s_t` in the reals (Section 3.1), but the symmetric GPTQ grid
+and its packer require finite, strictly positive scales. JointQ therefore
+solves the nonnegative restriction of each best-response scale, rejects
+nonpositive active entries from the joint system, and falls back to the GPTQ
+scale when a candidate cannot be stored as a positive FP16 value.
 
 ### Integer-search execution
 

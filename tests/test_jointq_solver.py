@@ -131,6 +131,30 @@ def test_integer_search_follows_algorithm_2_on_the_separation_instance():
             assert best_response_error(neighbor) >= error - 1e-12
 
 
+def test_integer_search_restricts_scale_to_nonnegative_values():
+    zero, max_code = 8.0, 15
+    hessian = torch.eye(2, dtype=torch.float64)
+    codes = torch.zeros((1, 2), dtype=torch.int64)
+    # The codes are at the lower bound, so only +1 moves are possible. With a
+    # positive projection each move keeps the unconstrained scale negative;
+    # the nonnegative constraint must reject them.
+    energy = torch.tensor([[2.0, 3.0]], dtype=torch.float64)
+
+    out_codes, sigma = _integer_search(
+        energy,
+        codes.clone(),
+        hessian,
+        zero=zero,
+        max_code=max_code,
+        tolerance=1e-12,
+        stall_fraction=0.1,
+        iteration_cap=20,
+    )
+
+    assert torch.equal(out_codes, codes)
+    assert sigma.item() == 0.0
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_scale_solver_retries_only_unsolved_rows(device):
     if device == "cuda" and not torch.cuda.is_available():
@@ -140,7 +164,9 @@ def test_scale_solver_retries_only_unsolved_rows(device):
     rhs = torch.full((64, 4), 2.0, device=device, dtype=torch.float64)
     rhs[-1, -1] = 0
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
-        value, solved = _solve_scales(gram, rhs, scale_bound=4.0)
+        active = torch.ones_like(rhs, dtype=torch.bool)
+        active[-1, -1] = False
+        value, solved = _solve_scales(gram, rhs, scale_bound=4.0, active=active)
     assert solved.all()
     expected = rhs.clone()
     expected[-1] /= 1.01
@@ -172,6 +198,26 @@ def test_solve_scales_uses_the_exact_solution_and_damps_failures():
     assert torch.isfinite(unsolved).all()
 
 
+def test_solve_scales_rejects_nonpositive_active_solutions():
+    gram = torch.eye(2, dtype=torch.float64).unsqueeze(0)
+
+    negative, solved = _solve_scales(
+        gram, torch.tensor([[1.0, -2.0]], dtype=torch.float64), scale_bound=65504.0
+    )
+    assert not bool(solved.any())
+    assert torch.isfinite(negative).all()
+
+    # An inactive group is allowed to solve to zero.
+    value, solved = _solve_scales(
+        gram,
+        torch.tensor([[1.0, 0.0]], dtype=torch.float64),
+        scale_bound=65504.0,
+        active=torch.tensor([[True, False]]),
+    )
+    assert bool(solved.all())
+    assert value.tolist() == [[1.0, 0.0]]
+
+
 def test_joint_scale_solve_matches_the_closed_form_for_active_groups():
     torch.manual_seed(3)
     weight = torch.randn(4, 6, dtype=torch.float64)
@@ -200,7 +246,12 @@ def test_joint_scale_solve_matches_the_closed_form_for_active_groups():
             continue
         gram = A @ hessian @ A.T
         expected = torch.linalg.solve(gram, (A @ hessian @ weight[row]))
-        assert torch.allclose(new_scales[row], expected, atol=1e-8)
+        if bool((expected > 0).all()):
+            assert torch.allclose(new_scales[row], expected, atol=1e-8)
+        else:
+            # The positive-scale constraint rejects the unconstrained solution
+            # and keeps the row's previous scales.
+            torch.testing.assert_close(new_scales[row], scales[row], rtol=0, atol=0)
 
     reconstruction = _dequantize(codes, new_scales, zero, plan)
     phi = _row_objectives(weight, reconstruction, hessian)
@@ -221,6 +272,28 @@ def test_joint_scale_solve_zeros_inactive_groups():
     assert new_scales[0, 1].item() == 0.0
     reconstruction = _dequantize(codes, new_scales, 8.0, plan)
     assert reconstruction[0, 2].item() == 0.0 and reconstruction[0, 3].item() == 0.0
+
+
+def test_joint_scale_solve_keeps_previous_scale_for_negative_solution():
+    weight = torch.tensor([[1.0, -2.0]], dtype=torch.float64)
+    hessian = torch.eye(2, dtype=torch.float64)
+    plan = _build_group_plan(torch.tensor([0, 0], dtype=torch.int32), 1)
+    codes = torch.tensor([[9, 9]], dtype=torch.int64)
+    scales = torch.tensor([[0.5]], dtype=torch.float64)
+
+    new_scales, _ = _joint_scale_solve(
+        weight,
+        codes,
+        scales,
+        hessian,
+        plan,
+        8.0,
+        tolerance=1e-12,
+        nsamples=1,
+        scale_bound=65504.0,
+    )
+
+    torch.testing.assert_close(new_scales, scales, rtol=0, atol=0)
 
 
 def test_clip_candidate_maps_the_largest_entry_to_the_last_level():
@@ -387,6 +460,31 @@ def test_finalize_storage_pins_zero_scale_groups_and_keeps_fp16_representable():
     _scales_for_storage(out_scales, name="test")
 
 
+def test_finalize_storage_falls_back_from_negative_scale():
+    plan = _build_group_plan(torch.tensor([0, 0, 1, 1], dtype=torch.int32), 2)
+    codes = torch.tensor([[8, 9, 3, 4]], dtype=torch.int64)
+    scales = torch.tensor([[-0.25, 0.5]], dtype=torch.float32)
+    fallback_codes = torch.tensor([[8, 9, 8, 8]], dtype=torch.int64)
+    fallback_scales = torch.tensor([[0.5, 0.25]], dtype=torch.float32)
+
+    out_codes, out_scales = JointQ._finalize_storage(
+        codes, scales, fallback_codes, fallback_scales, plan, 8.0
+    )
+
+    assert out_scales.tolist() == [[0.5, 0.5]]
+    assert out_codes.tolist() == [[8, 9, 3, 4]]
+
+    with pytest.raises(ValueError, match="fallback scales"):
+        JointQ._finalize_storage(
+            codes,
+            scales,
+            fallback_codes,
+            torch.tensor([[0.0, 0.25]], dtype=torch.float32),
+            plan,
+            8.0,
+        )
+
+
 def _run_quantizer(cls, linear, qcfg, batches):
     named = NamedModule(linear, "proj", "model.layers.0.proj", 0)
     task = cls(named, qcfg)
@@ -475,6 +573,44 @@ def test_jointq_beats_gptq_on_the_calibration_objective_and_packs_consistently()
     scale_cols = plan.expand(scales.float())
     packer = torch.round((jointq_result[0].float() + 8.0 * scale_cols) / scale_cols).clamp_(0, 15)
     assert torch.equal(packer.to(torch.int64), codes)
+
+
+def test_jointq_mixed_column_scales_stay_positive_and_pack():
+    generator = torch.Generator().manual_seed(0)
+    rows, columns = 16, 64
+    weight = torch.randn(rows, columns, generator=generator) * torch.logspace(-2, 2, columns)
+    samples = torch.randn(96, columns, generator=generator)
+    linear = torch.nn.Linear(columns, rows, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    config = GPTQConfig(
+        bits=4,
+        group_size=16,
+        sym=True,
+        desc_act=False,
+        offload_to_disk=False,
+        jointq=JointQConfig(device="cpu", dtype="float32", max_passes=2),
+    )
+
+    _, (replay, scales, zeros, g_idx, *_) = _run_quantizer(
+        JointQ, linear, config, [samples]
+    )
+
+    assert bool(torch.isfinite(scales).all())
+    assert bool((scales > 0).all())
+    with torch.no_grad():
+        linear.weight.copy_(replay)
+    packed = TorchLinear(
+        bits=4,
+        group_size=16,
+        sym=True,
+        desc_act=False,
+        in_features=columns,
+        out_features=rows,
+        bias=False,
+        format=FORMAT.GPTQ_V2,
+    )
+    packed.pack_original(linear, scales, zeros, g_idx)
 
 
 def test_jointq_regularization_uses_normalized_hessian_units():
@@ -773,7 +909,11 @@ def _integer_search_reference(
     cache = work @ hessian_block
     beta = (work * group_energy).sum(dim=1)
     gamma = (work * cache).sum(dim=1)
-    kappa = torch.where(gamma > tolerance, beta.square() / gamma, torch.zeros_like(beta))
+    kappa = torch.where(
+        gamma > tolerance,
+        beta.clamp_min(0.0).square() / gamma.clamp_min(tolerance),
+        torch.zeros_like(beta),
+    )
     diag = hessian_block.diagonal()
     cap = int(iteration_cap) if iteration_cap else 10 * size
     iterations = 0
@@ -784,7 +924,7 @@ def _integer_search_reference(
         ok_plus = (codes < max_code) & (gamma_plus > tolerance)
         kappa_plus = torch.where(
             ok_plus,
-            beta_plus.square() / gamma_plus.clamp_min(tolerance),
+            beta_plus.clamp_min(0.0).square() / gamma_plus.clamp_min(tolerance),
             torch.zeros_like(beta_plus),
         )
         beta_minus = beta.unsqueeze(1) - group_energy
@@ -792,7 +932,7 @@ def _integer_search_reference(
         ok_minus = (codes > 0) & (gamma_minus > tolerance)
         kappa_minus = torch.where(
             ok_minus,
-            beta_minus.square() / gamma_minus.clamp_min(tolerance),
+            beta_minus.clamp_min(0.0).square() / gamma_minus.clamp_min(tolerance),
             torch.zeros_like(beta_minus),
         )
         best_plus, index_plus = kappa_plus.max(dim=1)
@@ -834,7 +974,11 @@ def _integer_search_reference(
     cache = work @ hessian_block
     beta = (work * group_energy).sum(dim=1)
     gamma = (work * cache).sum(dim=1)
-    sigma = torch.where(gamma > tolerance, beta / gamma, torch.zeros_like(beta))
+    sigma = torch.where(
+        (gamma > tolerance) & (beta > 0),
+        beta / gamma,
+        torch.zeros_like(beta),
+    )
     return codes, sigma, iterations
 
 
@@ -875,15 +1019,15 @@ def test_integer_search_batches_host_synchronization(monkeypatch):
 
     torch.manual_seed(20261214)
     rows, size = 256, 128
-    energy = torch.randn(rows, size, device="cuda", dtype=torch.float64)
-    codes = torch.randint(0, 16, (rows, size), device="cuda", dtype=torch.int64)
+    energy = torch.randn(rows, size, device="cuda", dtype=torch.float64).abs()
+    codes = torch.full((rows, size), 8, device="cuda", dtype=torch.int64)
     hessian = torch.randn(size, size, device="cuda", dtype=torch.float64)
     hessian = hessian @ hessian.T / size
     kwargs = {
         "zero": 8.0,
         "max_code": 15,
         "tolerance": 1e-12,
-        "stall_fraction": 0.1,
+        "stall_fraction": 1.0,
         "iteration_cap": 10 * size,
     }
 
