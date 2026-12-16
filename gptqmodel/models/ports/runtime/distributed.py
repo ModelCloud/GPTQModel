@@ -1,20 +1,40 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned configuration for native distributed loading.
+"""Package-owned configuration and mesh preparation for native distributed loading.
 
-The framework distributed mixin consumes these fields by attribute access when
-it prepares a device mesh and resolves tensor, expert and FSDP plans.
+The framework distributed mixin still applies the tensor, expert, pipeline and
+FSDP plans; the configuration, mesh creation and ``prepare_distribute_model``
+entry point are package-owned.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import warnings
 from dataclasses import asdict, dataclass
-from typing import Literal
+from datetime import timedelta
+from typing import TYPE_CHECKING, Literal
 
 from .import_utils import is_torch_greater_or_equal
+from .logging import get_logger
+
+
+if TYPE_CHECKING:
+    import torch
+
+
+logger = get_logger(__name__)
+
+_DISTRIBUTED_BACKEND_MAP = {
+    "cuda": "nccl",
+    "cpu": "gloo",
+    "xpu": "xccl",
+    "hpu": "hccl",
+    "neuron": "neuron",
+    "tpu": "tpu_dist",
+}
 
 
 def _distributed_rank() -> int:
@@ -147,4 +167,181 @@ class DistributedConfig:
         return f"{self.__class__.__name__} {self.to_json_string()}"
 
 
-__all__ = ["DistributedConfig"]
+def get_distributed_backend(device_type: str) -> str:
+    """Return the ``torch.distributed`` backend for ``device_type``."""
+    try:
+        return _DISTRIBUTED_BACKEND_MAP[device_type]
+    except KeyError:
+        raise ValueError(f"No distributed backend found for device type '{device_type}'") from None
+
+
+def _current_device_type() -> str:
+    import torch
+
+    return torch._C._get_accelerator().type
+
+
+def _bind_local_device(device_type: str, local_rank: int) -> torch.device:
+    """Bind this process to its accelerator and return the device (no binding on CPU)."""
+    import torch
+
+    if device_type == "cpu":
+        return torch.device(device_type)
+    # torch_tpu gives each process a single chip, always at index 0
+    device_index = torch.accelerator.current_device_index() if device_type == "tpu" else local_rank
+    torch.accelerator.set_device_index(device_index)
+    return torch.device(device_type, device_index)
+
+
+def _ensure_torch_distributed(device_type: str | None = None) -> None:
+    """Initialize ``torch.distributed`` if it is not already initialized."""
+    import torch
+
+    if torch.distributed.is_initialized():
+        return
+    if device_type is None:
+        device_type = _current_device_type()
+    if device_type == "mps":
+        logger.warning_once(
+            "PyTorch's built-in DeviceMesh/DTensor stack does not support an MPS mesh. Falling back to CPU."
+        )
+        device_type = "cpu"
+    try:
+        rank = int(os.environ["RANK"])
+        local_rank = int(os.environ["LOCAL_RANK"])
+        world_size = int(os.environ["WORLD_SIZE"])
+        backend = get_distributed_backend(device_type)
+
+        # Bind the accelerator before init so the process group is created with a
+        # device_id, otherwise collectives like barrier() warn (and may spin up an
+        # extra NCCL comm) about the missing device binding.
+        device = _bind_local_device(device_type, local_rank)
+        # Only pass device_id to backends that support communicator splitting, for now we limit
+        # it to NCCL: a bound device makes DeviceMesh create its subgroups with `split_group`,
+        # which fails on backends without split support (e.g. Neuron).
+        device_id = device if backend == "nccl" else None
+        torch.distributed.init_process_group(
+            backend=backend,
+            rank=rank,
+            world_size=world_size,
+            device_id=device_id,
+            # Sharded loading takes tens of minutes with high rank skew; the default 10-minute watchdog is too short
+            timeout=timedelta(hours=2),
+        )
+    except Exception as e:
+        raise OSError(
+            "We tried to initialize torch.distributed for you, but it failed. Make "
+            "sure you init torch distributed in your script to use distributed training."
+        ) from e
+
+
+class DistributedDeviceMesh:
+    """Device meshes for dense and expert parameters.
+
+    Dense layers use ``(pp, dp_replicate, fsdp, tp)`` while experts use
+    ``(pp, dp_replicate, efsdp, ep)``. Both views cover the same ranks.
+    """
+
+    def __init__(self, dense_mesh, expert_mesh):
+        self._dense_mesh = dense_mesh
+        self._expert_mesh = expert_mesh
+        self._unit_meshes = {}
+
+    def get_mesh(self, dims: str | tuple[str, ...]):
+        """Select expert axes for ``ep``/``efsdp``, otherwise dense axes."""
+        dims = (dims,) if isinstance(dims, str) else dims
+        mesh = self._expert_mesh if "ep" in dims or "efsdp" in dims else self._dense_mesh
+        return mesh[dims]
+
+    def get_unit_mesh(self, unit_number: int):
+        """Return a 2-D ``(units, replicas)`` view of the ``tp`` mesh."""
+        from torch.distributed.device_mesh import DeviceMesh
+
+        tp_mesh = self.get_mesh("tp")
+        groups = math.gcd(unit_number, tp_mesh.size())
+        if groups not in self._unit_meshes:
+            self._unit_meshes[groups] = DeviceMesh(
+                device_type=tp_mesh.device_type,
+                mesh=tp_mesh.mesh.reshape(groups, tp_mesh.size() // groups),
+                mesh_dim_names=["tp", "unit_replicate"],
+            )
+        return self._unit_meshes[groups]
+
+
+def initialize_distributed_mesh(
+    distributed_config: DistributedConfig,
+) -> tuple[torch.device | None, DistributedDeviceMesh | None]:
+    """Create a device mesh containing every configured parallel dimension."""
+    import torch
+
+    mesh_shape = (
+        distributed_config.pp_size,
+        distributed_config.dp_replicate_size,
+        distributed_config.fsdp_size,
+        distributed_config.tp_size,
+    )
+    if mesh_shape == (1, 1, 1, 1):
+        return None, None
+
+    device_type = _current_device_type()
+    if distributed_config.tp_size > 1 and device_type == "mps":
+        raise RuntimeError("Tensor parallelism is not supported on MPS devices.")
+
+    _ensure_torch_distributed(device_type)
+    world_size = torch.distributed.get_world_size()
+    expected_world_size = math.prod(mesh_shape)
+    if expected_world_size != world_size:
+        raise RuntimeError(
+            f"The parallel mesh requires {expected_world_size} processes, but world_size is {world_size}."
+        )
+
+    device_map = _bind_local_device(device_type, int(os.environ.get("LOCAL_RANK", 0)))
+
+    dense_mesh = torch.distributed.init_device_mesh(
+        device_type,
+        mesh_shape,
+        mesh_dim_names=("pp", "dp_replicate", "fsdp", "tp"),
+    )
+    expert_mesh = torch.distributed.init_device_mesh(
+        device_type,
+        (
+            distributed_config.pp_size,
+            distributed_config.dp_replicate_size,
+            distributed_config.efsdp_size,
+            distributed_config.ep_size,
+        ),
+        mesh_dim_names=("pp", "dp_replicate", "efsdp", "ep"),
+    )
+    return device_map, DistributedDeviceMesh(dense_mesh, expert_mesh)
+
+
+def prepare_distribute_model(
+    distributed_config: DistributedConfig | dict | None,
+    device_map=None,
+) -> tuple[DistributedConfig | None, object, DistributedDeviceMesh | None]:
+    """Validate the distributed config and create its device mesh."""
+    if distributed_config is None:
+        return None, device_map, None
+
+    if isinstance(distributed_config, dict):
+        distributed_config = DistributedConfig.from_dict(distributed_config)
+
+    if distributed_config.tp_size == 1 and distributed_config.dp_size == 1 and distributed_config.pp_size == 1:
+        return distributed_config, device_map, None
+
+    if distributed_config.tp_size > 1 and device_map is not None:
+        raise ValueError("Tensor parallelism and `device_map` are mutually exclusive.")
+    if distributed_config.dp_size > 1 and not is_torch_greater_or_equal("2.8"):
+        raise OSError("FSDP2 requires `torch>=2.8` (distributed checkpoint save/load).")
+
+    device_map, mesh_manager = initialize_distributed_mesh(distributed_config)
+    return distributed_config, device_map, mesh_manager
+
+
+__all__ = [
+    "DistributedConfig",
+    "DistributedDeviceMesh",
+    "get_distributed_backend",
+    "initialize_distributed_mesh",
+    "prepare_distribute_model",
+]

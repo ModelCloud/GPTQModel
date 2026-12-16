@@ -130,6 +130,118 @@ def test_framework_distributed_mixin_accepts_package_config():
     assert mesh_manager is None
 
 
+def test_prepare_distribute_model_single_rank_matches_framework():
+    from transformers.distributed.mixin import DistributedMixin
+
+    assert runtime_distributed.prepare_distribute_model(None) == (None, None, None)
+
+    config = DistributedConfig()
+    sentinel = {"": "cpu"}
+    assert runtime_distributed.prepare_distribute_model(config, sentinel) == (config, sentinel, None)
+    assert DistributedMixin.prepare_distribute_model(config, sentinel) == (config, sentinel, None)
+
+    converted, device_map, mesh_manager = runtime_distributed.prepare_distribute_model({}, sentinel)
+    assert isinstance(converted, DistributedConfig)
+    assert device_map is sentinel
+    assert mesh_manager is None
+
+
+def test_prepare_distribute_model_rejects_tp_with_device_map():
+    from transformers.distributed.mixin import DistributedMixin
+
+    config = DistributedConfig(tp_size=2)
+    for prepare in (
+        runtime_distributed.prepare_distribute_model,
+        DistributedMixin.prepare_distribute_model,
+    ):
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            prepare(config, device_map={"": "cpu"})
+
+
+def test_prepare_distribute_model_requires_torch_28_for_fsdp(monkeypatch):
+    monkeypatch.setattr(runtime_distributed, "is_torch_greater_or_equal", lambda _version: False)
+    with pytest.raises(OSError, match=r"torch>=2\.8"):
+        runtime_distributed.prepare_distribute_model(DistributedConfig(dp_replicate_size=2))
+
+
+class _FakeMesh:
+    def __init__(self, name):
+        self.name = name
+        self.requests = []
+
+    def __getitem__(self, dims):
+        self.requests.append(dims)
+        return (self.name, dims)
+
+
+def test_distributed_device_mesh_selects_dense_and_expert_axes():
+    dense = _FakeMesh("dense")
+    expert = _FakeMesh("expert")
+    mesh = runtime_distributed.DistributedDeviceMesh(dense, expert)
+
+    assert mesh.get_mesh("tp") == ("dense", ("tp",))
+    assert mesh.get_mesh(("pp", "fsdp", "tp")) == ("dense", ("pp", "fsdp", "tp"))
+    assert mesh.get_mesh("ep") == ("expert", ("ep",))
+    assert mesh.get_mesh(("pp", "efsdp", "ep")) == ("expert", ("pp", "efsdp", "ep"))
+
+
+def test_get_distributed_backend_maps_and_rejects_unknown():
+    assert runtime_distributed.get_distributed_backend("cuda") == "nccl"
+    assert runtime_distributed.get_distributed_backend("cpu") == "gloo"
+    with pytest.raises(ValueError, match="No distributed backend"):
+        runtime_distributed.get_distributed_backend("unknown")
+
+
+def test_prepare_distribute_model_initializes_mesh(monkeypatch):
+    import torch
+
+    created = []
+    initialized = []
+
+    def fake_init_device_mesh(device_type, mesh_shape, mesh_dim_names):
+        created.append((device_type, mesh_shape, mesh_dim_names))
+        return _FakeMesh(f"mesh{len(created) - 1}")
+
+    monkeypatch.setattr(runtime_distributed, "_current_device_type", lambda: "cpu")
+    monkeypatch.setattr(
+        runtime_distributed,
+        "_ensure_torch_distributed",
+        lambda device_type: initialized.append(device_type),
+    )
+    monkeypatch.setattr(runtime_distributed, "_bind_local_device", lambda device_type, rank: torch.device("cpu"))
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+    monkeypatch.setattr(torch.distributed, "init_device_mesh", fake_init_device_mesh)
+
+    config = DistributedConfig(tp_size=2)
+    prepared, device_map, mesh_manager = runtime_distributed.prepare_distribute_model(config)
+
+    assert prepared is config
+    assert device_map == torch.device("cpu")
+    assert initialized == ["cpu"]
+    assert created == [
+        ("cpu", (1, 1, 1, 2), ("pp", "dp_replicate", "fsdp", "tp")),
+        ("cpu", (1, 1, 2, 1), ("pp", "dp_replicate", "efsdp", "ep")),
+    ]
+    assert mesh_manager.get_mesh("tp") == ("mesh0", ("tp",))
+
+
+def test_initialize_distributed_mesh_rejects_world_size_mismatch(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(runtime_distributed, "_current_device_type", lambda: "cpu")
+    monkeypatch.setattr(runtime_distributed, "_ensure_torch_distributed", lambda device_type: None)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 1)
+
+    with pytest.raises(RuntimeError, match="requires 2 processes"):
+        runtime_distributed.initialize_distributed_mesh(DistributedConfig(tp_size=2))
+
+
+def test_initialize_distributed_mesh_rejects_tp_on_mps(monkeypatch):
+    monkeypatch.setattr(runtime_distributed, "_current_device_type", lambda: "mps")
+    with pytest.raises(RuntimeError, match="MPS"):
+        runtime_distributed.initialize_distributed_mesh(DistributedConfig(tp_size=2))
+
+
 def test_from_pretrained_converts_distributed_config_mapping(tmp_path):
     from ricursive_test_utils import make_model
 
