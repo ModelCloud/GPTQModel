@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+import gptqmodel.utils.allspark as allspark_utils
 from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
 from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
@@ -170,6 +171,45 @@ def test_grouped_large_m_bias_stays_on_mma_path(group_size):
     out = allspark_gemm(x, packed, packed_scales, n, bias=bias, group_size=group_size)
     ref64 = x.double() @ _dense_weight(codes, scales, group_size, dtype).double()
     ref64 += bias.double()[None, :]
+    _assert_rounded_close(out, ref64, dtype)
+
+
+@pytest.mark.parametrize("group_size", GROUPS)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_grouped_gptq_large_m_cublas_fallback_matches_fp64(group_size, dtype, monkeypatch):
+    """Force the grouped dequant+cuBLAS path and check its affine pass."""
+
+    # Lower the dispatch threshold so the test exercises the fallback on Ada
+    # (which otherwise raises its threshold to 16384).
+    monkeypatch.setattr(allspark_utils, "ALLSPARK_M_CUBLAS_THRESHOLD", 0)
+    k, n, m = 256, 128, 2049
+    codes, scales = _gptq_inputs(k, n, group_size, dtype, seed=group_size + m)
+    packed, packed_scales, _ = allspark_repack(
+        codes.to(torch.uint8), scales, n, k, group_size=group_size
+    )
+    x = torch.randn(m, k, dtype=dtype, device="cuda")
+    out = allspark_gemm(x, packed, packed_scales, n, group_size=group_size)
+    ref64 = x.double() @ _dense_weight(codes, scales, group_size, dtype).double()
+    _assert_rounded_close(out, ref64, dtype)
+
+
+@pytest.mark.parametrize("group_size", GROUPS)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_grouped_awq_large_m_cublas_fallback_matches_fp64(group_size, dtype, monkeypatch):
+    monkeypatch.setattr(allspark_utils, "ALLSPARK_M_CUBLAS_THRESHOLD", 0)
+    k, n, m = 256, 128, 2049
+    codes, zeros, scales = _awq_inputs(k, n, group_size, dtype, seed=group_size + 11)
+    qweight, qzeros = pack_awq(codes, zeros, 8)
+    packed, packed_scales, packed_zeros = allspark_repack_awq(
+        qweight, qzeros, scales, n, k, group_size
+    )
+    x = torch.randn(m, k, dtype=dtype, device="cuda")
+    out = allspark_gemm(
+        x, packed, packed_scales, n, b_qzeros=packed_zeros, group_size=group_size
+    )
+    ref64 = x.double() @ _dense_weight(
+        codes, scales, group_size, dtype, zeros=zeros
+    ).double()
     _assert_rounded_close(out, ref64, dtype)
 
 
