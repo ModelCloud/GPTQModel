@@ -315,7 +315,9 @@ can disappear when added as an increment to a much larger reconstruction.
 JointQ resolves the working dtype once per quantized layer on the concrete
 refinement device. An adaptive retry uses the same precision and changes the
 regularization. Previously both attempts executed the same checked FP64
-capability probe, synchronizing the CUDA solve stream twice.
+capability probe, synchronizing the CUDA solve stream twice. The adaptive-retry
+relative weight error normalizes its peak on the device and reads the final
+ratio once, instead of synchronizing separately for the peak and the ratio.
 
 ## Compatibility
 

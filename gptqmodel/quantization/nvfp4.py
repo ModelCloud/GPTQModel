@@ -459,14 +459,26 @@ def max_scale_per_block(
     return project_e4m3_scale(scale, global_scale)
 
 
-def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
-    # One scalar read validates every block and gives GPTQ the feedback range.
-    amax = block_amax.amax()
-    peak = float(amax)
-    global_scale = _global_scale_from_peak(amax, peak)
+def _initialize_scale_grid(block_amax: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    # Keep the peak on the device so scale initialization does not synchronize
+    # the host. Callers validate the peak alongside their final scalar reads.
+    peak = block_amax.amax()
+    global_scale = torch.where(
+        peak == 0,
+        1.0,
+        (peak / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE),
+    )
     grid = e4m3_positive_values(device=block_amax.device) * global_scale
     scales = grid[_nearest_grid_index(block_amax / E2M1_MAX, grid)]
     return global_scale, grid, scales, peak
+
+
+def _validate_peak(peak: torch.Tensor) -> None:
+    value = float(peak)
+    if not math.isfinite(value):
+        raise ValueError("NVFP4 global scale requires a finite weight maximum")
+    if value < 0.0:
+        raise ValueError("NVFP4 global scale requires a non-negative weight maximum")
 
 
 def _candidate_indices(
@@ -745,19 +757,23 @@ def gptq_nvfp4_quantize(
     # scales; ``abs()`` on the whole matrix would allocate a second copy.
     block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
     global_scale, grid, initial_scales, peak = _initialize_scale_grid(block_amax)
-    replay_divisor = 1.0
-    replay_global_scale = global_scale
+    peak_finite = torch.isfinite(peak)
+    large_peak = peak_finite & (peak > 2.0**16)
+    _, replay_exponent = torch.frexp(torch.where(large_peak, peak, 1.0))
     # The inverse-factor diagonal division can amplify column errors by up
     # to 1 / _SCORE_FLOOR. Keep substantial FP32 headroom for the following
     # feedback multiply and subtract when the weights are unusually large.
-    if peak > 2.0**16:
-        # Bring the maximum into [2, 4); the reciprocal is normal in FP32
-        # even when the source is near its largest finite value.
-        replay_divisor = math.ldexp(1.0, math.frexp(peak)[1] - 2)
-        work.div_(replay_divisor)
-        grid.div_(replay_divisor)
-        initial_scales.div_(replay_divisor)
-        replay_global_scale = global_scale / replay_divisor
+    # The branch stays on the device so ordinary weights (divisor exactly one)
+    # do not synchronize the host during scale-grid initialization.
+    replay_divisor = torch.where(
+        large_peak,
+        torch.exp2((replay_exponent - 2).to(peak.dtype)),
+        1.0,
+    )
+    work.div_(replay_divisor)
+    grid.div_(replay_divisor)
+    initial_scales.div_(replay_divisor)
+    replay_global_scale = global_scale / replay_divisor
     hessian = hessian.to(work.device)
     if _factor_cache is None:
         u, hessian_scale = _solve_factor(hessian, damp_percent)
@@ -811,21 +827,31 @@ def gptq_nvfp4_quantize(
 
     codes = e2m1_codes(units)
     scale_codes = _scale_codes_on_grid(scales, grid)
-    if replay_divisor != 1.0:
-        scales.mul_(replay_divisor)
+    scales.mul_(replay_divisor)
     # The codes already own their storage. Broadcast scales over the
     # 16-column groups in the now-unused replay buffer.
     units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
 
     stats = None
     if selector == "schur_replay":
-        score_scale = hessian_scale * replay_divisor**2
+        valid_peak = peak_finite & (peak >= 0)
+        replay_square = replay_divisor.double().square()
+        payload = torch.stack((
+            valid_peak.to(torch.float64),
+            changed.to(torch.float64),
+            old_score_total * replay_square,
+            new_score_total * replay_square,
+        )).tolist()
+        if not payload[0]:
+            _validate_peak(peak)
         stats = SchurReplayStats(
             groups=groups * rows,
-            changed_groups=int(changed.item()),
-            old_score=float(old_score_total.item()) * score_scale,
-            new_score=float(new_score_total.item()) * score_scale,
+            changed_groups=int(payload[1]),
+            old_score=payload[2] * hessian_scale,
+            new_score=payload[3] * hessian_scale,
         )
+    else:
+        _validate_peak(peak)
     return NVFP4QuantResult(
         weight=units,
         packed=pack_e2m1_codes(codes),
@@ -840,15 +866,17 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """Max-scaled independent rounding for a projection without calibration."""
     blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
     block_amax = _block_absolute_max(blocks)
-    global_scale, grid, scales, _ = _initialize_scale_grid(block_amax)
+    global_scale, grid, scales, peak = _initialize_scale_grid(block_amax)
     units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
-    return NVFP4QuantResult(
+    result = NVFP4QuantResult(
         weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
         packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
         scale_codes=_scale_codes_on_grid(scales, grid),
         global_scale=global_scale.detach(),
         stats=None,
     )
+    _validate_peak(peak)
+    return result
 
 
 class NVFP4Task:
