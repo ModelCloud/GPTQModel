@@ -26,6 +26,7 @@ from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
 
 from ...._model_global_state import model_global_state_lock
 from .checkpoint import (
+    USER_REGISTERED_MAPPINGS,
     Concatenate,
     Interleave,
     MergeModulelist,
@@ -33,6 +34,11 @@ from .checkpoint import (
     Transpose,
     WeightConverter,
     WeightRenaming,
+    apply_converters,
+    apply_renamings,
+    convert_and_load_state_dict_in_model,
+    dot_natural_key,
+    get_checkpoint_conversion_mapping,
 )
 from .logging import get_logger
 
@@ -485,12 +491,6 @@ def get_model_conversion_mapping(model, key_mapping=None, hf_quantizer=None, add
     declares itself custom code and was not user-registered.
     """
 
-    from transformers.conversion_mapping import (
-        USER_REGISTERED_MAPPINGS,
-        get_checkpoint_conversion_mapping,
-    )
-    from transformers.fusion_mapping import get_fusion_weight_transforms
-
     weight_conversions = []
     if key_mapping is not None:
         weight_conversions = [
@@ -510,15 +510,6 @@ def get_model_conversion_mapping(model, key_mapping=None, hf_quantizer=None, add
             conversions = get_checkpoint_conversion_mapping(model_type)
         if conversions is not None:
             weight_conversions.extend(conversions)
-
-    collected_source_patterns = {tuple(transform.source_patterns) for transform in weight_conversions}
-    for fusion_transform in get_fusion_weight_transforms(model):
-        if tuple(fusion_transform.source_patterns) in collected_source_patterns:
-            raise ValueError(
-                f"The fused modules of {type(model).__name__} conflict with its conversion mapping for source "
-                f"patterns {fusion_transform.source_patterns}."
-            )
-        weight_conversions.append(fusion_transform)
 
     if add_legacy:
         weight_conversions.extend(get_checkpoint_conversion_mapping("legacy"))
@@ -540,8 +531,6 @@ def revert_weight_conversion(model, state_dict: dict):
         weight_conversions = weight_conversions or None
     if weight_conversions is None:
         return state_dict
-
-    from transformers.core_model_loading import apply_converters, apply_renamings, dot_natural_key
 
     weight_conversions = weight_conversions[::-1]
     reverse_weight_conversions = [conversion.reverse_transform() for conversion in weight_conversions]
@@ -815,8 +804,6 @@ def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expe
                 if isinstance(loaded, dict):
                     state_dict.update(loaded)
 
-    from transformers.core_model_loading import convert_and_load_state_dict_in_model
-
     loading_info, disk_offload_index = convert_and_load_state_dict_in_model(
         model=model,
         state_dict=state_dict,
@@ -997,36 +984,28 @@ def from_pretrained(
         raise ValueError(
             "GPT-QModel does not pass `device_map` to model loading; use a placement or `device`."
         )
-    if distributed_config is not None or device_mesh is not None or tp_plan is not None or tp_size is not None:
-        from ._framework_io import from_pretrained as distributed_from_pretrained
 
-        return distributed_from_pretrained(
-            cls,
-            pretrained_model_name_or_path,
-            *model_args,
-            config=config,
-            cache_dir=cache_dir,
-            ignore_mismatched_sizes=ignore_mismatched_sizes,
-            force_download=force_download,
-            local_files_only=local_files_only,
-            token=token,
-            revision=revision,
-            use_safetensors=use_safetensors,
-            weights_only=weights_only,
-            fusion_config=fusion_config,
-            disable_mmap=disable_mmap,
-            device_map=device_map,
-            quantization_config=quantization_config,
-            subfolder=subfolder,
-            variant=variant,
-            gguf_file=gguf_file,
-            distributed_config=distributed_config,
-            device_mesh=device_mesh,
-            tp_plan=tp_plan,
-            tp_size=tp_size,
-            key_mapping=key_mapping,
-            **kwargs,
+    mesh_manager = None
+    has_standalone_tp_args = tp_plan is not None or tp_size is not None
+    if distributed_config is not None and has_standalone_tp_args:
+        raise ValueError(
+            "Pass either `distributed_config` or the standalone `tp_plan`/`tp_size` arguments, not both. "
+            "Set tensor-parallel options on `DistributedConfig` when using it."
         )
+    if has_standalone_tp_args:
+        from transformers.distributed.configuration_utils import DistributedConfig
+
+        distributed_config = DistributedConfig(tp_plan=tp_plan, tp_size=tp_size)
+    if distributed_config is not None:
+        from transformers.distributed.mixin import DistributedMixin
+
+        distributed_config, device_map, mesh_manager = DistributedMixin.prepare_distribute_model(
+            distributed_config, device_map=device_map
+        )
+        if device_map is not None:
+            device_map = {"": device_map}
+        if mesh_manager is not None:
+            device_mesh = mesh_manager.get_mesh(("pp", "fsdp", "tp"))
     if quantization_config is not None:
         raise ValueError("GPT-QModel does not support Transformers `quantization_config` loading.")
     if use_kernels:
@@ -1087,14 +1066,24 @@ def from_pretrained(
     if fusion_config is not None:
         config.fusion_config = copy.deepcopy(fusion_config)
 
+    if distributed_config is not None:
+        config.distributed_config = distributed_config
+
     config = copy.deepcopy(config)
+    model_cls = cls
+    if mesh_manager is not None:
+        from transformers.distributed.mixin import DistributedMixin
+
+        model_cls = type(cls.__name__, (cls, DistributedMixin), {"__module__": cls.__module__})
     with _construction_context(dtype, cls.__name__):
         with torch.device("meta"):
-            model = cls(config, *model_args, **model_kwargs)
+            model = model_cls(config, *model_args, **model_kwargs)
         if hf_quantizer is not None:
             hf_quantizer.preprocess_model(
                 model=model, dtype=dtype, device_map=None, checkpoint_files=checkpoint_files
             )
+        if mesh_manager is not None:
+            model = model_cls.maybe_distribute_model(model, distributed_config, mesh_manager)
 
     if gguf_file is not None:
         state_dict = hf_quantizer.get_state_dict(checkpoint_files[0], model)
@@ -1110,6 +1099,8 @@ def from_pretrained(
         dtype=dtype,
         dtype_plan=dtype_plan,
         hf_quantizer=hf_quantizer,
+        device_map=device_map,
+        device_mesh=device_mesh,
         weights_only=weights_only,
         weight_mapping=weight_conversions,
         use_safetensors=use_safetensors,
@@ -1119,6 +1110,8 @@ def from_pretrained(
         model, state_dict, checkpoint_files, load_config
     )
     loading_info = _finalize_model_loading(model, load_config, loading_info)
+    if type(model) is not cls:
+        model.__class__ = cls
     model.eval()
     model.use_kernels = False
 

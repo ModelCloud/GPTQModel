@@ -645,6 +645,11 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         if getattr(self, "lm_head", None) is not None:
             self.lm_head = new_embeddings
 
+    def _get_dtype_plan(self, dtype):
+        from .checkpoint_io import _get_dtype_plan
+
+        return _get_dtype_plan(self, dtype)
+
     @classmethod
     def _from_config(cls, config, **kwargs):
         from .checkpoint_io import from_config
