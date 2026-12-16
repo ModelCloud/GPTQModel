@@ -3511,9 +3511,10 @@ class PackableQuantLinear(GPTQQuantLinear):
         else:
             raise NotImplementedError(f"Unsupported bits={bits}")
 
-        t.cuda.synchronize(device=target_device)
-
         # Reuse the GB10 staging buffer for both packed outputs.
+        # ``to_cpu`` orders each device-to-host copy on the current stream and
+        # synchronizes that stream; a device-wide synchronize would stall
+        # unrelated streams sharing the device.
         staging = {}
         self.register_buffer(
             "qweight",
