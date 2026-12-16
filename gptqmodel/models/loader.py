@@ -3489,9 +3489,6 @@ def ModelLoader(cls):
             # The loopers read this field and install it before enabling peers.
             quantize_config.p2p = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
 
-        # quantization is unsafe with GIL=0 and torch.compile/graphs
-        import torch._dynamo
-        torch._dynamo.disable()
         default_dtype_before = _default_dtype_outside_construction()
 
         pretrained_model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
@@ -3915,7 +3912,11 @@ def ModelLoader(cls):
         )
         return instance
 
-    cls.from_pretrained = classmethod(_serialized_model_load(from_pretrained.__func__))
+    # Model construction is unsafe with GIL=0 and torch.compile/graphs: run the
+    # whole load eagerly when an outer torch.compile would otherwise trace it.
+    cls.from_pretrained = classmethod(
+        torch.compiler.disable(_serialized_model_load(from_pretrained.__func__))
+    )
 
     @classmethod
     def from_quantized(

@@ -62,6 +62,11 @@ the backend's actual runtime/build prerequisite and assert which implementation
 served the call. Collection, a skipped node, or a passing fallback is not a
 pass for the target path.
 
+Calling a context-manager or decorator factory such as
+`torch._dynamo.disable()` without applying its result is a no-op. Drive the
+guarded entry point from an outer `torch.compile` and assert the body observes
+eager execution, while a control shows the outer trace is active.
+
 ## Test the relevant transition, not only construction
 
 ### Checkpoint layout, dtype, and model ownership
