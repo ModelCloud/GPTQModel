@@ -69,3 +69,18 @@ def test_flex_attention_module_has_no_framework_import():
             for alias in node.names:
                 if alias.name.startswith("transformers"):
                     raise AssertionError(f"{path} imports {alias.name}")
+
+
+def test_flash_attention_module_has_no_framework_import():
+    import ast
+    from pathlib import Path
+
+    path = Path("gptqmodel/models/ports/runtime/flash_attention.py")
+    tree = ast.parse(path.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("transformers"):
+            raise AssertionError(f"{path} imports {node.module}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("transformers"):
+                    raise AssertionError(f"{path} imports {alias.name}")
