@@ -611,7 +611,7 @@ def train_ost_transforms(
         keyed_rows = [next(iterator) for _ in range(batch_size)]
         global_count = sum(row_counts[key] for key, _ in keyed_rows)
         optimizer.zero_grad()
-        step_loss = 0.0
+        step_loss = torch.zeros((), device=device, dtype=torch.float32)
         for start in range(0, len(keyed_rows), micro_batch_size):
             chunk = keyed_rows[start : start + micro_batch_size]
             chunk_rows = [row for _, row in chunk]
@@ -659,11 +659,11 @@ def train_ost_transforms(
                     loss = _kl_top_cached_loss(student_logits, batch["attention_mask"], teacher_row)
                 weight = micro_count / global_count
                 (loss * weight).backward(inputs=transform_parameters)
-            step_loss += float(loss.detach()) * weight
+            step_loss += loss.detach().float() * weight
             del batch, student_logits, loss, teacher_row
         optimizer.step(steps)
         optimizer.zero_grad()
-        value = step_loss
+        value = float(step_loss)
         if initial_loss is None:
             initial_loss = value
         final_loss = value

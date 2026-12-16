@@ -1384,6 +1384,49 @@ def test_ost_valid_token_counts_are_computed_once_per_row(monkeypatch):
     assert len(calls) == 4
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_ost_step_loss_is_read_once_per_optimizer_step(device, monkeypatch):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("GPU runtime unavailable")
+
+    torch.manual_seed(0)
+    model = _accumulation_model().to(device)
+    state = _accumulation_state(model)
+    monkeypatch.setattr(ost_train.OstOptimizer, "orthogonality_error", lambda self: 0.0)
+
+    scalar_reads = []
+
+    class CountScalarReads(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if (
+                func == torch.ops.aten._local_scalar_dense.default
+                and args[0].is_floating_point()
+            ):
+                scalar_reads.append(args[0].device)
+            return result
+
+    with CountScalarReads():
+        ost_train.train_ost_transforms(
+            state,
+            model,
+            _accumulation_batches([2, 3, 4, 5]),
+            steps=2,
+            learning_rate=0.01,
+            scaling_learning_rate=0.01,
+            top_k=8,
+            seed=7,
+            device=torch.device(device),
+            batch_size=4,
+            micro_batch_size=1,
+            padding_side="right",
+            pad_token_id=0,
+            teacher_cache="none",
+        )
+
+    assert len(scalar_reads) == 2
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
