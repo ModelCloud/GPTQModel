@@ -44,6 +44,7 @@
 - **Models** add Qwen4 dense and MoE (including 35B-A3B), Molmo3, and the standalone ports above. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
 - **Quantization memory** keeps two embedding-table copies instead of four, permutes the activation-order working weight in place, and accumulates the GPTQ trailing block error with `addmm(out=...)` — all bit-identical. [Quantization memory](docs/quantization-memory.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
+- **FTQ** adds 1–8 bpw trellis encoding and packed PyTorch linear inference with FTQ Safetensors v1 interchange. [FTQ](docs/ftq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
 - **EXL3 quantization** uses a persistent Viterbi encoder with smaller scratch buffers for integer bit rates and speeds up LDLQ. It fixes tail-biting state selection and keeps tensors alive across CUDA streams. ReLU² layers use bounded output scales and input-scale-weighted Hessians, and workers can finalize their private Hessians concurrently. [Kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md) · [EXL3 numerical diagnostics](docs/exl3-numerical-diagnostics.md)
 - **DataShoal** handles calibration datasets and SafeTensors I/O. The `media` extra replaces `vision`. [7.15.0 changelog](docs/changelog/recent.md#7150)
@@ -733,6 +734,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | QTIP (trellis foundation for EXL3 and CPTC) | Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa | [Paper](https://arxiv.org/abs/2406.11235) · [Code](https://github.com/Cornell-RelaxML/qtip) |
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
+| [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
 | [NF28 / NF57](gptqmodel_ext/nfx/README.md) | [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |
 | [NF12 / NyoomFloat12](https://github.com/ModelCloud/GPTQModel/wiki/NF12) | Liberman, Fang, Zhang, Dao and Fu (Together AI) for NyoomFloat12; AlpinDale and dphnAI contributors for the tiled codec | [NyoomFloat12 paper](https://www.alphaxiv.org/abs/2610.nyoomfloat12.pdf) · [Upstream implementation](https://github.com/dphnAI/nf12) |
