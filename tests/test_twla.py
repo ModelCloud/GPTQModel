@@ -28,6 +28,7 @@ from gptqmodel.quantization.twla import (
     TERNARY_OFFSET,
     TRITS_PER_WORD,
     TWLA,
+    _cayley,
     apply_kronecker,
     e2m_atq,
     ila_amp_dp,
@@ -36,6 +37,7 @@ from gptqmodel.quantization.twla import (
     pack_trits,
     quantize_activation,
     rotate_second_moment,
+    trigmm_loss,
     twla_block_quantize,
     unpack_trits,
 )
@@ -158,6 +160,50 @@ def _synthetic_layer(in_features: int, out_features: int, *, group_size: int, se
     return trits, scales, shifts, g_idx, linear, left, right
 
 
+def _trigmm_reference(
+    z: torch.Tensor,
+    *,
+    pi0: float,
+    rho: float,
+    beta: float,
+    sigma_min: float = 1e-6,
+    sigma0_ratio: float = 0.25,
+    sigma1_ratio: float = 0.25,
+) -> torch.Tensor:
+    """Independent FP64 reference for the symmetric TriGMM objective."""
+
+    z64 = z.double()
+    centered = z64 - z64.mean(dim=1, keepdim=True)
+    c = centered.abs().mean(dim=1, keepdim=True).clamp_min(sigma_min)
+    sigma0 = (sigma0_ratio * c).clamp_min(sigma_min)
+    sigma1 = (sigma1_ratio * c).clamp_min(sigma_min)
+
+    def log_density(x: torch.Tensor, mean: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+        return (
+            -0.5 * ((x - mean) / sigma).square()
+            - torch.log(sigma)
+            - 0.5 * math.log(2.0 * math.pi)
+        )
+
+    logps = torch.stack(
+        (
+            log_density(centered, -c, sigma1),
+            log_density(centered, torch.zeros_like(c), sigma0),
+            log_density(centered, c, sigma1),
+        ),
+        dim=-1,
+    )
+    log_weights = torch.log(
+        torch.tensor([(1.0 - pi0) * 0.5, pi0, (1.0 - pi0) * 0.5], dtype=torch.float64)
+    )
+    log_mix = torch.logsumexp(logps + log_weights, dim=-1)
+    nll = -log_mix.mean()
+    resp = torch.softmax(logps + log_weights, dim=-1)
+    target = torch.tensor([(1.0 - rho) * 0.5, rho, (1.0 - rho) * 0.5], dtype=torch.float64)
+    balance = (resp.mean(dim=(0, 1)) - target).square().sum()
+    return (nll + beta * balance).to(z.dtype)
+
+
 # ---------------------------------------------------------------------------
 # Kronecker factorization and rotation
 # ---------------------------------------------------------------------------
@@ -263,6 +309,103 @@ def test_kotms_tol_zero_runs_every_iteration(monkeypatch):
         patience=3,
     )
     assert len(calls) == 7
+
+
+def test_trigmm_loss_matches_reference_for_each_parameter_set():
+    generator = torch.Generator().manual_seed(17)
+    z = torch.randn(5, 9, generator=generator)
+    for dtype, tolerance in ((torch.float32, 1e-5), (torch.float64, 1e-12)):
+        for pi0, rho in ((1.0 / 3.0, 1.0 / 3.0), (0.2, 0.4)):
+            actual = trigmm_loss(z.to(dtype), pi0=pi0, rho=rho, beta=0.15)
+            expected = _trigmm_reference(z.to(dtype), pi0=pi0, rho=rho, beta=0.15)
+            torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
+
+
+def test_trigmm_loss_reuses_cached_constants(monkeypatch):
+    created = []
+    original = torch.tensor
+
+    def counting_tensor(*args, **kwargs):
+        created.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "tensor", counting_tensor)
+    z = torch.randn(4, 8, generator=torch.Generator().manual_seed(18))
+    trigmm_loss(z, pi0=0.21, rho=0.37)
+    after_first = len(created)
+    trigmm_loss(z, pi0=0.21, rho=0.37)
+    assert len(created) == after_first
+    # A new mixture parameter pair builds its own two constant vectors.
+    trigmm_loss(z, pi0=0.22, rho=0.37)
+    assert len(created) == after_first + 2
+
+
+@pytest.mark.parametrize("size", [16, 64])
+def test_cayley_avoids_host_synchronization(size):
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    from torch.profiler import ProfilerActivity, profile
+
+    generator = torch.Generator().manual_seed(21)
+    raw = torch.randn(size, size, generator=generator).cuda() * 0.1
+    skew = raw - raw.mT
+    skew.requires_grad_(True)
+    reference = raw - raw.mT
+    reference.requires_grad_(True)
+    eye = torch.eye(size, device="cuda", dtype=raw.dtype)
+
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        actual = _cayley(skew)
+        actual.square().sum().backward()
+        with torch.no_grad():
+            _cayley(skew.detach())
+
+    syncs = sum(
+        event.count
+        for event in prof.key_averages()
+        if event.key in ("cudaStreamSynchronize", "hipStreamSynchronize")
+    )
+    reads = sum(
+        event.count
+        for event in prof.key_averages()
+        if event.key == "aten::_local_scalar_dense"
+    )
+    assert syncs == 0
+    assert reads == 0
+
+    expected = torch.linalg.solve(eye + reference, eye - reference)
+    expected.square().sum().backward()
+    torch.testing.assert_close(actual.detach(), expected.detach(), rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(skew.grad, reference.grad, rtol=1e-5, atol=1e-6)
+
+
+def test_kotms_early_stop_limits_host_synchronization(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    from torch.profiler import ProfilerActivity, profile
+
+    calls = []
+
+    def flat_loss(z, **_kwargs):
+        calls.append(1)
+        return (z * 0.0).sum() - 1.0
+
+    monkeypatch.setattr("gptqmodel.quantization.twla.trigmm_loss", flat_loss)
+    weight = torch.randn(8, 12, generator=torch.Generator().manual_seed(43)).cuda()
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        learn_kotms_rotation(weight, iters=10, lr=0.05, tol=1e-4, patience=3)
+
+    syncs = sum(
+        event.count
+        for event in prof.key_averages()
+        if event.key in ("cudaStreamSynchronize", "hipStreamSynchronize")
+    )
+    # One improving step plus three stale steps; the stop state is checked
+    # every second step instead of synchronizing on every iteration.
+    assert len(calls) == 4
+    assert syncs <= 4
 
 
 # ---------------------------------------------------------------------------

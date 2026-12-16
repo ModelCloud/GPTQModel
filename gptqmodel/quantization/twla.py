@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 import time
+from functools import lru_cache
 from typing import Dict, Optional, Sequence, Tuple
 
 import torch
@@ -51,6 +52,14 @@ TRITS_PER_WORD = 16
 
 #: Ternary codes are stored as ``trit + 1`` in ``{0, 1, 2}``; code 3 is unused.
 TERNARY_OFFSET = 1
+
+#: The KOTMS loop checks its early-stop state at this cadence.  Reading the
+#: loss every step forces a device-to-host synchronization; checking every
+#: second step keeps the stop point within one step of the documented window.
+_KOTMS_CHECK_INTERVAL = 2
+
+#: Gaussian normalizer shared by every TriGMM component.
+_LOG_2PI = math.log(2.0 * math.pi)
 
 
 def kotms_factorize(dim: int) -> Tuple[int, int]:
@@ -77,7 +86,17 @@ def _cayley(skew: torch.Tensor) -> torch.Tensor:
     """Return the Cayley transform ``(I + A)^-1 (I - A)`` of a skew matrix."""
 
     eye = torch.eye(skew.shape[-1], device=skew.device, dtype=skew.dtype)
-    return linalg_dispatch("solve", eye + skew, eye - skew)
+    # ``I + skew`` is nonsingular for every skew-symmetric ``skew``, so the
+    # pivot-status read that ``torch.linalg.solve`` performs on every call is
+    # unnecessary here.  ``solve_ex(check_errors=False)`` keeps the gradient
+    # path and avoids that host synchronization in the KOTMS training loop.
+    result, _ = linalg_dispatch(
+        "solve_ex",
+        eye + skew,
+        eye - skew,
+        check_errors=False,
+    )
+    return result
 
 
 def apply_kronecker(x: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
@@ -139,6 +158,34 @@ def rotate_second_moment(
     return (rotated + rotated.mT) * 0.5
 
 
+@lru_cache(maxsize=32)
+def _trigmm_constants(
+    device: torch.device,
+    dtype: torch.dtype,
+    pi0: float,
+    rho: float,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Return cached ``(log_weights, target)`` tensors for TriGMM.
+
+    The mixture weights and responsibility targets depend only on the
+    configuration.  Building them with ``torch.tensor(..., device=...)`` on
+    every KOTMS step issues a synchronous host-to-device copy, so cache the
+    two read-only vectors per device, dtype, and parameter pair.
+    """
+
+    weights = torch.tensor(
+        [(1.0 - pi0) * 0.5, pi0, (1.0 - pi0) * 0.5],
+        device=device,
+        dtype=dtype,
+    )
+    target = torch.tensor(
+        [(1.0 - rho) * 0.5, rho, (1.0 - rho) * 0.5],
+        device=device,
+        dtype=dtype,
+    )
+    return torch.log(weights), target
+
+
 def trigmm_loss(
     z: torch.Tensor,
     *,
@@ -174,31 +221,23 @@ def trigmm_loss(
     if sigma0_ratio <= 0.0 or sigma1_ratio <= 0.0:
         raise ValueError("trigmm_loss sigma ratios must be positive")
 
+    pi0 = float(pi0)
+    rho = float(rho)
+    log_weights, target = _trigmm_constants(z.device, z.dtype, pi0, rho)
+
     centered = z - z.mean(dim=1, keepdim=True)
     c = centered.abs().mean(dim=1, keepdim=True).detach().clamp_min(sigma_min)
     sigma0 = (float(sigma0_ratio) * c).clamp_min(sigma_min)
     sigma1 = (float(sigma1_ratio) * c).clamp_min(sigma_min)
-    log2pi = math.log(2.0 * math.pi)
-    log_norm0 = -0.5 * (log2pi + 2.0 * torch.log(sigma0))
-    log_norm1 = -0.5 * (log2pi + 2.0 * torch.log(sigma1))
+    log_norm0 = -0.5 * (_LOG_2PI + 2.0 * torch.log(sigma0))
+    log_norm1 = -0.5 * (_LOG_2PI + 2.0 * torch.log(sigma1))
     logp_neg = log_norm1 - 0.5 * (centered + c).square() / sigma1.square()
     logp_zero = log_norm0 - 0.5 * centered.square() / sigma0.square()
     logp_pos = log_norm1 - 0.5 * (centered - c).square() / sigma1.square()
     logps = torch.stack((logp_neg, logp_zero, logp_pos), dim=-1)
-    weights = torch.tensor(
-        [(1.0 - pi0) * 0.5, pi0, (1.0 - pi0) * 0.5],
-        device=z.device,
-        dtype=z.dtype,
-    )
-    log_weights = torch.log(weights)
     log_mix = torch.logsumexp(logps + log_weights, dim=-1)
     nll = -log_mix.mean()
     resp = torch.softmax(logps + log_weights, dim=-1)
-    target = torch.tensor(
-        [(1.0 - rho) * 0.5, rho, (1.0 - rho) * 0.5],
-        device=z.device,
-        dtype=z.dtype,
-    )
     balance = (resp.mean(dim=(0, 1)) - target).square().sum()
     return nll + beta * balance
 
@@ -272,9 +311,13 @@ def learn_kotms_rotation(
     s_right.requires_grad_(True)
     optimizer = torch.optim.Adam([s_left, s_right], lr=float(lr))
 
-    best_loss = math.inf
-    stale = 0
-    for _ in range(int(iters)):
+    tol_value = float(tol)
+    patience_steps = int(patience)
+    if tol_value > 0.0:
+        best_loss = torch.full((), math.inf, device=device, dtype=w.dtype)
+        stale_steps = torch.zeros((), device=device, dtype=torch.int64)
+        zero_stale = torch.zeros_like(stale_steps)
+    for step in range(1, int(iters) + 1):
         optimizer.zero_grad(set_to_none=True)
         left = _cayley(s_left - s_left.transpose(0, 1))
         right = _cayley(s_right - s_right.transpose(0, 1))
@@ -290,16 +333,14 @@ def learn_kotms_rotation(
         )
         loss.backward()
         optimizer.step()
-        if tol > 0.0:
-            value = float(loss.detach())
-            if not math.isfinite(value):
-                break
-            if not math.isfinite(best_loss) or best_loss - value > float(tol):
-                best_loss = value
-                stale = 0
-            else:
-                stale += 1
-                if stale >= int(patience):
+        if tol_value > 0.0:
+            value = loss.detach()
+            improved = (best_loss - value) > tol_value
+            best_loss = torch.where(improved, value, best_loss)
+            stale_steps = torch.where(improved, zero_stale, stale_steps + 1)
+            if step % _KOTMS_CHECK_INTERVAL == 0:
+                stop = (stale_steps >= patience_steps) | ~torch.isfinite(value)
+                if bool(stop.item()):
                     break
 
     with torch.no_grad():
