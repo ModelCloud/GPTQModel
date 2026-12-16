@@ -446,6 +446,14 @@ class SINQ(RTN):
                 col_scale[selected] = part_col.to(torch.float32)
             if scale_view is not None:
                 col_scale = col_scale / scale_view
+            self._require_representable_fit(
+                blocks=blocks,
+                dequant=dequant,
+                stored_scale=stored_scale,
+                zero=zero,
+                col_scale=col_scale,
+                awq=scale_view is not None,
+            )
             return dequant, stored_scale, zero, col_scale
 
         tiles, rows, width = blocks.shape
@@ -463,6 +471,14 @@ class SINQ(RTN):
             )
             if scale_view is not None:
                 col_scale = col_scale / scale_view
+            self._require_representable_fit(
+                blocks=blocks,
+                dequant=dequant,
+                stored_scale=stored_scale,
+                zero=zero,
+                col_scale=col_scale,
+                awq=scale_view is not None,
+            )
             return dequant, stored_scale, zero, col_scale
 
         flat = normalized.reshape(tiles * rows, width)
@@ -477,7 +493,47 @@ class SINQ(RTN):
         zero = self.quantizer.zero.reshape(tiles, rows, 1)
         if scale_view is not None:
             col_scale = col_scale / scale_view
+        self._require_representable_fit(
+            blocks=blocks,
+            dequant=dequant,
+            stored_scale=stored_scale,
+            zero=zero,
+            col_scale=col_scale,
+            awq=scale_view is not None,
+        )
         return dequant, stored_scale, zero, col_scale
+
+    @staticmethod
+    def _require_representable_fit(
+        *,
+        blocks: torch.Tensor,
+        dequant: torch.Tensor,
+        stored_scale: torch.Tensor,
+        zero: torch.Tensor,
+        col_scale: torch.Tensor,
+        awq: bool,
+    ) -> None:
+        """Reject a fit whose folded or persisted tensors are not representable."""
+
+        finite = (
+            torch.isfinite(blocks).all()
+            & torch.isfinite(dequant).all()
+            & torch.isfinite(stored_scale).all()
+            & torch.isfinite(zero).all()
+            & torch.isfinite(col_scale).all()
+            & (col_scale > 0).all()
+        )
+        if bool(finite):
+            return
+        if awq:
+            raise ValueError(
+                "SINQ A-SINQ scale fold produced non-finite values or a "
+                "non-positive column scale; awq_scale is outside the "
+                "representable range."
+            )
+        raise ValueError(
+            "SINQ fit produced non-finite values or a non-positive column scale."
+        )
 
     def _fit_codebook_tiles(
         self,

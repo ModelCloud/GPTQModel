@@ -3104,6 +3104,59 @@ def test_sinq_awq_scale_rejects_invalid_values():
         SINQ(linear, qcfg, awq_scale=torch.zeros(64))
 
 
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+@pytest.mark.parametrize("codebook", ["uniform", "nf4"])
+def test_sinq_awq_scale_rejects_unrepresentable_fold(tiling_mode, codebook):
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        tiling_mode=tiling_mode,
+        codebook=codebook,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+    task = SINQ(linear, qcfg, awq_scale=torch.full((64,), 1e-40))
+    with pytest.raises(ValueError, match="representable range"):
+        task.quantize()
+
+
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+def test_sinq_awq_scale_rejects_folded_weight_overflow(tiling_mode):
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.fill_(1e20)
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        tiling_mode=tiling_mode,
+        offload_to_disk=False,
+    )
+    task = SINQ(linear, qcfg, awq_scale=torch.full((64,), 1e30))
+    with pytest.raises(ValueError, match="representable range"):
+        task.quantize()
+
+
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+def test_sinq_awq_scale_accepts_representable_extremes(tiling_mode):
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.mul_(1e-20)
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        tiling_mode=tiling_mode,
+        offload_to_disk=False,
+    )
+    task = SINQ(linear, qcfg, awq_scale=torch.full((64,), 1e20))
+    output = task.quantize()
+    loss = output[5]
+    assert torch.isfinite(output[0]).all()
+    assert torch.isfinite(task.sinq_scale).all()
+    assert (task.sinq_scale > 0).all()
+    assert "nan" not in loss and "inf" not in loss
+
+
 def test_sinq_awq_folds_scale_before_the_affine_fit():
     linear = _make_linear(64, 32, dtype=torch.float32)
     # A-SINQ is configured with the walk enabled so the test also proves the
