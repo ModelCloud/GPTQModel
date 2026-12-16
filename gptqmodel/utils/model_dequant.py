@@ -1590,6 +1590,8 @@ def convert_nvfp4_shard(
             bounded_e4m3 = code_bytes or scale.dtype == getattr(torch, "float8_e4m3fn", None)
             if code_bytes:
                 scale = decode_e4m3_codes(scale)
+            if not bool(torch.isfinite(scale).all()):
+                raise ValueError(f"Non-finite NVFP4 block scale for {key}")
 
             scale_2_key = key + "_scale_2"
             # ModelOpt stores an optional global scale in weight_scale_2.
@@ -1606,6 +1608,8 @@ def convert_nvfp4_shard(
                 )
             elif scale_2_key in reader_keys:
                 scale_2 = reader.get_tensor(scale_2_key)
+            if scale_2 is not None and not bool(torch.isfinite(scale_2).all()):
+                raise ValueError(f"Non-finite NVFP4 global scale for {key}")
 
             decode_dtype = target_dtype
             if scale_2 is not None:
@@ -1630,6 +1634,8 @@ def convert_nvfp4_shard(
                 # Keep the scale product and E2M1 multiplication wide when a
                 # premature FP32 cast could erase a finite final weight.
                 scale = scale.double() * scale_2.double() if decode_dtype == torch.float64 else combined
+            if not bool(torch.isfinite(scale).all()):
+                raise ValueError(f"Non-finite NVFP4 effective scale for {key}")
 
             LOG.debug("Using scale tensor '%s' for NVFP4 weight '%s'", scale_key, key)
             deq = dequantize_f4_e2m1(

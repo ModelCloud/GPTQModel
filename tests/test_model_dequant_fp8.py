@@ -835,6 +835,84 @@ def test_dequantize_model_nvfp4_keeps_finite_two_scale_product(
         torch.testing.assert_close(reader.get_tensor("proj.weight"), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize(
+    "scale, scale_2, raw_codes",
+    [
+        (torch.tensor([[127]], dtype=torch.uint8), torch.tensor(1.0), True),
+        (torch.tensor([[float("nan")]], dtype=torch.float32), torch.tensor(1.0), False),
+        (torch.tensor([[float("inf")]], dtype=torch.float32), torch.tensor(1.0), False),
+        (torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn), torch.tensor(float("nan")), False),
+        (torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn), torch.tensor(float("inf")), False),
+        (torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn), torch.tensor(float("-inf")), False),
+    ],
+    ids=[
+        "e4m3_nan_code",
+        "block_nan",
+        "block_inf",
+        "global_nan",
+        "global_pos_inf",
+        "global_neg_inf",
+    ],
+)
+def test_convert_nvfp4_shard_rejects_non_finite_scales(tmp_path, scale, scale_2, raw_codes):
+    path = tmp_path / "corrupt.safetensors"
+    save_file(
+        {
+            "proj.weight": torch.full((1, 8), 0x22, dtype=torch.uint8),
+            "proj.weight_scale": scale,
+            "proj.weight_scale_2": scale_2,
+        },
+        str(path),
+    )
+
+    with safe_open(path, framework="pt", device="cpu") as reader:
+        with pytest.raises(ValueError, match="proj.weight"):
+            convert_nvfp4_shard(reader, torch.bfloat16, raw_e4m3_scales=raw_codes)
+
+
+@pytest.mark.parametrize("encoding", ["nvfp4", "modelopt"])
+@pytest.mark.parametrize("corruption", ["block_scale", "global_scale"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_dequantize_model_nvfp4_rejects_non_finite_scales(tmp_path, encoding, corruption, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "dense"
+    raw_codes = encoding == "nvfp4"
+    quantization = {"quant_method": encoding}
+    quantization.update({"format": "nvfp4"} if raw_codes else {"quant_algo": "NVFP4"})
+    (source / "config.json").write_text(json.dumps({"quantization_config": quantization}), encoding="utf-8")
+
+    if corruption == "block_scale":
+        scale = (
+            torch.tensor([[127]], dtype=torch.uint8)
+            if raw_codes
+            else torch.tensor([[float("nan")]], dtype=torch.float32).to(torch.float8_e4m3fn)
+        )
+        scale_2 = torch.tensor(1.0, dtype=torch.float32)
+    else:
+        scale = (
+            torch.tensor([[126]], dtype=torch.uint8)
+            if raw_codes
+            else torch.tensor([[1.0]], dtype=torch.float32).to(torch.float8_e4m3fn)
+        )
+        scale_2 = torch.tensor(float("nan"), dtype=torch.float32)
+
+    save_file(
+        {
+            "proj.weight": torch.full((1, 8), 0x22, dtype=torch.uint8),
+            "proj.weight_scale": scale,
+            "proj.weight_scale_2": scale_2,
+        },
+        source / "model.safetensors",
+    )
+
+    with pytest.raises(ValueError, match="proj.weight"):
+        dequantize_model(source, output, target_dtype=torch.bfloat16, device=device)
+    assert not list(output.glob("*.safetensors"))
+
+
 def test_dequantize_model_reads_gptqmodel_nvfp4_e4m3_code_bytes(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
