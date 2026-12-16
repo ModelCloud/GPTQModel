@@ -4,8 +4,8 @@
 
 Modeling code calls ``ALL_ATTENTION_FUNCTIONS.get_interface(...)`` with its own
 eager implementation as the default. The SDPA and paged-eager backends live
-here so a port never imports ``transformers.modeling_utils``; the optional
-flash and flex kernels are loaded on demand.
+here so a port never imports ``transformers.modeling_utils``; flex attention
+is package-owned and the optional flash kernels are loaded on demand.
 """
 
 import logging
@@ -15,6 +15,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+
+from .flex_attention import flex_attention_forward
 
 
 logger = logging.getLogger(__name__)
@@ -171,13 +173,6 @@ def eager_paged_attention_forward(module, query, key, value, attention_mask, sca
 def flash_attention_forward(*args, **kwargs):
     """Flash-attention backends; the kernel module is imported on first use."""
     from transformers.integrations.flash_attention import flash_attention_forward as forward
-
-    return forward(*args, **kwargs)
-
-
-def flex_attention_forward(*args, **kwargs):
-    """Flex-attention backend; imported on first use because it compiles a kernel."""
-    from transformers.integrations.flex_attention import flex_attention_forward as forward
 
     return forward(*args, **kwargs)
 
