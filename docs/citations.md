@@ -18,6 +18,7 @@
 * **LLVQ** by Tycho F. A. van der Ouderaa, Mart van Baalen, Paul Whatmough and Markus Nagel introduced shape–gain quantization over Leech lattice shells for LLM weights. GPT-QModel uses native shell indexing and an approximate angular search. [Paper](https://arxiv.org/abs/2603.11021) · [LLVQ guide](llvq.md)
 * **Tetra** by Pier-Jean Malandrino (Scub) introduced the 24-weight, 48-bit Leech-lattice codebook built from three Golay octads and a 64-state trellis, with a shared rank table and two gain levels. GPT-QModel implements the codec, rotation and GPTQ-style block pass clean-room from the paper in `gptqmodel/quantization/tetra_codec.py` and `gptqmodel/quantization/tetra.py`; no code was copied from the reference implementation. [Paper](https://arxiv.org/abs/2609.35465) · [Tetra guide](tetra.md)
 * **FITQ** (Fewest-Instruction Trellis Quantization) by Morrowmake defines the weight format, its seven integer-only trellis code types and the normative decoder ([specification](https://github.com/Morrowmake/fitq), CC BY 4.0; reference decoder Apache-2.0). GPT-QModel implements the decoder from `FORMAT.md` and its own encoder, since the format's converter is unpublished.
+* **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
 * **SINQ** by Lorenz K. Muller, Philippe Bich, Jiawei Zhuang, Ahmet Celik, Luca Benfenati, and Lukas Cavigelli introduced the Sinkhorn-normalized calibration-free weight quantization used by GPT-QModel's `gptqmodel/quantization/sinq.py`. The implementation is clean-room from the paper; no code was copied from the authors' Apache-2.0 reference repository. The optional NF4 codebook is the NormalFloat4 table from **QLoRA** (Dettmers et al., [arXiv:2305.14314](https://arxiv.org/abs/2305.14314)); the optional NF3 codebook is the 3-bit asymmetric floating-point table from **AFPQ** (Guo et al., [arXiv:2311.01792](https://arxiv.org/abs/2311.01792)). [Paper](https://arxiv.org/abs/2509.22944) · [Reference implementation](https://github.com/huawei-csl/SINQ) · [SINQ guide](sinq.md)
 * **QTIP** by Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa introduced the bitshift trellis that underlies EXL3. CPTC uses QTIP's tail-biting construction. [Paper](https://arxiv.org/abs/2406.11235) · [Reference implementation](https://github.com/Cornell-RelaxML/qtip) · [ExLlamaV3 quantization](https://github.com/turboderp-org/exllamav3#exl3-quantization)
@@ -46,6 +47,15 @@
   howpublished = {\url{https://github.com/modelcloud/gptqmodel}},
   note = {Contact: qubitium@modelcloud.ai},
   year = {2024},
+}
+
+# FTQ
+@misc{li2026ftq,
+  author = {Li, Feiteng},
+  title = {{FTQ}: Flexible Trellis Quantization},
+  year = {2026},
+  note = {Version 1.0.0},
+  url = {https://github.com/lifeiteng/FTQ}
 }
 
 # GPTQ

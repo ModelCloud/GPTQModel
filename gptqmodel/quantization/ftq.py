@@ -1,0 +1,158 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Clean-room FTQ v1 tile codec from Feiteng Li's published format specification."""
+
+import math
+from statistics import NormalDist
+
+import torch
+
+
+_MIN_RATE = 8
+_MAX_RATE = 64
+_STATE_MASK = (1 << 16) - 1
+_DEFAULT_FINE_DELTA = (0.0, 0.95, 0.4625, 0.28125, 0.165625, 0.09375, 0.0515625)
+# Each entry is (field width, starting column, column count, significance).
+_FINE_PLANES = (
+    (),
+    ((1, 0, 16, 0),),
+    ((2, 0, 16, 0),),
+    ((2, 0, 16, 0), (1, 0, 16, 2)),
+    ((4, 0, 8, 0), (4, 8, 8, 0)),
+    ((4, 0, 8, 0), (4, 8, 8, 0), (1, 0, 16, 4)),
+    ((4, 0, 8, 0), (4, 8, 8, 0), (2, 0, 16, 4)),
+)
+
+
+def _rate_layout(rate: int) -> tuple[int, int]:
+    if not isinstance(rate, int) or not _MIN_RATE <= rate <= _MAX_RATE:
+        raise ValueError("FTQ rate_q3 must be an integer from 8 to 64")
+    fine_bits = max(0, rate // 8 - 2)
+    return 2 * (rate - 8 * fine_bits), fine_bits
+
+
+def _builtin_lut(kind: int, device: torch.device) -> torch.Tensor:
+    size = 512 if kind & 1 else 1024
+    quantile = NormalDist().inv_cdf
+    golden_ratio = (math.sqrt(5) - 1) / 2
+    pairs = [
+        (quantile(0.5 + (i + 0.5) / (2 * size)), quantile(0.5 + ((i * golden_ratio + 0.5 / size) % 1) / 2))
+        for i in range(size)
+    ]
+    if kind < 2:
+        normalizer = 127 / max(max(pair) for pair in pairs)
+        return torch.tensor(
+            [(round(a * normalizer), round(b * normalizer)) for a, b in pairs],
+            dtype=torch.int8,
+            device=device,
+        )
+    return torch.tensor(pairs, dtype=torch.float16, device=device)
+
+
+def _emit(states: torch.Tensor, lut: torch.Tensor) -> torch.Tensor:
+    hashed = states * 0x61C88647 & 0xFFFFFFFF
+    index = (hashed >> (31 - (lut.shape[0].bit_length() - 1))) & (lut.shape[0] - 1)
+    signs = torch.stack((hashed >> 15, hashed >> 31), dim=-1) & 1
+    values = lut[index].float()
+    if lut.dtype == torch.int8:
+        values = values / 64
+    return torch.where(signs.bool(), -values, values)
+
+
+def _decode_tiles(payload: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> torch.Tensor:
+    coarse_bytes, fine_bits = _rate_layout(rate)
+    # Reverse the bytes of each little-endian coarse word to get stream order.
+    ring = payload[:, : 2 * coarse_bytes].reshape(-1, coarse_bytes // 2, 4).flip((-1,)).flatten(1)
+    ends = (torch.arange(1, 129, device=payload.device) * coarse_bytes) // 8
+    starts = ends - 16
+    offsets = (starts[:, None] // 8 + torch.arange(3, device=payload.device)) % ring.shape[1]
+    window = (ring[:, offsets].long() << torch.tensor([16, 8, 0], device=payload.device)).sum(-1)
+    states = (window >> (8 - starts % 8)) & _STATE_MASK
+    coarse = _emit(states, lut).reshape(-1, 16, 16)
+    if not fine_bits:
+        return coarse
+
+    fine = torch.zeros_like(coarse, dtype=torch.int64)
+    offset = 2 * coarse_bytes
+    for width, col, count, significance in _FINE_PLANES[fine_bits]:
+        row_bytes = width * count // 8
+        raw = payload[:, offset : offset + 16 * row_bytes].reshape(-1, 16, row_bytes).long()
+        words = (raw << (8 * torch.arange(row_bytes, device=payload.device))).sum(-1)
+        codes = (words.unsqueeze(-1) >> (width * torch.arange(count, device=payload.device))) & ((1 << width) - 1)
+        fine[:, :, col : col + count] |= codes << significance
+        offset += 16 * row_bytes
+    return coarse + delta * (fine - ((1 << fine_bits) - 1) / 2)
+
+
+def _fine_codes(target: torch.Tensor, coarse: torch.Tensor, delta: float, levels: int) -> torch.Tensor:
+    return ((target - coarse) / delta + levels / 2).round().clamp_(0, levels).long()
+
+
+def _search_closed_path(target: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> torch.Tensor:
+    """Find a ring by choosing a boundary, then running a beam constrained to close."""
+    coarse_bytes, fine_bits = _rate_layout(rate)
+    levels = (1 << fine_bits) - 1
+    device = target.device
+    ends = [step * coarse_bytes // 8 for step in range(129)]
+    alphabet = torch.arange(1 << max(b - a for a, b in zip(ends, ends[1:])), device=device)
+    emissions = _emit(torch.arange(_STATE_MASK + 1, device=device), lut)
+    boundary = torch.zeros((target.shape[0], 1), dtype=torch.int64, device=device)
+
+    for close in (False, True):
+        states = boundary
+        scores = torch.zeros_like(states, dtype=torch.float32)
+        parents = []
+        for step, (start, end) in enumerate(zip(ends, ends[1:])):
+            width = end - start
+            symbols = alphabet[: 1 << width]
+            # The suffix of the ring must equal the starting state.
+            free = min(width, max(0, ends[-1] - 16 - start)) if close else width
+            forced = width - free
+            suffix = (boundary >> (ends[-1] - end)) & ((1 << forced) - 1)
+            symbols = (symbols[: 1 << free] << forced) | suffix
+            candidates = ((states.unsqueeze(-1) << width) | symbols.unsqueeze(1)) & _STATE_MASK
+            coarse = emissions[candidates]
+            pair = target[:, step, None, None, :]
+            error = pair - coarse
+            if fine_bits:
+                error = error - delta * (_fine_codes(pair, coarse, delta, levels) - levels / 2)
+            cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
+            scores, choice = cost.topk(min(16, cost.shape[-1]), largest=False)
+            states = candidates.flatten(1).gather(1, choice)
+            if close:
+                parents.append((choice // symbols.shape[-1], states & ((1 << width) - 1)))
+        boundary = states[:, :1]
+
+    path = []
+    slot = torch.zeros_like(boundary)
+    for parent, symbols in reversed(parents):
+        path.append(symbols.gather(1, slot))
+        slot = parent.gather(1, slot)
+    return torch.cat(path[::-1], dim=1)
+
+
+def _encode_tiles(tiles: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> torch.Tensor:
+    coarse_bytes, fine_bits = _rate_layout(rate)
+    pairs = tiles.reshape(-1, 128, 2)
+    symbols = _search_closed_path(pairs, rate, delta, lut)
+    ends = [step * coarse_bytes // 8 for step in range(129)]
+    shifts = torch.tensor(
+        [shift for start, end in zip(ends, ends[1:]) for shift in range(end - start - 1, -1, -1)],
+        device=tiles.device,
+    )
+    repeats = torch.tensor([b - a for a, b in zip(ends, ends[1:])], device=tiles.device)
+    bits = symbols.repeat_interleave(repeats, dim=1, output_size=ends[-1]) >> shifts & 1
+    bit_shifts = torch.arange(7, -1, -1, device=tiles.device)
+    ring = (bits.reshape(-1, coarse_bytes // 2, 4, 8) << bit_shifts).sum(-1).flip((-1,)).flatten(1).to(torch.uint8)
+    if not fine_bits:
+        return ring
+
+    coarse = _decode_tiles(torch.nn.functional.pad(ring, (0, 32 * fine_bits)), rate, 0, lut)
+    fine = _fine_codes(tiles, coarse, delta, (1 << fine_bits) - 1)
+    sections = [ring]
+    for width, col, count, significance in _FINE_PLANES[fine_bits]:
+        fields = (fine[:, :, col : col + count] >> significance) & ((1 << width) - 1)
+        words = (fields << (width * torch.arange(count, device=tiles.device))).sum(-1)
+        byte_shifts = 8 * torch.arange(width * count // 8, device=tiles.device)
+        sections.append((words.unsqueeze(-1) >> byte_shifts).flatten(1).to(torch.uint8))
+    return torch.cat(sections, dim=-1)
