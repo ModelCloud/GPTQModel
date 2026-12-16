@@ -4,9 +4,10 @@
 
 The generation-mode enum, cache-implementation constants, logits processors,
 stopping criteria and streamers are package-owned in
-:mod:`runtime.generation_primitives`. The decode loop (``GenerationMixin``),
-``GenerationConfig``, the continuous-batching config/cache objects and the
-generate output union stay framework-owned until generation itself is
+:mod:`runtime.generation_primitives`; the generate output dataclasses and union
+are package-owned in :mod:`runtime.generation_outputs`. The decode loop
+(``GenerationMixin``), ``GenerationConfig`` and the continuous-batching
+config/cache objects stay framework-owned until generation itself is
 package-owned.
 """
 
@@ -18,8 +19,14 @@ from transformers.generation.configuration_utils import (
     ContinuousBatchingConfig,
 )
 from transformers.generation.continuous_batching.cache import PagedAttentionCache
-from transformers.generation.utils import GenerateOutput
 
+from .generation_outputs import (
+    GenerateBeamDecoderOnlyOutput,
+    GenerateBeamEncoderDecoderOutput,
+    GenerateDecoderOnlyOutput,
+    GenerateEncoderDecoderOutput,
+    GenerateOutput,
+)
 from .generation_primitives import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -56,6 +63,10 @@ __all__ = [
     "ContinuousBatchingConfig",
     "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
     "EosTokenCriteria",
+    "GenerateBeamDecoderOnlyOutput",
+    "GenerateBeamEncoderDecoderOutput",
+    "GenerateDecoderOnlyOutput",
+    "GenerateEncoderDecoderOutput",
     "GenerateOutput",
     "GenerationConfig",
     "GenerationMixin",

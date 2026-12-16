@@ -4,21 +4,23 @@
 
 ``GenerationMixin._prepare_cache_for_generation`` builds a cache and hands it to
 ``forward``, and the ports reject foreign caches with ``isinstance``. Until
-generation itself is package-owned, the decode loop, config, continuous-batching
-config/cache objects and generate output union must be the *same* objects the
+generation itself is package-owned, the decode loop, config and
+continuous-batching config/cache objects must be the *same* objects the
 framework exposes. The generation-mode enum, cache-implementation constants,
 logits processors, stopping criteria and streamers are package-owned in
-``runtime.generation_primitives``.
+``runtime.generation_primitives``, and the generate output dataclasses in
+``runtime.generation_outputs``.
 """
 
 import importlib
 
 import pytest
+import torch
 import transformers
 import transformers.cache_utils
 import transformers.generation
 
-from gptqmodel.models.ports.runtime import cache, generation, generation_primitives
+from gptqmodel.models.ports.runtime import cache, generation, generation_outputs, generation_primitives
 
 
 CACHE_SOURCE = transformers.cache_utils
@@ -44,6 +46,9 @@ def test_cache_exports_are_the_framework_objects(name):
 def test_generation_exports_are_the_framework_objects(name):
     if name in generation_primitives.__all__:
         assert getattr(generation, name) is getattr(generation_primitives, name)
+        return
+    if name in generation_outputs.__all__:
+        assert getattr(generation, name) is getattr(generation_outputs, name)
         return
     expected = None
     for module in GENERATION_SOURCES.values():
@@ -103,3 +108,28 @@ def test_no_port_imports_the_framework_cache_or_generation_directly():
         if "models/ports/runtime/cache.py" not in line and "models/ports/runtime/generation.py" not in line
     ]
     assert not offenders, offenders
+
+
+def test_owned_generate_outputs_match_framework_fields():
+    import dataclasses
+
+    import transformers.generation.utils as framework_utils
+
+    pairs = (
+        (generation_outputs.GenerateDecoderOnlyOutput, framework_utils.GenerateDecoderOnlyOutput),
+        (generation_outputs.GenerateEncoderDecoderOutput, framework_utils.GenerateEncoderDecoderOutput),
+        (generation_outputs.GenerateBeamDecoderOnlyOutput, framework_utils.GenerateBeamDecoderOnlyOutput),
+        (
+            generation_outputs.GenerateBeamEncoderDecoderOutput,
+            framework_utils.GenerateBeamEncoderDecoderOutput,
+        ),
+    )
+    for owned, framework in pairs:
+        assert [field.name for field in dataclasses.fields(owned)] == [
+            field.name for field in dataclasses.fields(framework)
+        ]
+        sequences = torch.tensor([[1, 2]])
+        output = owned(sequences=sequences)
+        assert output.sequences is sequences
+        assert output["sequences"] is sequences
+        assert output.to_tuple() == (sequences,)
