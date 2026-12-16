@@ -1,5 +1,6 @@
 #include "allspark_utils.cuh"
 #include <algorithm>
+#include <cstdint>
 #include <torch/all.h>
 #include <cublas_v2.h>
 
@@ -852,22 +853,22 @@ static int allspark_default_split(int64_t tiles, int k, int sm_count) {
 }
 
 size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
-    int m, int n, int k, int sm_count, int sm_version,
+    int m, int n, int k, int group_size, int sm_count, int sm_version,
     BlockTileSplitkParams& fused_gemm_params) {
-  // Determine the block tile and splitk strategy
-  int m16_times = (m + 16 - 1) / 16;
-  int Mtile = m16_times <= 4 ? m16_times * 16 : 64;
-  int grid_x;
+  int Mtile;
   int Ntile;
+  int grid_x;
   int grid_y;
   int grid_z;
-  int n_slice;
+  int k_slice;
   bool enable_fuse;
 
   if (sm_version == 89) {
     // Ada (sm_89) tile profile: keep small-M blocks narrow enough to fill the
     // SM count, prefer 256-column tiles once M is large, and align split-K
     // work with the number of concurrently resident blocks.
+    int m16_times = (m + 16 - 1) / 16;
+    Mtile = m16_times <= 4 ? m16_times * 16 : 64;
     if (m >= 512) {
       Ntile = 256;
       if ((k >= 8192 && n > 4096) || (k <= 2048 && n < 4096)) {
@@ -885,6 +886,7 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
     grid_y = (n + Ntile - 1) / Ntile;
     const int64_t tiles = int64_t(grid_x) * grid_y;
     const int max_slices = std::max(1, k / 256);
+    int n_slice;
     if (m <= 16) {
       const int64_t target = (2LL * sm_count + tiles - 1) / tiles;
       n_slice = int(allspark_next_power_of_two(std::max<int64_t>(1, target)));
@@ -908,7 +910,57 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
       enable_fuse = tiles >= sm_count / 2;
     }
     n_slice = std::max(1, std::min(n_slice, max_slices));
+    k_slice =
+        (k / n_slice) % 32 == 0 ? k / n_slice : k / n_slice / 32 * 32 + 32;
+    grid_z = (k + k_slice - 1) / k_slice;
+  } else if (sm_version >= 120) {
+    // Blackwell consumer (sm_120) has more SMs and higher per-SM occupancy
+    // headroom than Ada/Ampere while legacy HMMA throughput per SM is lower.
+    // Smaller M tiles and N=128 blocks expose more independent blocks, and
+    // split-K targets balanced waves rather than a single SM-count multiple.
+    Mtile = m <= 16 ? 16 : (m <= 256 ? 32 : 64);
+    Ntile = 128;
+    grid_x = (m + Mtile - 1) / Mtile;
+    grid_y = (n + Ntile - 1) / Ntile;
+    const int64_t tiles = int64_t(grid_x) * int64_t(grid_y);
+
+    if (m <= 8) {
+      // Decode band: keep each split near 400 K so every SM has work while
+      // avoiding a large wave tail.
+      int splits = (k + 447) / 448;
+      splits = splits < 1 ? 1 : (splits > 16 ? 16 : splits);
+      k_slice = (((k + splits - 1) / splits + 31) / 32) * 32;
+      if (k_slice > k) k_slice = k;
+    } else {
+      const int max_splits = std::max(1, std::min(16, k / 256));
+      const int penalty = std::min(96, 3 * m);
+      int64_t best_score = INT64_MAX;
+      k_slice = k;
+      for (int splits = 1; splits <= max_splits; ++splits) {
+        int ks = (((k + splits - 1) / splits + 31) / 32) * 32;
+        if (ks > k) ks = k;
+        const int actual_splits = (k + ks - 1) / ks;
+        const int64_t waves =
+            (tiles * int64_t(actual_splits) + sm_count - 1) / sm_count;
+        const int64_t score =
+            waves * int64_t(ks) + int64_t(penalty) * int64_t(actual_splits);
+        if (score < best_score) {
+          best_score = score;
+          k_slice = ks;
+        }
+      }
+    }
+    const bool grouped = group_size < k;
+    if (grouped && m <= 32 && tiles <= 64) {
+      // Grouped scales are reloaded every group_size K; smaller slices give
+      // enough resident blocks to hide that metadata load on small N.
+      k_slice = std::min(k_slice, 512);
+    }
+    grid_z = (k + k_slice - 1) / k_slice;
+    enable_fuse = tiles >= sm_count || m >= 256;
   } else {
+    int m16_times = (m + 16 - 1) / 16;
+    Mtile = m16_times <= 4 ? m16_times * 16 : 64;
     grid_x = (m + Mtile - 1) / Mtile;
     Ntile =
         (float(grid_x) * float((n + 127) / 128) / sm_count > 10) ||
@@ -919,6 +971,7 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
 
     // split-k
     const float SPLIT_THRESHOLD = 0.8;
+    int n_slice;
     for (n_slice = 1; n_slice < k / 256; ++n_slice) {
       int64_t n_block = int64_t(grid_x) * grid_y * n_slice;
       if (n_block >= sm_count * SPLIT_THRESHOLD &&
@@ -926,13 +979,12 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
         break;
       }
     }
+    k_slice =
+        (k / n_slice) % 32 == 0 ? k / n_slice : k / n_slice / 32 * 32 + 32;
+    grid_z = (k + k_slice - 1) / k_slice;
     enable_fuse =
         float(grid_x) * float(grid_y) / sm_count >= 0.5 ? 1 : 0;
   }
-
-  int k_slice =
-      (k / n_slice) % 32 == 0 ? k / n_slice : k / n_slice / 32 * 32 + 32;
-  grid_z = (k + k_slice - 1) / k_slice;
 
   size_t ws_size;
   if (enable_fuse) {
@@ -1245,7 +1297,8 @@ torch::Tensor allspark_w8a16_gemm(
     ws_size = k * n * 2;  // sizeof(f16)==2
   } else {
     ws_size = allspark::allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
-        m, n, k, sm_count, static_cast<int>(sm_version), fused_gemm_params);
+        m, n, k, static_cast<int>(group_size), sm_count,
+        static_cast<int>(sm_version), fused_gemm_params);
   }
 
   auto ws_options = torch::TensorOptions().dtype(at::kChar).device(a.device());
