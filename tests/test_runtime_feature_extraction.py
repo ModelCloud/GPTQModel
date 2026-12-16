@@ -18,6 +18,7 @@ from gptqmodel.models.ports.runtime import (
     PushToHubMixin,
     SequenceFeatureExtractor,
 )
+from gptqmodel.models.ports.runtime import tokenization as runtime_tokenization
 from gptqmodel.models.ports.runtime.processing import _adopt_batch_feature, _OwnedProcessorSupport
 
 
@@ -157,6 +158,18 @@ def test_processor_mixin_accepts_package_and_framework_feature_extractors():
     )
     framework_processor = MinimalProcessor(framework)
     assert framework_processor.feature_extractor is framework
+
+
+def test_processor_mixin_accepts_package_tokenizer_base():
+    class MinimalProcessor(ProcessorMixin):
+        attributes = ["tokenizer"]
+
+        def __init__(self, tokenizer):
+            super().__init__(tokenizer)
+
+    tokenizer = object.__new__(runtime_tokenization.PythonBackend)
+    processor = MinimalProcessor(tokenizer)
+    assert processor.tokenizer is tokenizer
 
 
 def test_processor_to_dict_serializes_package_feature_extractor():

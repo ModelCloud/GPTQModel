@@ -94,6 +94,11 @@ class _OwnedProcessorSupport:
 
             if isinstance(argument, VideoProcessorMixin):
                 return VideoProcessorMixin
+        if _processor_modality(argument_name) == "tokenizer":
+            from .tokenization_base import PreTrainedTokenizerBase
+
+            if isinstance(argument, PreTrainedTokenizerBase):
+                return PreTrainedTokenizerBase
         return super().check_argument_for_proper_class(argument_name, argument)
 
     def __call__(self, *args, **kwargs):
