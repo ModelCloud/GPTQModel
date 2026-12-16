@@ -88,7 +88,22 @@ def _skip_value(handle, value_type, endian):
     raise GGUFMetadataError(f"Unsupported GGUF array item type {item_type}")
 
 
-def _read_value(handle, value_type, endian):
+def _skip_array_items(handle, item_type, count, endian):
+    item_format = _SCALAR_FORMATS.get(item_type)
+    if item_format is not None:
+        handle.seek(struct.calcsize(item_format) * count, os.SEEK_CUR)
+        return
+    if item_type == _STRING_TYPE:
+        for _ in range(count):
+            size = _read_struct(handle, "Q", endian)
+            if size > _MAX_STRING_BYTES:
+                raise GGUFMetadataError("GGUF string exceeds the metadata limit")
+            handle.seek(size, os.SEEK_CUR)
+        return
+    raise GGUFMetadataError(f"Unsupported GGUF array item type {item_type}")
+
+
+def _read_value(handle, value_type, endian, *, count_only=False):
     fmt = _SCALAR_FORMATS.get(value_type)
     if fmt is not None:
         return _read_struct(handle, fmt, endian)
@@ -101,16 +116,24 @@ def _read_value(handle, value_type, endian):
     count = _read_struct(handle, "Q", endian)
     if count > _MAX_ARRAY_ITEMS:
         raise GGUFMetadataError("GGUF metadata array exceeds the item limit")
+    if count_only:
+        _skip_array_items(handle, item_type, count, endian)
+        return count
     return [_read_value(handle, item_type, endian) for _ in range(count)]
 
 
-def read_gguf_metadata(path, *, wanted_fields=()):
-    """Return selected metadata fields and the tensor descriptor inventory."""
+def read_gguf_metadata(path, *, wanted_fields=(), counted_arrays=()):
+    """Return selected metadata fields and the tensor descriptor inventory.
+
+    Array-valued fields listed in ``counted_arrays`` are returned as their element
+    count instead of being materialized.
+    """
     path = Path(path)
     if not stat.S_ISREG(path.stat().st_mode):
         raise GGUFMetadataError("Expected a regular GGUF file")
 
     wanted_fields = frozenset(wanted_fields)
+    counted_arrays = frozenset(counted_arrays)
     fields = {}
     tensors = {}
     with path.open("rb") as handle:
@@ -135,7 +158,7 @@ def read_gguf_metadata(path, *, wanted_fields=()):
             key = _read_string(handle, endian)
             value_type = _read_struct(handle, "I", endian)
             if key in wanted_fields:
-                fields[key] = _read_value(handle, value_type, endian)
+                fields[key] = _read_value(handle, value_type, endian, count_only=key in counted_arrays)
             else:
                 _skip_value(handle, value_type, endian)
 

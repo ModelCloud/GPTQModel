@@ -164,6 +164,140 @@ def _versioned_config_filename(filenames, config_format_version):
     return selected
 
 
+_GGUF_QWEN35_FIELDS = (
+    "attention.key_length",
+    "ssm.time_step_rank",
+    "nextn_predict_layers",
+    "context_length",
+    "embedding_length",
+    "attention.head_count",
+    "attention.head_count_kv",
+    "attention.layer_norm_rms_epsilon",
+    "full_attention_interval",
+    "ssm.conv_kernel",
+    "ssm.state_size",
+    "ssm.group_count",
+    "block_count",
+    "ssm.inner_size",
+    "rope.freq_base",
+    "rope.dimension_sections",
+    "rope.dimension_count",
+    "feed_forward_length",
+)
+_GGUF_FAST_CONFIG_FIELDS = {
+    "qwen35": _GGUF_QWEN35_FIELDS,
+    "qwen35moe": _GGUF_QWEN35_FIELDS
+    + (
+        "expert_feed_forward_length",
+        "expert_shared_feed_forward_length",
+        "expert_count",
+        "expert_used_count",
+    ),
+    "lfm2": (
+        "context_length",
+        "embedding_length",
+        "feed_forward_length",
+        "block_count",
+        "attention.head_count",
+        "attention.head_count_kv",
+        "attention.layer_norm_rms_epsilon",
+        "shortconv.l_cache",
+        "rope.freq_base",
+    ),
+}
+
+
+def _qwen35_config(metadata, tensor_names, prefix="qwen35"):
+    def key(name):
+        return metadata[f"{prefix}.{name}"]
+
+    head_dim = key("attention.key_length")
+    value_heads = key("ssm.time_step_rank")
+    mtp_layers = metadata.get(f"{prefix}.nextn_predict_layers", 0)
+    config = {
+        "model_type": "qwen3_5_text",
+        "architectures": ["Qwen3_5ForCausalLM"],
+        "max_position_embeddings": key("context_length"),
+        "hidden_size": key("embedding_length"),
+        "num_attention_heads": key("attention.head_count"),
+        "num_key_value_heads": key("attention.head_count_kv"),
+        "head_dim": head_dim,
+        "rms_norm_eps": key("attention.layer_norm_rms_epsilon"),
+        "full_attention_interval": key("full_attention_interval"),
+        "linear_conv_kernel_dim": key("ssm.conv_kernel"),
+        "linear_key_head_dim": key("ssm.state_size"),
+        "linear_num_key_heads": key("ssm.group_count"),
+        "linear_num_value_heads": value_heads,
+        "num_hidden_layers": key("block_count") - mtp_layers,
+        "linear_value_head_dim": key("ssm.inner_size") // value_heads,
+        "rope_parameters": {
+            "rope_theta": key("rope.freq_base"),
+            "mrope_section": [section for section in key("rope.dimension_sections") if section],
+            "mrope_interleaved": True,
+            "partial_rotary_factor": key("rope.dimension_count") / head_dim,
+        },
+        "vocab_size": metadata["tokenizer.ggml.tokens"],
+        "tie_word_embeddings": "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    if (feed_forward := metadata.get(f"{prefix}.feed_forward_length")) is not None:
+        config["intermediate_size"] = feed_forward
+    return config
+
+
+def _qwen35moe_config(metadata, tensor_names):
+    config = _qwen35_config(metadata, tensor_names, prefix="qwen35moe")
+
+    def key(name):
+        return metadata[f"qwen35moe.{name}"]
+
+    return config | {
+        "model_type": "qwen3_5_moe_text",
+        "architectures": ["Qwen3_5MoeForCausalLM"],
+        "moe_intermediate_size": key("expert_feed_forward_length"),
+        "shared_expert_intermediate_size": key("expert_shared_feed_forward_length"),
+        "num_experts": key("expert_count"),
+        "num_experts_per_tok": key("expert_used_count"),
+    }
+
+
+def _lfm2_config(metadata, tensor_names):
+    def key(name):
+        return metadata[f"lfm2.{name}"]
+
+    kv_heads_per_layer = key("attention.head_count_kv")
+    return {
+        "model_type": "lfm2",
+        "architectures": ["Lfm2ForCausalLM"],
+        "max_position_embeddings": key("context_length"),
+        "hidden_size": key("embedding_length"),
+        "intermediate_size": key("feed_forward_length"),
+        "block_auto_adjust_ff_dim": False,
+        "num_hidden_layers": key("block_count"),
+        "num_attention_heads": key("attention.head_count"),
+        "num_key_value_heads": max(kv_heads_per_layer),
+        "layer_types": ["full_attention" if heads else "conv" for heads in kv_heads_per_layer],
+        "norm_eps": key("attention.layer_norm_rms_epsilon"),
+        "conv_L_cache": key("shortconv.l_cache"),
+        "conv_bias": any(name.startswith("blk.") and name.endswith("shortconv.in_proj.bias") for name in tensor_names),
+        "rope_parameters": {"rope_type": "default", "rope_theta": key("rope.freq_base")},
+        "vocab_size": metadata["tokenizer.ggml.tokens"],
+        "tie_word_embeddings": "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+
+
+_GGUF_FAST_CONFIG_BUILDERS = {
+    "qwen35": _qwen35_config,
+    "qwen35moe": _qwen35moe_config,
+    "lfm2": _lfm2_config,
+}
+
+
 def read_gguf_config(path):
     """Translate supported GGUF architecture metadata into config fields."""
     from .gguf_metadata import read_gguf_metadata
@@ -175,13 +309,23 @@ def read_gguf_config(path):
         "tokenizer.ggml.eos_token_id",
         "tokenizer.ggml.padding_token_id",
         "tokenizer.ggml.unknown_token_id",
+        "tokenizer.ggml.tokens",
     }
     for architecture, mapping in _GGUF_CONFIG_FIELDS.items():
         wanted_fields.update(f"{architecture}.{source}" for source in mapping)
-    metadata, tensors = read_gguf_metadata(path, wanted_fields=wanted_fields)
+    for architecture, fields in _GGUF_FAST_CONFIG_FIELDS.items():
+        wanted_fields.update(f"{architecture}.{field}" for field in fields)
+    metadata, tensors = read_gguf_metadata(
+        path,
+        wanted_fields=wanted_fields,
+        counted_arrays={"tokenizer.ggml.tokens"},
+    )
     architecture = metadata.get("general.architecture")
     if architecture is None:
         return None
+    builder = _GGUF_FAST_CONFIG_BUILDERS.get(architecture)
+    if builder is not None:
+        return builder(metadata, tuple(tensors))
     fields = _GGUF_CONFIG_FIELDS.get(architecture)
     if fields is None:
         return None

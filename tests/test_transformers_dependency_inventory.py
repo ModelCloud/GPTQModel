@@ -31,12 +31,12 @@ _REMAINING_IMPORTS = {
     "gptqmodel/models/ports/runtime/cache.py": {
         "transformers.cache_utils",
     },
+    "gptqmodel/models/ports/runtime/configuration.py": {
+        "transformers.modeling_gguf_pytorch_utils",
+    },
     "gptqmodel/models/ports/runtime/gguf_quantizer.py": {
         "transformers.quantizers",
         "transformers.quantizers.quantizer_gguf",
-    },
-    "gptqmodel/models/ports/runtime/configuration.py": {
-        "transformers.configuration_utils",
     },
     "gptqmodel/models/ports/runtime/framework.py": {
         "transformers",

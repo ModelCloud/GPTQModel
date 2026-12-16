@@ -207,7 +207,13 @@ def test_ports_do_not_fork_shared_runtime_cache_classes():
 
     from transformers import cache_utils
 
-    shared = {name for name in dir(cache_utils) if not name.startswith("_")}
+    shared = {
+        name
+        for name, value in vars(cache_utils).items()
+        if not name.startswith("_")
+        and isinstance(value, type)
+        and value.__module__ == "transformers.cache_utils"
+    }
     forked = {}
     for path in _port_files():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
