@@ -406,6 +406,33 @@ def test_ostquant_unties_head_and_refreshes_snapshot():
     assert tied_weights_keys(model) == {}
 
 
+def test_ostquant_separates_distinct_parameters_sharing_head_storage():
+    model = _qwen2_model()
+    snapshot_tied_weights_keys(model)
+    embedding_weight = model.model.embed_tokens.weight
+    model.lm_head.weight = torch.nn.Parameter(
+        embedding_weight.detach(), requires_grad=embedding_weight.requires_grad
+    )
+    model.config.tie_word_embeddings = False
+    assert model.lm_head.weight is not embedding_weight
+    assert (
+        model.lm_head.weight.untyped_storage().data_ptr()
+        == embedding_weight.untyped_storage().data_ptr()
+    )
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=1, ost_kl_top=8)
+    batch = {"input_ids": torch.arange(1, 9).unsqueeze(0)}
+
+    ost_apply.apply_ostquant(owner, [batch])
+
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+    assert (
+        model.lm_head.weight.untyped_storage().data_ptr()
+        != model.model.embed_tokens.weight.untyped_storage().data_ptr()
+    )
+    assert tied_weights_keys(model) == {}
+
+
 def test_failed_ostquant_preserves_teacher_state(monkeypatch):
     model = _qwen2_model().train()
     model.model.layers[0].eval()
