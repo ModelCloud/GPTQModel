@@ -268,10 +268,11 @@ def compute_sinq_awq_scale(
             if normalize:
                 effective.div_(weight_unit)
             error = (score_inputs @ effective.t() - reference).square().mean()
-        if codebook:
-            stored = tiles.scale.to(torch.float16)
-            valid = (torch.isfinite(stored) & (stored > 0)).all()
-            error = torch.where(valid, error, float("inf"))
+        # The checkpoint stores every row scale as FP16, so a candidate that
+        # cannot be stored must not win the search for either codebook.
+        stored = tiles.scale.to(torch.float16)
+        storable = (torch.isfinite(stored) & (stored > 0)).all()
+        error = torch.where(storable, error, float("inf"))
         fit_valid = (
             torch.isfinite(tiles.replay).all()
             & torch.isfinite(tiles.scale).all()

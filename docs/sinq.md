@@ -111,8 +111,8 @@ scales that the checkpoint stores. Previously the score used the unrounded
 working reconstruction, which could reverse the ordering of nearby
 candidates. SINQ produces the candidate replay from the stored step
 during the fit. `compute_sinq_awq_scale` folds the stored column multiplier
-into that replay and measures the output error. A candidate whose row scale cannot be stored receives infinite
-loss.
+into that replay and measures the output error. For every codebook, a
+candidate whose row scale cannot be stored as FP16 receives infinite loss.
 
 ## Precision expectations
 
