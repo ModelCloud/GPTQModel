@@ -3,16 +3,9 @@
 """Seam for the checkpoint conversion primitives.
 
 Ports describe released-checkpoint key renames and tensor reshapes with these
-classes. The tensor operations, transform wrappers and state-dict loading
-engine are package-owned; only the framework's built-in conversion mapping
-tables remain behind this seam until they are ported.
+classes. The tensor operations, transform wrappers, state-dict loading engine
+and conversion mapping tables are package-owned.
 """
-
-from transformers.conversion_mapping import (
-    USER_REGISTERED_MAPPINGS,
-    get_checkpoint_conversion_mapping,
-    register_checkpoint_conversion_mapping,
-)
 
 from .checkpoint_engine import (
     GroupWeightRename,
@@ -25,6 +18,11 @@ from .checkpoint_engine import (
     is_prefix_change,
     is_weight_converter,
     is_weight_renaming,
+)
+from .conversion_mapping import (
+    USER_REGISTERED_MAPPINGS,
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
 )
 from .conversion_ops import (
     Chunk,

@@ -5,9 +5,8 @@
 Ports describe released-checkpoint renames and tensor reshapes with
 ``WeightRenaming``, ``PrefixChange`` and ``WeightConverter``. This module
 applies those transforms while materializing a state dict into a model. The
-conversion *mapping tables* still come from ``transformers.conversion_mapping``
-until they are ported too, so transforms returned by those tables may be
-framework instances; classification here is duck-typed.
+conversion mapping tables live in ``.conversion_mapping``. Classification here
+stays duck-typed so framework transform instances also work.
 """
 
 from __future__ import annotations

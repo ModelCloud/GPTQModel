@@ -151,9 +151,9 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     pytest.importorskip("torchvision")
     from PIL import Image
     from safetensors.torch import save_file
-    from transformers.conversion_mapping import get_checkpoint_conversion_mapping
 
     from gptqmodel import GPTQModel
+    from gptqmodel.models.ports.runtime import get_checkpoint_conversion_mapping
 
     configuration, modeling = _inkling2_modules()
     config = _tiny_config(configuration)

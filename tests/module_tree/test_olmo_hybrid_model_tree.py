@@ -289,7 +289,7 @@ def test_hybrid_roles_resolve_for_both_token_mixers(hybrid_case):
 
 
 def test_checkpoint_conversions_resolve_to_declared_dense_owners(hybrid_case):
-    from transformers.conversion_mapping import get_checkpoint_conversion_mapping
+    from gptqmodel.models.ports.runtime import get_checkpoint_conversion_mapping
 
     # The source checkpoint stores three convolutions; Transformers combines
     # them into conv1d. Audit ownership after the declared conversions rather
