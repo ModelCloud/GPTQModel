@@ -166,7 +166,7 @@ Modeling code imports framework primitives from
 | `runtime.sharding` | package-owned `DtensorShardOperation` shard-on-read slicing for DTensor checkpoint loading |
 | `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
-| `runtime.checkpoint` | package-owned checkpoint conversion engine (`convert_and_load_state_dict_in_model`), transform classes (`WeightConverter`, `WeightRenaming`, `PrefixChange`, `GroupWeightRename`, `Inkling2IndexOffsetWeightRename`, `LayerPairCollapse`) and tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `PermuteForRope`, `ErnieFuseAndSplitTextVisionExperts`, `ErnieSplitAndDecoupleTextVisionExperts`, `Inkling2LoopDequantizeExperts`, `Inkling2LoopMergeMessageQueries`, `Inkling2UnpadVocab`), plus apply/sort helpers (`apply_converters`, `apply_renamings`, `build_glob_alternation`, `dot_natural_key`); `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` remain the seam to the framework mapping tables |
+| `runtime.checkpoint` | package-owned checkpoint conversion engine (`convert_and_load_state_dict_in_model`), transform classes (`WeightConverter`, `WeightRenaming`, `PrefixChange`, `GroupWeightRename`, `Inkling2IndexOffsetWeightRename`, `LayerPairCollapse`), tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `PermuteForRope`, `ErnieFuseAndSplitTextVisionExperts`, `ErnieSplitAndDecoupleTextVisionExperts`, `Inkling2LoopDequantizeExperts`, `Inkling2LoopMergeMessageQueries`, `Inkling2UnpadVocab`), the conversion mapping table (`get_checkpoint_conversion_mapping`, `register_checkpoint_conversion_mapping`, `USER_REGISTERED_MAPPINGS`), and apply/sort helpers (`apply_converters`, `apply_renamings`, `build_glob_alternation`, `dot_natural_key`) |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos` |
 | `runtime.audio_utils` | `AudioInput`, `load_audio`, `load_audio_as`, `make_list_of_audio`, `mel_filter_bank`, `window_function`, `spectrogram`, `power_to_db`, `amplitude_to_db` |
@@ -188,8 +188,8 @@ Modeling code imports framework primitives from
 and saving are package-owned in `runtime/checkpoint_io.py`; the state-dict
 conversion engine and its transform wrappers live in
 `runtime/checkpoint_engine.py`, the tensor conversion operations in
-`runtime/conversion_ops.py`, and the conversion mapping tables still come from
-`transformers.conversion_mapping` until they are ported. Tensor,
+`runtime/conversion_ops.py`, and the conversion mapping table in
+`runtime/conversion_mapping.py`. Tensor,
 pipeline, expert and FSDP loading (`tp_plan`, `tp_size`, `device_mesh`,
 `distributed_config`) takes its configuration from the package-owned
 `runtime/distributed.py` and delegates mesh creation and plan application to

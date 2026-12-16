@@ -12,7 +12,13 @@ import transformers.core_model_loading as framework_core
 from torch import nn
 
 from gptqmodel.models.ports import runtime
-from gptqmodel.models.ports.runtime import checkpoint, checkpoint_engine, conversion_ops, conversion_utils
+from gptqmodel.models.ports.runtime import (
+    checkpoint,
+    checkpoint_engine,
+    conversion_mapping,
+    conversion_ops,
+    conversion_utils,
+)
 
 
 _OWNED_OPERATIONS = (
@@ -40,7 +46,7 @@ _OWNED_TRANSFORMS = (
     "WeightRenaming",
 )
 
-_FRAMEWORK_SEAM_NAMES = (
+_OWNED_MAPPING_NAMES = (
     "get_checkpoint_conversion_mapping",
     "register_checkpoint_conversion_mapping",
 )
@@ -62,13 +68,33 @@ def test_checkpoint_seam_owns_conversion_operations():
         assert getattr(framework_core, name) is not getattr(conversion_ops, name), name
 
 
-def test_checkpoint_seam_reexports_the_framework_objects():
-    for name in _FRAMEWORK_SEAM_NAMES:
+def test_checkpoint_seam_owns_conversion_mapping():
+    for name in _OWNED_MAPPING_NAMES:
         assert hasattr(checkpoint, name), name
         assert hasattr(runtime, name), name
-        framework_object = getattr(framework_conversion, name)
-        assert getattr(checkpoint, name) is framework_object, name
-        assert getattr(runtime, name) is framework_object, name
+        owned_object = getattr(conversion_mapping, name)
+        assert getattr(checkpoint, name) is owned_object, name
+        assert getattr(runtime, name) is owned_object, name
+        assert getattr(framework_conversion, name) is not owned_object, name
+    assert checkpoint.USER_REGISTERED_MAPPINGS is conversion_mapping.USER_REGISTERED_MAPPINGS
+    assert framework_conversion.USER_REGISTERED_MAPPINGS is not conversion_mapping.USER_REGISTERED_MAPPINGS
+
+
+def test_owned_conversion_mapping_matches_framework_table():
+    owned = conversion_mapping._build_checkpoint_conversion_mapping()
+    framework = framework_conversion._build_checkpoint_conversion_mapping()
+    assert set(owned) == set(framework)
+
+    def signature(transform):
+        return (
+            type(transform).__name__,
+            list(transform.source_patterns),
+            list(transform.target_patterns),
+            [type(op).__name__ for op in getattr(transform, "operations", ())],
+        )
+
+    for model_type, transforms in owned.items():
+        assert [signature(t) for t in transforms] == [signature(t) for t in framework[model_type]], model_type
 
 
 def test_checkpoint_seam_owns_transform_classes_and_engine():
@@ -108,7 +134,10 @@ def test_runtime_checkpoint_modules_do_not_import_the_framework_engine():
     for path in sorted(runtime_dir.glob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "transformers.core_model_loading":
+            if isinstance(node, ast.ImportFrom) and node.module in (
+                "transformers.core_model_loading",
+                "transformers.conversion_mapping",
+            ):
                 offenders.append(f"{path}:{node.lineno}")
     assert offenders == []
 

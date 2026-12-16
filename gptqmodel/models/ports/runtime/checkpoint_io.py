@@ -4,9 +4,9 @@
 
 ``runtime.model_base.PreTrainedModel`` delegates model construction, checkpoint
 loading, saving and token-embedding resizing here. The state-dict conversion
-engine and the conversion primitives are still the framework's
-(``transformers.core_model_loading`` / ``transformers.conversion_mapping``)
-until that engine is package-owned; no modeling module is imported.
+engine, transform primitives and conversion mapping table are package-owned
+(``runtime.checkpoint_engine`` / ``runtime.conversion_mapping``); no modeling
+module is imported.
 """
 
 from __future__ import annotations

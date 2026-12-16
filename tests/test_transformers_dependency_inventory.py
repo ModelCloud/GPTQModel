@@ -31,9 +31,6 @@ _REMAINING_IMPORTS = {
     "gptqmodel/models/ports/runtime/cache.py": {
         "transformers.cache_utils",
     },
-    "gptqmodel/models/ports/runtime/checkpoint.py": {
-        "transformers.conversion_mapping",
-    },
     "gptqmodel/models/ports/runtime/checkpoint_io.py": {
         "transformers.distributed.mixin",
         "transformers.quantizers",

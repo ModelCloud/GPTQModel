@@ -612,7 +612,7 @@ class CheckpointTranslator:
         lookup_keys = cls._hf_conversion_lookup_keys(target_model=target_model, model_type=model_type)
         get_checkpoint_conversion_mapping = None
         try:
-            conversion_mapping_module = import_module("transformers.conversion_mapping")
+            conversion_mapping_module = import_module("gptqmodel.models.ports.runtime.conversion_mapping")
         except Exception:
             conversion_mapping_module = None
         if conversion_mapping_module is not None:
