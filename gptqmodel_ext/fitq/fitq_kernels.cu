@@ -351,7 +351,9 @@ template <int FAMILY, typename T>
 __global__ __launch_bounds__(kDequantTiles * kSteps) void dequant_kernel(
     const uint32_t* __restrict__ streams, const __half* __restrict__ s_row, T* __restrict__ out, int N, int K,
     Code c, float centre, float unit) {
-  __shared__ uint32_t sw[kDequantTiles][kMaxWords];
+  // Odd row stride spreads the eight concurrent tile streams across distinct
+  // banks; kMaxWords (48) is a multiple of 16 and collided 4-way.
+  __shared__ uint32_t sw[kDequantTiles][kMaxWords + 1];
   const int tiles_k = K / kTile;
   const int tile_row = blockIdx.y;
   const int tile_col0 = blockIdx.x * kDequantTiles;
