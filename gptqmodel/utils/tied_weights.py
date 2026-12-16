@@ -227,6 +227,35 @@ def snapshot_materialized_tied_weights(model) -> Dict[str, str]:
     )
 
 
+_TIED_SNAPSHOT_UNSET = object()
+
+
+def capture_tied_weights_snapshot(model):
+    """Capture the stamped snapshot fields for a later rollback."""
+
+    return (
+        getattr(model, TIED_WEIGHTS_SNAPSHOT_ATTR, _TIED_SNAPSHOT_UNSET),
+        getattr(model, "all_tied_weights_keys", _TIED_SNAPSHOT_UNSET),
+    )
+
+
+def restore_tied_weights_snapshot(model, captured) -> None:
+    """Restore fields captured by :func:`capture_tied_weights_snapshot`."""
+
+    snapshot, all_tied = captured
+    for attribute, value in (
+        (TIED_WEIGHTS_SNAPSHOT_ATTR, snapshot),
+        ("all_tied_weights_keys", all_tied),
+    ):
+        if value is _TIED_SNAPSHOT_UNSET:
+            try:
+                delattr(model, attribute)
+            except AttributeError:
+                pass
+        else:
+            setattr(model, attribute, value)
+
+
 def tied_weights_keys(model) -> Optional[Dict[str, str]]:
     """Return the stamped snapshot, or ``None`` when the model has none."""
 
@@ -241,6 +270,11 @@ def lm_head_is_tied(model, lm_head_name: str = "lm_head") -> Optional[bool]:
 
     ``None`` means no snapshot exists and the caller must keep its own
     config-based decision.
+
+    An explicit untie clears ``config.tie_word_embeddings`` and clones the head
+    to independent storage. If a load-time snapshot still records the pair as
+    tied, trust the live materialized storage instead of reporting a tie the
+    model no longer has.
     """
 
     snapshot = tied_weights_keys(model)
@@ -249,9 +283,49 @@ def lm_head_is_tied(model, lm_head_name: str = "lm_head") -> Optional[bool]:
     if not snapshot:
         return False
     target = f"{lm_head_name}.weight"
-    if target in snapshot:
-        return True
-    return any(name.endswith(".weight") and name.startswith(f"{lm_head_name}.") for name in snapshot)
+    tied = target in snapshot or any(
+        name.endswith(".weight") and name.startswith(f"{lm_head_name}.") for name in snapshot
+    )
+    if not tied:
+        return False
+    config = getattr(model, "config", None)
+    if config is not None and not bool(getattr(config, "tie_word_embeddings", False)):
+        source_name = snapshot.get(target)
+        if _output_head_storage_is_independent(model, target, source_name):
+            return False
+    return True
+
+
+def _output_head_storage_is_independent(
+    model,
+    target_name: str,
+    source_name: Optional[str] = None,
+) -> bool:
+    """Return whether the materialized head has its own storage.
+
+    Meta tensors all report zero storage pointers, so they cannot establish
+    independence and keep the snapshot's verdict.
+    """
+
+    target = _get_parameter_or_buffer(model, target_name)
+    if target is None or getattr(target, "is_meta", False):
+        return False
+    if source_name is not None:
+        source = _get_parameter_or_buffer(model, source_name)
+    else:
+        getter = getattr(model, "get_input_embeddings", None)
+        if not callable(getter):
+            return False
+        embeddings = getter()
+        source = getattr(embeddings, "weight", None)
+    if not torch.is_tensor(source) or getattr(source, "is_meta", False):
+        return False
+    if target is source:
+        return False
+    try:
+        return target.untyped_storage().data_ptr() != source.untyped_storage().data_ptr()
+    except Exception:  # pragma: no cover - backend without untyped_storage
+        return False
 
 
 def _get_parameter_or_buffer(model, name: str):

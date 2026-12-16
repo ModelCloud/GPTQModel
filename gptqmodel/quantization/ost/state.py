@@ -27,6 +27,11 @@ from torch.utils.checkpoint import checkpoint
 from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
 from ...utils.metal_linalg import eigh as _metal_eigh
+from ...utils.tied_weights import (
+    capture_tied_weights_snapshot,
+    restore_tied_weights_snapshot,
+    snapshot_materialized_tied_weights,
+)
 from ..rotation.hadamard_utils import hadamard_supported, random_hadamard_matrix
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
@@ -965,6 +970,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
     head = model.get_submodule(state.head_name)
     original_head_weight = head.weight
     tied_parameter = tied and original_head_weight is embedding.weight
+    tied_snapshot = capture_tied_weights_snapshot(model) if tied_parameter else None
 
     def backup(parameter: torch.nn.Parameter) -> None:
         if not any(existing is parameter for existing, _ in backups):
@@ -997,6 +1003,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
             if tied_parameter:
                 head.weight = original_head_weight
                 model.config.tie_word_embeddings = True
+                restore_tied_weights_snapshot(model, tied_snapshot)
 
     if tied_parameter:
         # Folding the final norm into the head requires an independent head
@@ -1058,6 +1065,10 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
     except BaseException:
         rollback()
         raise
+    if tied_parameter:
+        # The fused model stores an independent head; keep the load-time
+        # snapshot aligned with the live storage for writers and quantizers.
+        snapshot_materialized_tied_weights(model)
     return rollback
 
 

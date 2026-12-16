@@ -135,6 +135,8 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
     model.save(quantized_dir)
     with open(quantized_dir / "config.json") as handle:
         saved = json.load(handle)
+    if model_type == "qwen2":
+        assert saved["tie_word_embeddings"] is False
     quantization_config = saved["quantization_config"]
     assert quantization_config["method"] == "ostquant"
     assert quantization_config["quant_method"] == "gptq"
