@@ -41,6 +41,7 @@ from .checkpoint import (
 )
 from .checkpoint_engine import is_prefix_change, is_weight_converter, is_weight_renaming
 from .distributed import DistributedConfig, prepare_distribute_model
+from .distributed_apply import maybe_distribute_model
 from .logging import get_logger
 
 
@@ -1069,22 +1070,15 @@ def from_pretrained(
         config.distributed_config = distributed_config
 
     config = copy.deepcopy(config)
-    model_cls = cls
-    if mesh_manager is not None:
-        # Plan application (pipeline/tensor/expert/FSDP) is still owned by the
-        # framework distributed mixin; the mesh itself is package-owned.
-        from transformers.distributed.mixin import DistributedMixin
-
-        model_cls = type(cls.__name__, (cls, DistributedMixin), {"__module__": cls.__module__})
     with _construction_context(dtype, cls.__name__):
         with torch.device("meta"):
-            model = model_cls(config, *model_args, **model_kwargs)
+            model = cls(config, *model_args, **model_kwargs)
         if hf_quantizer is not None:
             hf_quantizer.preprocess_model(
                 model=model, dtype=dtype, device_map=None, checkpoint_files=checkpoint_files
             )
         if mesh_manager is not None:
-            model = model_cls.maybe_distribute_model(model, distributed_config, mesh_manager)
+            model = maybe_distribute_model(model, distributed_config, mesh_manager)
 
     if gguf_file is not None:
         state_dict = hf_quantizer.get_state_dict(checkpoint_files[0], model)
@@ -1111,8 +1105,6 @@ def from_pretrained(
         model, state_dict, checkpoint_files, load_config
     )
     loading_info = _finalize_model_loading(model, load_config, loading_info)
-    if type(model) is not cls:
-        model.__class__ = cls
     model.eval()
     model.use_kernels = False
 
