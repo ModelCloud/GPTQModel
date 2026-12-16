@@ -1,15 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The cache seam re-exports framework objects; generation owns its pure values.
+"""Cache and generation seams stay interoperable with the framework.
 
-``GenerationMixin._prepare_cache_for_generation`` builds a cache and hands it to
-``forward``, and the ports reject foreign caches with ``isinstance``. Until
-generation itself is package-owned, the decode loop, config and
-continuous-batching config/cache objects must be the *same* objects the
-framework exposes. The generation-mode enum, cache-implementation constants,
-logits processors, stopping criteria and streamers are package-owned in
-``runtime.generation_primitives``, and the generate output dataclasses in
-``runtime.generation_outputs``.
+``GenerationMixin._prepare_cache_for_generation`` builds a framework cache and
+hands it to ``forward``, and ports reject foreign caches with ``isinstance``.
+The cache classes are package-owned in ``runtime.cache`` with a compatibility
+metaclass and ``__class__`` adapter so both directions satisfy ``isinstance``.
+Until the decode loop is package-owned, ``GenerationMixin`` and
+``PagedAttentionCache`` stay framework seams. The generation-mode enum,
+cache-implementation constants, logits processors, stopping criteria and
+streamers are package-owned in ``runtime.generation_primitives``, and the
+generate output dataclasses in ``runtime.generation_outputs``.
 """
 
 import importlib
@@ -38,8 +39,14 @@ GENERATION_SOURCES = {
 
 
 @pytest.mark.parametrize("name", cache.__all__)
-def test_cache_exports_are_the_framework_objects(name):
-    assert getattr(cache, name) is getattr(CACHE_SOURCE, name)
+def test_cache_exports_are_package_owned_and_framework_compatible(name):
+    value = getattr(cache, name)
+    assert value is not None
+    if isinstance(value, type):
+        assert value is not getattr(CACHE_SOURCE, name)
+        # Framework instances and subclasses satisfy package cache checks.
+        if hasattr(getattr(CACHE_SOURCE, name), "__mro__"):
+            assert issubclass(getattr(CACHE_SOURCE, name), value)
 
 
 @pytest.mark.parametrize("name", generation.__all__)
@@ -63,6 +70,8 @@ def test_generation_mixin_is_the_one_generation_builds_caches_with():
     assert generation.GenerationMixin is transformers.generation.GenerationMixin
     # The mixin's cache factory must produce an instance our seam's Cache accepts.
     assert issubclass(cache.DynamicCache, cache.Cache)
+    assert isinstance(transformers.cache_utils.DynamicCache(), cache.DynamicCache)
+    assert isinstance(cache.DynamicCache(), transformers.cache_utils.DynamicCache)
 
 
 def test_owned_generation_mode_matches_framework_values_and_equality():

@@ -195,7 +195,7 @@ Modeling code imports framework primitives from
 | `runtime.moe` | `use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS` |
 | `runtime.moe_kernels` | optional fused MoE kernel bridges (`deepgemm_bf16_experts_forward`, `sonicmoe_experts_forward`) loaded from Kernel Hub on first use |
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
-| `runtime.cache` | the key/value cache classes (`Cache`, `DynamicCache`, `EncoderDecoderCache`, the static and compressed layers) — re-exports, see below |
+| `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
 | `runtime.generation` | package-owned `GenerationMode`, cache-implementation constants, logits processors/warpers, stopping criteria and streamers (`runtime.generation_primitives`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), and generate output dataclasses (`runtime.generation_outputs`); `GenerationMixin` and `PagedAttentionCache` stay framework seams, see below |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
@@ -239,17 +239,16 @@ class identity and break `isinstance` against values the framework creates.
 
 | Module | Why it must stay the framework's class |
 | --- | --- |
-| `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. Re-exported through `runtime.cache`. |
 | `transformers.generation` | `GenerationMixin` owns the decode loop and constructs those caches. `GenerationMixin` and `PagedAttentionCache` are re-exported through `runtime.generation`; `GenerationConfig`, `CompileConfig`, `ContinuousBatchingConfig`, the watermarking configuration/processors, the generation-mode enum, cache-implementation constants, logits processors, stopping criteria, streamers and generate output dataclasses are package-owned. `ContinuousBatchingConfig` subclasses the framework class only so framework continuous-batching entry points accept it during the transition. |
 | `transformers.processing_utils` | Port processors subclass the package `ProcessorMixin` / `OmniModalProcessorMixin`, which subclass the framework classes so framework `isinstance(processor, ProcessorMixin)` checks still pass. `runtime.processing` accepts package feature extractors and image/video processors and normalizes returned `BatchFeature` objects. The feature-extraction trio, `SizeDict`, and the image/video processor bases are package-owned through `runtime.feature_extraction`, `runtime.image_utils`, and `runtime.image_processing`; only the processor mixins remain a framework seam. |
 
-Vendoring one of these is only correct **after** the counterpart entry point
-is package-owned, or after the seam provides a subclass adapter that keeps the
-framework `isinstance` contract while accepting the package class (as
-`runtime.processing` does for feature extractors). For `cache_utils` that means owning generation
-(`GenerationMixin`, `NEED_SETUP_CACHE_CLASSES_MAPPING`) first — copying the
-cache classes before then produces ports that silently reject the framework's
-own cache. Do not vendor such a module on its own.
+The package-owned KV-cache classes in `runtime.cache` use a compatibility
+metaclass and a `__class__` adapter so framework cache instances (which
+`GenerationMixin` constructs) satisfy package `isinstance`/`issubclass` checks
+and package cache instances satisfy framework checks. Copying a framework class
+without such an adapter would split class identity and silently reject one
+side's cache; any future shared-object copy needs an equivalent contract before
+it is made package-owned.
 
 ## Registered modules and parameters
 

@@ -195,14 +195,13 @@ def test_ports_contain_no_pre_5_23_compatibility_code():
     )
 
 
-def test_ports_do_not_fork_shared_runtime_cache_classes():
-    """A cache copy splits ``isinstance`` with the framework's generation stack.
+def test_ports_only_define_cache_classes_in_runtime_cache():
+    """Cache classes are package-owned in one module with a compatibility metaclass.
 
-    ``GenerationMixin._prepare_cache_for_generation`` builds the cache and
-    hands it to ``forward``, and ports reject foreign caches with
-    ``isinstance``. The classes must stay the framework's until generation
-    itself is package-owned; see "Shared runtime contracts" in
-    ``MODELING_VOCABULARY.md``.
+    ``GenerationMixin._prepare_cache_for_generation`` builds framework caches
+    and hands them to ``forward``, and ports reject foreign caches with
+    ``isinstance``. ``runtime.cache`` owns the classes and its compatibility
+    metaclass accepts framework instances; no other port may fork them.
     """
 
     from transformers import cache_utils
@@ -216,11 +215,13 @@ def test_ports_do_not_fork_shared_runtime_cache_classes():
     }
     forked = {}
     for path in _port_files():
+        if path.relative_to(PORTS).as_posix() == "runtime/cache.py":
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and node.name in shared:
                 forked[f"{path.relative_to(PORTS)}:{node.lineno}"] = node.name
-    assert not forked, f"ports must not redefine framework cache classes: {forked}"
+    assert not forked, f"ports must not fork runtime cache classes: {forked}"
 
 
 def test_stale_pattern_exceptions_are_exact_and_used():
