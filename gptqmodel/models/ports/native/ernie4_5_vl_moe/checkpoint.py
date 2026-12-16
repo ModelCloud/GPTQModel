@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from ...runtime import WeightConverter
+from ...runtime import is_weight_converter
 
 
 def scope_text_router_conversion(model, load_config):
@@ -13,7 +13,7 @@ def scope_text_router_conversion(model, load_config):
     conversions = load_config.weight_mapping or ()
     text_router = next((
         conversion for conversion in conversions
-        if isinstance(conversion, WeightConverter) and conversion.target_patterns == ["mlp.text_moe.gate.weight"]
+        if is_weight_converter(conversion) and conversion.target_patterns == ["mlp.text_moe.gate.weight"]
     ), None)
     if text_router is None:
         return load_config

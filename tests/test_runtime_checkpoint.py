@@ -4,6 +4,7 @@
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 import transformers.conversion_mapping as framework_conversion
@@ -11,7 +12,7 @@ import transformers.core_model_loading as framework_core
 from torch import nn
 
 from gptqmodel.models.ports import runtime
-from gptqmodel.models.ports.runtime import checkpoint, conversion_ops, conversion_utils
+from gptqmodel.models.ports.runtime import checkpoint, checkpoint_engine, conversion_ops, conversion_utils
 
 
 _OWNED_OPERATIONS = (
@@ -24,10 +25,13 @@ _OWNED_OPERATIONS = (
     "Transpose",
 )
 
-_FRAMEWORK_SEAM_NAMES = (
+_OWNED_TRANSFORMS = (
     "PrefixChange",
     "WeightConverter",
     "WeightRenaming",
+)
+
+_FRAMEWORK_SEAM_NAMES = (
     "get_checkpoint_conversion_mapping",
     "register_checkpoint_conversion_mapping",
 )
@@ -53,11 +57,51 @@ def test_checkpoint_seam_reexports_the_framework_objects():
     for name in _FRAMEWORK_SEAM_NAMES:
         assert hasattr(checkpoint, name), name
         assert hasattr(runtime, name), name
-        framework_object = getattr(framework_core, name, None)
-        if framework_object is None:
-            framework_object = getattr(framework_conversion, name)
+        framework_object = getattr(framework_conversion, name)
         assert getattr(checkpoint, name) is framework_object, name
         assert getattr(runtime, name) is framework_object, name
+
+
+def test_checkpoint_seam_owns_transform_classes_and_engine():
+    for name in _OWNED_TRANSFORMS:
+        assert hasattr(checkpoint, name), name
+        assert hasattr(runtime, name), name
+        assert getattr(checkpoint, name) is getattr(checkpoint_engine, name), name
+        assert getattr(framework_core, name) is not getattr(checkpoint_engine, name), name
+
+    engine = checkpoint.convert_and_load_state_dict_in_model
+    assert engine is checkpoint_engine.convert_and_load_state_dict_in_model
+    assert framework_core.convert_and_load_state_dict_in_model is not engine
+
+
+def test_checkpoint_transform_helpers_classify_owned_and_framework_transforms():
+    for module in (checkpoint, framework_core):
+        renaming = module.WeightRenaming("^old\\.", "new.")
+        prefix_change = module.PrefixChange(prefix_to_add="base_model.")
+        converter = module.WeightConverter(
+            "packed.weight",
+            "target.weight",
+            operations=[module.Transpose(dim0=0, dim1=1)],
+        )
+        assert checkpoint.is_weight_renaming(renaming)
+        assert not checkpoint.is_weight_converter(renaming)
+        assert not checkpoint.is_prefix_change(renaming)
+        assert checkpoint.is_weight_renaming(prefix_change)
+        assert checkpoint.is_prefix_change(prefix_change)
+        assert checkpoint.is_weight_converter(converter)
+        assert not checkpoint.is_weight_renaming(converter)
+        assert not checkpoint.is_prefix_change(converter)
+
+
+def test_runtime_checkpoint_modules_do_not_import_the_framework_engine():
+    runtime_dir = Path("gptqmodel/models/ports/runtime")
+    offenders = []
+    for path in sorted(runtime_dir.glob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "transformers.core_model_loading":
+                offenders.append(f"{path}:{node.lineno}")
+    assert offenders == []
 
 
 def test_checkpoint_seam_owns_conversion_helpers():
@@ -101,6 +145,187 @@ def test_owned_dot_natural_key_orders_numeric_parts():
         "layers.2.mlp.weight",
         "layers.10.mlp.weight",
     ]
+
+
+def test_owned_weight_renaming_and_prefix_change_match_framework():
+    source = "model.layers.0.self_attn.q_proj.weight"
+    for ours, theirs in (
+        (
+            checkpoint.WeightRenaming(r"\.q_proj\.", ".q."),
+            framework_core.WeightRenaming(r"\.q_proj\.", ".q."),
+        ),
+        (
+            checkpoint.PrefixChange(prefix_to_remove="base_model."),
+            framework_core.PrefixChange(prefix_to_remove="base_model."),
+        ),
+        (
+            checkpoint.PrefixChange(prefix_to_add="base_model."),
+            framework_core.PrefixChange(prefix_to_add="base_model."),
+        ),
+    ):
+        assert ours.rename_source_key(source) == theirs.rename_source_key(source)
+        assert ours.reverse_transform().rename_source_key(ours.rename_source_key(source)[0]) == (
+            theirs.reverse_transform().rename_source_key(theirs.rename_source_key(source)[0])
+        )
+
+
+def test_owned_weight_converter_matches_framework():
+    tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    for op_cls, framework_op_cls in (
+        (checkpoint.Chunk, framework_core.Chunk),
+        (checkpoint.Transpose, framework_core.Transpose),
+    ):
+        kwargs = {"dim": 0} if op_cls is checkpoint.Chunk else {"dim0": 0, "dim1": 1}
+        ours = checkpoint.WeightConverter(
+            "packed.weight",
+            ["first.weight", "second.weight"] if op_cls is checkpoint.Chunk else "transposed.weight",
+            operations=[op_cls(**kwargs)],
+        )
+        theirs = framework_core.WeightConverter(
+            "packed.weight",
+            ["first.weight", "second.weight"] if framework_op_cls is framework_core.Chunk else "transposed.weight",
+            operations=[framework_op_cls(**kwargs)],
+        )
+        ours.add_tensor("first.weight", "packed.weight", "packed.weight", tensor)
+        theirs.add_tensor("first.weight", "packed.weight", "packed.weight", tensor)
+        ours_out = ours.convert("packed.weight")
+        theirs_out = theirs.convert("packed.weight")
+        assert ours_out.keys() == theirs_out.keys()
+        for key in ours_out:
+            assert torch.equal(ours_out[key], theirs_out[key])
+
+
+def _engine_model():
+    class Model(nn.Module):
+        base_model_prefix = ""
+
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace()
+            self.first = nn.Parameter(torch.zeros(2, 2))
+            self.second = nn.Parameter(torch.zeros(2, 2))
+
+    return Model()
+
+
+def _engine_load_config(weight_mapping):
+    return SimpleNamespace(
+        device_map=None,
+        hf_quantizer=None,
+        dtype=torch.float32,
+        disk_offload_folder=None,
+        offload_buffers=False,
+        dtype_plan={},
+        weight_mapping=weight_mapping,
+    )
+
+
+def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
+    tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    state_dict = {
+        "old.first": tensor[:2],
+        "old.second": tensor[2:],
+    }
+
+    ours_model, theirs_model = _engine_model(), _engine_model()
+    ours_mapping = [
+        checkpoint.WeightRenaming(r"^old\.", ""),
+    ]
+    theirs_mapping = [
+        framework_core.WeightRenaming(r"^old\.", ""),
+    ]
+    ours_info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        ours_model, state_dict, _engine_load_config(ours_mapping)
+    )
+    theirs_info, _ = framework_core.convert_and_load_state_dict_in_model(
+        theirs_model, state_dict, _engine_load_config(theirs_mapping)
+    )
+    assert ours_info.missing_keys == theirs_info.missing_keys == set()
+    assert ours_info.unexpected_keys == theirs_info.unexpected_keys == set()
+    for name in ("first", "second"):
+        assert torch.equal(getattr(ours_model, name), getattr(theirs_model, name))
+
+    packed_model, packed_reference = _engine_model(), _engine_model()
+    packed_state = {"packed.weight": tensor}
+    ours_info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        packed_model,
+        packed_state,
+        _engine_load_config(
+            [
+                checkpoint.WeightConverter(
+                    "packed.weight",
+                    ["first", "second"],
+                    operations=[checkpoint.Chunk(dim=0)],
+                )
+            ]
+        ),
+    )
+    theirs_info, _ = framework_core.convert_and_load_state_dict_in_model(
+        packed_reference,
+        packed_state,
+        _engine_load_config(
+            [
+                framework_core.WeightConverter(
+                    "packed.weight",
+                    ["first", "second"],
+                    operations=[framework_core.Chunk(dim=0)],
+                )
+            ]
+        ),
+    )
+    assert ours_info.missing_keys == theirs_info.missing_keys == set()
+    assert ours_info.unexpected_keys == theirs_info.unexpected_keys == set()
+    for name in ("first", "second"):
+        assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
+
+
+def test_owned_conversion_engine_accepts_framework_transforms():
+    tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    model = _engine_model()
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        model,
+        {"old.first": tensor[:2], "old.second": tensor[2:]},
+        _engine_load_config([framework_core.WeightRenaming(r"^old\.", "")]),
+    )
+    assert info.missing_keys == set()
+    assert info.unexpected_keys == set()
+    assert torch.equal(model.first, tensor[:2])
+    assert torch.equal(model.second, tensor[2:])
+
+    model = _engine_model()
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(
+        model,
+        {"packed.weight": tensor},
+        _engine_load_config(
+            [
+                framework_core.WeightConverter(
+                    "packed.weight",
+                    ["first", "second"],
+                    operations=[framework_core.Chunk(dim=0)],
+                )
+            ]
+        ),
+    )
+    assert info.missing_keys == set()
+    assert info.unexpected_keys == set()
+    assert torch.equal(model.first, tensor[:2])
+    assert torch.equal(model.second, tensor[2:])
+
+
+def test_revert_weight_conversion_handles_mixed_framework_and_owned_renamings():
+    from gptqmodel.models.ports.runtime import checkpoint_io
+
+    model = SimpleNamespace(
+        config=SimpleNamespace(),
+        _weight_conversions=[
+            framework_core.WeightRenaming(r"^old\.", "new."),
+            checkpoint.WeightRenaming(r"^new\.", "final."),
+        ],
+    )
+    tensor = torch.arange(4)
+    restored = checkpoint_io.revert_weight_conversion(model, {"final.weight": tensor})
+    assert set(restored) == {"old.weight"}
+    assert torch.equal(restored["old.weight"], tensor)
 
 
 def test_modeling_code_imports_checkpoint_conversions_from_the_runtime():

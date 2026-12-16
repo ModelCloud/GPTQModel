@@ -13,10 +13,11 @@ from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonic
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, native_checkpoint_key_mapping
 
 from ...runtime import (
-    WeightConverter,
     WeightRenaming,
     apply_renamings,
     get_checkpoint_conversion_mapping,
+    is_weight_converter,
+    is_weight_renaming,
 )
 from ...runtime.model_base import PreTrainedModel as _PortModel
 
@@ -86,7 +87,7 @@ def _canonical_converter_targets(conversions, runtime):
     modules = {".".join(name.split(".")[:-1]) for name in runtime}
     target_groups = {}
     for conversion in conversions:
-        if isinstance(conversion, WeightConverter):
+        if is_weight_converter(conversion):
             for pattern in conversion.target_patterns:
                 suffix = pattern.lstrip(".")
                 if all(part.isidentifier() for part in suffix.split(".")):
@@ -98,7 +99,7 @@ def _canonical_converter_targets(conversions, runtime):
         mapping.update(native_checkpoint_key_mapping(suffixes, targets - suffixes))
 
     for conversion in conversions:
-        if not isinstance(conversion, WeightConverter):
+        if not is_weight_converter(conversion):
             yield conversion
             continue
         targets = []
@@ -183,7 +184,7 @@ def canonical_checkpoint_load_config(model, state_dict, checkpoint_files, load_c
         return load_config
     runtime = set(model.state_dict())
     conversions = list(_canonical_converter_targets([*(load_config.weight_mapping or ()), *scoped], runtime))
-    renamings = [copy(conversion) for conversion in conversions if isinstance(conversion, WeightRenaming)]
+    renamings = [copy(conversion) for conversion in conversions if is_weight_renaming(conversion)]
     structural_keys = {
         apply_renamings(key, renamings)
         for key in _checkpoint_keys(state_dict, checkpoint_files)

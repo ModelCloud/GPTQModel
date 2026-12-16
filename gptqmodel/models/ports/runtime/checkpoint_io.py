@@ -30,7 +30,6 @@ from .checkpoint import (
     Concatenate,
     Interleave,
     MergeModulelist,
-    PrefixChange,
     Transpose,
     WeightConverter,
     WeightRenaming,
@@ -40,6 +39,7 @@ from .checkpoint import (
     dot_natural_key,
     get_checkpoint_conversion_mapping,
 )
+from .checkpoint_engine import is_prefix_change, is_weight_converter, is_weight_renaming
 from .distributed import DistributedConfig
 from .logging import get_logger
 
@@ -527,7 +527,7 @@ def revert_weight_conversion(model, state_dict: dict):
     if weight_conversions is None:
         weight_conversions = get_model_conversion_mapping(model, add_legacy=False)
         weight_conversions = [
-            transform for transform in weight_conversions if not isinstance(transform, PrefixChange)
+            transform for transform in weight_conversions if not is_prefix_change(transform)
         ]
         weight_conversions = weight_conversions or None
     if weight_conversions is None:
@@ -535,8 +535,8 @@ def revert_weight_conversion(model, state_dict: dict):
 
     weight_conversions = weight_conversions[::-1]
     reverse_weight_conversions = [conversion.reverse_transform() for conversion in weight_conversions]
-    renamings = [entry for entry in reverse_weight_conversions if isinstance(entry, WeightRenaming)]
-    converters = [entry for entry in reverse_weight_conversions if isinstance(entry, WeightConverter)]
+    renamings = [entry for entry in reverse_weight_conversions if is_weight_renaming(entry)]
+    converters = [entry for entry in reverse_weight_conversions if is_weight_converter(entry)]
     pattern_to_converter = {key: converter for converter in converters for key in converter.source_patterns}
 
     conversion_mapping = {}
@@ -556,7 +556,7 @@ def revert_weight_conversion(model, state_dict: dict):
         realized_value = reversed_converter.convert(first_param_name, model=model, config=model.config)
         for target_name, param in realized_value.items():
             param = param[0] if isinstance(param, list) else param
-            if isinstance(reversed_converter, WeightConverter):
+            if is_weight_converter(reversed_converter):
                 target_name = apply_renamings(target_name, renamings)
             new_state_dict[target_name] = param
     return new_state_dict
@@ -582,7 +582,7 @@ def _collect_checkpoint_keys(state_dict, checkpoint_files) -> set[str]:
 
 def _existing_converter_matches(existing, target_key: str, source_suffixes: tuple[str, ...]) -> bool:
     for transform in existing or ():
-        if not isinstance(transform, WeightConverter):
+        if not is_weight_converter(transform):
             continue
         targets = transform.target_patterns
         if isinstance(targets, str):

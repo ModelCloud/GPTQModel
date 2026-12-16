@@ -64,6 +64,9 @@ from .checkpoint import (
     apply_renamings,
     build_glob_alternation,
     get_checkpoint_conversion_mapping,
+    is_prefix_change,
+    is_weight_converter,
+    is_weight_renaming,
     register_checkpoint_conversion_mapping,
 )
 from .checkpoint_io import load_pretrained_model
@@ -381,6 +384,9 @@ __all__ = [
     "apply_renamings",
     "build_glob_alternation",
     "get_checkpoint_conversion_mapping",
+    "is_prefix_change",
+    "is_weight_converter",
+    "is_weight_renaming",
     "register_checkpoint_conversion_mapping",
     "FlashAttentionKwargs",
     "TransformersKwargs",
