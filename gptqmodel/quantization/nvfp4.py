@@ -231,9 +231,9 @@ def _e2m1_values_finite(x: torch.Tensor) -> torch.Tensor:
 def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     """Return the per-tensor multiplier applied to E4M3 block scales.
 
-    ``amax`` is the largest absolute weight in the tensor.  The returned
-    value is ``amax / (448 * 6)``, floored so the smallest block scale
-    stays positive in FP32. A zero tensor uses one.
+    ``amax`` is the largest absolute weight in the tensor and must be finite
+    and non-negative.  The returned value is ``amax / (448 * 6)``, floored so
+    the smallest block scale stays positive in FP32. A zero tensor uses one.
     """
 
     if not torch.is_tensor(amax):
@@ -245,7 +245,9 @@ def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
 def _global_scale_from_peak(amax: torch.Tensor, peak: float) -> torch.Tensor:
     if not math.isfinite(peak):
         raise ValueError("NVFP4 global scale requires a finite weight maximum")
-    if peak <= 0.0:
+    if peak < 0.0:
+        raise ValueError("NVFP4 global scale requires a non-negative weight maximum")
+    if peak == 0.0:
         return torch.ones((), dtype=torch.float32, device=amax.device)
     return (amax / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE)
 
@@ -297,9 +299,13 @@ def _finite_e4m3_scale_inputs(
     scale = scale.to(torch.float32)
     if not bool(torch.isfinite(scale).all()):
         raise ValueError(f"NVFP4 E4M3 {operation} requires finite scales")
+    if bool((scale < 0).any()):
+        raise ValueError(f"NVFP4 E4M3 {operation} requires non-negative scales")
     global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
     if not bool(torch.isfinite(global_scale).all()):
         raise ValueError(f"NVFP4 E4M3 {operation} requires a finite global scale")
+    if not bool((global_scale > 0).all()):
+        raise ValueError(f"NVFP4 E4M3 {operation} requires a positive global scale")
     return scale, global_scale
 
 
@@ -309,7 +315,8 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
     ``scale`` must already be a member of the grid times ``global_scale``;
     callers that start from a continuous estimate use
     :func:`project_e4m3_scale` first.  Non-finite scales have no nearest code
-    and are rejected.
+    and are rejected; scales must be non-negative and ``global_scale`` must be
+    positive.
     """
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
@@ -400,7 +407,8 @@ def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tens
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid.
 
-    Non-finite scales have no nearest grid value and are rejected.
+    Non-finite scales have no nearest grid value and are rejected; scales must
+    be non-negative and ``global_scale`` must be positive.
     """
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "projection")

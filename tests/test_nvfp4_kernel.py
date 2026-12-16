@@ -19,6 +19,7 @@ from gptqmodel.quantization.nvfp4 import (
     e4m3_positive_values,
     encode_e4m3_codes,
     gptq_nvfp4_quantize,
+    nvfp4_global_scale,
     pack_e2m1_codes,
     project_e4m3_scale,
     round_e2m1,
@@ -225,6 +226,26 @@ def test_e4m3_encode_rejects_float64_scale_that_overflows_float32():
         encode_e4m3_codes(torch.tensor([1e300], dtype=torch.float64), torch.tensor(1.0))
 
 
+@pytest.mark.parametrize("scale", [-1.0, -1e-30])
+def test_e4m3_encode_rejects_negative_scale(scale):
+    with pytest.raises(ValueError, match="non-negative scales"):
+        encode_e4m3_codes(torch.tensor([scale]), torch.tensor(1.0))
+
+
+@pytest.mark.parametrize("global_scale", [0.0, -0.0, -1.0])
+def test_e4m3_encode_rejects_non_positive_global_scale(global_scale):
+    with pytest.raises(ValueError, match="positive global scale"):
+        encode_e4m3_codes(torch.tensor([1.0]), torch.tensor(global_scale))
+
+
+def test_e4m3_encode_zero_scale_keeps_the_smallest_positive_code():
+    """A zero-scale block is valid and maps to the smallest positive code."""
+
+    global_scale = torch.tensor(1.0)
+    codes = encode_e4m3_codes(torch.tensor([0.0]), global_scale)
+    assert codes.tolist() == [1]
+
+
 def test_e4m3_encode_keeps_finite_saturation():
     """Finite values at and above the maximum still saturate to code 126."""
 
@@ -236,6 +257,44 @@ def test_e4m3_encode_keeps_finite_saturation():
 def test_e4m3_projection_rejects_non_finite_scales(non_finite):
     with pytest.raises(ValueError, match="finite scales"):
         project_e4m3_scale(torch.tensor([non_finite]), torch.tensor(1.0))
+
+
+@pytest.mark.parametrize("scale", [-1.0, -1e-30])
+def test_e4m3_projection_rejects_negative_scale(scale):
+    with pytest.raises(ValueError, match="non-negative scales"):
+        project_e4m3_scale(torch.tensor([scale]), torch.tensor(1.0))
+
+
+@pytest.mark.parametrize("global_scale", [0.0, -0.0, -1.0])
+def test_e4m3_projection_rejects_non_positive_global_scale(global_scale):
+    with pytest.raises(ValueError, match="positive global scale"):
+        project_e4m3_scale(torch.tensor([1.0]), torch.tensor(global_scale))
+
+
+def test_e4m3_projection_zero_scale_uses_the_smallest_positive_grid_value():
+    global_scale = torch.tensor(2.0**-140)
+    projected = project_e4m3_scale(torch.tensor([0.0]), global_scale)
+    smallest = float(e4m3_positive_values()[0]) * float(global_scale)
+    assert smallest > 0.0
+    assert projected.tolist() == [smallest]
+
+
+def test_e4m3_encode_and_project_keep_the_smallest_positive_scale():
+    global_scale = torch.tensor(2.0**-140)
+    scale = torch.tensor([2.0**-149])
+    assert encode_e4m3_codes(scale, global_scale).tolist() == [1]
+    assert project_e4m3_scale(scale, global_scale).tolist() == [2.0**-149]
+
+
+@pytest.mark.parametrize("amax", [-1.0, -1e-30])
+def test_nvfp4_global_scale_rejects_negative_amax(amax):
+    with pytest.raises(ValueError, match="non-negative"):
+        nvfp4_global_scale(amax)
+
+
+def test_nvfp4_global_scale_keeps_zero_and_positive_controls():
+    assert nvfp4_global_scale(0.0).item() == 1.0
+    assert nvfp4_global_scale(2688.0).item() == 1.0
 
 
 def test_e4m3_decode_keeps_code_127_nan_instead_of_clamping_to_448():
