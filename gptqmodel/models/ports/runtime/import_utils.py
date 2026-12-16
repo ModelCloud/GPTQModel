@@ -101,6 +101,26 @@ def is_torchvision_available() -> bool:
 
 
 @lru_cache
+def is_av_available() -> bool:
+    return _package_available("av")
+
+
+@lru_cache
+def is_cv2_available() -> bool:
+    return _package_available("cv2")
+
+
+@lru_cache
+def is_decord_available() -> bool:
+    return _package_available("decord")
+
+
+@lru_cache
+def is_yt_dlp_available() -> bool:
+    return _package_available("yt_dlp")
+
+
+@lru_cache
 def is_torchvision_v2_available() -> bool:
     return is_torchvision_available()
 
@@ -326,6 +346,26 @@ _BACKEND_MESSAGES = {
         "{0} requires the torchaudio library but it was not found in your environment. Please install it and restart your\n"
         "runtime.\n"
     ),
+    "torchcodec": (
+        "{0} requires the torchcodec library but it was not found in your environment. Please install it and restart your\n"
+        "runtime.\n"
+    ),
+    "yt_dlp": (
+        "{0} requires the yt_dlp library but it was not found in your environment. Please install it and restart your\n"
+        "runtime.\n"
+    ),
+    "av": (
+        "{0} requires the PyAV library but it was not found in your environment. Please install it and restart your\n"
+        "runtime.\n"
+    ),
+    "cv2": (
+        "{0} requires the OpenCV library but it was not found in your environment. Please install it and restart your\n"
+        "runtime.\n"
+    ),
+    "decord": (
+        "{0} requires the Decord library but it was not found in your environment. Please install it and restart your\n"
+        "runtime.\n"
+    ),
 }
 
 _BACKENDS = {
@@ -336,6 +376,11 @@ _BACKENDS = {
     "mistral-common": is_mistral_common_available,
     "sentencepiece": lambda: _package_available("sentencepiece"),
     "torchaudio": is_torchaudio_available,
+    "torchcodec": is_torchcodec_available,
+    "yt_dlp": is_yt_dlp_available,
+    "av": is_av_available,
+    "cv2": is_cv2_available,
+    "decord": is_decord_available,
 }
 
 
@@ -380,6 +425,9 @@ def requires(*, backends=()):
 
 
 __all__ = [
+    "is_av_available",
+    "is_cv2_available",
+    "is_decord_available",
     "is_flash_attn_2_available",
     "is_mistral_common_available",
     "is_mlx_available",
@@ -401,6 +449,7 @@ __all__ = [
     "is_torchvision_available",
     "is_torchvision_greater_or_equal",
     "is_torchvision_v2_available",
+    "is_yt_dlp_available",
     "transformers_version",
     "is_vision_available",
     "requires",

@@ -42,15 +42,6 @@ _REMAINING_IMPORTS = {
         "transformers.generation",
         "transformers.generation.continuous_batching.cache",
     },
-    "gptqmodel/models/ports/runtime/image_processing.py": {
-        "transformers.image_processing_backends",
-        "transformers.image_processing_base",
-        "transformers.image_processing_utils",
-        "transformers.video_processing_utils",
-    },
-    "gptqmodel/models/ports/runtime/image_utils.py": {
-        "transformers.image_utils",
-    },
     "gptqmodel/models/ports/runtime/processing.py": {
         "transformers.processing_utils",
     },
