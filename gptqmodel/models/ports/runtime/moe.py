@@ -10,9 +10,8 @@ per-expert loop, `batched_mm`, `grouped_mm`, or a fused kernel backend
 Adapted from ``transformers.integrations.moe`` (Apache-2.0, Copyright 2025 The
 HuggingFace Inc. team). The grouped-matmul fallback registers its custom
 operators under ``gptqmodel::`` rather than ``transformers::`` so the package
-never writes into another library's operator namespace. The fused kernel
-backends stay framework-owned: they need the `deep_gemm` / `sonic-moe` CUDA
-wheels and are not modeling code.
+never writes into another library's operator namespace. The optional fused
+kernel bridges live in `moe_kernels` and load their CUDA kernels lazily.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from .import_utils import (
     is_torch_greater_or_equal,
     is_torch_less_or_equal,
 )
+from .moe_kernels import deepgemm_bf16_experts_forward, sonicmoe_experts_forward
 
 
 if is_torch_available():
@@ -75,20 +75,6 @@ logger = logging.get_logger(__name__)
 #             final_hidden_states.index_add_(0, token_idx, current_hidden_states.to(final_hidden_states.dtype))
 
 #         return final_hidden_states
-
-
-def deepgemm_bf16_experts_forward(self, *args, **kwargs):
-    """DeepGEMM BF16 experts, imported on first use so the CUDA kernels stay optional."""
-    from transformers.integrations.deepgemm import deepgemm_bf16_experts_forward as implementation
-
-    return implementation(self, *args, **kwargs)
-
-
-def sonicmoe_experts_forward(self, *args, **kwargs):
-    """SonicMoE experts, imported on first use so the CUDA kernels stay optional."""
-    from transformers.integrations.sonicmoe import sonicmoe_experts_forward as implementation
-
-    return implementation(self, *args, **kwargs)
 
 
 def _batched_linear(
