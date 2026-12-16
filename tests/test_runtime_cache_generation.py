@@ -21,7 +21,13 @@ import transformers
 import transformers.cache_utils
 import transformers.generation
 
-from gptqmodel.models.ports.runtime import cache, generation, generation_outputs, generation_primitives
+from gptqmodel.models.ports.runtime import (
+    cache,
+    generation,
+    generation_config,
+    generation_outputs,
+    generation_primitives,
+)
 
 
 CACHE_SOURCE = transformers.cache_utils
@@ -49,21 +55,47 @@ def test_cache_exports_are_package_owned_and_framework_compatible(name):
             assert issubclass(getattr(CACHE_SOURCE, name), value)
 
 
+_PACKAGE_GENERATION_CONFIG_NAMES = frozenset({
+    "CompileConfig",
+    "GenerationConfig",
+    "SynthIDTextWatermarkingConfig",
+    "WatermarkingConfig",
+})
+
+_FRAMEWORK_GENERATION_SEAM_NAMES = frozenset({
+    "GenerationMixin",
+    "PagedAttentionCache",
+})
+
+
 @pytest.mark.parametrize("name", generation.__all__)
-def test_generation_exports_are_the_framework_objects(name):
+def test_generation_exports_are_package_owned_or_framework_seams(name):
     if name in generation_primitives.__all__:
         assert getattr(generation, name) is getattr(generation_primitives, name)
         return
     if name in generation_outputs.__all__:
         assert getattr(generation, name) is getattr(generation_outputs, name)
         return
-    expected = None
-    for module in GENERATION_SOURCES.values():
-        if hasattr(module, name):
-            expected = getattr(module, name)
-            break
-    assert expected is not None, name
-    assert getattr(generation, name) is expected
+    if name == "ContinuousBatchingConfig":
+        assert generation.ContinuousBatchingConfig is not generation_config.ContinuousBatchingConfig
+        assert issubclass(
+            generation.ContinuousBatchingConfig,
+            generation_config.ContinuousBatchingConfig,
+        )
+        return
+    if name in _PACKAGE_GENERATION_CONFIG_NAMES:
+        assert getattr(generation, name) is getattr(generation_config, name)
+        return
+    if name in _FRAMEWORK_GENERATION_SEAM_NAMES:
+        expected = None
+        for module in GENERATION_SOURCES.values():
+            if hasattr(module, name):
+                expected = getattr(module, name)
+                break
+        assert expected is not None, name
+        assert getattr(generation, name) is expected
+        return
+    raise AssertionError(f"unclassified generation export: {name}")
 
 
 def test_generation_mixin_is_the_one_generation_builds_caches_with():
