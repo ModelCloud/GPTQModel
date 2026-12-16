@@ -3,6 +3,7 @@
 """Package-owned distributed loading configuration."""
 
 import ast
+import contextlib
 import json
 from pathlib import Path
 
@@ -278,6 +279,12 @@ def test_distributed_apply_does_not_import_framework_distributed_mixin():
     assert "transformers.distributed.mixin" not in _transformers_imports(path)
 
 
+def test_distributed_apply_modules_do_not_import_transformers():
+    for name in ("distributed_apply", "distributed_parallel", "distributed_fsdp", "distributed_pipeline"):
+        path = Path(f"gptqmodel/models/ports/runtime/{name}.py")
+        assert _transformers_imports(path) == [], name
+
+
 def test_supported_parallel_styles_match_framework_registry():
     import transformers.distributed.expert_parallel  # noqa: F401 - registers EP styles
     import transformers.distributed.tensor_parallel  # noqa: F401 - registers TP styles
@@ -286,6 +293,14 @@ def test_supported_parallel_styles_match_framework_registry():
     from gptqmodel.models.ports.runtime import distributed_apply
 
     assert tuple(distributed_apply._ALL_PARALLEL_STYLES) == tuple(ALL_PARALLEL_STYLES.keys())
+
+
+def test_supported_fsdp_styles_match_framework_registry():
+    from transformers.distributed.fsdp import ALL_FSDP_STYLES as framework_styles
+
+    from gptqmodel.models.ports.runtime import distributed_fsdp
+
+    assert tuple(distributed_fsdp.ALL_FSDP_STYLES) == tuple(framework_styles)
 
 
 def test_plan_helpers_match_framework():
@@ -453,8 +468,6 @@ def test_resolve_parallel_plans_adds_fp32_fsdp_group():
 
 
 def test_maybe_distribute_model_delegates_tp_plan(monkeypatch):
-    import transformers.distributed.tensor_parallel as framework_tp
-
     from gptqmodel.models.ports.runtime import distributed_apply
 
     calls = []
@@ -463,7 +476,7 @@ def test_maybe_distribute_model_delegates_tp_plan(monkeypatch):
         calls.append((model, mesh, plan))
         return model
 
-    monkeypatch.setattr(framework_tp, "apply_tensor_parallelism", fake_apply)
+    monkeypatch.setattr(distributed_apply, "apply_tensor_parallelism", fake_apply)
     model = _PlanModel(tp_plan={"layers.*.self_attn.weight": "colwise"})
     mesh = _FakeMesh("dense")
     manager = runtime_distributed.DistributedDeviceMesh(mesh, _FakeMesh("expert"))
@@ -480,3 +493,178 @@ def test_maybe_distribute_model_delegates_tp_plan(monkeypatch):
     assert called_model is model
     assert called_mesh == ("dense", ("tp",))
     assert called_plan == {"layers.0.self_attn.weight": "colwise"}
+
+
+def test_maybe_distribute_model_delegates_pipeline_expert_and_fsdp(monkeypatch):
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    calls = []
+
+    def fake_pipeline(model, mesh):
+        calls.append(("pp", mesh))
+        return model
+
+    def fake_tensor(model, mesh, plan):
+        calls.append(("tp", mesh, plan))
+        return model
+
+    def fake_expert(model, ep_mesh, tp_mesh, plan, ep_implementation="auto"):
+        calls.append(("ep", ep_mesh, tp_mesh, plan, ep_implementation))
+        return model
+
+    def fake_fsdp(model, mesh_manager, fsdp_plan, ep_plan):
+        calls.append(("fsdp", mesh_manager, fsdp_plan, ep_plan))
+        return model
+
+    monkeypatch.setattr(distributed_apply, "apply_pipeline_parallelism", fake_pipeline)
+    monkeypatch.setattr(distributed_apply, "apply_tensor_parallelism", fake_tensor)
+    monkeypatch.setattr(distributed_apply, "apply_expert_parallelism", fake_expert)
+    monkeypatch.setattr(distributed_apply, "apply_fully_sharded_data_parallelism", fake_fsdp)
+
+    tp_plan = {"layers.0.self_attn.q.weight": "colwise"}
+    ep_plan = {"layers.0.mlp.experts": "ep_dispatch_experts"}
+    fsdp_plan = {"layers.0": "free_full_weight"}
+    monkeypatch.setattr(
+        distributed_apply,
+        "resolve_parallel_plans",
+        lambda _model, _config: (tp_plan, ep_plan, fsdp_plan),
+    )
+
+    mesh = _FakeMesh("dense")
+    manager = runtime_distributed.DistributedDeviceMesh(mesh, _FakeMesh("expert"))
+    model = _PlanModel()
+    config = DistributedConfig(tp_size=2, pp_size=2, ep_size=2)
+
+    assert distributed_apply.maybe_distribute_model(model, config, manager) is model
+    assert calls == [
+        ("pp", ("dense", ("pp",))),
+        ("tp", ("dense", ("tp",)), tp_plan),
+        ("ep", ("expert", ("ep",)), ("dense", ("tp",)), ep_plan, "auto"),
+    ]
+
+    calls.clear()
+    model = _PlanModel()
+    config = DistributedConfig(fsdp_size=2)
+    assert distributed_apply.maybe_distribute_model(model, config, manager) is model
+    assert calls == [("fsdp", manager, fsdp_plan, ep_plan)]
+
+
+@contextlib.contextmanager
+def _single_rank_process_group(tmp_path):
+    import torch.distributed as dist
+
+    if not dist.is_available():
+        pytest.skip("torch.distributed is not available")
+    if dist.is_initialized():
+        if dist.get_world_size() != 1:
+            pytest.skip("single-rank process group required")
+        yield
+        return
+    dist.init_process_group(
+        "gloo",
+        init_method=f"file://{tmp_path / 'rendezvous'}",
+        rank=0,
+        world_size=1,
+    )
+    try:
+        yield
+    finally:
+        dist.destroy_process_group()
+
+
+def test_apply_tensor_parallelism_shards_and_preserves_forward(tmp_path):
+    torch = pytest.importorskip("torch")
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from gptqmodel.models.ports.runtime import distributed_apply, distributed_parallel
+
+    class TinyTPModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            from types import SimpleNamespace
+
+            self.layers = torch.nn.ModuleList([torch.nn.Module()])
+            self.layers[0].self_attn = torch.nn.Module()
+            self.layers[0].self_attn.q = torch.nn.Linear(4, 4, bias=False)
+            self.config = SimpleNamespace(
+                get_text_config=lambda: self.config,
+                hidden_size=4,
+                num_attention_heads=1,
+                head_dim=4,
+            )
+            self.tp_plan = {"layers.*.self_attn.q": "colwise"}
+            self.ep_plan = {}
+            self.fsdp_plan = {}
+            self._mesh_manager = None
+
+        def forward(self, x):
+            return self.layers[0].self_attn.q(x)
+
+    torch.manual_seed(0)
+    model = TinyTPModel()
+    inputs = torch.randn(2, 4)
+    with torch.no_grad():
+        expected = model(inputs)
+
+    with _single_rank_process_group(tmp_path):
+        mesh = init_device_mesh("cpu", (1,), mesh_dim_names=("tp",))
+        tp_plan, _, _ = distributed_apply.resolve_parallel_plans(model, DistributedConfig(tp_size=2))
+        assert tp_plan == {
+            "layers.0.self_attn.q.weight": "colwise",
+            "layers.0.self_attn.q": "colwise",
+        }
+        distributed_parallel.apply_tensor_parallelism(model, mesh, tp_plan)
+
+        linear = model.layers[0].self_attn.q
+        assert isinstance(linear.weight, DTensor)
+        assert linear._is_hooked is True
+        with torch.no_grad():
+            actual = model(inputs)
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def test_apply_fully_sharded_data_parallelism_cpu(tmp_path):
+    torch = pytest.importorskip("torch")
+    from torch.distributed.device_mesh import init_device_mesh
+
+    from gptqmodel.models.ports.runtime import distributed_fsdp
+
+    class TinyFSDPModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            from types import SimpleNamespace
+
+            self.layers = torch.nn.ModuleList([torch.nn.Linear(4, 4)])
+            self.config = SimpleNamespace(distributed_config=DistributedConfig())
+
+        def forward(self, x):
+            return self.layers[0](x)
+
+    class MeshManager:
+        def __init__(self, mesh):
+            self.mesh = mesh
+
+        def get_mesh(self, _name):
+            return self.mesh
+
+    torch.manual_seed(0)
+    model = TinyFSDPModel()
+    inputs = torch.randn(2, 4)
+    with torch.no_grad():
+        expected = model(inputs)
+
+    with _single_rank_process_group(tmp_path):
+        mesh = init_device_mesh("cpu", (1,), mesh_dim_names=("fsdp",))
+        result = distributed_fsdp.apply_fully_sharded_data_parallelism(
+            model,
+            MeshManager(mesh),
+            {"layers.0": "free_full_weight"},
+            {},
+        )
+
+        assert result is model
+        assert model._is_fsdp_managed_module is True
+        with torch.no_grad():
+            actual = model(inputs)
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)

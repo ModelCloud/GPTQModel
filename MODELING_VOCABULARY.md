@@ -171,7 +171,10 @@ Modeling code imports framework primitives from
 | `runtime.heterogeneity` | package-owned `HeterogeneousConfigMixin` and `AmbiguousGlobalPerLayerAttributeError` (per-layer config overrides) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
 | `runtime.distributed` | `DistributedConfig` (parallel sizes and sharding plans), `DistributedDeviceMesh`, `initialize_distributed_mesh` and `prepare_distribute_model` (package-owned mesh creation) |
-| `runtime.distributed_apply` | package-owned parallel-plan resolution (`resolve_parallel_plans`) and `maybe_distribute_model` orchestration; applying the resolved tensor/expert/pipeline/FSDP plans still delegates lazily to the framework parallel modules until they are ported |
+| `runtime.distributed_apply` | package-owned parallel-plan resolution (`resolve_parallel_plans`) and `maybe_distribute_model` orchestration |
+| `runtime.distributed_parallel` | package-owned tensor- and expert-parallel styles (`ALL_PARALLEL_STYLES`, `EPImplementationInterface`, `apply_tensor_parallelism`, `apply_expert_parallelism`, `verify_tp_plan`, `gather_state_dict_for_save`) |
+| `runtime.distributed_fsdp` | package-owned FSDP2 plan application (`apply_fully_sharded_data_parallelism`, `ALL_FSDP_STYLES`, tied embed/lm_head plan resolution) |
+| `runtime.distributed_pipeline` | package-owned pipeline-parallel stages (`PipelineStage`, `PipelineIdentityLayer`, `apply_pipeline_parallelism`) |
 | `runtime.sharding` | package-owned `DtensorShardOperation` shard-on-read slicing for DTensor checkpoint loading |
 | `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
@@ -205,8 +208,9 @@ pipeline, expert and FSDP loading (`tp_plan`, `tp_size`, `device_mesh`,
 `runtime/distributed.py`, which also prepares the device mesh. Plan resolution
 and the `maybe_distribute_model` orchestration live in
 `runtime/distributed_apply.py`; applying the pipeline, tensor, expert and FSDP
-plans still delegates lazily to the framework's `transformers.distributed`
-parallel modules. No modeling file imports `transformers.modeling_*`.
+plans lives in `runtime/distributed_pipeline.py`,
+`runtime/distributed_parallel.py` and `runtime/distributed_fsdp.py`.
+No modeling file imports `transformers.modeling_*`.
 
 Dense GGUF loading lives in `runtime/gguf_quantizer.py`: architectures
 covered by the package tensor name map (`llama`, `qwen2`, `qwen3`) read and

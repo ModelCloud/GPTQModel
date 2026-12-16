@@ -38,12 +38,6 @@ _REMAINING_IMPORTS = {
     "gptqmodel/models/ports/runtime/configuration.py": {
         "transformers.configuration_utils",
     },
-    "gptqmodel/models/ports/runtime/distributed_apply.py": {
-        "transformers.distributed.expert_parallel",
-        "transformers.distributed.fsdp",
-        "transformers.distributed.pipeline_parallel",
-        "transformers.distributed.tensor_parallel",
-    },
     "gptqmodel/models/ports/runtime/framework.py": {
         "transformers",
     },

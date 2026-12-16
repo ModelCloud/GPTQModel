@@ -73,6 +73,15 @@ def is_torch_available() -> bool:
 
 
 @lru_cache
+def is_torch_distributed_available() -> bool:
+    if not is_torch_available():
+        return False
+    import torch
+
+    return torch.distributed.is_available()
+
+
+@lru_cache
 def is_vision_available() -> bool:
     try:
         import PIL.Image  # noqa: F401
@@ -373,6 +382,7 @@ __all__ = [
     "is_soundfile_available",
     "is_timm_available",
     "is_torch_available",
+    "is_torch_distributed_available",
     "is_torch_flex_attn_available",
     "is_torch_greater_or_equal",
     "is_torch_less_or_equal",

@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned configuration and mesh preparation for native distributed loading.
 
-The configuration, mesh creation and ``prepare_distribute_model`` entry point
-are package-owned; the framework parallel modules still apply the resolved
-tensor, expert, pipeline and FSDP plans.
+The configuration, mesh creation, ``prepare_distribute_model`` entry point and
+parallel-plan application are package-owned.
 """
 
 from __future__ import annotations
