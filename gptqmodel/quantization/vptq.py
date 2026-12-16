@@ -47,7 +47,7 @@ from ..utils.vptq import (
     vptq_outlier_enabled,
 )
 from .device_order import device_reduction_key as _device_reduction_key
-from .gptq import gather_symmetric_permutation
+from .gptq import _propagate_block_error, gather_symmetric_permutation
 from .quantizer import _neutralize_dead_columns
 
 
@@ -535,6 +535,28 @@ def _direct_residual(
         residual[start:end] = difference.square().sum(dim=1)
         del difference
     return residual
+
+
+def _subtract_rank_one_update(
+    trailing: torch.Tensor,
+    error: torch.Tensor,
+    factor_row: torch.Tensor,
+    buffer: torch.Tensor,
+) -> None:
+    """Subtract a rank-one update in place without a per-column temporary.
+
+    ``error`` has shape ``(rows, 1)`` and ``factor_row`` is the matching
+    inverse-factor row. For a K=1 product every output element is a single
+    multiply, so the broadcast form rounds identically to ``torch.mm``. The
+    product is written into a reusable buffer before the subtraction, which
+    keeps the arithmetic bit-identical while avoiding one allocation per
+    column.
+    """
+
+    rows, width = trailing.shape
+    product = buffer[: rows * width].view(rows, width)
+    torch.mul(error, factor_row, out=product)
+    trailing.sub_(product)
 
 
 def _weighted_kmeans(
@@ -1365,6 +1387,10 @@ class VPTQ:
         weight = weight.clone().float()
         quantized = torch.zeros_like(weight)
         qerror = torch.zeros_like(weight)
+        max_block_width = max(0, min(block_size, columns) - 1)
+        rank_one_buffer = torch.empty(
+            rows * max_block_width, dtype=weight.dtype, device=device
+        )
 
         # A pass visits groups in order. Keep only the fixed operands of the
         # current main and residual codebooks, then release them at the boundary.
@@ -1407,18 +1433,21 @@ class VPTQ:
 
                 error = (column - q_column) * inv_scale[column_index]
                 if k + 1 < block_end - block_start:
-                    trailing = block_weight[:, k + 1 :]
-                    trailing -= torch.mm(
-                        error, block_inv[k : k + 1, k + 1 :], out=torch.empty_like(trailing),
+                    _subtract_rank_one_update(
+                        block_weight[:, k + 1 :],
+                        error,
+                        block_inv[k, k + 1 :],
+                        rank_one_buffer,
                     )
                 block_error[:, k : k + 1] = error
 
             quantized[:, block_start:block_end] = block_qweight
             qerror[:, block_start:block_end] = block_weight - block_qweight
             if block_end < columns:
-                trailing = weight[:, block_end:]
-                trailing -= torch.mm(
-                    block_error, inv_hessian[block_start:block_end, block_end:], out=torch.empty_like(trailing),
+                _propagate_block_error(
+                    weight[:, block_end:],
+                    block_error,
+                    inv_hessian[block_start:block_end, block_end:],
                 )
 
         return quantized, qerror, index_tensors, res_index_tensors
