@@ -22,6 +22,7 @@ import copy
 import gc
 import math
 import sys
+import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -297,6 +298,58 @@ def test_compiled_flip_uses_eager_on_free_threaded_nvidia():
     ):
         macaq.flip_refine_levels(guarded, scale_element, weight, hessian, 4, compile_flip=True)
     assert torch.equal(guarded, eager)
+
+
+def test_compiled_flip_supported_rejects_free_threaded_build_with_gil_enabled(monkeypatch):
+    monkeypatch.setattr(macaq, "IS_ROCM", False)
+    monkeypatch.setattr(
+        macaq, "is_free_threading_build", lambda: True, raising=False
+    )
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: True, raising=False)
+
+    assert not macaq._compiled_flip_supported(torch.device("cuda:0"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None,
+                    reason="NVIDIA CUDA free-threaded fallback check")
+def test_compiled_flip_uses_eager_on_free_threaded_build_with_gil_enabled(monkeypatch):
+    torch.manual_seed(74)
+    weight = torch.randn(8, 32, device="cuda")
+    hessian = torch.eye(32, device="cuda")
+    initial, _, scale_element = macaq.mxfp4_rtn_signed_index(weight)
+    eager, guarded = initial.clone(), initial.clone()
+    macaq.flip_refine_levels(eager, scale_element, weight, hessian, 4,
+                             compile_flip=False)
+    monkeypatch.setattr(macaq, "IS_ROCM", False)
+    monkeypatch.setattr(
+        macaq, "is_free_threading_build", lambda: True, raising=False
+    )
+    with patch.object(sys, "_is_gil_enabled", return_value=True, create=True), patch.object(
+        torch, "compile", side_effect=AssertionError("compiler used on free-threaded build")
+    ):
+        macaq.flip_refine_levels(guarded, scale_element, weight, hessian, 4, compile_flip=True)
+    assert torch.equal(guarded, eager)
+
+
+def test_compiled_flip_lock_is_only_used_for_first_call(monkeypatch):
+    barrier = threading.Barrier(2, timeout=5)
+
+    def fake_sweep(*args, **kwargs):
+        barrier.wait()
+        return "ok"
+
+    monkeypatch.setattr(
+        macaq, "is_free_threading_build", lambda: False, raising=False
+    )
+    monkeypatch.setattr(macaq, "_COMPILED_FLIP_SWEEP", fake_sweep)
+    monkeypatch.setattr(
+        macaq, "_COMPILED_FLIP_WARMED", fake_sweep, raising=False
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(
+            pool.map(lambda _: macaq._compiled_flip_sweep(), range(2))
+        ) == ["ok", "ok"]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="compiled flips need a GPU")

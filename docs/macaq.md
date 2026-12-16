@@ -131,8 +131,8 @@ flowchart TD
     FB -->|yes| RTN["MXFP4 RTN + exponent screen<br/>identity H, no D1"]
     FB2 -->|yes| RTN
     RTN --> R
-    Q --> CF{"compile_flip on<br/>NVIDIA CUDA with GIL<br/>or ROCm gfx1201?"}
-    CF -->|yes| KC["_compiled_flip_sweep<br/>serialized Inductor call"]
+    Q --> CF{"compile_flip on<br/>NVIDIA CUDA (GIL build)<br/>or ROCm gfx1201?"}
+    CF -->|yes| KC["_compiled_flip_sweep<br/>serialized first use"]
     CF -->|no| KE["_flip_sweep eager"]
     KC --> R["MacaqProcessor.process<br/>_install_packed_replay"]
     KE --> R
@@ -427,12 +427,13 @@ column compensation. The upstream implementation compiles repeated flip
 sweeps and reuses the same `X.T @ X` result for projections sharing an input.
 `MacaqConfig`, `macaq_quantize_weight`, and `flip_refine_levels` default to
 `compile_flip=True`. GPT-QModel compiles the sweep on NVIDIA CUDA when the
-Python GIL is enabled and on ROCm `gfx1201`, including free-threaded Python.
-Compiled calls are serialized so Inductor first use and autotuning cannot
-race between quantization workers. `compile_flip=False` selects the eager
-sweep; CPU, other ROCm architectures, and free-threaded NVIDIA Python also
-use eager sweeps. GPT-QModel still accumulates each projection's Hessian
-separately.
+interpreter is a GIL build (not a free-threaded build) and on ROCm `gfx1201`,
+including free-threaded ROCm. The first compiled call is serialized so Inductor
+first use and autotuning cannot race between quantization workers; on GIL
+builds, later calls run concurrently. Free-threaded ROCm keeps the lock around
+every compiled call. `compile_flip=False` selects the eager sweep; CPU, other
+ROCm architectures, and free-threaded NVIDIA Python also use eager sweeps.
+GPT-QModel still accumulates each projection's Hessian separately.
 
 The paper's **11x quantization-time** result compares MACaQ against MR-GPTQ
 and DuQuant++ at matched W4A4 quality on Llama-3-8B. It does not compare
@@ -664,7 +665,7 @@ diagonal pre-scale.
 | `do_flip` | `True` | enable greedy level refinement |
 | `n_flip_iters` | 256 | maximum flip sweeps |
 | `fast_flip` | `True` | active-set sweep (bit-identical to the dense sweep) |
-| `compile_flip` | `True` | fuse sweeps on NVIDIA CUDA with GIL or ROCm `gfx1201`; eager elsewhere |
+| `compile_flip` | `True` | fuse sweeps on GIL-build NVIDIA CUDA or ROCm `gfx1201`; eager elsewhere (including free-threaded NVIDIA Python) |
 | `ridge` | 1.0 | uniform ridge added to the flip Hessian diagonal |
 | `pre_mode` | `"balance"` | `"none"` or D1 activation-aware balancing |
 | `pre_alpha` | 0.75 | D1 exponent (0.5 symmetric, 1.0 weight-std only) |
@@ -717,7 +718,9 @@ threads × four calls each after serial kernel prewarm. It does not qualify
 concurrent cold JIT compilation.
 The compiled flip probe passed three more two-R9700 free-threaded processes
 with eight threads × four calls each, including serialized first-use
-compilation and exact packed-code comparison to eager sweeps.
+compilation and exact packed-code comparison to eager sweeps. Free-threaded
+NVIDIA builds use the eager sweep because Dynamo's eval-frame wrapper is not
+qualified there.
 On fixed 128×512 and 256×2048 weight/Hessian fixtures with 64 flip sweeps,
 compiled and eager paths produced zero differing E2M1 codes and identical
 Hessian-weighted objectives.

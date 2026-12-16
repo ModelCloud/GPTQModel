@@ -158,7 +158,7 @@ results below for that build.
 
 | API | Result | Where we use it | Evidence and limit |
 |---|---|---|---|
-| `torch.compile` / `_compiled_flip_sweep` | SAFE when serialized, ROCm `gfx1201` | MACaQ default flip refinement | `scripts/gil0_api_probe.py --only 'MACaQ compiled flips ROCm'` passed three separate processes on two Radeon AI PRO R9700 GPUs with Python 3.14.10t, PyTorch 2.16.0.dev20261025+rocm10.1, and `PYTHON_GIL=0`. Each process used eight threads × four calls, including first-use compilation, thread-local devices and streams, and exact packed-code comparison to eager sweeps. The probe asserts that compilation actually occurred. `_COMPILED_FLIP_LOCK` serializes compiler creation and all compiled calls; this does not qualify unsynchronized compiler calls, other ROCm architectures, or free-threaded NVIDIA Python. |
+| `torch.compile` / `_compiled_flip_sweep` | SAFE when serialized, ROCm `gfx1201` | MACaQ default flip refinement | `scripts/gil0_api_probe.py --only 'MACaQ compiled flips ROCm'` passed three separate processes on two Radeon AI PRO R9700 GPUs with Python 3.14.10t, PyTorch 2.16.0.dev20261025+rocm10.1, and `PYTHON_GIL=0`. Each process used eight threads × four calls, including first-use compilation, thread-local devices and streams, and exact packed-code comparison to eager sweeps. The probe asserts that compilation actually occurred. On free-threaded builds `_COMPILED_FLIP_LOCK` serializes compiler creation and all compiled calls; on GIL builds it serializes only the first call. This does not qualify unsynchronized compiler calls or other ROCm architectures. Free-threaded NVIDIA builds reject the compiled path and use the eager sweep. |
 
 ## Tensor creation and elementwise ops
 
@@ -186,7 +186,7 @@ results below for that build.
 | `torch.unsqueeze` | SAFE (concurrent) | shape plumbing | - |
 | `torch.diagonal` | SAFE (concurrent) | math kernels | - |
 | `torch.matmul` | SAFE (concurrent) | calibration, Hessian | cuBLAS/hipBLAS handle per stream; safe. |
-| `torch.compile` / compiled MACaQ flip sweep | UNVERIFIED under GIL=0 | optional MACaQ quantization speed path | The port invokes compiled sweeps only when `sys._is_gil_enabled()` is true. Free-threaded workers use the eager sweep, which is also the numerical fallback. Qualify compiler creation and concurrent first-use on a free-threaded Torch build before enabling this path there. |
+| `torch.compile` / compiled MACaQ flip sweep | SAFE when serialized on ROCm `gfx1201`; rejected on free-threaded NVIDIA | optional MACaQ quantization speed path | NVIDIA free-threaded builds use the eager sweep even when importing a native extension re-enables the GIL at runtime; `sys._is_gil_enabled()` alone is not a safe gate. ROCm `gfx1201` keeps the per-call lock described above. |
 | `torch.einsum` | SAFE (concurrent) | math kernels | - |
 | `torch.where` | SAFE (concurrent) | masking | - |
 | `torch.maximum` | SAFE (concurrent) | clamping | - |
