@@ -1095,8 +1095,10 @@ torch::Tensor allspark_w8a16_gemm(
               ", k = ", k);
 
   if (group_size == -1) group_size = k;
-  TORCH_CHECK(group_size > 0 && k % group_size == 0,
-              "AllSpark requires group_size=-1 or a positive divisor of K");
+  TORCH_CHECK(group_size > 0 && k % group_size == 0 &&
+                  (group_size == k || group_size % 32 == 0),
+              "AllSpark requires group_size=-1, K, or a multiple of 32 "
+              "dividing K");
   const int groups = static_cast<int>(k / group_size);
   TORCH_CHECK(b_scales.numel() == n_32align * groups,
               "Shape mismatch: b_scales.numel() must be n_32align * groups");

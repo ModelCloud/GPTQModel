@@ -293,3 +293,42 @@ def test_single_group_k_alias_is_supported(dtype):
     x = torch.randn(4, k, dtype=dtype, device="cuda")
     ref64 = x.double() @ _dense_weight(codes, scales, k, dtype).double()
     _assert_rounded_close(module(x), ref64, dtype)
+
+
+@pytest.mark.parametrize("group_size,k", [(16, 64), (48, 96)])
+def test_grouped_rejects_non_tile_aligned_group_size(group_size, k):
+    """Kernel metadata advances once per 32-K tile; smaller/misaligned groups
+    would silently read the wrong scale row, so the repack entry points reject
+    them before launching."""
+    n = 128
+    codes = torch.zeros(k, n, dtype=torch.uint8, device="cuda")
+    scales = torch.ones(k // group_size, n, dtype=torch.float16, device="cuda")
+    with pytest.raises(ValueError, match="multiple of 32"):
+        allspark_repack(codes, scales, n, k, group_size=group_size)
+
+    qweight = torch.zeros(k, n // 4, dtype=torch.int32, device="cuda")
+    qzeros = torch.zeros(k // group_size, n // 4, dtype=torch.int32, device="cuda")
+    with pytest.raises(ValueError, match="multiple of 32"):
+        allspark_repack_awq(qweight, qzeros, scales, n, k, group_size)
+
+
+def test_cuda_entry_point_rejects_non_tile_aligned_group_size():
+    k, n = 64, 32
+    groups = 4
+    qweight = torch.zeros((n // 4, k * 4), dtype=torch.uint8, device="cuda")
+    scales = torch.zeros((groups, n), dtype=torch.float16, device="cuda")
+    scales_out = torch.empty((groups, n), dtype=torch.float16, device="cuda")
+    with pytest.raises(RuntimeError, match="multiple of 32"):
+        torch.ops.gptqmodel_allspark.rearrange_kn_weight_as_n32k16_order(
+            torch.zeros((k, n), dtype=torch.uint8, device="cuda"),
+            scales,
+            None,
+            False,
+            qweight,
+            scales_out,
+            None,
+            k,
+            n,
+            n,
+            16,
+        )

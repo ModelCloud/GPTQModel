@@ -116,6 +116,29 @@ def allspark_supported(device: torch.device | None = None) -> bool:
     return ALLSPARK_MIN_CAPABILITY <= capability[0] * 10 + capability[1] <= ALLSPARK_MAX_CAPABILITY
 
 
+def _validate_group_size(group_size: int, k: int) -> int:
+    """Normalize and validate a CUDA AllSpark K-group size.
+
+    The MMA pipeline consumes 32 K elements per tile and loads the group
+    metadata once per tile, so a grouped layout must start on a 32-K boundary.
+    A single group over all of K is always valid, including K not divisible by
+    32.
+    """
+    if group_size == -1:
+        group_size = k
+    if group_size <= 0 or k % group_size:
+        raise ValueError(
+            f"AllSpark requires group_size to be -1 or a positive divisor of K={k}, "
+            f"got {group_size}"
+        )
+    if group_size != k and group_size % 32:
+        raise ValueError(
+            f"AllSpark grouped metadata advances in 32-K tiles; group_size must be "
+            f"K or a multiple of 32 dividing K={k}, got {group_size}"
+        )
+    return group_size
+
+
 def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
                     zeros: torch.Tensor | None = None, group_size: int = -1):
     """Rearrange a (K, N) uint8 weight into the kernel's N32K16 order.
@@ -129,13 +152,7 @@ def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
     a single group and use ``(groups, N32)`` for grouped layouts; the kernel
     reads group-major metadata.
     """
-    if group_size == -1:
-        group_size = k
-    if group_size <= 0 or k % group_size:
-        raise ValueError(
-            f"AllSpark requires group_size to be -1 or a positive divisor of K={k}, "
-            f"got {group_size}"
-        )
+    group_size = _validate_group_size(group_size, k)
     groups = k // group_size
     n_32align = (n + 32 - 1) // 32 * 32
     qweight_reordered = torch.empty(
@@ -184,21 +201,16 @@ def allspark_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
     kernel only ever sees ``(K, N)`` codes plus one scale/zero row per N.
 
     The kernel computes ``(code - 128) - B_zero``, so the stored buffer is
-    ``zero_awq - 128`` converted to the scale dtype. ``group_size`` must be -1
-    (one group over all of K); ``k`` is the equivalent normalized spelling.
+    ``zero_awq - 128`` converted to the scale dtype. ``group_size`` is -1 (one
+    group over all of K), ``k`` (the equivalent normalized spelling), or a
+    multiple of 32 dividing K.
     """
     from ..quantization.awq.utils.packing_utils import (
         reverse_awq_order,
         unpack_awq,
     )
 
-    if group_size == -1:
-        group_size = k
-    if group_size <= 0 or k % group_size:
-        raise ValueError(
-            f"AllSpark AWQ requires group_size to be -1 or a positive divisor of "
-            f"K={k}, got {group_size}"
-        )
+    group_size = _validate_group_size(group_size, k)
     groups = k // group_size
     iweights, izeros = unpack_awq(qweight, qzeros, 8, n)
     iweights, izeros = reverse_awq_order(iweights, izeros, 8)

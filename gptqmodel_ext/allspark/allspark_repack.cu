@@ -138,8 +138,10 @@ void rearrange_kn_weight_as_n32k16_order(
                 "b_zeros_reorder is not contiguous");
   }
 
-  TORCH_CHECK(group_size > 0 && K % group_size == 0,
-              "AllSpark requires group_size to be a positive divisor of K");
+  TORCH_CHECK(group_size > 0 && K % group_size == 0 &&
+                  (group_size == K || group_size % 32 == 0),
+              "AllSpark requires group_size to be K or a multiple of 32 "
+              "dividing K");
   const int groups = static_cast<int>(K / group_size);
   const uint8_t* matB = reinterpret_cast<const uint8_t*>(b_qweight.data_ptr());
   const void* b_scale = b_scales.data_ptr();

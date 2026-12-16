@@ -54,8 +54,10 @@ torch::Tensor allspark_w8a16_gemm_dispatch(
               "N and K must be positive multiples of 16");
   const int64_t k = a.size(1);
   if (group_size == -1) group_size = k;
-  TORCH_CHECK(group_size > 0 && k % group_size == 0 && n32k16_reorder,
-              "AllSpark requires group_size to divide K and N32K16 weights");
+  TORCH_CHECK(group_size > 0 && k % group_size == 0 &&
+                  (group_size == k || group_size % 32 == 0) && n32k16_reorder,
+              "AllSpark requires group_size to divide K in 32-K tile steps "
+              "and N32K16 weights");
   TORCH_CHECK(sm_count > 0 && sm_version >= 80 && sm_version <= 120 && cublas_m_threshold >= 0,
               "Invalid AllSpark launch configuration");
   const int64_t padded_n = (n + 31) / 32 * 32;
@@ -99,8 +101,9 @@ void rearrange_kn_weight_as_n32k16_order_dispatch(
               n_32align == (n + 31) / 32 * 32,
               "N and K must be positive multiples of 16 with N rounded to 32");
   if (group_size == -1) group_size = k;
-  TORCH_CHECK(group_size > 0 && k % group_size == 0,
-              "group_size must be -1 or a positive divisor of K");
+  TORCH_CHECK(group_size > 0 && k % group_size == 0 &&
+                  (group_size == k || group_size % 32 == 0),
+              "group_size must be -1, K, or a multiple of 32 dividing K");
   const int64_t groups = k / group_size;
   TORCH_CHECK(b_scales.scalar_type() == at::kHalf || b_scales.scalar_type() == at::kBFloat16,
               "scales must be float16 or bfloat16");
