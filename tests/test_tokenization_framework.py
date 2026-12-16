@@ -13,11 +13,14 @@ def test_framework_seam_preserves_framework_identities():
     from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
     from gptqmodel.models.ports.runtime import PreTrainedTokenizerBase as PackagePreTrainedTokenizerBase
+    from gptqmodel.models.ports.runtime import PythonBackend as PackagePythonBackend
     from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
     assert _framework.AutoTokenizer is AutoTokenizer
     assert _framework.PreTrainedTokenizerBase is PackagePreTrainedTokenizerBase
     assert _framework.FrameworkPreTrainedTokenizerBase is PreTrainedTokenizerBase
+    assert _framework.PythonBackend is PackagePythonBackend
+    assert issubclass(_framework.PythonBackend, _framework.PreTrainedTokenizerBase)
     assert _framework.TokenizersBackend is TokenizersBackend
     assert tokenizer_class_from_name("PreTrainedTokenizerFast") is TokenizersBackend
     assert tokenizer_class_from_name("MissingTokenizer") is None

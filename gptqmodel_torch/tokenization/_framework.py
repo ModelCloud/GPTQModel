@@ -20,7 +20,7 @@ _EXPORTS = {
         "gptqmodel.models.ports.runtime.tokenization",
         "PreTrainedTokenizerBase",
     ),
-    "PythonBackend": ("transformers.tokenization_python", "PythonBackend"),
+    "PythonBackend": ("gptqmodel.models.ports.runtime.tokenization", "PythonBackend"),
     "SLOW_TO_FAST_CONVERTERS": ("transformers.convert_slow_tokenizer", "SLOW_TO_FAST_CONVERTERS"),
     "SentencePieceExtractor": ("transformers.convert_slow_tokenizer", "SentencePieceExtractor"),
     "SpmConverter": ("transformers.convert_slow_tokenizer", "SpmConverter"),

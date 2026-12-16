@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from tokenizers import AddedToken
-from transformers.tokenization_python import PreTrainedTokenizer, PythonBackend
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase as _FrameworkPreTrainedTokenizerBase
 from transformers.tokenization_utils_tokenizers import PreTrainedTokenizerFast, TokenizersBackend
 
@@ -22,6 +21,7 @@ from .tokenization_base import (
     _get_prepend_scheme,
     register_tokenizer_base_compat,
 )
+from .tokenization_python import PreTrainedTokenizer, PythonBackend
 
 
 register_tokenizer_base_compat(_FrameworkPreTrainedTokenizerBase)
