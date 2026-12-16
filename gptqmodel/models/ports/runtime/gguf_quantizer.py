@@ -6,10 +6,10 @@ The dense GGUF path reads the file through :mod:`gptqmodel.utils.internal_gguf`,
 maps each GGUF tensor name onto the port model's canonical parameter name, and
 dequantizes it to a dense tensor before the normal checkpoint engine loads it.
 
-Architectures covered by the package tensor name map (``llama``, ``qwen2``,
-``qwen3``) load here. Other GGUF architectures, including the packed
-``qwen35``, ``qwen35moe`` and ``lfm2`` integrations, delegate to the framework
-quantizer through a lazy fallback.
+Architectures covered by the package tensor name map (``llama``, ``mistral``,
+``gemma2``, ``qwen2``, ``qwen3``) load here. Other GGUF architectures,
+including the packed ``qwen35``, ``qwen35moe`` and ``lfm2`` integrations,
+delegate to the framework quantizer through a lazy fallback.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ import torch
 from gptqmodel_torch.gguf_metadata import GGUFMetadataError, read_gguf_metadata
 
 
-_PACKAGE_ARCHITECTURES = frozenset({"llama", "qwen2", "qwen3"})
+_PACKAGE_ARCHITECTURES = frozenset({"llama", "mistral", "gemma2", "qwen2", "qwen3"})
+_QK_PERMUTED_ARCHITECTURES = frozenset({"llama", "mistral"})
 
 
 class GgufConfig:
@@ -102,6 +103,37 @@ def _model_layer_count(model) -> int:
     raise ValueError("GGUF loading requires a model config with a layer count.")
 
 
+def _model_config(model):
+    config = model.config
+    get_text_config = getattr(config, "get_text_config", None)
+    return get_text_config() if get_text_config is not None else config
+
+
+def _reverse_permute_qk(weights: torch.Tensor, n_head: int, n_kv_head: int, *, is_q: bool) -> torch.Tensor:
+    head_count = n_head if is_q else n_kv_head
+    dim = weights.shape[0] // head_count // 2
+    reshaped = weights.reshape(head_count, dim, 2, *weights.shape[1:])
+    return reshaped.transpose(1, 2).reshape(weights.shape)
+
+
+def _process_gguf_tensor(tensor: torch.Tensor, name: str, architecture: str, model) -> torch.Tensor:
+    if architecture in _QK_PERMUTED_ARCHITECTURES and (".attn_q." in name or ".attn_k." in name):
+        config = _model_config(model)
+        num_heads = getattr(config, "num_attention_heads", None)
+        num_kv_heads = getattr(config, "num_key_value_heads", None)
+        if num_heads is None:
+            num_heads = getattr(config, "attention_heads", None)
+        if num_kv_heads is None:
+            num_kv_heads = getattr(config, "key_value_heads", None)
+        if num_kv_heads is None:
+            num_kv_heads = num_heads
+        if num_heads is not None and num_kv_heads is not None:
+            tensor = _reverse_permute_qk(tensor, int(num_heads), int(num_kv_heads), is_q=".attn_q." in name)
+    elif architecture == "gemma2" and "norm.weight" in name:
+        tensor = tensor - 1
+    return tensor
+
+
 def _gguf_tensor_key_mapping(model, architecture: str) -> dict[str, str]:
     """Map each GGUF tensor name onto the model's runtime parameter name."""
 
@@ -145,11 +177,12 @@ def load_gguf_state_dict(gguf_path: str, model, architecture: str | None = None)
         target = mapping.get(tensor.name)
         if target is None:
             continue
-        state_dict[target] = internal_gguf.dequantize_to_torch(
+        weights = internal_gguf.dequantize_to_torch(
             tensor.data,
             tensor.tensor_type,
             dtype=torch.float32,
         )
+        state_dict[target] = _process_gguf_tensor(weights, tensor.name, architecture, model)
     if not state_dict:
         raise RuntimeError(f"GGUF checkpoint {gguf_path!r} did not match any model parameter.")
     return state_dict

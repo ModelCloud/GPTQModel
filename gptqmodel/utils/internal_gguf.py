@@ -179,6 +179,19 @@ _DENSE_DECODER_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
 )
+_GEMMA2_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q$"), "blk.{bid}.attn_q"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k$"), "blk.{bid}.attn_k"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.v$"), "blk.{bid}.attn_v"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.out$"), "blk.{bid}.attn_output"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate$"), "blk.{bid}.ffn_gate"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.post_attention_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.pre_feedforward_layernorm$"), "blk.{bid}.ffn_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.post_feedforward_layernorm$"), "blk.{bid}.post_ffw_norm"),
+)
 _QWEN3_LINEAR_TENSOR_RE = pcre.compile(
     r"^blk\.\d+\.(attn_q|attn_k|attn_v|attn_output|ffn_gate|ffn_up|ffn_down)\.weight$"
 )
@@ -446,14 +459,15 @@ class _MinimalTensorNameMap:
         self.n_blocks = n_blocks
 
     def get_name(self, hf_name: str):
-        if self.arch not in ("llama", "qwen2", MODEL_ARCH_QWEN3):
+        if self.arch not in ("llama", "mistral", "gemma2", "qwen2", MODEL_ARCH_QWEN3):
             return None
 
         direct = _DENSE_DECODER_DIRECT_NAME_MAP.get(hf_name)
         if direct is not None:
             return direct
 
-        for pattern, template in _DENSE_DECODER_BLOCK_PATTERNS:
+        patterns = _GEMMA2_BLOCK_PATTERNS if self.arch == "gemma2" else _DENSE_DECODER_BLOCK_PATTERNS
+        for pattern, template in patterns:
             match = pattern.fullmatch(hf_name)
             if match is None:
                 continue
