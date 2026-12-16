@@ -124,10 +124,10 @@ flowchart TD
     A["x in activation dtype"] --> B["Cast to FP32 and rotate: Q x"]
     B --> C{"codes present?"}
     C -- no --> E["Zero block contribution"]
-    C -- yes --> D{"CPU and threads at most 8?"}
-    D -- no --> F["Decode the whole layer once"]
+    C -- yes --> D{"CPU with more than 8 threads?"}
+    D -- yes --> F["Decode the whole layer once"]
     F --> G["F.linear over full layer"]
-    D -- yes --> H["Decode bounded row tile"]
+    D -- no --> H["Decode bounded row tile"]
     H --> I["F.linear over tile"]
     I --> J{"more rows?"}
     J -- yes --> H
@@ -139,14 +139,19 @@ flowchart TD
     M --> N["Cast to the input dtype"]
 ```
 
-On CPU, `forward` decodes bounded row tiles rather than the whole layer.
-`DECODE_TILE_VALUES` bounds a tile to about one million FP32 values (4 MiB),
-so a 4,096-wide layer decodes 257 rows per tile and releases the tile after
-its `F.linear`. The full-layer decode remains for non-CPU devices and for CPU
-thread pools wider than `DECODE_TILE_MAX_THREADS` (8), where per-tile parallel
-setup measured slower than one wide decode. `tetra_decode_weights` builds the
-24-wide lattice points once and fuses the gain and row scale into one
-multiply; it matches `tetra_decode_words` within one rounding step.
+`forward` decodes bounded row tiles on CPU and on accelerators rather than
+the whole layer. `DECODE_TILE_VALUES` bounds a CPU tile to about one million
+FP32 values (4 MiB), so a 4,096-wide layer decodes 257 rows per tile;
+`DECODE_TILE_VALUES_ACCEL` bounds an accelerator tile to about four million
+values. The full-layer decode remains only for CPU thread pools wider than
+`DECODE_TILE_MAX_THREADS` (8), where per-tile parallel setup measured slower
+than one wide decode, and for layers whose budget already covers every output
+row. CPU tiles use `tetra_decode_weights`, which builds the 24-wide lattice
+points once and fuses the gain and row scale into one multiply; accelerator
+tiles use the vectorized `tetra_decode_words` gather, which matches the
+full-layer decode and avoids the blockwise decoder's per-block launch
+overhead. Each tile is released after its `F.linear`, so no dense weight
+outlives the operation.
 
 | Aspect (4,096 x 4,096 layer) | Before | After |
 | --- | ---: | ---: |
@@ -208,7 +213,7 @@ The table records what the fused kernel replaces:
 | Stage | Portable `TetraLinear` | Fused `TetraTritonLinear` |
 | --- | --- | --- |
 | Activation rotation | `_rotate_activations` materializes a `Q x` tensor | signs, WHT and small block run in registers inside the launch |
-| Weight reconstruction | `_decode_rows` materializes one bounded FP32 row tile per CPU GEMM (`_decode_weights` on the full-layer path) | each 48-bit word is decoded into a 32-wide register tile per block |
+| Weight reconstruction | `_decode_rows` materializes one bounded FP32 row tile per GEMM (`_decode_weights` only when the budget covers every row) | each 48-bit word is decoded into a 32-wide register tile per block |
 | Reduction | `F.linear` over the dense tile | FP32 `tl.dot` accumulation over the same 24-wide blocks |
 | Retained state | packed buffers only | packed buffers only |
 
