@@ -49,6 +49,7 @@ from gptqmodel.quantization.sinq_awq import (
     _awq_weight_mean,
     _candidate_step_error,
     _target_linears,
+    _top_candidates,
     awq_scale_candidates,
     capture_linear_inputs,
     compute_sinq_awq_scale,
@@ -3544,6 +3545,75 @@ def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):
     assert (two_scale is None) == (full_scale is None)
     if two_scale is not None:
         assert torch.equal(two_scale, full_scale)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("search", ["full", "two-stage"])
+def test_sinq_awq_search_scalar_reads_do_not_scale_with_grid(device, search):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, device=device, dtype=torch.float32)
+    activations = torch.randn(32, 64, device=device)
+    qcfg = SINQConfig(
+        bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False
+    )
+
+    def scalar_reads(grid):
+        compute_sinq_awq_scale(
+            linear, activations, qcfg, grid=grid, search=search, topk=2
+        )
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU]
+        ) as profile:
+            compute_sinq_awq_scale(
+                linear, activations, qcfg, grid=grid, search=search, topk=2
+            )
+        return sum(
+            event.count
+            for event in profile.key_averages()
+            if event.key in ("aten::item", "aten::_local_scalar_dense")
+        )
+
+    small_grid = scalar_reads(4)
+    large_grid = scalar_reads(8)
+
+    assert small_grid > 0
+    assert large_grid == small_grid
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_sinq_awq_top_candidates_tie_breaks_by_index(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
+    generator = torch.Generator().manual_seed(123)
+    weight = torch.randn((9, 64), generator=generator).to(device)
+    x_mean = torch.linspace(0.1, 1.0, 64, device=device)
+    scale = torch.linspace(0.5, 2.0, 64, device=device)
+    candidates = [scale.clone() for _ in range(6)]
+
+    assert _top_candidates(weight, x_mean, candidates, 32, 15, 3) == [0, 1, 2]
+    assert _top_candidates(weight, x_mean, candidates, 32, 15, 8) == [0, 1, 2, 3, 4, 5]
+
+
+def test_sinq_awq_search_rejects_unrepresentable_candidate(monkeypatch):
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.fill_(1e20)
+    activations = torch.ones(8, 64)
+    qcfg = SINQConfig(
+        bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False
+    )
+    bad = torch.full((64,), 1e30)
+    monkeypatch.setattr(
+        "gptqmodel.quantization.sinq_awq.awq_scale_candidates",
+        lambda *args, **kwargs: iter([bad]),
+    )
+
+    with pytest.raises(ValueError, match="representable range"):
+        compute_sinq_awq_scale(linear, activations, qcfg, grid=2)
 
 
 def test_sinq_awq_two_stage_keeps_structured_gain():

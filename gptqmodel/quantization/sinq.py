@@ -272,12 +272,12 @@ def _sinkhorn_scales(
     return normalized, best_mu_row, best_mu_col.unsqueeze(1)
 
 
-def _kurtosis(weight: torch.Tensor) -> float:
-    """Standard (non-Fisher) kurtosis of every weight element."""
+def _kurtosis_tensor(weight: torch.Tensor) -> torch.Tensor:
+    """Standard (non-Fisher) kurtosis of every weight element as a scalar tensor."""
 
     flat = weight.detach().to(dtype=torch.float32).reshape(-1)
     if flat.numel() == 0:
-        return 0.0
+        return weight.new_zeros((), dtype=torch.float32)
     # Kurtosis is scale-invariant. Work in units of the largest magnitude
     # so both moments are representable even for very small or large weights.
     tiny = torch.finfo(flat.dtype).tiny
@@ -286,7 +286,13 @@ def _kurtosis(weight: torch.Tensor) -> float:
     squared = scaled.pow_(2)
     variance = squared.mean()
     fourth = squared.pow_(2).mean()
-    return float((fourth / variance.pow(2).clamp_min(tiny)).item())
+    return fourth / variance.pow(2).clamp_min(tiny)
+
+
+def _kurtosis(weight: torch.Tensor) -> float:
+    """Standard (non-Fisher) kurtosis of every weight element."""
+
+    return float(_kurtosis_tensor(weight).item())
 
 
 def _kurtosis_tiles(blocks: torch.Tensor) -> torch.Tensor:
@@ -376,6 +382,7 @@ class SINQ(RTN):
         awq_scale: torch.Tensor | None = None,
         codes_out: torch.Tensor | None = None,
         selected_tiles: int | None = None,
+        validate: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit one batch of equal-width tiles.
 
@@ -409,11 +416,21 @@ class SINQ(RTN):
                 selected_tiles = int(mask.sum())
             if selected_tiles == mask.numel():
                 return self._fit_tiles(
-                    blocks, apply=True, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
+                    blocks,
+                    apply=True,
+                    iters=iters,
+                    weight_dtype=weight_dtype,
+                    codes_out=codes_out,
+                    validate=validate,
                 )
             if selected_tiles == 0:
                 return self._fit_tiles(
-                    blocks, apply=False, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
+                    blocks,
+                    apply=False,
+                    iters=iters,
+                    weight_dtype=weight_dtype,
+                    codes_out=codes_out,
+                    validate=validate,
                 )
             tiles, rows, width = blocks.shape
             dequant = torch.empty(
@@ -437,6 +454,7 @@ class SINQ(RTN):
                     iters=iters,
                     weight_dtype=weight_dtype,
                     codes_out=part_codes,
+                    validate=validate,
                 )
                 if part_codes is not None:
                     codes_out[selected] = part_codes
@@ -446,14 +464,15 @@ class SINQ(RTN):
                 col_scale[selected] = part_col.to(torch.float32)
             if scale_view is not None:
                 col_scale = col_scale / scale_view
-            self._require_representable_fit(
-                blocks=blocks,
-                dequant=dequant,
-                stored_scale=stored_scale,
-                zero=zero,
-                col_scale=col_scale,
-                awq=scale_view is not None,
-            )
+            if validate:
+                self._require_representable_fit(
+                    blocks=blocks,
+                    dequant=dequant,
+                    stored_scale=stored_scale,
+                    zero=zero,
+                    col_scale=col_scale,
+                    awq=scale_view is not None,
+                )
             return dequant, stored_scale, zero, col_scale
 
         tiles, rows, width = blocks.shape
@@ -468,9 +487,43 @@ class SINQ(RTN):
                 self.qcfg.codebook,
                 codes_out=codes_out,
                 replay_stored_scale=self._replay_stored_codebook_scale,
+                validate=validate,
             )
             if scale_view is not None:
                 col_scale = col_scale / scale_view
+            if validate:
+                self._require_representable_fit(
+                    blocks=blocks,
+                    dequant=dequant,
+                    stored_scale=stored_scale,
+                    zero=zero,
+                    col_scale=col_scale,
+                    awq=scale_view is not None,
+                )
+            return dequant, stored_scale, zero, col_scale
+
+        flat = normalized.reshape(tiles * rows, width)
+        if apply:
+            limits = FitLimits.for_dtype(
+                weight_dtype,
+                restore_factor=row_scale.reshape(tiles * rows),
+                bound_fp32=True,
+            )
+        else:
+            # The identity normalization returns unit row scales. A scalar
+            # limit avoids validating a full unit tensor on the host for
+            # every fit.
+            limits = FitLimits.for_dtype(weight_dtype, bound_fp32=True)
+        self.quantizer.fit_weight(flat, limits)
+        dequant = self.quantizer.quantize(flat).reshape(tiles, rows, width)
+        stored_scale = self.quantizer.scale.reshape(tiles, rows, 1)
+        if apply:
+            dequant = dequant * row_scale
+            stored_scale = stored_scale * row_scale
+        zero = self.quantizer.zero.reshape(tiles, rows, 1)
+        if scale_view is not None:
+            col_scale = col_scale / scale_view
+        if validate:
             self._require_representable_fit(
                 blocks=blocks,
                 dequant=dequant,
@@ -479,28 +532,6 @@ class SINQ(RTN):
                 col_scale=col_scale,
                 awq=scale_view is not None,
             )
-            return dequant, stored_scale, zero, col_scale
-
-        flat = normalized.reshape(tiles * rows, width)
-        limits = FitLimits.for_dtype(
-            weight_dtype,
-            restore_factor=row_scale.reshape(tiles * rows),
-            bound_fp32=True,
-        )
-        self.quantizer.fit_weight(flat, limits)
-        dequant = self.quantizer.quantize(flat).reshape(tiles, rows, width) * row_scale
-        stored_scale = self.quantizer.scale.reshape(tiles, rows, 1) * row_scale
-        zero = self.quantizer.zero.reshape(tiles, rows, 1)
-        if scale_view is not None:
-            col_scale = col_scale / scale_view
-        self._require_representable_fit(
-            blocks=blocks,
-            dequant=dequant,
-            stored_scale=stored_scale,
-            zero=zero,
-            col_scale=col_scale,
-            awq=scale_view is not None,
-        )
         return dequant, stored_scale, zero, col_scale
 
     @staticmethod
@@ -543,6 +574,7 @@ class SINQ(RTN):
         *,
         codes_out: torch.Tensor | None = None,
         replay_stored_scale: bool = False,
+        validate: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit the NF4/NF3 grid on a Sinkhorn-normalized tile.
 
@@ -589,7 +621,7 @@ class SINQ(RTN):
             centered.abs().amax(dim=2, keepdim=True), step_floor
         )
         zero = -mean / step
-        if not bool(torch.isfinite(step).all() and torch.isfinite(zero).all()):
+        if validate and not bool(torch.isfinite(step).all() and torch.isfinite(zero).all()):
             raise ValueError(
                 f"SINQ {codebook.upper()} codebook fit produced a non-finite "
                 "step or zero point; the weight tile is not finite."
@@ -617,7 +649,7 @@ class SINQ(RTN):
             dequant = values * torch.where(usable, decoded_scale, 1.0)
         else:
             dequant = values * step * unit * row_scale
-        if not bool(
+        if validate and not bool(
             torch.isfinite(dequant).all() and torch.isfinite(stored_scale).all()
         ):
             raise ValueError(
@@ -649,6 +681,7 @@ class SINQ(RTN):
         weight_dtype: torch.dtype,
         awq_scale: torch.Tensor | None = None,
         codes_out: torch.Tensor | None = None,
+        validate: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int]:
         """Fit a tile batch and return its number of selected Sinkhorn tiles."""
 
@@ -672,6 +705,7 @@ class SINQ(RTN):
             awq_scale=awq_scale,
             codes_out=codes_out,
             selected_tiles=selected_tiles,
+            validate=validate,
         )
         return dequant, stored_scale, zero, col_scale, selected_tiles
 
@@ -685,6 +719,7 @@ class SINQ(RTN):
         gate_scope: str,
         awq_scale: torch.Tensor | None = None,
         codes_out: torch.Tensor | None = None,
+        validate: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]:
         """Fit one full-width tile per input group (the original layout)."""
 
@@ -729,6 +764,7 @@ class SINQ(RTN):
                 weight_dtype=self.module.weight.dtype,
                 awq_scale=block_awq_scale,
                 codes_out=block_codes,
+                validate=validate,
             )
             if block_codes is not None:
                 codes_out[:, col_start:col_stop].view(out_features, tiles, group_size).copy_(
@@ -759,6 +795,7 @@ class SINQ(RTN):
                 weight_dtype=self.module.weight.dtype,
                 awq_scale=block_awq_scale,
                 codes_out=codes_out[:, col_start:].unsqueeze(0) if codes_out is not None else None,
+                validate=validate,
             )
             total_tiles += 1
             applied_tiles += selected_tiles
@@ -782,6 +819,7 @@ class SINQ(RTN):
         gate_scope: str,
         awq_scale: torch.Tensor | None = None,
         codes_out: torch.Tensor | None = None,
+        validate: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]:
         """Fit square ``group_size`` tiles along both matrix axes.
 
@@ -823,6 +861,7 @@ class SINQ(RTN):
                 weight_dtype=weight_dtype,
                 awq_scale=block_awq_scale,
                 codes_out=block_codes,
+                validate=validate,
             )
             total_tiles += blocks.shape[0]
             applied_tiles += selected_tiles
@@ -989,6 +1028,7 @@ class SINQ(RTN):
         kurtosis: float | None = None,
         apply_sinkhorn: bool | None = None,
         group_size: int | None = None,
+        validate: bool = True,
     ) -> SinqTiles:
         """Quantize one ``[out, in]`` FP32 weight tensor.
 
@@ -1042,6 +1082,7 @@ class SINQ(RTN):
                 gate_scope=gate_scope,
                 awq_scale=awq_scale,
                 codes_out=codes_out,
+                validate=validate,
             )
         else:
             (
@@ -1060,6 +1101,7 @@ class SINQ(RTN):
                 gate_scope=gate_scope,
                 awq_scale=awq_scale,
                 codes_out=codes_out,
+                validate=validate,
             )
 
         g_idx = (
@@ -1180,6 +1222,7 @@ __all__ = [
     "NF4_CODEBOOK",
     "SINQ",
     "_kurtosis",
+    "_kurtosis_tensor",
     "_kurtosis_tiles",
     "_sinkhorn_scales",
     "apply_sinq_scale",
