@@ -269,6 +269,38 @@ def test_trust_region_beta_factor_is_finite_with_zero_diagonal():
     assert (beta >= 0).all() and (beta <= 1).all()
 
 
+@pytest.mark.parametrize("use_factor", [False, True])
+@pytest.mark.parametrize(
+    ("diagonal", "fake_value"),
+    [
+        # Below FP32 tiny: still a live FP64 diagonal, not a dead channel.
+        (1e-40, 1.0),
+        # Above FP32 tiny, but the budget is below FP32 tiny: the denominator
+        # floor must also use FP64 tiny so the ratio is not crushed to zero.
+        (1e-30, 1e-60),
+    ],
+)
+def test_trust_region_beta_uses_working_dtype_tiny(use_factor, diagonal, fake_value):
+    fp32_tiny = torch.finfo(torch.float32).tiny
+    assert diagonal < fp32_tiny or fake_value < fp32_tiny
+    weight = torch.zeros((1, 1, 1), dtype=torch.float64)
+    gradient = torch.ones_like(weight)
+    fake = torch.full_like(weight, fake_value)
+    if use_factor:
+        inputs = {"factor": torch.tensor([[[diagonal**0.5]]], dtype=torch.float64)}
+    else:
+        inputs = {
+            "inverse_hessian": torch.tensor([[[diagonal]]], dtype=torch.float64)
+        }
+
+    beta = trust_region_beta(
+        weight, gradient=gradient, fake_quantized=fake, alpha=0.1, **inputs
+    )
+
+    # The curvature term cancels, so c == 0 and the row saturates at one.
+    assert beta.item() == pytest.approx(1.0, abs=1e-12)
+
+
 def test_trust_region_beta_requires_exactly_one_hessian_form():
     weight = torch.zeros(1, 1, 2)
     gradient = torch.zeros_like(weight)

@@ -119,7 +119,9 @@ def trust_region_beta(
         ghinv = torch.bmm(gradient, inverse_hessian)
         diag = torch.diagonal(inverse_hessian, dim1=-2, dim2=-1).unsqueeze(1)
     quant_err = fake_quantized - weight
-    tiny = torch.finfo(torch.float32).tiny
+    # Match the working dtype: a float64 inverse Hessian may have a live
+    # diagonal far below the smallest normal FP32 value.
+    tiny = torch.finfo(diag.dtype).tiny
 
     # ``diag`` can only be zero for a dead channel; the caller neutralizes
     # those before this point. Keep the guard so a direct caller cannot emit
