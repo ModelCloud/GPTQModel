@@ -12,7 +12,6 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import (
     tokenization_python,
-    tokenization_utils,
     tokenization_utils_base,
     tokenization_utils_tokenizers,
 )
@@ -39,8 +38,107 @@ def test_tokenization_seams_preserve_framework_identity():
     assert issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.PreTrainedTokenizerBase)
     assert runtime.TokenizersBackend is tokenization_utils_tokenizers.TokenizersBackend
     assert runtime.PreTrainedTokenizerFast is tokenization_utils_tokenizers.PreTrainedTokenizerFast
-    assert runtime.PythonBackend is tokenization_python.PythonBackend
-    assert runtime.PreTrainedTokenizer is tokenization_utils.PreTrainedTokenizer
+    assert runtime.PythonBackend is not tokenization_python.PythonBackend
+    assert runtime.PreTrainedTokenizer is runtime.PythonBackend
+    assert runtime.PythonBackend.__module__ == "gptqmodel.models.ports.runtime.tokenization_python"
+    assert issubclass(runtime.PythonBackend, runtime.PreTrainedTokenizerBase)
+    assert issubclass(tokenization_python.PythonBackend, runtime.PythonBackend)
+    assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.PythonBackend)
+
+
+def test_owned_python_backend_recognizes_framework_slow_tokenizers():
+    class FrameworkSlowTokenizer(tokenization_python.PythonBackend):
+        def get_vocab(self):
+            return {}
+
+        def _tokenize(self, text):
+            return [text]
+
+        def _convert_token_to_id(self, token):
+            return 0
+
+        def _convert_id_to_token(self, index):
+            return "<unk>"
+
+    class PackageSlowTokenizer(runtime.PythonBackend):
+        def get_vocab(self):
+            return {}
+
+        def _tokenize(self, text):
+            return [text]
+
+        def _convert_token_to_id(self, token):
+            return 0
+
+        def _convert_id_to_token(self, index):
+            return "<unk>"
+
+    framework = FrameworkSlowTokenizer()
+    package = PackageSlowTokenizer()
+    assert isinstance(framework, runtime.PythonBackend)
+    assert isinstance(framework, runtime.PreTrainedTokenizerBase)
+    assert isinstance(package, runtime.PythonBackend)
+    assert isinstance(package, runtime.PreTrainedTokenizerBase)
+    assert not isinstance(framework, PackageSlowTokenizer)
+    assert not issubclass(type(framework), PackageSlowTokenizer)
+
+
+def test_owned_python_backend_does_not_import_transformers():
+    path = Path("gptqmodel/models/ports/runtime/tokenization_python.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("transformers"), alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith("transformers"), node.module
+
+
+def _slow_tokenizer_class(base):
+    class SlowTokenizer(base):
+        def __init__(self, **kwargs):
+            self._vocab = {"a": 0, "b": 1, "ab": 2, "<unk>": 3, "<s>": 4, "</s>": 5}
+            super().__init__(unk_token="<unk>", bos_token="<s>", eos_token="</s>", **kwargs)
+
+        @property
+        def vocab_size(self):
+            return len(self._vocab)
+
+        def get_vocab(self):
+            return dict(self._vocab)
+
+        def _tokenize(self, text):
+            return [char for char in text if char in self._vocab]
+
+        def _convert_token_to_id(self, token):
+            return self._vocab.get(token, 3)
+
+        def _convert_id_to_token(self, index):
+            return {value: key for key, value in self._vocab.items()}.get(index, "<unk>")
+
+        def save_vocabulary(self, save_directory, filename_prefix=None):
+            return ()
+
+    return SlowTokenizer
+
+
+def test_owned_python_backend_matches_framework_slow_tokenizer():
+    ours = _slow_tokenizer_class(runtime.PythonBackend)()
+    theirs = _slow_tokenizer_class(tokenization_python.PythonBackend)()
+
+    for text in ("ab", "a<unk>b", "<s>ab</s>"):
+        assert ours.tokenize(text) == theirs.tokenize(text)
+        assert ours(text)["input_ids"] == theirs(text)["input_ids"]
+        assert ours(text, add_special_tokens=False)["input_ids"] == theirs(text, add_special_tokens=False)[
+            "input_ids"
+        ]
+
+    assert ours.add_tokens(["new"]) == theirs.add_tokens(["new"]) == 1
+    assert ours.convert_tokens_to_ids("new") == theirs.convert_tokens_to_ids("new")
+    assert ours.convert_ids_to_tokens([0, 1, 6]) == theirs.convert_ids_to_tokens([0, 1, 6])
+    assert ours.decode([0, 1, 6]) == theirs.decode([0, 1, 6])
+    assert ours.encode("ab", add_special_tokens=False) == theirs.encode("ab", add_special_tokens=False)
+    assert len(ours) == len(theirs)
 
 
 def test_ports_do_not_import_tokenization_classes_from_transformers():
