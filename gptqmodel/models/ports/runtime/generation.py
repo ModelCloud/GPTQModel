@@ -2,20 +2,32 @@
 # SPDX-License-Identifier: Apache-2.0
 """The generation surface the ports build on.
 
-These are re-exports, not copies. Generation owns the decode loop, and its
-``GenerationMixin`` constructs the caches the ports accept, so a partial copy
-would split class identity. Owning generation is a later step; this module is
-the single seam where it will land, so no port imports ``transformers.generation``
-directly.
+The pure logits processors, stopping criteria and streamers are package-owned
+in :mod:`runtime.generation_primitives`. The decode loop
+(``GenerationMixin``), ``GenerationConfig`` and the continuous-batching cache
+objects stay framework-owned until generation itself is package-owned.
 """
 
 from transformers.generation import (
-    BaseStreamer,
-    ClassifierFreeGuidanceLogitsProcessor,
-    EosTokenCriteria,
     GenerationConfig,
     GenerationMixin,
     GenerationMode,
+)
+from transformers.generation.configuration_utils import (
+    ALL_CACHE_IMPLEMENTATIONS,
+    ALL_STATIC_CACHE_IMPLEMENTATIONS,
+    DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
+    STATIC_CACHE_IMPLEMENTATIONS,
+    ContinuousBatchingConfig,
+)
+from transformers.generation.continuous_batching.cache import PagedAttentionCache
+from transformers.generation.utils import GenerateOutput
+
+from .generation_primitives import (
+    LOGITS_PROCESSOR_INPUTS_DOCSTRING,
+    BaseStreamer,
+    ClassifierFreeGuidanceLogitsProcessor,
+    EosTokenCriteria,
     LogitsProcessor,
     LogitsProcessorList,
     MaxLengthCriteria,
@@ -29,18 +41,9 @@ from transformers.generation import (
     TemperatureLogitsWarper,
     TopKLogitsWarper,
     TopPLogitsWarper,
+    WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
 )
-from transformers.generation.configuration_utils import (
-    ALL_CACHE_IMPLEMENTATIONS,
-    ALL_STATIC_CACHE_IMPLEMENTATIONS,
-    DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
-    STATIC_CACHE_IMPLEMENTATIONS,
-    ContinuousBatchingConfig,
-)
-from transformers.generation.continuous_batching.cache import PagedAttentionCache
-from transformers.generation.logits_process import LOGITS_PROCESSOR_INPUTS_DOCSTRING, WhisperNoSpeechDetection
-from transformers.generation.utils import GenerateOutput
 
 
 __all__ = [

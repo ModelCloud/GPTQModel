@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The cache and generation seams re-export the framework objects, never copies.
+"""The cache seam re-exports framework objects; generation owns its pure helpers.
 
 ``GenerationMixin._prepare_cache_for_generation`` builds a cache and hands it to
 ``forward``, and the ports reject foreign caches with ``isinstance``. Until
-generation itself is package-owned, every exported name must be the *same*
-object the framework exposes.
+generation itself is package-owned, the decode loop, config and cache objects
+must be the *same* objects the framework exposes. Logits processors, stopping
+criteria and streamers are package-owned in ``runtime.generation_primitives``.
 """
 
 import importlib
@@ -15,7 +16,7 @@ import transformers
 import transformers.cache_utils
 import transformers.generation
 
-from gptqmodel.models.ports.runtime import cache, generation
+from gptqmodel.models.ports.runtime import cache, generation, generation_primitives
 
 
 CACHE_SOURCE = transformers.cache_utils
@@ -39,6 +40,9 @@ def test_cache_exports_are_the_framework_objects(name):
 
 @pytest.mark.parametrize("name", generation.__all__)
 def test_generation_exports_are_the_framework_objects(name):
+    if name in generation_primitives.__all__:
+        assert getattr(generation, name) is getattr(generation_primitives, name)
+        return
     expected = None
     for module in GENERATION_SOURCES.values():
         if hasattr(module, name):
