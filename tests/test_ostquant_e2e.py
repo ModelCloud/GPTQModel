@@ -132,6 +132,14 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         assert model.model.lm_head.bits == quantize_config.bits
         assert model.model.lm_head.group_size == quantize_config.group_size
 
+    if model_type == "qwen2":
+        input_weight = model.model.get_input_embeddings().weight
+        if quantize_head:
+            head_weight = model.model.lm_head.qweight
+        else:
+            head_weight = model.model.get_output_embeddings().weight
+        assert head_weight.untyped_storage().data_ptr() != input_weight.untyped_storage().data_ptr()
+
     model.save(quantized_dir)
     with open(quantized_dir / "config.json") as handle:
         saved = json.load(handle)
@@ -159,9 +167,19 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         assert reloaded.model.lm_head.bits == quantize_config.bits
         assert reloaded.model.lm_head.group_size == quantize_config.group_size
         assert torch.equal(reloaded.model.lm_head.qweight, model.model.lm_head.qweight)
+        assert (
+            reloaded.model.lm_head.qweight.untyped_storage().data_ptr()
+            != reloaded.model.get_input_embeddings().weight.untyped_storage().data_ptr()
+        )
     elif model_type == "qwen2":
         reloaded_head = reloaded.model.get_output_embeddings().weight
         assert reloaded_head is not reloaded.model.get_input_embeddings().weight
+        assert (
+            reloaded_head.untyped_storage().data_ptr()
+            != reloaded.model.get_input_embeddings()
+            .weight.untyped_storage()
+            .data_ptr()
+        )
         torch.testing.assert_close(reloaded_head, model.model.get_output_embeddings().weight, rtol=0, atol=0)
     assert reloaded.quantize_config.method == METHOD.OSTQUANT
     assert reloaded.quantize_config.ost_steps == 1

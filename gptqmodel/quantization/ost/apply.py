@@ -10,7 +10,10 @@ from typing import Dict, Sequence
 import torch
 
 from ...utils.logger import setup_logger
-from ...utils.tied_weights import snapshot_materialized_tied_weights
+from ...utils.tied_weights import (
+    lm_head_is_tied,
+    snapshot_materialized_tied_weights,
+)
 from ..config import METHOD
 from .common import extract_logits as _extract_logits
 from .state import build_ost_state, fuse_state
@@ -18,6 +21,21 @@ from .train import _verification_batch, train_ost_transforms
 
 
 log = setup_logger()
+_MISSING = object()
+
+
+def _weights_share_storage(left: torch.Tensor, right: torch.Tensor) -> bool:
+    if left is right:
+        return True
+    if getattr(left, "is_meta", False) or getattr(right, "is_meta", False):
+        return False
+    try:
+        return (
+            left.untyped_storage().data_ptr() == right.untyped_storage().data_ptr()
+            and left.data_ptr() == right.data_ptr()
+        )
+    except Exception:  # pragma: no cover - backend without storage pointers
+        return False
 
 
 def _model_device(model: torch.nn.Module) -> torch.device:
@@ -148,14 +166,15 @@ def apply_ostquant(
         # fused checkpoint keeps them separate, matching the rotation stage.
         embedding = model.get_submodule(state.embedding_name)
         head = model.get_submodule(state.head_name)
-        tied = bool(getattr(model.config, "tie_word_embeddings", False)) and (
-            head.weight is embedding.weight
-        )
+        shared = _weights_share_storage(head.weight, embedding.weight)
+        tied = shared or bool(lm_head_is_tied(model, state.head_name))
         original_head_weight = head.weight
-        if tied:
+        previous_tie = getattr(model.config, "tie_word_embeddings", _MISSING)
+        if tied and shared:
             head.weight = torch.nn.Parameter(
                 original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
             )
+        if tied:
             model.config.tie_word_embeddings = False
 
         rollback = None
@@ -209,7 +228,11 @@ def apply_ostquant(
                 rollback()
             if tied:
                 head.weight = original_head_weight
-                model.config.tie_word_embeddings = True
+                if previous_tie is _MISSING:
+                    if hasattr(model.config, "tie_word_embeddings"):
+                        delattr(model.config, "tie_word_embeddings")
+                else:
+                    model.config.tie_word_embeddings = previous_tie
             raise
 
         stats["neutrality_relative_error"] = relative
