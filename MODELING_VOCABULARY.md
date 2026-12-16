@@ -184,10 +184,11 @@ Modeling code imports framework primitives from
 and saving are package-owned in `runtime/checkpoint_io.py`; only the state-dict
 conversion engine and conversion primitives still come from the framework
 (`transformers.core_model_loading` / `transformers.conversion_mapping`) until
-that engine is migrated. Transformers distributed loading (`tp_plan`,
-`device_mesh`, `distributed_config`) still uses the framework model base in
-`runtime/_framework_io.py`, entered only when one of those options is passed.
-A new modeling file must not import `transformers.modeling_*`.
+that engine is migrated. Tensor, pipeline, expert and FSDP loading
+(`tp_plan`, `tp_size`, `device_mesh`, `distributed_config`) uses the
+framework's distributed infrastructure (`transformers.distributed`) directly
+from `runtime/checkpoint_io.py`; no modeling file imports
+`transformers.modeling_*`.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the

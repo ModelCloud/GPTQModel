@@ -522,7 +522,6 @@ FRAMEWORK_MODELING_MODULES = (
 # allowed anywhere else in the package.
 FRAMEWORK_MODELING_BRIDGES = frozenset({
     "_accelerate_isolation.py",
-    "models/ports/runtime/_framework_io.py",
 })
 
 

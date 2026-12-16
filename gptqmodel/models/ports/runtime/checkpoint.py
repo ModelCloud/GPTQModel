@@ -8,6 +8,7 @@ owning the conversion engine is a later step.
 """
 
 from transformers.conversion_mapping import (
+    USER_REGISTERED_MAPPINGS,
     get_checkpoint_conversion_mapping,
     register_checkpoint_conversion_mapping,
 )
@@ -22,12 +23,16 @@ from transformers.core_model_loading import (
     Transpose,
     WeightConverter,
     WeightRenaming,
+    apply_converters,
     apply_renamings,
     build_glob_alternation,
+    convert_and_load_state_dict_in_model,
+    dot_natural_key,
 )
 
 
 __all__ = [
+    "USER_REGISTERED_MAPPINGS",
     "Chunk",
     "Concatenate",
     "ConversionOps",
@@ -38,8 +43,11 @@ __all__ = [
     "Transpose",
     "WeightConverter",
     "WeightRenaming",
+    "apply_converters",
     "apply_renamings",
     "build_glob_alternation",
+    "convert_and_load_state_dict_in_model",
+    "dot_natural_key",
     "get_checkpoint_conversion_mapping",
     "register_checkpoint_conversion_mapping",
 ]
