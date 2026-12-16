@@ -177,6 +177,7 @@ class FORMAT(str, Enum):
     CPTC = "cptc"
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
     FITQ = "fitq"
+    FTQ = "ftq"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
     # a per-input-channel `sinq_scale` buffer. Distinct from the official
     # Transformers SINQ layout (`W_q` + `meta`).
@@ -233,6 +234,7 @@ class METHOD(str, Enum):
     TETRA = "tetra"
     LLVQ = "llvq"
     FITQ = "fitq"
+    FTQ = "ftq"
     MACAQ = "macaq"
     # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
     # Schur-Replay block-scale selection (arXiv:2609.36654).
@@ -316,6 +318,7 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.LLVQ: (2,),
     # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
+    METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
     # NVFP4 packs E2M1 values plus one E4M3 scale per 16 values.
@@ -1277,17 +1280,19 @@ def _normalize_quant_bits(
     field: str = "bits",
     valid_bit_widths: Optional[Tuple[int, ...]] = None,
     method: Optional[METHOD] = None,
-) -> Union[int, GGUFBits]:
+) -> Union[int, float, GGUFBits]:
     """Normalize and validate a generic quant bit field.
 
-    Bit widths are integers: every packed layout stores an integer number of
-    bits per weight, so a fractional request cannot be realised. ``method``
+    Scalar layouts require integer bit widths. FTQ encodes in 1/8 bpw increments. ``method``
     narrows the accepted widths to what that method's packer and kernels
     support; without it the generic 1-8 range is used.
     """
 
     if isinstance(format_value, str):
         format_value = _normalize_format(format_value)
+
+    if format_value == FORMAT.FTQ or method == METHOD.FTQ:
+        return normalize_ftq_bits(bits, field=field)
 
     if valid_bit_widths is None:
         # 12 is NF12's lossless width. `quant_bits_width` reaches this helper
@@ -3270,6 +3275,7 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.FITQ: {
         FORMAT.FITQ,
     },
+    METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MACAQ: {
         FORMAT.MXFP4_MACAQ,
         FORMAT.MXFP4,
@@ -3400,6 +3406,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TETRA: METHOD.TETRA,
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
+    FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
     FORMAT.NVFP4: METHOD.NVFP4,
@@ -6572,7 +6579,7 @@ _FALLBACK_SMOOTHER_METHODS = frozenset(
 #: block-float and FP8 packers have no smoothing step at all. Rejecting here
 #: fails at construction instead of after a model load (#5401).
 _SMOOTHERLESS_WEIGHT_ONLY_METHODS = frozenset(
-    {METHOD.CPTC, METHOD.NF12, METHOD.TT_BLOCKFLOAT, METHOD.FP8, METHOD.SINQ}
+    {METHOD.CPTC, METHOD.FTQ, METHOD.NF12, METHOD.TT_BLOCKFLOAT, METHOD.FP8, METHOD.SINQ}
 )
 
 #: Methods whose weight-only lifecycle reads `smooth` in its own packing path.
@@ -6584,6 +6591,7 @@ _WEIGHT_ONLY_METHODS = frozenset(
         METHOD.BITSANDBYTES,
         METHOD.NF12,
         METHOD.CPTC,
+        METHOD.FTQ,
         METHOD.FP8,
         METHOD.TT_BLOCKFLOAT,
         METHOD.SINQ,
@@ -11310,6 +11318,53 @@ class CPTCConfig(PreProcessorConfig):
         out["sym"] = self.sym
 
 
+def normalize_ftq_bits(value, *, field: str = "bits") -> int | float:
+    """Return one of the 57 v1 payload rates as an exact multiple of 1/8."""
+    try:
+        bits = float(value)
+    except (ValueError, TypeError):
+        bits = math.nan
+    if isinstance(value, bool) or bits not in METHOD_SUPPORTED_BITS[METHOD.FTQ]:
+        raise ValueError(f"FTQConfig: `{field}` must be in [1, 8] in increments of 0.125, got {value!r}")
+    return int(bits) if bits.is_integer() else bits
+
+
+@dataclass
+class FTQConfig(PreProcessorConfig):
+    """Fixed-rate FTQ v1 weight-only trellis quantization."""
+
+    bits: int | float = field(default=4, metadata={"choices": list(METHOD_SUPPORTED_BITS[METHOD.FTQ])})
+    method: METHOD = field(default=METHOD.FTQ)
+    format: FORMAT = field(default=FORMAT.FTQ)
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+
+    _METHOD = METHOD.FTQ
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
+    _EXPORT_FORMATS = (FORMAT.FTQ,)
+    _FACTORY_FORMATS = (FORMAT.FTQ,)
+    _OUTPUT_FIELDS = ("sym",)
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.group_size != -1 or self.desc_act or not self.sym:
+            raise ValueError("FTQConfig requires group_size=-1, desc_act=False and sym=True")
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        return normalize_ftq_bits(bits_value, field=field)
+
+    def _normalize_dynamic_layer_config(self, layer_name, layer_dict, **kwargs):
+        unsupported = layer_dict.keys() - {"bits"}
+        if unsupported:
+            raise ValueError(f"FTQConfig: dynamic rule for {layer_name!r} may only set bits")
+        if "bits" in layer_dict:
+            layer_dict["bits"] = normalize_ftq_bits(layer_dict["bits"])
+
+
+    def calculate_bits_per_weight(self):
+        log.info("FTQ payload rate: %s bpw plus row scales, padding and rotation signs.", self.bits)
+
 @dataclass
 class NF12Config(PreProcessorConfig):
     """Configuration for NF12 (NyoomFloat12, tiled layout).
@@ -12391,12 +12446,12 @@ class GGUFConfig(PreProcessorConfig):
         )
 
 def clone_weight_only_config_for_module(
-    qcfg: Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config],
+    qcfg: Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, FTQConfig, NF12Config],
     module_full_name: str,
     *,
     resolved_cfg: Optional[ResolvedModuleConfig] = None,
     in_features: Optional[int] = None,
-) -> Optional[Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config]]:
+) -> Optional[Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, FTQConfig, NF12Config]]:
     resolved_cfg = resolved_cfg or qcfg.resolve_module_config(module_full_name)
     if resolved_cfg.excluded:
         return None
@@ -12451,6 +12506,8 @@ def clone_weight_only_config_for_module(
                     resolved_cfg.get("bnb_compress_statistics", qcfg_clone.compress_statistics),
                 )
             )
+        elif isinstance(qcfg_clone, FTQConfig):
+            qcfg_clone.bits = normalize_ftq_bits(resolved_cfg.get("bits", qcfg_clone.bits))
         else:
             qcfg_clone.bits = _normalize_quant_bits(
                 resolved_cfg.get("bits", qcfg_clone.bits),
@@ -12560,6 +12617,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
+    (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
     (METHOD.NF12, FORMAT.NF12, NF12Config),

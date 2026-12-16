@@ -40,6 +40,8 @@ RAW_TOPK_ALLOWED = {
         "the helper itself; ties at the boundary are detected and recomputed exactly",
     ("gptqmodel/utils/deterministic_order.py", "_topk_by_unique_keys"):
         "keys are unique (value order, then index), so there are no ties",
+    ("gptqmodel/quantization/ftq_gb10.py", "_beam_search"):
+        "unique uint64 keys order by nonnegative FP32 cost bits and then by candidate position",
     ("gptqmodel/exllamav3/r4nx.py", "encode_r4nx_states"):
         "keys are unique int64 (cost bits, then state), so there are no ties",
     ("gptqmodel/looper/awq_processor.py", "_remember_reservoir_candidates"):

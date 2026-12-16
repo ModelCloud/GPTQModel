@@ -981,7 +981,7 @@ def create_quant_module(
     tmp_pack_dtype = module_config.pack_dtype
     tmp_init_kwargs = module_config.options_dict()
 
-    validate_bits = quant_bits_width(tmp_bits)
+    validate_bits = tmp_bits if format == FORMAT.FTQ else quant_bits_width(tmp_bits)
     constructor_bits = tmp_bits if getattr(linear_cls, "QUANT_TYPE", None) == "gguf" else validate_bits
 
     # GPTQ modules need the checkpoint format to select between the continuous

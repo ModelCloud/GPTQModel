@@ -482,7 +482,7 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO, TRANSFORMERS_VERSION
-from .nn_modules.qlinear.ftq import FTQLinear
+from .nn_modules.qlinear.ftq import FTQGroupedLinear, FTQLinear
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     ADMMQConfig,
@@ -500,6 +500,7 @@ from .quantization import (
     FITQConfig,
     FOEMConfig,
     FP8Config,
+    FTQConfig,
     G2PTQConfig,
     GGUFConfig,
     GPTAQConfig,

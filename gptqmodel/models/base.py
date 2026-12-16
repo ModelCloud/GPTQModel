@@ -1287,6 +1287,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.TETRA: BACKEND.TETRA_TORCH,
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
+    METHOD.FTQ: BACKEND.FTQ,
     METHOD.NF12: BACKEND.NF12,
     METHOD.CPTC: BACKEND.CPTC,
     METHOD.PARO: BACKEND.PARO_CUDA,
@@ -9954,6 +9955,7 @@ class BaseQModel(nn.Module):
             METHOD.TETRA,
             METHOD.LLVQ,
             METHOD.FITQ,
+            METHOD.FTQ,
             METHOD.MACAQ,
             METHOD.TWLA,
             METHOD.NF12,
@@ -9961,7 +9963,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/FTQ/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

@@ -77,6 +77,7 @@ from .config import (
                      TetraConfig,
                      LLVQConfig,
                      FITQConfig,
+    FTQConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,
 )

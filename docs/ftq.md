@@ -1,6 +1,22 @@
 # FTQ linear weights
 
-[Flexible Trellis Quantization](https://github.com/lifeiteng/FTQ) by Feiteng Li defines a split-trellis weight format from 1 to 8 bits per weight in increments of 0.125. GPT-QModel implements the encoder and decoder from the [published v1 format](https://github.com/lifeiteng/FTQ/blob/main/docs/FORMAT.md). The encoder uses an independent bounded beam search and emits fixed-rate tiles.
+[Flexible Trellis Quantization](https://github.com/lifeiteng/FTQ) by Feiteng Li defines a split-trellis weight format from 1 to 8 bits per weight in increments of 0.125. GPT-QModel implements the encoder and decoder from the [published v1 format](https://github.com/lifeiteng/FTQ/blob/main/docs/FORMAT.md). The encoder uses a bounded beam search with deterministic tie ordering.
+
+## Quantize and reload a model
+
+```python
+from gptqmodel import FTQConfig, GPTQModel
+
+model = GPTQModel.load("unsloth/Llama-3.2-1B", FTQConfig(bits=4, device="cuda:0"))
+model.quantize()
+model.save("llama-3.2-1b-ftq")
+
+model = GPTQModel.load("llama-3.2-1b-ftq", device="cuda:0")
+```
+
+FTQ uses the weight-only looper to pack the projections declared by the model's module plan. It applies a signed 128-column Hadamard rotation before encoding and stores the signs with the packed weights. It needs no calibration set. The GPT-QModel checkpoint stores the packed payload and row scales in Safetensors. `BACKEND.FTQ` selects GB10 execution when available and uses the portable PyTorch path on other supported devices. `BACKEND.FTQ_TORCH` selects the portable path explicitly.
+
+## Interchange individual projections
 
 ```python
 import torch
@@ -10,28 +26,49 @@ dense = torch.nn.Linear(384, 128, bias=True)
 packed = FTQLinear.from_linear(dense, bits=3.125)
 packed.save_safetensors("projection.safetensors", "proj.weight")
 
-# Pass the file that contains the manifest entry and its tensor components.
 projection = FTQLinear.from_safetensors("projection.safetensors", "proj.weight")
 result = projection(torch.randn(2, 384))
 ```
 
-`FTQLinear` is a stand-alone PyTorch inference module. It can replace a projection in an existing model. This release covers individual projections, with whole-model integration through `GPTQModel.load` and `GPTQModel.quantize` pending. The import path accepts v1 Safetensors entries for 16×16 tiles, including per-band rates, custom codebooks, and input/output rotation. Binary blobs, row-lookup tiles, and tensor-parallel fragments are outside this interface.
+The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, including per-band rates, custom codebooks, and input/output rotation. Binary blobs, row-lookup tiles, and tensor-parallel fragments are outside this interface. The `backend` argument accepts `"auto"`, `"torch"`, and `"gb10"` for individual and grouped projections.
 
-The forward path accepts FP32, BF16, and FP16 inputs. It decodes up to 128 output rows at a time, accumulates the product and bias in FP32, and returns the input dtype. Packed bytes, scales, codebook, rotation signs, and optional bias remain resident. `dequantize_weight()` explicitly returns a dense FP32 tensor for callers that need one.
+## NVIDIA GB10 execution
+
+- **Quantization** keeps one beam per tile on the GPU for both trellis passes. The CPU or PyTorch implementation remains available for reference.
+- **Decode** uses a split-K reduction for one to four tokens. Each thread block reconstructs weights as it multiplies them.
+- **Prefill** uses tiled tensor-core multiplication with FP32 accumulation. Weight reconstruction happens inside the matrix multiplication.
+- **Grouped experts** take routed activations in expert order and a token count for each expert. Fixed-rate expert banks need matching projection shapes, layouts, and input rotations. Passing an up bank fuses the gate's SiLU and multiplication with the up projection in the FP32 epilogue. A second grouped bank can apply down projections to those activations.
+
+```python
+from gptqmodel import FTQGroupedLinear
+
+# gates, ups, and downs contain packed expert projections in router order.
+gate_up = FTQGroupedLinear(gates, up=ups)
+down = FTQGroupedLinear(downs)
+out = down(gate_up(routed_tokens, counts), counts)
+```
+
+The fast paths accept FP32, BF16, and FP16 activations, with one final cast to the input dtype. A split-K launch stages FP32 partial outputs. Packed weights, codebooks, scales, and biases remain resident. The portable path decodes bounded output-row bands. `dequantize_weight()` explicitly returns a dense FP32 tensor for inspection.
 
 ```mermaid
 flowchart TD
-    A[FTQLinear.from_linear] --> B[Closed-path search and fine-plane packing]
-    C[FTQLinear.from_safetensors] --> D[Validate manifest and packed sections]
-    D -->|Invalid or unsupported| E[Raise error]
-    B --> F[FTQLinear packed buffers]
-    D -->|Valid| F
-    F --> G[Decode row bands during forward]
-    G --> H[FP32 projection and bias]
-    H --> I[Return input dtype]
+    A[FTQConfig or FTQLinear.from_linear] --> B[WeightOnlyProcessor or direct pack]
+    B --> C[GB10 beam or portable beam]
+    C --> D[Packed FTQ payload and row scales]
+    E[FTQLinear.from_safetensors] --> F[Validate manifest and packed sections]
+    F -->|Invalid or unsupported| G[Raise error]
+    F -->|Valid| D
+    D --> H[FTQLinear or FTQModelLinear forward]
+    H -->|GB10 fixed rate| I[SIMT decode or tensor-core prefill]
+    H -->|Portable| J[Bounded row-band decode and projection]
+    K[FTQGroupedLinear] -->|GB10 routed groups| I
+    I --> L[FP32 bias and optional gated epilogue]
+    J --> L
+    L --> M[Return input dtype]
 ```
 
-| Operation | Before | With FTQLinear |
+| Operation | Stand-alone FTQ | Model and GB10 integration |
 | --- | --- | --- |
-| Use an FTQ v1 projection in PyTorch | External decoder or dense conversion | Load the named packed projection from FTQ Safetensors v1 |
-| Encode a PyTorch linear in FTQ format | External encoder | Fixed-rate encoding and v1 Safetensors export |
+| Encode weights | Encode one PyTorch linear | Pack projections through the weight-only looper |
+| Decode or prefill | Decode bands with PyTorch | Fuse weight reconstruction into GB10 projection kernels |
+| Execute routed experts | Call each projection independently | Process grouped tokens with optional fused SiLU and multiply |

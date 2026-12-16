@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""FTQ model looper, checkpoint and post-quantization inference."""
+
+import json
+
+import pytest
+import torch
+
+from gptqmodel import FTQConfig, GPTQModel
+from gptqmodel.nn_modules.qlinear.ftq import FTQModelLinear
+from tests.tiny_tokenizer import write_tiny_tokenizer
+
+
+def _projections(model):
+    return {name: layer for name, layer in model.model.named_modules() if isinstance(layer, FTQModelLinear)}
+
+
+def _logits(wrapper, ids):
+    with torch.inference_mode():
+        return wrapper.model(input_ids=ids, use_cache=False).logits.cpu()
+
+
+def test_ftq_tiny_model_looper(tmp_path):
+    from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
+    from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
+
+    torch.manual_seed(410)
+    source = tmp_path / "source"
+    config = Qwen2Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=40,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    dense = Qwen2ForCausalLM(config)
+    expected_bias = torch.linspace(-0.125, 0.125, 32)
+    with torch.no_grad():
+        dense.model.layers[0].self_attn.q.bias.copy_(expected_bias)
+    dense.save_pretrained(source)
+    write_tiny_tokenizer(source, vocab_size=config.vocab_size)
+    qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False, dynamic={"+:.*self_attn\\.q$": {"bits": 4.25}})
+    wrapper = GPTQModel.load(str(source), qcfg, dtype=torch.float32)
+    wrapper.quantize()
+    modules = _projections(wrapper)
+    assert len(modules) == 7
+    q_proj = "model.layers.0.self_attn.q"
+    assert modules[q_proj]._rate == 34
+    assert modules["model.layers.0.self_attn.k"]._rate == 25
+    torch.testing.assert_close(modules[q_proj].bias, expected_bias, rtol=0, atol=0)
+    ids = torch.tensor([[1, 5, 9, 8, 3, 7]])
+    expected = _logits(wrapper, ids)
+    saved = tmp_path / "quantized"
+    wrapper.save(str(saved))
+
+    descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
+    assert descriptor["quant_method"] == descriptor["checkpoint_format"] == "ftq"
+    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32)
+    assert isinstance(reloaded.quantize_config, FTQConfig)
+    assert set(_projections(reloaded)) == set(modules)
+    torch.testing.assert_close(_projections(reloaded)[q_proj].bias, expected_bias, rtol=0, atol=0)
+    for name, layer in _projections(reloaded).items():
+        torch.testing.assert_close(layer.payload, modules[name].payload, rtol=0, atol=0)
+    torch.testing.assert_close(_logits(reloaded, ids), expected, rtol=0, atol=0)
+
+
+@pytest.mark.integration
+def test_ftq_llama32_1b_gb10(tmp_path):
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    if not torch.cuda.is_available() or torch.version.hip is not None or torch.cuda.get_device_capability() != (12, 1):
+        pytest.skip("NVIDIA GB10 (SM 12.1) required")
+    try:
+        source = snapshot_download("unsloth/Llama-3.2-1B", local_files_only=True)
+    except LocalEntryNotFoundError:
+        pytest.skip("unsloth/Llama-3.2-1B checkpoint is not cached locally")
+
+    qcfg = FTQConfig(bits=4, device="cuda:0", offload_to_disk=False)
+    wrapper = GPTQModel.load(source, qcfg, dtype=torch.bfloat16)
+    wrapper.quantize()
+    modules = _projections(wrapper)
+    assert len(modules) == 112
+    sample_name, sample = next(iter(modules.items()))
+    expected_payload = sample.payload.cpu().clone()
+
+    saved = tmp_path / "llama32-1b-ftq"
+    wrapper.save(str(saved))
+    reloaded = GPTQModel.load(str(saved), device="cuda:0", dtype=torch.bfloat16)
+    assert isinstance(reloaded.quantize_config, FTQConfig)
+    restored_modules = _projections(reloaded)
+    assert set(restored_modules) == set(modules)
+    torch.testing.assert_close(restored_modules[sample_name].payload.cpu(), expected_payload, rtol=0, atol=0)
+    torch.testing.assert_close(restored_modules[sample_name].signs_in.cpu(), sample.signs_in.cpu(), rtol=0, atol=0)
+
+    ids = reloaded.tokenizer("The capital city of France is", return_tensors="pt").input_ids.cuda()
+    assert torch.isfinite(_logits(reloaded, ids)).all()
+    with torch.inference_mode():
+        generated = reloaded.model.generate(input_ids=ids, max_new_tokens=8, do_sample=False)
+    assert generated.shape[1] > ids.shape[1] + 1
+    assert reloaded.tokenizer.decode(generated[0, ids.shape[1] : ids.shape[1] + 1]).strip() == "Paris"

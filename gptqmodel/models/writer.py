@@ -2863,6 +2863,8 @@ def ModelWriter(cls):
                 nvfp4_bits=str(quantize_config.bits),
                 nvfp4_block_size=str(quantize_config.block_size),
             )
+        elif quant_method == METHOD.FTQ:
+            metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
         elif quant_method == METHOD.CPTC:
             metadata_dict.update(
                 quant_method=METHOD.CPTC.value,
