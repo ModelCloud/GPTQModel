@@ -223,6 +223,8 @@ class identity and break `isinstance` against values the framework creates.
 | --- | --- |
 | `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. Re-exported through `runtime.cache`. |
 | `transformers.generation` | `GenerationMixin` constructs those caches and owns the decode loop, and `GenerationConfig` owns the generation-mode selection. Re-exported through `runtime.generation`; the pure logits processors, stopping criteria and streamers are package-owned. |
+| `transformers.configuration_utils` | Port configs subclass `PreTrainedConfig`, and `PreTrainedConfig.__init_subclass__` resolves `sub_configs_defaults` with `isinstance(spec, SubConfigSpec)`; a package copy would be re-wrapped and fail `create_subconfig`. Re-exported through `runtime.configuration`; `classproperty` and the layer-type remap are package-owned. |
+| `transformers.image_utils` / `transformers.processing_utils` / processor bases | Port processors subclass `ProcessorMixin`, `OmniModalProcessorMixin`, `PilBackend`, `TorchvisionBackend` and the other bases, and framework mixins check `isinstance(size, SizeDict)` and `isinstance(processor, ProcessorMixin)`. Re-exported through `runtime.image_utils`, `runtime.image_processing` and `runtime.processing`; the kwargs, validators and size helpers are package-owned. |
 
 Vendoring one of these is only correct **after** the counterpart entry point
 is package-owned. For `cache_utils` that means owning generation

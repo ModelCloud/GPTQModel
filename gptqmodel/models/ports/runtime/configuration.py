@@ -3,15 +3,20 @@
 """Configuration primitives shared by the ported configs.
 
 The configs subclass the framework's dataclass machinery and registry coupling
-(``CONFIG_MAPPING``), so the base classes are re-exported. The layer-type
-remap and ``classproperty`` are small and pure, so the package owns them.
+(``CONFIG_MAPPING``), so the base classes are re-exported. ``SubConfigSpec`` is
+also identity-coupled: ``PreTrainedConfig.__init_subclass__`` resolves
+``sub_configs_defaults`` with ``isinstance(spec, SubConfigSpec)``, so a package
+copy would be wrapped as a nested spec and fail when ``create_subconfig``
+instantiates it. The layer-type remap and ``classproperty`` are small and
+pure, so the package owns them.
 """
 
-from transformers.configuration_utils import (
-    PreTrainedConfig,
-    PretrainedConfig,
-    SubConfigSpec,
-)
+from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+
+
+# The framework exposes ``PretrainedConfig`` as a deprecated alias for the same
+# class; keep the alias package-side so only the real class is imported.
+PretrainedConfig = PreTrainedConfig
 
 
 # Legacy layer-type names from released configs, mapped to the Transformers

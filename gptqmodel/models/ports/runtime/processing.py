@@ -8,8 +8,12 @@ from typing import Annotated, Literal, TypedDict, Union
 import numpy as np
 import torch
 
-# Seams: the framework constructs these classes and its image processors check
-# their identity, so they stay framework-owned until processing itself is.
+# Seams: framework processors construct and return ``BatchFeature`` and other
+# framework entry points check ``isinstance(value, BatchFeature)`` /
+# ``isinstance(processor, ProcessorMixin)``. ``ProcessorMixin`` and
+# ``OmniModalProcessorMixin`` are the behavior-carrying bases every ported
+# processor subclasses. A package copy would split class identity, so they stay
+# framework-owned until the processor bases themselves are package-owned.
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.processing_utils import OmniModalProcessorMixin, ProcessorMixin
 

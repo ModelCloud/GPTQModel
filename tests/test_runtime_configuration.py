@@ -18,6 +18,18 @@ def test_configuration_seam_preserves_framework_config_identity():
     assert runtime.SubConfigSpec is framework.SubConfigSpec
 
 
+def test_framework_config_accepts_the_runtime_subconfig_spec():
+    """A package copy of SubConfigSpec would be re-wrapped and break subconfigs."""
+
+    class ChildConfig(framework.PreTrainedConfig):
+        model_type = "runtime_seam_child"
+
+    class ParentConfig(framework.PreTrainedConfig):
+        sub_configs_defaults = {"child_config": runtime.SubConfigSpec(config_class=ChildConfig)}
+
+    assert ParentConfig.sub_configs == {"child_config": ChildConfig}
+
+
 def test_package_classproperty_evaluates_on_the_class():
     class Model:
         name = "demo"
