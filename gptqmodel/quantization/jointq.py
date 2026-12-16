@@ -286,7 +286,7 @@ def _integer_search_step(
     ok_plus = (codes < max_code) & (gamma_plus > tolerance)
     kappa_plus = torch.where(
         ok_plus,
-        beta_plus.square() / gamma_plus.clamp_min(tolerance),
+        beta_plus.clamp_min(0.0).square() / gamma_plus.clamp_min(tolerance),
         torch.zeros_like(beta_plus),
     )
     beta_minus = beta.unsqueeze(1) - group_energy
@@ -294,7 +294,7 @@ def _integer_search_step(
     ok_minus = (codes > 0) & (gamma_minus > tolerance)
     kappa_minus = torch.where(
         ok_minus,
-        beta_minus.square() / gamma_minus.clamp_min(tolerance),
+        beta_minus.clamp_min(0.0).square() / gamma_minus.clamp_min(tolerance),
         torch.zeros_like(beta_minus),
     )
     best_plus, index_plus = kappa_plus.max(dim=1)
@@ -431,7 +431,11 @@ def _integer_search(
     cache = work @ hessian_block
     beta = (work * group_energy).sum(dim=1)
     gamma = (work * cache).sum(dim=1)
-    kappa = torch.where(gamma > tolerance, beta.square() / gamma, torch.zeros_like(beta))
+    kappa = torch.where(
+        gamma > tolerance,
+        beta.clamp_min(0.0).square() / gamma.clamp_min(tolerance),
+        torch.zeros_like(beta),
+    )
     diag = hessian_block.diagonal()
     cap = int(iteration_cap) if iteration_cap else 10 * size
     stopped = torch.zeros((), dtype=torch.bool, device=device)
@@ -484,7 +488,11 @@ def _integer_search(
     cache = work @ hessian_block
     beta = (work * group_energy).sum(dim=1)
     gamma = (work * cache).sum(dim=1)
-    sigma = torch.where(gamma > tolerance, beta / gamma, torch.zeros_like(beta))
+    sigma = torch.where(
+        (gamma > tolerance) & (beta > 0),
+        beta / gamma.clamp_min(tolerance),
+        torch.zeros_like(beta),
+    )
     return codes, sigma
 
 
@@ -493,35 +501,50 @@ def _solve_scales(
     rhs: torch.Tensor,
     *,
     scale_bound: float,
+    active: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Solve the per-row group-scale systems with the paper's damping fallback.
 
     Rows that factor cleanly keep their undamped solution; rows that are
-    singular or violate the FP16 scale bound are re-solved with the paper's
-    diagonal damping. Rows that still fail keep the caller's previous scale,
-    which the returned ``solved`` mask reports.
+    singular, violate the FP16 scale bound, or produce a nonpositive scale for
+    an active group are re-solved with the paper's diagonal damping. Rows that
+    still fail keep the caller's previous scale, which the returned ``solved``
+    mask reports. Inactive groups are allowed to solve to zero.
     """
 
     size = gram.shape[-1]
 
-    def solve(matrix: torch.Tensor, target: torch.Tensor):
+    def solve(
+        matrix: torch.Tensor,
+        target: torch.Tensor,
+        valid_groups: Optional[torch.Tensor],
+    ):
         solution, info = linalg_dispatch("solve_ex", matrix, target.unsqueeze(-1))
         solution = solution.squeeze(-1)
+        positive = solution > 0
+        if valid_groups is not None:
+            positive = positive | ~valid_groups
         ok = (
             (info == 0)
             & torch.isfinite(solution).all(dim=1)
             & (solution.abs() <= scale_bound).all(dim=1)
+            & positive.all(dim=1)
         )
         return solution, ok
 
-    solution, solved = solve(gram, rhs)
+    solution, solved = solve(gram, rhs, active)
     if not bool(solved.all()):
         retry_rows = (~solved).nonzero().flatten()
         selected = gram.index_select(0, retry_rows)
         eye = torch.eye(size, dtype=gram.dtype, device=gram.device).unsqueeze(0)
         damping = (0.01 * selected.diagonal(dim1=1, dim2=2).amax(dim=1)).clamp_min(1e-6)
         selected.add_(damping.unsqueeze(1).unsqueeze(2) * eye)
-        damped_solution, damped_solved = solve(selected, rhs.index_select(0, retry_rows))
+        selected_active = None if active is None else active.index_select(0, retry_rows)
+        damped_solution, damped_solved = solve(
+            selected,
+            rhs.index_select(0, retry_rows),
+            selected_active,
+        )
         solution.index_copy_(0, retry_rows, damped_solution)
         solved.index_copy_(0, retry_rows, damped_solved)
     return solution, solved
@@ -579,7 +602,12 @@ def _joint_scale_solve(
         gram = gram * active.unsqueeze(2) * active.unsqueeze(1)
         gram = gram + torch.diag_embed((~active).to(dtype))
         rhs = rhs * active.to(dtype)
-        solution, solved = _solve_scales(gram, rhs, scale_bound=scale_bound)
+        solution, solved = _solve_scales(
+            gram,
+            rhs,
+            scale_bound=scale_bound,
+            active=active,
+        )
         candidate = torch.where(active & solved.unsqueeze(1), solution, scale_chunk)
         # An all-zero group has no reconstruction regardless of its scale;
         # zero it here and let the storage pass install the representable
@@ -964,12 +992,13 @@ class JointQ(GPTQ):
         gptq_stored_fp16 = stored_gptq.to(torch.float16)
         if (
             not bool(torch.isfinite(stored_gptq).all())
+            or bool((stored_gptq <= 0).any())
             or not bool(torch.isfinite(gptq_stored_fp16).all())
             or bool(((gptq_stored_fp16 == 0) & (stored_gptq != 0)).any())
         ):
             raise ValueError(
-                f"JointQ: module `{self.name}` returned GPTQ scales that cannot be "
-                "stored in the FP16 checkpoint layout."
+                f"JointQ: module `{self.name}` returned GPTQ scales that are not "
+                "finite and strictly positive in the FP16 checkpoint layout."
             )
         codes_gptq = _codes_from_reconstruction(
             reconstruction_gptq, stored_gptq, zero, plan, max_code
@@ -1078,15 +1107,33 @@ class JointQ(GPTQ):
 
         stored = scales.float().half()
         zero_scale = scales == 0
-        bad = ~torch.isfinite(stored) | ((stored == 0) & ~zero_scale)
+        bad = (
+            ~torch.isfinite(scales)
+            | (scales < 0)
+            | ~torch.isfinite(stored)
+            | ((stored == 0) & ~zero_scale)
+        )
         if bool(bad.any()):
-            stored = torch.where(bad, fallback_scales.half(), stored)
+            fallback = fallback_scales.float()
+            fallback_stored = fallback.half()
+            fallback_valid = (
+                torch.isfinite(fallback)
+                & (fallback > 0)
+                & torch.isfinite(fallback_stored)
+                & (fallback_stored > 0)
+            )
+            if not bool(fallback_valid.all()):
+                raise ValueError(
+                    "JointQ: fallback scales must be finite, strictly positive, "
+                    "and representable in FP16."
+                )
+            stored = torch.where(bad, fallback_stored, stored)
             codes = torch.where(plan.expand(bad), fallback_codes, codes)
         if bool(zero_scale.any()):
             stored.masked_fill_(zero_scale, _STORAGE_FLOOR)
             codes = codes.masked_fill(plan.expand(zero_scale), int(zero))
 
-        if bound_for_fp16 and bool((stored.abs() > _FP16_MAX / zero).any()):
+        if bound_for_fp16 and bool((stored > _FP16_MAX / zero).any()):
             for group_index, group_columns in enumerate(plan.columns):
                 centered = codes.index_select(1, group_columns) - int(zero)
                 peak_code = centered.abs().amax(dim=1).clamp_min(1)
@@ -1099,7 +1146,7 @@ class JointQ(GPTQ):
                     torch.nextafter(rounded_limit, torch.zeros_like(rounded_limit)),
                     rounded_limit,
                 )
-                stored[:, group_index].clamp_(min=-bound, max=bound)
+                stored[:, group_index].clamp_(max=bound)
         return codes, stored.float()
 
     @staticmethod
