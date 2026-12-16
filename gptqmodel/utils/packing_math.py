@@ -63,6 +63,60 @@ def zero_points_in_scale_dtype(
     return converted.contiguous()
 
 
+def _validate_narrow_products(
+    codes: torch.Tensor,
+    zeros: torch.Tensor | int,
+    scales: torch.Tensor,
+    group_size: int,
+    *,
+    error_message: str,
+) -> None:
+    if group_size <= 0:
+        raise ValueError(f"group_size must be positive, got {group_size}.")
+    group_count = scales.shape[0] if isinstance(zeros, int) else zeros.shape[0]
+    rows = min(codes.shape[0], group_count * group_size)
+    if rows == 0:
+        return
+
+    full_groups, remainder = divmod(rows, group_size)
+    finite = None
+    if full_groups:
+        # Codes and zero points are small integers: the difference is exact in
+        # the narrow scale dtype, and the multiply below is the only rounding.
+        grouped = codes[:full_groups * group_size].reshape(
+            full_groups, group_size, *codes.shape[1:]
+        )
+        if isinstance(zeros, int):
+            difference = grouped - zeros
+        else:
+            zero_blocks = zeros[:full_groups].reshape(
+                full_groups,
+                *([1] * (codes.ndim - zeros.ndim + 1)),
+                *zeros.shape[1:],
+            )
+            difference = grouped - zero_blocks
+        group_scales = scales[:full_groups].reshape(
+            full_groups,
+            *([1] * (codes.ndim - scales.ndim)),
+            *scales.shape[1:],
+        )
+        max_difference = difference.abs_().amax(dim=1)
+        products = max_difference.to(scales.dtype) * group_scales
+        finite = torch.isfinite(products).all()
+    if remainder:
+        block = codes[full_groups * group_size:rows]
+        if isinstance(zeros, int):
+            difference = block - zeros
+        else:
+            difference = block - zeros[full_groups]
+        max_difference = difference.abs().amax(dim=0)
+        products = max_difference.to(scales.dtype) * scales[full_groups]
+        remainder_finite = torch.isfinite(products).all()
+        finite = remainder_finite if finite is None else finite & remainder_finite
+    if not bool(finite):
+        raise ValueError(error_message)
+
+
 def validate_narrow_affine_products(
     codes: torch.Tensor,
     zeros: torch.Tensor,
@@ -78,45 +132,42 @@ def validate_narrow_affine_products(
     maximum is evaluated with the same narrow subtraction and multiply the
     kernel performs, so the boundary matches the operand that would overflow.
     """
-    if group_size <= 0:
-        raise ValueError(f"group_size must be positive, got {group_size}.")
-    rows = min(codes.shape[0], zeros.shape[0] * group_size)
-    if rows == 0:
-        return
-
-    full_groups, remainder = divmod(rows, group_size)
-    finite = None
-    if full_groups:
-        # Codes and zero points are small integers: the difference is exact in
-        # the narrow scale dtype, and the multiply below is the only rounding.
-        grouped = codes[:full_groups * group_size].reshape(
-            full_groups, group_size, *codes.shape[1:]
-        )
-        zero_blocks = zeros[:full_groups].reshape(
-            full_groups,
-            *([1] * (codes.ndim - zeros.ndim + 1)),
-            *zeros.shape[1:],
-        )
-        group_scales = scales[:full_groups].reshape(
-            full_groups,
-            *([1] * (codes.ndim - scales.ndim)),
-            *scales.shape[1:],
-        )
-        difference = grouped - zero_blocks
-        max_difference = difference.abs_().amax(dim=1)
-        products = max_difference.to(scales.dtype) * group_scales
-        finite = torch.isfinite(products).all()
-    if remainder:
-        block = codes[full_groups * group_size:rows]
-        max_difference = (block - zeros[full_groups]).abs().amax(dim=0)
-        products = max_difference.to(scales.dtype) * scales[full_groups]
-        remainder_finite = torch.isfinite(products).all()
-        finite = remainder_finite if finite is None else finite & remainder_finite
-    if not bool(finite):
-        raise ValueError(
+    _validate_narrow_products(
+        codes,
+        zeros,
+        scales,
+        group_size,
+        error_message=(
             f"Scaled zero-point product is not finite in {scales.dtype}; "
             "the dequantized weight cannot be represented by the kernel."
-        )
+        ),
+    )
+
+
+def validate_narrow_symmetric_products(
+    codes: torch.Tensor,
+    bias: int,
+    scales: torch.Tensor,
+    group_size: int,
+) -> None:
+    """Reject ``(code - bias) * scale`` products that overflow the scale dtype.
+
+    The symmetric Machete mainloop converts each biased unsigned code to its
+    signed value in the scale dtype and then multiplies by the group scale.
+    Evaluate the same narrow subtraction and multiply so a checkpoint whose
+    decoded weight would become infinite is rejected before its packed layout
+    is replaced.
+    """
+    _validate_narrow_products(
+        codes,
+        bias,
+        scales,
+        group_size,
+        error_message=(
+            f"Scaled symmetric weight product is not finite in {scales.dtype}; "
+            "the dequantized weight cannot be represented by the kernel."
+        ),
+    )
 
 
 def awq_storage_dtype(scale_dtype: torch.dtype, *, gemm: bool) -> torch.dtype:

@@ -33,6 +33,7 @@ from ...utils.marlin import replace_parameter
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.packing_math import (
     validate_narrow_affine_products,
+    validate_narrow_symmetric_products,
     zero_points_in_scale_dtype,
 )
 from ...utils.rocm import IS_ROCM
@@ -259,9 +260,14 @@ class MacheteLinear(GPTQQuantLinear):
         if perm is not None:
             qweight_unpacked = qweight_unpacked[perm, :]
 
-        # Reject an out-of-range affine product before any registered tensor is
-        # rewritten, so a failed load leaves the checkpoint layout intact.
-        if not self.sym:
+        # Reject an out-of-range dequantized weight product before any
+        # registered tensor is rewritten, so a failed load leaves the
+        # checkpoint layout intact.
+        if self.sym:
+            validate_narrow_symmetric_products(
+                qweight_unpacked, self.weight_type.bias, self.scales, self.group_size
+            )
+        else:
             validate_narrow_affine_products(
                 qweight_unpacked, qzeros_unpacked, self.scales, self.group_size
             )
