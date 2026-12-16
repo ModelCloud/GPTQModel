@@ -5,7 +5,7 @@
 A dense GGUF checkpoint is read through ``internal_gguf`` and mapped onto the
 port's canonical parameter names. The framework quantizer must not be needed
 for the architectures the package name map covers (llama, mistral, gemma2,
-qwen2, qwen3).
+gemma3, phi3, gpt2, qwen2, qwen3).
 """
 
 from __future__ import annotations
@@ -15,8 +15,11 @@ import torch
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.ports.native.gemma2 import configuration_gemma2, modeling_gemma2
+from gptqmodel.models.ports.native.gemma3 import configuration_gemma3, modeling_gemma3
+from gptqmodel.models.ports.native.gpt2 import configuration_gpt2, modeling_gpt2
 from gptqmodel.models.ports.native.llama import configuration_llama, modeling_llama
 from gptqmodel.models.ports.native.mistral import configuration_mistral, modeling_mistral
+from gptqmodel.models.ports.native.phi3 import configuration_phi3, modeling_phi3
 from gptqmodel.models.ports.runtime.gguf_quantizer import (
     GgufConfig,
     GgufQuantizer,
@@ -54,6 +57,83 @@ _GEMMA2_GGUF_TENSORS = (
     ("blk.0.ffn_gate.weight", "model.layers.0.mlp.gate.weight"),
     ("blk.0.ffn_up.weight", "model.layers.0.mlp.up.weight"),
     ("blk.0.ffn_down.weight", "model.layers.0.mlp.down.weight"),
+)
+
+
+def _layer_tensors(prefix, layer, components):
+    return tuple(
+        (f"blk.{layer}.{gguf_name}", f"{prefix}.{layer}.{canonical_name}")
+        for gguf_name, canonical_name in components
+    )
+
+
+_GEMMA3_GGUF_TENSORS = (
+    ("token_embd.weight", "model.token_embedding.weight"),
+    ("output_norm.weight", "model.norm.weight"),
+    ("output.weight", "lm_head.weight"),
+    *_layer_tensors(
+        "model.layers",
+        0,
+        (
+            ("attn_norm.weight", "input_layernorm.weight"),
+            ("post_attention_norm.weight", "post_attention_layernorm.weight"),
+            ("ffn_norm.weight", "pre_feedforward_layernorm.weight"),
+            ("post_ffw_norm.weight", "post_feedforward_layernorm.weight"),
+            ("attn_q.weight", "self_attn.q.weight"),
+            ("attn_k.weight", "self_attn.k.weight"),
+            ("attn_v.weight", "self_attn.v.weight"),
+            ("attn_output.weight", "self_attn.out.weight"),
+            ("attn_q_norm.weight", "self_attn.q_norm.weight"),
+            ("attn_k_norm.weight", "self_attn.k_norm.weight"),
+            ("ffn_gate.weight", "mlp.gate.weight"),
+            ("ffn_up.weight", "mlp.up.weight"),
+            ("ffn_down.weight", "mlp.down.weight"),
+        ),
+    ),
+)
+
+_PHI3_GGUF_TENSORS = (
+    ("token_embd.weight", "model.token_embedding.weight"),
+    ("output_norm.weight", "model.norm.weight"),
+    ("output.weight", "lm_head.weight"),
+    *_layer_tensors(
+        "model.layers",
+        0,
+        (
+            ("attn_norm.weight", "input_layernorm.weight"),
+            ("ffn_norm.weight", "post_attention_layernorm.weight"),
+            ("attn_qkv.weight", "self_attn.fused_qkv.weight"),
+            ("attn_output.weight", "self_attn.out.weight"),
+            ("ffn_up.weight", "mlp.gate_up_proj.weight"),
+            ("ffn_down.weight", "mlp.down.weight"),
+        ),
+    ),
+)
+
+_GPT2_GGUF_TENSORS = (
+    ("token_embd.weight", "transformer.token_embedding.weight"),
+    ("position_embd.weight", "transformer.wpe.weight"),
+    ("output_norm.weight", "transformer.final_layernorm.weight"),
+    ("output_norm.bias", "transformer.final_layernorm.bias"),
+    ("output.weight", "lm_head.weight"),
+    *_layer_tensors(
+        "transformer.h",
+        0,
+        (
+            ("attn_norm.weight", "input_layernorm.weight"),
+            ("attn_norm.bias", "input_layernorm.bias"),
+            ("attn_qkv.weight", "self_attn.fused_qkv.weight"),
+            ("attn_qkv.bias", "self_attn.fused_qkv.bias"),
+            ("attn_output.weight", "self_attn.out.weight"),
+            ("attn_output.bias", "self_attn.out.bias"),
+            ("ffn_norm.weight", "post_attention_layernorm.weight"),
+            ("ffn_norm.bias", "post_attention_layernorm.bias"),
+            ("ffn_up.weight", "mlp.up.weight"),
+            ("ffn_up.bias", "mlp.up.bias"),
+            ("ffn_down.weight", "mlp.down.weight"),
+            ("ffn_down.bias", "mlp.down.bias"),
+        ),
+    ),
 )
 
 
@@ -107,6 +187,69 @@ def _tiny_gemma2():
         tie_word_embeddings=False,
     )
     model = modeling_gemma2.Gemma2ForCausalLM(config).eval()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm.weight"):
+                parameter.normal_(mean=0.0, std=0.1)
+    return config, model
+
+
+def _tiny_phi3():
+    torch.manual_seed(0)
+    config = configuration_phi3.Phi3Config(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=64,
+        rms_norm_eps=1e-5,
+        bos_token_id=0,
+        eos_token_id=1,
+        pad_token_id=0,
+        tie_word_embeddings=False,
+    )
+    return config, modeling_phi3.Phi3ForCausalLM(config).eval()
+
+
+def _tiny_gpt2():
+    torch.manual_seed(0)
+    config = configuration_gpt2.GPT2Config(
+        vocab_size=32,
+        n_positions=64,
+        n_embd=16,
+        n_layer=1,
+        n_head=2,
+        n_inner=32,
+        layer_norm_epsilon=1e-5,
+        bos_token_id=0,
+        eos_token_id=1,
+        tie_word_embeddings=False,
+    )
+    return config, modeling_gpt2.GPT2LMHeadModel(config).eval()
+
+
+def _tiny_gemma3():
+    torch.manual_seed(0)
+    config = configuration_gemma3.Gemma3TextConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=64,
+        rms_norm_eps=1e-5,
+        sliding_window=32,
+        bos_token_id=0,
+        eos_token_id=1,
+        pad_token_id=0,
+        tie_word_embeddings=False,
+    )
+    model = modeling_gemma3.Gemma3ForCausalLM(config).eval()
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if name.endswith("norm.weight"):
@@ -213,6 +356,86 @@ def _write_tiny_gemma2_gguf(path, model):
     return path
 
 
+def _write_tiny_phi3_gguf(path, model):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), "phi3")
+    writer.add_context_length(64)
+    writer.add_embedding_length(16)
+    writer.add_block_count(1)
+    writer.add_feed_forward_length(32)
+    writer.add_head_count(2)
+    writer.add_head_count_kv(2)
+    writer.add_layer_norm_rms_eps(1e-5)
+    writer.add_vocab_size(32)
+    _add_tokenizer_metadata(writer)
+    writer.add_uint32("tokenizer.ggml.padding_token_id", 0)
+
+    state_dict = model.state_dict()
+    for gguf_name, parameter_name in _PHI3_GGUF_TENSORS:
+        writer.add_tensor(gguf_name, state_dict[parameter_name].detach().numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+def _write_tiny_gpt2_gguf(path, model):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), "gpt2")
+    writer.add_context_length(64)
+    writer.add_embedding_length(16)
+    writer.add_block_count(1)
+    writer.add_feed_forward_length(32)
+    writer.add_head_count(2)
+    writer.add_layer_norm_eps(1e-5)
+    writer.add_vocab_size(32)
+    _add_tokenizer_metadata(writer)
+
+    state_dict = model.state_dict()
+    for gguf_name, parameter_name in _GPT2_GGUF_TENSORS:
+        tensor = state_dict[parameter_name].detach()
+        if gguf_name.endswith(
+            (".attn_qkv.weight", ".attn_output.weight", ".ffn_up.weight", ".ffn_down.weight")
+        ):
+            tensor = tensor.t().contiguous()
+        writer.add_tensor(gguf_name, tensor.numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+def _write_tiny_gemma3_gguf(path, model):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), "gemma3")
+    writer.add_context_length(64)
+    writer.add_embedding_length(16)
+    writer.add_block_count(1)
+    writer.add_feed_forward_length(32)
+    writer.add_head_count(2)
+    writer.add_head_count_kv(2)
+    writer.add_key_length(8)
+    writer.add_layer_norm_rms_eps(1e-5)
+    writer.add_sliding_window(32)
+    writer.add_vocab_size(32)
+    _add_tokenizer_metadata(writer)
+    writer.add_uint32("tokenizer.ggml.padding_token_id", 0)
+
+    state_dict = model.state_dict()
+    for gguf_name, parameter_name in _GEMMA3_GGUF_TENSORS:
+        tensor = state_dict[parameter_name].detach()
+        if "norm.weight" in gguf_name:
+            tensor = tensor + 1.0
+        writer.add_tensor(gguf_name, tensor.numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
 def test_dense_gguf_load_matches_source_model(tmp_path):
     _, model = _tiny_llama()
     source_state = {key: value.detach().clone() for key, value in model.state_dict().items()}
@@ -284,6 +507,44 @@ def test_dense_gguf_gemma2_round_trip(tmp_path):
     quantizer, _ = get_gguf_quantizer(config, "gemma2.gguf", str(path), weights_only=True)
     assert isinstance(quantizer, GgufQuantizer)
     loaded = _assert_dense_gguf_matches_source(model, path, rtol=1e-6, atol=1e-6)
+    assert isinstance(loaded.model.config.quantization_config, GgufConfig)
+
+
+def test_dense_gguf_phi3_round_trip(tmp_path):
+    config, model = _tiny_phi3()
+    path = _write_tiny_phi3_gguf(tmp_path / "phi3.gguf", model)
+
+    quantizer, _ = get_gguf_quantizer(config, "phi3.gguf", str(path), weights_only=True)
+    assert isinstance(quantizer, GgufQuantizer)
+    loaded = _assert_dense_gguf_matches_source(model, path)
+    assert loaded.model.config.model_type == "phi3"
+    assert loaded.model.config.num_key_value_heads == 2
+    assert isinstance(loaded.model.config.quantization_config, GgufConfig)
+
+
+def test_dense_gguf_gpt2_round_trip(tmp_path):
+    config, model = _tiny_gpt2()
+    path = _write_tiny_gpt2_gguf(tmp_path / "gpt2.gguf", model)
+
+    quantizer, _ = get_gguf_quantizer(config, "gpt2.gguf", str(path), weights_only=True)
+    assert isinstance(quantizer, GgufQuantizer)
+    loaded = _assert_dense_gguf_matches_source(model, path)
+    assert loaded.model.config.model_type == "gpt2"
+    assert loaded.model.config.n_inner == 32
+    assert loaded.model.config.n_positions == 64
+    assert isinstance(loaded.model.config.quantization_config, GgufConfig)
+
+
+def test_dense_gguf_gemma3_round_trip(tmp_path):
+    config, model = _tiny_gemma3()
+    path = _write_tiny_gemma3_gguf(tmp_path / "gemma3.gguf", model)
+
+    quantizer, _ = get_gguf_quantizer(config, "gemma3.gguf", str(path), weights_only=True)
+    assert isinstance(quantizer, GgufQuantizer)
+    loaded = _assert_dense_gguf_matches_source(model, path, rtol=1e-6, atol=1e-6)
+    assert loaded.model.config.model_type == "gemma3_text"
+    assert loaded.model.config.head_dim == 8
+    assert loaded.model.config.sliding_window == 32
     assert isinstance(loaded.model.config.quantization_config, GgufConfig)
 
 

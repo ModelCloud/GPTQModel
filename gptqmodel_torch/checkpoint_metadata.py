@@ -63,6 +63,28 @@ _GGUF_CONFIG_FIELDS = {
         "rope.freq_base": "rope_theta",
     },
     "phi3": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
+    "gpt2": {
+        "context_length": "n_positions",
+        "block_count": "n_layer",
+        "feed_forward_length": "n_inner",
+        "embedding_length": "n_embd",
+        "attention.head_count": "n_head",
+        "attention.layer_norm_epsilon": "layer_norm_epsilon",
+        "vocab_size": "vocab_size",
+    },
+    "gemma3": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "intermediate_size",
+        "embedding_length": "hidden_size",
+        "rope.freq_base": "rope_theta",
+        "attention.key_length": "head_dim",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_key_value_heads",
+        "attention.layer_norm_rms_epsilon": "rms_norm_eps",
+        "attention.sliding_window": "sliding_window",
+        "vocab_size": "vocab_size",
+    },
 }
 
 
@@ -167,6 +189,8 @@ def read_gguf_config(path):
     model_type = architecture
     if architecture == "llama" and "mistral" in str(metadata.get("general.name", "")).lower():
         model_type = "mistral"
+    elif architecture == "gemma3":
+        model_type = "gemma3_text"
     payload = {"model_type": model_type}
     for source, target in fields.items():
         key = f"{architecture}.{source}"
