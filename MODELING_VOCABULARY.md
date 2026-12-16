@@ -177,6 +177,7 @@ Modeling code imports framework primitives from
 | `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |
 | `runtime.masking` | `create_causal_mask`, `create_sliding_window_causal_mask`, `create_bidirectional_mask`, `create_chunked_causal_mask`, `create_recurrent_attention_mask`, `create_compression_mask`, `create_masks_for_generate` |
 | `runtime.moe` | `use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS` |
+| `runtime.moe_kernels` | optional fused MoE kernel bridges (`deepgemm_bf16_experts_forward`, `sonicmoe_experts_forward`) loaded from Kernel Hub on first use |
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | the key/value cache classes (`Cache`, `DynamicCache`, `EncoderDecoderCache`, the static and compressed layers) — re-exports, see below |
 | `runtime.generation` | `GenerationMixin`, `GenerationConfig`, `GenerationMode`, the logits processors and warpers, stopping criteria, streamers — re-exports, see below |
