@@ -15,7 +15,11 @@ from ._tokenizer_classes import TOKENIZER_MAPPING_NAMES, tokenizer_class_from_na
 _EXPORTS = {
     "AutoConfig": ("transformers", "AutoConfig"),
     "AutoTokenizer": ("transformers", "AutoTokenizer"),
-    "PreTrainedTokenizerBase": ("transformers", "PreTrainedTokenizerBase"),
+    "FrameworkPreTrainedTokenizerBase": ("transformers", "PreTrainedTokenizerBase"),
+    "PreTrainedTokenizerBase": (
+        "gptqmodel.models.ports.runtime.tokenization",
+        "PreTrainedTokenizerBase",
+    ),
     "PythonBackend": ("transformers.tokenization_python", "PythonBackend"),
     "SLOW_TO_FAST_CONVERTERS": ("transformers.convert_slow_tokenizer", "SLOW_TO_FAST_CONVERTERS"),
     "SentencePieceExtractor": ("transformers.convert_slow_tokenizer", "SentencePieceExtractor"),

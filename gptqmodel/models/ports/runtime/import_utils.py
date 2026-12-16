@@ -312,6 +312,21 @@ def is_torchaudio_available() -> bool:
     return _package_available("torchaudio")
 
 
+@lru_cache
+def is_protobuf_available() -> bool:
+    return _package_available("google") and _package_available("google.protobuf")
+
+
+@lru_cache
+def is_tokenizers_available() -> bool:
+    return _package_available("tokenizers")
+
+
+@lru_cache
+def is_jinja_available() -> bool:
+    return _package_available("jinja2")
+
+
 _BACKEND_MESSAGES = {
     "torch": (
         "{0} requires PyTorch >= 2.6, but PyTorch was not found or an older version is installed.\n"
@@ -429,12 +444,15 @@ __all__ = [
     "is_cv2_available",
     "is_decord_available",
     "is_flash_attn_2_available",
+    "is_jinja_available",
     "is_mistral_common_available",
     "is_mlx_available",
     "is_num2words_available",
+    "is_protobuf_available",
     "is_rocm_platform",
     "is_soundfile_available",
     "is_timm_available",
+    "is_tokenizers_available",
     "is_torch_available",
     "is_torch_distributed_available",
     "is_torch_flex_attn_available",

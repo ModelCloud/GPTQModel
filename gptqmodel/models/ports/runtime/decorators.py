@@ -45,6 +45,16 @@ def add_start_docstrings(*docstr):
     return docstring_decorator
 
 
+def add_end_docstrings(*docstr):
+    """Append ``docstr`` to the decorated object's docstring."""
+
+    def docstring_decorator(fn):
+        fn.__doc__ = (fn.__doc__ or "") + "".join(docstr)
+        return fn
+
+    return docstring_decorator
+
+
 def _warn_once(message):
     if message not in _warned:
         _warned.add(message)
