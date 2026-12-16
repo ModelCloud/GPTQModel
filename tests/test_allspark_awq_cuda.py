@@ -137,12 +137,12 @@ def test_awq_zero_point_convention_is_load_bearing(dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_awq_rejects_grouped_zeros(dtype):
-    """Only group_size=-1 is supported; anything else must raise, not mis-scale."""
+def test_awq_rejects_mismatched_group_metadata(dtype):
+    """A grouped group_size needs the matching number of scale/zero rows."""
     assert prewarm_allspark_extension(), "AllSpark CUDA extension failed to build"
     n, k = 256, 256
     _, _, scales, qweight, qzeros = _case(n, k, dtype, seed=5)
-    with pytest.raises(ValueError, match="group_size=-1"):
+    with pytest.raises(ValueError, match="group_size=128"):
         allspark_repack_awq(qweight, qzeros, scales, n, k, 128)
 
 

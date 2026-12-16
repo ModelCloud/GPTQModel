@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2025 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""AllSpark W8A16 linear (bits=8, group_size=-1, desc_act=False).
+"""AllSpark W8A16 linear (bits=8, group_size=-1/32/64/128, desc_act=False).
 
 The module takes GPTQ-format ``qweight`` / ``scales`` and repacks them into
 the kernel layout in ``post_init``.
@@ -65,7 +65,8 @@ class AllSparkLinear(GPTQQuantLinear):
     # Marlin on bits=8/group_size=-1 and should only run when asked for explicitly.
     SUPPORTS_FORMATS = {FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0}
     SUPPORTS_BITS = [8]
-    SUPPORTS_GROUP_SIZE = [-1]
+    # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
+    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
     SUPPORTS_DESC_ACT = [False]
     SUPPORTS_SYM = [True]
     SUPPORTS_SHARDS = False
@@ -124,8 +125,10 @@ class AllSparkLinear(GPTQQuantLinear):
     ):
         if bits != 8:
             raise ValueError(f"AllSpark supports bits=8 only, got {bits}")
-        if group_size != -1:
-            raise ValueError(f"AllSpark supports group_size=-1 only, got {group_size}")
+        if group_size not in (-1, 32, 64, 128) and group_size != in_features:
+            raise ValueError(
+                f"AllSpark supports group_size in {{-1, 32, 64, 128}} (or K), got {group_size}"
+            )
         if desc_act:
             raise ValueError("AllSpark does not support desc_act")
 
@@ -150,6 +153,16 @@ class AllSparkLinear(GPTQQuantLinear):
         # Pick the kernel family once: the packed layouts are not interchangeable
         # and a wrong pairing produces garbage rather than an error.
         self._hip = IS_ROCM
+        if in_features % self.group_size:
+            raise ValueError(
+                f"AllSpark requires in_features ({in_features}) to be divisible by "
+                f"group_size ({self.group_size})."
+            )
+        self._num_groups = in_features // self.group_size
+        if self._hip and self.requested_group_size not in (-1, in_features):
+            raise NotImplementedError(
+                "AllSpark grouped W8A16 is CUDA-only in this draft; the RDNA4 port is pending."
+            )
         # GPTQ layout: 4 codes per int32 along the input dimension.
         self.register_parameter(
             "qweight",
@@ -161,7 +174,8 @@ class AllSparkLinear(GPTQQuantLinear):
         self.register_parameter(
             "scales",
             nn.Parameter(
-                torch.empty(1, out_features, dtype=self.compute_dtype), requires_grad=False
+                torch.empty(self._num_groups, out_features, dtype=self.compute_dtype),
+                requires_grad=False,
             ),
         )
         if bias:
@@ -274,7 +288,7 @@ class AllSparkLinear(GPTQQuantLinear):
                   * 8).view(self.pack_factor, 1)
         codes = ((qweight.view(k4, 1, n) >> shifts) & 0xFF).reshape(k, n).to(torch.uint8)
 
-        scales = self.scales.data.reshape(-1).contiguous()
+        scales = self.scales.data.reshape(self._num_groups, self.out_features).contiguous()
         if self._hip:
             with torch.cuda.device(qweight.device):
                 if not prewarm_allspark_hip_extension():
@@ -286,7 +300,8 @@ class AllSparkLinear(GPTQQuantLinear):
             if not prewarm_allspark_extension():
                 raise RuntimeError("AllSpark extension failed to build")
             packed, packed_scales, _ = allspark_repack(
-                codes.contiguous(), scales, self.out_features, self.in_features
+                codes.contiguous(), scales, self.out_features, self.in_features,
+                group_size=self.requested_group_size,
             )
         self.register_buffer("qweight_packed", packed, persistent=False)
         self.register_buffer("scales_packed", packed_scales, persistent=False)
@@ -315,6 +330,6 @@ class AllSparkLinear(GPTQQuantLinear):
         else:
             out = allspark_gemm(
                 x2d, self.qweight_packed, self.scales_packed, self.out_features,
-                bias=bias,
+                bias=bias, group_size=self.requested_group_size,
             )
         return out.reshape(shape).to(x.dtype)

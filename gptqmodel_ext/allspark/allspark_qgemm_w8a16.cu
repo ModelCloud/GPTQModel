@@ -269,7 +269,13 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
   }
 
   __device__ void lds(const int& smem_stage_idx, const int& reg_buf_idx,
-                      const int& k_phase_idx) {
+                      const int& k_phase_idx, const int& group_idx) {
+    // A K group spans one or more 32-K tiles; reload its metadata only when
+    // the pipeline crosses a group boundary rather than on every half tile.
+    if (group_idx != loaded_group) {
+      ldg_params(group_idx);
+      loaded_group = group_idx;
+    }
     uint32_t A_smem_addr =
         A_smem_base_addr + A_smem_stage_stride * smem_stage_idx;
     uint32_t B_smem_addr =
@@ -323,17 +329,18 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
     }
   }
 
-  __device__ void ldg_params() {
+  __device__ void ldg_params(int group_idx) {
     const int N_padded = (params.N + 31) / 32 * 32;
-    // load B scale and zero_point
+    const int group_offset = group_idx * N_padded;
+    // load B scale and zero_point for the current K group
   #pragma unroll
     for (int i = 0; i < WARP_NTILE / 32; ++i) {
       ldg64_ca(B_scale[2 * i + 0], B_scale[2 * i + 1],
-               params.B_scale_ptr + params_n_idx + i * 32,
+               params.B_scale_ptr + group_offset + params_n_idx + i * 32,
                (params_n_idx + i * 32) < N_padded);
       if (has_zp) {
         ldg64_ca(B_zero[2 * i + 0], B_zero[2 * i + 1],
-                 params.B_zero_ptr + params_n_idx + i * 32,
+                 params.B_zero_ptr + group_offset + params_n_idx + i * 32,
                  (params_n_idx + i * 32) < N_padded);
       }
     }
@@ -492,12 +499,14 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
               if (row < params.M && col_base < params.N && !isfinite(v_low)) {
                 low16 = recover_fp16_decoded_coefficient(
                     v_low, params.A_ptr, params.B_ptr, params.B_scale_ptr, params.B_zero_ptr,
-                    params.C_bias_ptr, params.C_bias_f32, row, col_base, params.K);
+                    params.C_bias_ptr, params.C_bias_f32, row, col_base, params.K,
+                    params.GroupSize, params.GroupCnt, ((params.N + 31) / 32) * 32);
               }
               if (row < params.M && col_base + 1 < params.N && !isfinite(v_high)) {
                 high16 = recover_fp16_decoded_coefficient(
                     v_high, params.A_ptr, params.B_ptr, params.B_scale_ptr, params.B_zero_ptr,
-                    params.C_bias_ptr, params.C_bias_f32, row, col_base + 1, params.K);
+                    params.C_bias_ptr, params.C_bias_f32, row, col_base + 1, params.K,
+                    params.GroupSize, params.GroupCnt, ((params.N + 31) / 32) * 32);
               }
             }
           }
@@ -559,6 +568,7 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
   FType* this_block_C_base_ptr = nullptr;
 
   int params_n_idx;
+  int loaded_group = -1;
   const uint32_t A_smem_base_addr, BQ_smem_base_addr;
   const uint32_t A_smem_stage_stride, BQ_smem_stage_stride;
 
@@ -653,11 +663,12 @@ __global__ void __launch_bounds__(BLOCK)
       FType, QType, Mtile, Ntile, BLOCK, EnableFuse, has_zp>
       compute_tile(params, A_smem_addr, BQ_smem_addr, A_smem_stage_stride,
                    BQ_smem_stage_stride);
-  compute_tile.ldg_params();
+  int group_base_k = blockIdx.z * params.SplitK;
+  int group_idx = group_base_k / params.GroupSize;
   cp_asyc_wait_group<NStage - 2>();
   __syncthreads();
 
-  compute_tile.lds(lds_stage_idx, 0, 0);
+  compute_tile.lds(lds_stage_idx, 0, 0, group_idx);
   int reg_buf_idx = 1;
 
   // main loop
@@ -675,10 +686,14 @@ __global__ void __launch_bounds__(BLOCK)
         lds_stage_idx = lds_stage_idx < NStage - 1 ? lds_stage_idx + 1 : 0;
       }
 
-      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2);
+      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2, group_idx);
 
       compute_tile.mma(reg_buf_idx ^ 1);
       reg_buf_idx ^= 1;
+      if (k_phase_idx == 0) {
+        group_base_k += 32;
+        group_idx = min(group_base_k / params.GroupSize, params.GroupCnt - 1);
+      }
     }
   }
 
@@ -694,10 +709,14 @@ __global__ void __launch_bounds__(BLOCK)
         lds_stage_idx = lds_stage_idx < NStage - 1 ? lds_stage_idx + 1 : 0;
       }
 
-      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2);
+      compute_tile.lds(lds_stage_idx, reg_buf_idx, (k_phase_idx + 1) % 2, group_idx);
 
       compute_tile.mma(reg_buf_idx ^ 1);
       reg_buf_idx ^= 1;
+      if (k_phase_idx == 0) {
+        group_base_k += 32;
+        group_idx = min(group_base_k / params.GroupSize, params.GroupCnt - 1);
+      }
     }
   }
 
@@ -720,7 +739,8 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
     const FType* A, const QType* B, const FType* B_scale, const FType* B_zero,
     FType* C, const int M, const int N, const int K, void* workspace,
     const int sm_version, const BlockTileSplitkParams& fused_gemm_params,
-    cudaStream_t stream, const void* bias = nullptr, int bias32 = 0) {
+    const int group_size, cudaStream_t stream, const void* bias = nullptr,
+    int bias32 = 0) {
   int Mtile = fused_gemm_params.Mtile;
   int grid_x = (M + Mtile - 1) / Mtile;
   int Ntile = fused_gemm_params.Ntile;
@@ -753,7 +773,8 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
     }
     SM8x_GEMM_W8A16_Splitk_Params<FType, QType> params{
         A, B,      B_scale, B_zero, C,       M,     N,
-        K, SplitK, 0,       -1,     nullptr, C_tmp, red_count, bias, bias32};
+        K, SplitK, K / group_size, group_size, nullptr, C_tmp, red_count, bias,
+        bias32};
 
     if (false) {
     }
@@ -773,7 +794,8 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
     float* C_split = reinterpret_cast<float*>(workspace);
     SM8x_GEMM_W8A16_Splitk_Params<FType, QType> params{
         A, B,      B_scale, B_zero, C,       M,       N,
-        K, SplitK, 0,       -1,     C_split, nullptr, nullptr, bias, bias32};
+        K, SplitK, K / group_size, group_size, C_split, nullptr, nullptr, bias,
+        bias32};
 
     if (false) {
     }
@@ -792,7 +814,8 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
 
     // SplitK reduce
     f16_gemm_splitk_reduce(C_split, C, M, N, grid_z, stream, bias, bias32,
-                          A, B, B_scale, B_zero, K);
+                          A, B, B_scale, B_zero, K, group_size,
+                          K / group_size);
   }
 }
 
@@ -931,7 +954,7 @@ void restore_N32_K16_dequantize_rhs_w8a16(const QT* qdata, const FT* scales,
                                           cudaStream_t stream) {
   TORCH_CHECK(N % 8 == 0 && K % 16 == 0 && N_32align % 32 == 0,
               "Unsupported shape");
-  if (GroupSize == -1) {
+  if (GroupSize == -1 || GroupSize == K) {
     const int BLOCK = 128;
     dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
     restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT>
@@ -991,8 +1014,12 @@ void w8a16_gemm_dq_cublas(const FT* in, const QT* rhs_qdata_ptr,
 // epilogue, and measured faster for every biased large-M shape (M up to 16384,
 // N 1024..11008) with an identical result.
 inline bool allspark_use_cublas(const int M, const int CUBLAS_M_THRESHOLD,
-                                const void* bias) {
-  return M > CUBLAS_M_THRESHOLD && bias == nullptr;
+                                const void* bias, const int K,
+                                const int group_size) {
+  // Grouped scales need the per-K metadata-aware dequant path; keep cuBLAS
+  // for the existing per-channel layout until that fallback is implemented.
+  return M > CUBLAS_M_THRESHOLD && bias == nullptr &&
+         (group_size == -1 || group_size == K);
 }
 
 template <typename FType, typename QType>
@@ -1003,14 +1030,14 @@ void allspark_qgemm_w8a16_perc_ampere(
     const int group_size, int CUBLAS_M_THRESHOLD, const int sm_version,
     cudaStream_t stream, cublasHandle_t handle, const void* bias = nullptr,
     int bias32 = 0) {
-  if (allspark_use_cublas(M, CUBLAS_M_THRESHOLD, bias)) {
+  if (allspark_use_cublas(M, CUBLAS_M_THRESHOLD, bias, K, group_size)) {
     w8a16_gemm_dq_cublas<FType, QType>(A, B, B_scale, B_zero, C, workspace, M,
                                        N_32align, N, K, group_size, stream,
                                        handle);
   } else {
     ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32K16_CN_splitk<
         FType, QType>(A, B, B_scale, B_zero, C, M, N, K, workspace, sm_version,
-                      fused_gemm_params, stream, bias, bias32);
+                      fused_gemm_params, group_size, stream, bias, bias32);
   }
 }
 
@@ -1018,14 +1045,16 @@ void allspark_qgemm_w8a16_perc_ampere(
 // after it returns. The native MMA epilogues can recover before their store.
 __global__ void repair_fp16_cublas_output(
     const half* activations, const uint8_t* packed, const half* scales,
-    const half* zeros, half* output, int64_t elements, int n, int k) {
+    const half* zeros, half* output, int64_t elements, int n, int k,
+    int group_size, int groups) {
   for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
        index < elements; index += int64_t(gridDim.x) * blockDim.x) {
     const float current = __half2float(output[index]);
     if (!isfinite(current)) {
       output[index] = recover_fp16_decoded_coefficient(
           current, activations, packed, scales, zeros, nullptr, false,
-          index / n, index % n, k);
+          index / n, index % n, k, group_size, groups,
+          (static_cast<int>(n) + 31) / 32 * 32);
     }
   }
 }
@@ -1065,7 +1094,18 @@ torch::Tensor allspark_w8a16_gemm(
               "Shape mismatch: b_qweight.size(1) = ", b_qweight.size(1),
               ", k = ", k);
 
-  TORCH_CHECK(group_size == -1, "Currently only supports group_size = -1");
+  if (group_size == -1) group_size = k;
+  TORCH_CHECK(group_size > 0 && k % group_size == 0 &&
+                  (group_size == k || group_size % 32 == 0),
+              "AllSpark requires group_size=-1, K, or a multiple of 32 "
+              "dividing K");
+  const int groups = static_cast<int>(k / group_size);
+  TORCH_CHECK(b_scales.numel() == n_32align * groups,
+              "Shape mismatch: b_scales.numel() must be n_32align * groups");
+  if (b_qzeros.has_value()) {
+    TORCH_CHECK(b_qzeros.value().numel() == n_32align * groups,
+                "Shape mismatch: b_qzeros.numel() must be n_32align * groups");
+  }
 
   const at::cuda::OptionalCUDAGuard device_guard(device_of(a));
   const void* a_ptr = reinterpret_cast<const void*>(a.data_ptr());
@@ -1109,7 +1149,7 @@ torch::Tensor allspark_w8a16_gemm(
   // when m is above the cuBLAS threshold.
   size_t ws_size = 0;
   const bool use_cublas = allspark::allspark_use_cublas(
-      m, static_cast<int>(CUBLAS_M_THRESHOLD), bias_ptr);
+      m, static_cast<int>(CUBLAS_M_THRESHOLD), bias_ptr, k, group_size);
   if (use_cublas) {
     ws_size = k * n * 2;  // sizeof(f16)==2
   } else {
@@ -1139,7 +1179,8 @@ torch::Tensor allspark_w8a16_gemm(
           reinterpret_cast<const __half*>(a_ptr), b_ptr,
           reinterpret_cast<const __half*>(b_scale_ptr),
           reinterpret_cast<const __half*>(b_zero_ptr),
-          reinterpret_cast<__half*>(c_ptr), output_elements, n, k);
+          reinterpret_cast<__half*>(c_ptr), output_elements, n, k,
+          group_size, groups);
     }
   } else if (a.dtype() == at::ScalarType::BFloat16) {
     allspark::allspark_qgemm_w8a16_perc_ampere<__nv_bfloat16, uint8_t>(

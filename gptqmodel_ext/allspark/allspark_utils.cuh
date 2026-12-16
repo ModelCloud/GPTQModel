@@ -65,13 +65,20 @@ struct alignas(16) BlockTileSplitkParams {
 static __device__ __noinline__ half recover_fp16_decoded_coefficient(
     float current, const half* activations, const uint8_t* packed,
     const half* scales, const half* zeros, const void* bias, bool bias32,
-    int row, int column, int k) {
+    int row, int column, int k, int group_size, int groups, int n_padded) {
   const int n_lane = column % 32;
   const int params_idx = column - n_lane + (n_lane % 8) * 4 + n_lane / 8;
-  const float scale = __half2float(scales[params_idx]);
-  const float zero = zeros == nullptr ? 0.0f : __half2float(zeros[params_idx]);
-  const float max_delta = fmaxf(fabsf(-128.0f - zero), fabsf(127.0f - zero));
-  if (!(fabsf(scale) * max_delta > 65504.0f)) return __float2half_rn(current);
+  float max_delta = 0.0f;
+  float max_scale = 0.0f;
+  for (int group = 0; group < groups; ++group) {
+    const float zero = zeros == nullptr
+        ? 0.0f
+        : __half2float(zeros[group * n_padded + params_idx]);
+    max_delta = fmaxf(max_delta, fmaxf(fabsf(-128.0f - zero),
+                                       fabsf(127.0f - zero)));
+    max_scale = fmaxf(max_scale, fabsf(__half2float(scales[group * n_padded + params_idx])));
+  }
+  if (!(max_scale * max_delta > 65504.0f)) return __float2half_rn(current);
 
   // Invert the input-lane swizzle written by the AllSpark repack.
   const int packed_row = (column / 32) * 8 + n_lane % 8;
@@ -83,6 +90,11 @@ static __device__ __noinline__ half recover_fp16_decoded_coefficient(
     const int k_lane = input % 16;
     const int packed_offset = (input / 16) * 64 +
         ((k_lane % 8) / 2) * 16 + (k_lane / 8) * 2 + k_lane % 2;
+    const int group = input / group_size;
+    const float scale = __half2float(scales[group * n_padded + params_idx]);
+    const float zero = zeros == nullptr
+        ? 0.0f
+        : __half2float(zeros[group * n_padded + params_idx]);
     const double weight = (double(packed[packed_base + packed_offset]) - 128.0 - zero) * scale;
     sum += double(__half2float(input_row[input])) * weight;
   }
@@ -100,7 +112,7 @@ __global__ void f16_gemm_splitk_reduce_kernel(const float* C_split, FType* C,
                                               const void* bias, int bias32,
                                               const FType* a, const uint8_t* packed,
                                               const FType* scales, const FType* zeros,
-                                              int k) {
+                                              int k, int group_size, int groups) {
   int idx = blockIdx.x * BLOCK + threadIdx.x;
 
   if (idx >= matrix_size) {
@@ -129,7 +141,8 @@ __global__ void f16_gemm_splitk_reduce_kernel(const float* C_split, FType* C,
   if constexpr (std::is_same_v<FType, half>) {
     if (!isfinite(sum)) {
       C[idx] = recover_fp16_decoded_coefficient(
-          sum, a, packed, scales, zeros, bias, bias32, idx / n, idx % n, k);
+          sum, a, packed, scales, zeros, bias, bias32, idx / n, idx % n, k,
+          group_size, groups, (static_cast<int>(n) + 31) / 32 * 32);
       return;
     }
   }
@@ -141,14 +154,15 @@ void f16_gemm_splitk_reduce(const float* C_split, FType* C, const uint32_t m,
                             const uint32_t n, const uint32_t n_matrix,
                             cudaStream_t stream, const void* bias, int bias32,
                             const FType* a, const uint8_t* packed,
-                            const FType* scales, const FType* zeros, int k) {
+                            const FType* scales, const FType* zeros, int k,
+                            int group_size, int groups) {
   const int BLOCK = 128;
   uint32_t matrix_size = m * n;
   int grid = (matrix_size + BLOCK - 1) / BLOCK;
 
   void (*kernel)(const float*, FType*, uint32_t, uint32_t, uint32_t,
                  const void*, int, const FType*, const uint8_t*,
-                 const FType*, const FType*, int) = nullptr;
+                 const FType*, const FType*, int, int, int) = nullptr;
 
   switch (n_matrix) {
     case 4:
@@ -184,7 +198,8 @@ void f16_gemm_splitk_reduce(const float* C_split, FType* C, const uint32_t m,
   }
 
   kernel<<<grid, BLOCK, 0, stream>>>(C_split, C, n, n_matrix, matrix_size, bias,
-                                    bias32, a, packed, scales, zeros, k);
+                                    bias32, a, packed, scales, zeros, k,
+                                    group_size, groups);
 }
 
 template <typename T>
