@@ -23,7 +23,7 @@ import pytest
 import torch
 
 from gptqmodel.looper.awq_processor import AWQProcessor
-from gptqmodel.quantization.config import AttentionSinkConfig, CalibrationConfig
+from gptqmodel.quantization.config import CalibrationConfig, SinkTokenPolicy
 
 
 def _processor(*, max_tokens=None, hidden=4, layer_inputs=None):
@@ -49,7 +49,7 @@ def _processor(*, max_tokens=None, hidden=4, layer_inputs=None):
         position_ids=[],
         layer_input_kwargs=[],
     )
-    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=False))
+    processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=False)])
     policy = {"mode": "token_rows"}
     if max_tokens is not None:
         policy["max_tokens"] = max_tokens

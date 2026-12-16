@@ -5,7 +5,7 @@
 GPTQ on Llama-3.2-1B lost the whole model to the BOS attention sink in layer 0
 ``down_proj`` (wikitext2 PPL 53.9 vs 15.0 with the BOS token excluded). The
 exclusion is not a safe global default (it must not change other models), so
-``AttentionSinkConfig.exclude=None`` resolves to the model definition's own
+``SinkTokenPolicy.exclude=None`` resolves to the model definition's own
 opt-in, and an explicit ``True`` / ``False`` always wins.
 """
 
@@ -17,12 +17,12 @@ from gptqmodel.models.base import BaseQModel, resolve_calibration_attention_sink
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.quantization.config import (
-    AttentionSinkConfig,
     AWQConfig,
     CalibrationConfig,
     GPTQConfig,
     QQQConfig,
     RTNConfig,
+    SinkTokenPolicy,
 )
 
 
@@ -31,20 +31,20 @@ LLAMA2 = SimpleNamespace(rope_parameters={"rope_type": "default"})  # TinyLlama,
 
 
 def _resolved(model_cls, quantize_config, model_config=LLAMA3, **sink):
-    calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(**sink))
+    calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(**sink)])
     return resolve_calibration_attention_sinks(
         model_cls, quantize_config, calibration, model_config
-    ).attention_sink.exclude
+    ).attention_sink[0].exclude
 
 
 def test_default_is_deferred_to_the_model():
-    assert CalibrationConfig().attention_sink.exclude is None
+    assert CalibrationConfig().attention_sink[0].exclude is None
 
 
 @pytest.mark.parametrize("value", ["False", 0, 1])
 def test_non_bool_values_are_still_rejected(value):
     with pytest.raises(TypeError, match="bool or None"):
-        AttentionSinkConfig(exclude=value)
+        SinkTokenPolicy(exclude=value)
 
 
 def test_llama3_gptq_excludes_attention_sinks_by_default():

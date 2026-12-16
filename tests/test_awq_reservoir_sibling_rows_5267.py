@@ -24,7 +24,7 @@ import torch
 from torch import nn
 
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
-from gptqmodel.quantization.config import AttentionSinkConfig, CalibrationConfig
+from gptqmodel.quantization.config import CalibrationConfig, SinkTokenPolicy
 
 
 def _inputs_cache(batch_lengths, hidden):
@@ -69,7 +69,7 @@ def _processor(max_tokens, hidden, batch_lengths=None):
             layer_input_kwargs=[],
         )
     )
-    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=False))
+    processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=False)])
     gptq_model = SimpleNamespace()
     gptq_model.awq_input_feature_aggregation = lambda name: {
         "mode": "token_rows",

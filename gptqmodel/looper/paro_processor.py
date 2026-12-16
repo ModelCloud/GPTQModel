@@ -252,12 +252,12 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         calculate_w_wq_diff: bool = False,
     ):
         """Configure a looper that captures activations and quantizes after replay."""
-        if calibration is not None and calibration.attention_sink.exclude:
+        if calibration is not None and calibration.has_attention_sink_exclusion:
             # Paro optimizes rotations against whole replayed layer
             # outputs, not per-token calibration rows; refusing is better than
             # silently ignoring the request.
             raise ValueError(
-                "Paro does not support `AttentionSinkConfig.exclude`; leave it False."
+                "Paro does not support `SinkTokenPolicy.exclude`; leave it False."
             )
         capture_group_layer_context = str(getattr(qcfg, "opt_scope", "module")).strip().lower() != "module"
         if forward is None:

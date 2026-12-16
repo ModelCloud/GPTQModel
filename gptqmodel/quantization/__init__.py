@@ -18,7 +18,7 @@ from .config import (
                      QUANT_METHOD_FIELD,
                      ADMMQConfig,
                      AutoDtypeCast,
-                     AttentionSinkConfig,
+                     SinkTokenPolicy,
                      AutoModuleDecoderConfig,
                      AWQConfig,
                      BaseComplexBits,

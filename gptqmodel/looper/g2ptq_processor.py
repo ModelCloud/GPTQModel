@@ -256,7 +256,7 @@ class G2PTQProcessor(GPTQProcessor):
     """
 
     # The block-wise gradient refresh changes the statistics, and
-    # AttentionSinkConfig.weight is not validated for it.
+    # weighted SinkTokenPolicy is not validated for it.
     supports_attention_sink_weight = False
 
     lifecycle = ProcessorLifecycleConfig(

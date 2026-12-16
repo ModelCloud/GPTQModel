@@ -234,9 +234,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             from ..utils.moe_affinity import MoEAffinityCapture
 
             self._moe_affinity = MoEAffinityCapture()
-            if calibration.attention_sink.weight is not None:
+            if calibration.has_attention_sink_weight:
                 raise ValueError(
-                    "AttentionSinkConfig.weight cannot be combined with MoEQuant AGQ, "
+                    "Weighted SinkTokenPolicy cannot be combined with MoEQuant AGQ, "
                     "which sets its own calibration row weights."
                 )
         self._routed_sink_weight_warned = False
@@ -405,9 +405,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         else:
             tmp = GPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
             tmp.fallback = qcfg_clone.fallback
-        if self.calibration.attention_sink.weight is not None and type(tmp) is not GPTQ:
+        if self.calibration.has_attention_sink_weight and type(tmp) is not GPTQ:
             raise ValueError(
-                "AttentionSinkConfig.weight applies to plain GPTQ only; "
+                "Weighted SinkTokenPolicy applies to plain GPTQ only; "
                 f"`{module.full_name}` resolves to {type(tmp).__name__}."
             )
 
@@ -767,10 +767,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
     def _sink_row_weights(self, batch_index, grid_shape, device) -> Optional[torch.Tensor]:
         """Return this batch's ``[B, S]`` attention-sink row weights on ``device``, or ``None``.
 
-        ``None`` when ``AttentionSinkConfig.weight`` is off, the batch has no
+        ``None`` when ``CalibrationConfig.has_attention_sink_weight`` is off, the batch has no
         BOS token, or the keep-mask grid does not match the calibration rows
         (for example a VLM whose forward expands image placeholders); such
-        batches keep weight 1, as ``AttentionSinkConfig.exclude=False`` keeps
+        batches keep weight 1, as ``SinkTokenPolicy(exclude=False)`` keeps
         their rows. The weights are indexed with the same row mask as the
         captured rows.
         """
@@ -784,16 +784,15 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         """Warn once that natively routed expert rows keep weight 1."""
 
         calibration = getattr(self, "calibration", None)
-        policy = getattr(calibration, "attention_sink", None)
         if (
-            policy is None
-            or policy.weight is None
+            calibration is None
+            or not calibration.has_attention_sink_weight
             or getattr(self, "_routed_sink_weight_warned", False)
         ):
             return
         self._routed_sink_weight_warned = True
         log.warn(
-            "Calibration: AttentionSinkConfig.weight does not reach natively routed experts such as "
+            "Calibration: Weighted SinkTokenPolicy does not reach natively routed experts such as "
             f"`{name}`: their rows are not token positions, so they keep weight 1."
         )
 

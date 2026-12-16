@@ -209,7 +209,7 @@ class TwlaProcessor(GPTQProcessor):
     """
 
     # TWLA (refused earlier by method) has its own solver, and
-    # AttentionSinkConfig.weight is not validated for it.
+    # weighted SinkTokenPolicy is not validated for it.
     supports_attention_sink_weight = False
 
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):

@@ -1,18 +1,20 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""`AttentionSinkConfig.weight`.
+"""`CalibrationConfig.attention_sink` policies.
 
-Every later token attends to the BOS attention sink. ``AttentionSinkConfig.exclude``
-drops the sink rows from the calibration statistics (issue #4393); this option
-keeps them in the GPTQ Hessian with a larger row weight instead, so GPTQ fits
-the sink outputs more closely. These tests pin:
+Every later token attends to the BOS attention sink. An excluding
+``SinkTokenPolicy`` drops its selected rows from the calibration statistics
+(issue #4393); a weighted policy keeps them in the plain GPTQ Hessian with a
+larger row weight instead, so GPTQ fits the sink outputs more closely. These
+tests pin:
 
-* the config contract and the resolution against the model default;
+* the config contract, including explicit token ids and multiple policies;
+* the resolution against the model default;
 * the per-batch row weights (padding, a mid-row BOS, a batch and a tokenizer
   without BOS), the keep-mask (unchanged with padding, the full grid without)
   and the unchanged token total;
-* that processors without support refuse the option;
+* that processors without support refuse weighted policies;
 * the GPTQ Hessian against a float64 oracle for every row-aligned capture
   layout (``[B, S, H]``, flattened ``[B*S, H]``, MLA ``[B, 1, S, H]``), with and
   without padding, and weight 1 for natively routed expert rows;
@@ -29,20 +31,19 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
-from gptqmodel.looper.g2ptq_processor import G2PTQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import LoopProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
-from gptqmodel.looper.twla_processor import TwlaProcessor
 from gptqmodel.models.base import resolve_calibration_attention_sinks
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization.config import (
-    META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT,
-    AttentionSinkConfig,
+    META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES,
+    META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
     AWQConfig,
     CalibrationConfig,
     GPTQConfig,
     QuantizeConfig,
+    SinkTokenPolicy,
 )
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.attn_mask import sink_token_positions
@@ -96,18 +97,35 @@ class _Unsupported(LoopProcessor):
         return "sink-weight-unsupported"
 
 
-def _loop_processor(cls=_Supported, *, weight=WEIGHT, exclude=None, token_ids=None, bos_token_id=BOS):
+def _loop_processor(
+    cls=_Supported,
+    *,
+    weight=WEIGHT,
+    exclude=None,
+    token_ids=None,
+    policies=None,
+    bos_token_id=BOS,
+):
     input_ids, attention_mask = _batch()
     dataset = [
         {"input_ids": input_ids, "attention_mask": attention_mask},
         {"input_ids": torch.tensor([[4, 5, 6]]), "attention_mask": torch.tensor([[1, 1, 1]])},
     ]
+    if policies is None:
+        if token_ids is None:
+            policies = [SinkTokenPolicy(exclude=exclude, weight=weight)]
+        else:
+            ids = token_ids if isinstance(token_ids, (list, tuple)) else (token_ids,)
+            policies = [
+                SinkTokenPolicy(token_id=token_id, exclude=exclude, weight=weight)
+                for token_id in ids
+            ]
     return cls(
         tokenizer=SimpleNamespace(bos_token_id=bos_token_id),
         qcfg=QuantizeConfig(bits=4, group_size=8),
         calibration=CalibrationConfig(
             dataset=dataset,
-            attention_sink=AttentionSinkConfig(exclude=exclude, weight=weight, token_ids=token_ids),
+            attention_sink=policies,
         ).bind(_identity_prepare),
     )
 
@@ -120,27 +138,27 @@ def _loop_processor(cls=_Supported, *, weight=WEIGHT, exclude=None, token_ids=No
 @pytest.mark.parametrize("value", [True, "64", [64.0]])
 def test_weight_type_is_checked(value):
     with pytest.raises(TypeError, match="weight"):
-        AttentionSinkConfig(weight=value)
+        SinkTokenPolicy(weight=value)
 
 
 @pytest.mark.parametrize("value", [1, "exclude"])
 def test_exclude_type_is_checked(value):
     with pytest.raises(TypeError, match="exclude"):
-        AttentionSinkConfig(exclude=value)
+        SinkTokenPolicy(exclude=value)
 
 
 @pytest.mark.parametrize("value", [0, 0.0, -1.0, float("nan"), float("inf")])
 def test_weight_must_be_finite_and_positive(value):
     with pytest.raises(ValueError, match="finite and positive"):
-        AttentionSinkConfig(weight=value)
+        SinkTokenPolicy(weight=value)
 
 
 def test_weight_and_exclusion_are_exclusive():
     with pytest.raises(ValueError, match="cannot be combined"):
-        AttentionSinkConfig(weight=WEIGHT, exclude=True)
-    config = AttentionSinkConfig(weight=64, exclude=False)
-    assert config.weight == 64
-    assert CalibrationConfig(attention_sink=config).attention_sink == config
+        SinkTokenPolicy(weight=WEIGHT, exclude=True)
+    policy = SinkTokenPolicy(weight=64, exclude=False)
+    assert policy.weight == 64
+    assert CalibrationConfig(attention_sink=[policy]).attention_sink == (policy,)
 
 
 def test_calibration_rejects_the_old_flat_fields():
@@ -150,18 +168,67 @@ def test_calibration_rejects_the_old_flat_fields():
         CalibrationConfig(exclude_attention_sinks=True)
 
 
+@pytest.mark.parametrize("value", [True, 1.5, "11"])
+def test_token_id_type_is_checked(value):
+    with pytest.raises(TypeError, match="token_id"):
+        SinkTokenPolicy(token_id=value, exclude=True)
+
+
+def test_token_id_must_be_non_negative():
+    with pytest.raises(ValueError, match="non-negative"):
+        SinkTokenPolicy(token_id=-1, exclude=True)
+
+
+def test_explicit_token_id_requires_a_policy():
+    with pytest.raises(ValueError, match="requires exclude or weight"):
+        SinkTokenPolicy(token_id=11)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        1,
+        "sink",
+        {"token_id": 1},
+        [SinkTokenPolicy(exclude=True), {"exclude": True}],
+    ],
+)
+def test_attention_sink_rejects_invalid_entries(value):
+    with pytest.raises(TypeError, match="attention_sink"):
+        CalibrationConfig(attention_sink=value)
+
+
+def test_attention_sink_accepts_one_policy_or_a_sequence():
+    policy = SinkTokenPolicy(token_id=11, exclude=True)
+    assert CalibrationConfig(attention_sink=policy).attention_sink == (policy,)
+    assert CalibrationConfig(attention_sink=[policy]).attention_sink == (policy,)
+    assert CalibrationConfig(attention_sink=()).attention_sink == ()
+
+
+def test_attention_sink_rejects_duplicate_token_ids():
+    with pytest.raises(ValueError, match="more than one policy"):
+        CalibrationConfig(attention_sink=[SinkTokenPolicy(), SinkTokenPolicy(exclude=False)])
+    with pytest.raises(ValueError, match="more than one policy"):
+        CalibrationConfig(
+            attention_sink=[
+                SinkTokenPolicy(token_id=11, exclude=True),
+                SinkTokenPolicy(token_id=11, weight=WEIGHT),
+            ]
+        )
+
+
 def test_weight_turns_off_the_model_default_exclusion():
     gptq = GPTQConfig(bits=4, group_size=128)
     default = resolve_calibration_attention_sinks(LlamaQModel, gptq, CalibrationConfig(), LLAMA3)
-    assert default.attention_sink.exclude is True
+    assert default.attention_sink[0].exclude is True
     weighted = resolve_calibration_attention_sinks(
         LlamaQModel,
         gptq,
-        CalibrationConfig(attention_sink=AttentionSinkConfig(weight=WEIGHT)),
+        CalibrationConfig(attention_sink=[SinkTokenPolicy(weight=WEIGHT)]),
         LLAMA3,
     )
-    assert weighted.attention_sink.exclude is False
-    assert weighted.attention_sink.weight == WEIGHT
+    assert weighted.attention_sink[0].exclude is False
+    assert weighted.attention_sink[0].weight == WEIGHT
 
 
 def test_weight_is_refused_outside_gptq():
@@ -169,35 +236,9 @@ def test_weight_is_refused_outside_gptq():
         resolve_calibration_attention_sinks(
             LlamaQModel,
             AWQConfig(bits=4, group_size=128),
-            CalibrationConfig(attention_sink=AttentionSinkConfig(weight=WEIGHT)),
+            CalibrationConfig(attention_sink=[SinkTokenPolicy(weight=WEIGHT)]),
             LLAMA3,
         )
-
-
-@pytest.mark.parametrize(
-    ("token_ids", "error", "match"),
-    [
-        ([], ValueError, "must not be empty"),
-        ([-1], ValueError, "non-negative"),
-        ((True,), TypeError, "ints"),
-        (("64",), TypeError, "ints"),
-        ("64", TypeError, "sequence"),
-        (64, TypeError, "sequence"),
-    ],
-)
-def test_token_ids_validation(token_ids, error, match):
-    with pytest.raises(error, match=match):
-        AttentionSinkConfig(weight=WEIGHT, token_ids=token_ids)
-
-
-def test_token_ids_require_a_policy():
-    with pytest.raises(ValueError, match="requires an explicit exclude or weight policy"):
-        AttentionSinkConfig(token_ids=(11,))
-
-
-def test_token_ids_are_normalized_and_deduplicated():
-    config = AttentionSinkConfig(weight=WEIGHT, token_ids=[11, 11, 21])
-    assert config.token_ids == (11, 21)
 
 
 def test_custom_token_ids_keep_the_model_default_off():
@@ -205,18 +246,41 @@ def test_custom_token_ids_keep_the_model_default_off():
     weighted = resolve_calibration_attention_sinks(
         LlamaQModel,
         gptq,
-        CalibrationConfig(attention_sink=AttentionSinkConfig(weight=WEIGHT, token_ids=(11,))),
+        CalibrationConfig(attention_sink=[SinkTokenPolicy(token_id=11, weight=WEIGHT)]),
         LLAMA3,
     )
-    assert weighted.attention_sink.exclude is False
-    assert weighted.attention_sink.token_ids == (11,)
+    assert weighted.attention_sink[0].exclude is False
+    assert weighted.attention_sink[0].token_id == 11
+    assert weighted.attention_sink[0].weight == WEIGHT
     excluded = resolve_calibration_attention_sinks(
         LlamaQModel,
         gptq,
-        CalibrationConfig(attention_sink=AttentionSinkConfig(exclude=True, token_ids=(11,))),
+        CalibrationConfig(attention_sink=[SinkTokenPolicy(token_id=11, exclude=True)]),
         LLAMA3,
     )
-    assert excluded.attention_sink.exclude is True
+    assert excluded.attention_sink[0].exclude is True
+    assert excluded.attention_sink[0].token_id == 11
+
+
+def test_multiple_policies_resolve_independently():
+    gptq = GPTQConfig(bits=4, group_size=128)
+    resolved = resolve_calibration_attention_sinks(
+        LlamaQModel,
+        gptq,
+        CalibrationConfig(
+            attention_sink=[
+                SinkTokenPolicy(),
+                SinkTokenPolicy(token_id=128000, weight=4.0),
+                SinkTokenPolicy(token_id=128009, exclude=False),
+            ]
+        ),
+        LLAMA3,
+    )
+    assert resolved.attention_sink == (
+        SinkTokenPolicy(exclude=True),
+        SinkTokenPolicy(token_id=128000, exclude=False, weight=4.0),
+        SinkTokenPolicy(token_id=128009, exclude=False),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -240,13 +304,45 @@ def test_row_weights_follow_explicit_token_ids():
     torch.testing.assert_close(processor.calibration_row_weights(0), expected)
 
 
+def test_multiple_weighted_policies_use_their_own_weights():
+    processor = _loop_processor(
+        policies=[
+            SinkTokenPolicy(token_id=11, weight=4.0),
+            SinkTokenPolicy(token_id=21, weight=8.0),
+        ]
+    )
+    expected = torch.ones(3, 5)
+    expected[0, 1] = 4.0
+    expected[1, 3] = 8.0
+    torch.testing.assert_close(processor.calibration_row_weights(0), expected)
+
+
 def test_exclusion_drops_explicit_token_ids_not_bos():
-    processor = _loop_processor(weight=None, exclude=True, token_ids=(11,))
+    processor = _loop_processor(
+        policies=[SinkTokenPolicy(token_id=11, exclude=True)]
+    )
     assert processor.total_calibration_tokens == 14
     padding = _batch()[1].bool()
     keep = processor.calibration_keep_mask(padding, batch_index=0, layer_input=[torch.zeros(3, 5, HIDDEN)])
     assert bool(keep[0, 0])  # BOS is kept
     assert not bool(keep[0, 1])  # selected token is dropped
+
+
+def test_mixed_policies_exclude_one_token_and_weight_another():
+    processor = _loop_processor(
+        policies=[
+            SinkTokenPolicy(exclude=True),
+            SinkTokenPolicy(token_id=11, weight=4.0),
+        ]
+    )
+    assert processor.total_calibration_tokens == 12  # three BOS rows dropped from 15
+    padding = _batch()[1].bool()
+    keep = processor.calibration_keep_mask(padding, batch_index=0, layer_input=[torch.zeros(3, 5, HIDDEN)])
+    assert not bool(keep[0, 0])  # BOS dropped
+    assert bool(keep[0, 1])  # weighted token kept
+    weights = processor.calibration_row_weights(0)
+    assert float(weights[0, 1]) == 4.0
+    assert float(weights[0, 0]) == 1.0  # dropped row is not weighted
 
 
 def test_row_weights_mark_every_attended_bos():
@@ -282,13 +378,21 @@ def test_no_row_weights_without_the_option_or_a_bos_token():
     assert no_bos.calibration_row_weights(0) is None
 
 
+def test_two_policies_resolving_to_the_same_token_are_rejected():
+    # ``None`` is the tokenizer BOS; an explicit token_id equal to BOS only
+    # collides after the tokenizer resolves the default policy.
+    with pytest.raises(ValueError, match="resolves more than one policy"):
+        _loop_processor(
+            policies=[
+                SinkTokenPolicy(exclude=True),
+                SinkTokenPolicy(token_id=BOS, weight=WEIGHT),
+            ]
+        )
+
+
 def test_processors_without_support_refuse_the_weight():
-    with pytest.raises(ValueError, match="does not support AttentionSinkConfig.weight"):
+    with pytest.raises(ValueError, match="does not support weighted SinkTokenPolicy"):
         _loop_processor(cls=_Unsupported)
-    assert _loop_processor(cls=_Unsupported, weight=None).calibration_row_weights(0) is None
-    assert GPTQProcessor.supports_attention_sink_weight is True
-    assert G2PTQProcessor.supports_attention_sink_weight is False
-    assert TwlaProcessor.supports_attention_sink_weight is False
 
 
 # --------------------------------------------------------------------------
@@ -311,12 +415,16 @@ def _linear() -> nn.Linear:
 
 def _gptq_processor(task: GPTQ, weight=WEIGHT) -> GPTQProcessor:
     processor = object.__new__(GPTQProcessor)
-    processor.calibration = CalibrationConfig(attention_sink=AttentionSinkConfig(weight=weight))
+    processor.calibration = CalibrationConfig(
+        attention_sink=[SinkTokenPolicy(weight=weight)]
+    )
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
-    processor.attention_sink_positions = processor._compute_attention_sink_positions(
+    masks = processor._compute_attention_sink_positions(
         [{"input_ids": input_ids, "attention_mask": attention_mask}], BOS
     )[0]
+    processor.attention_sink_positions = None
+    processor.attention_sink_weight_specs = [(masks, float(weight))] if weight is not None else None
     processor._batch_tls = SimpleNamespace(index=0)
     processor._routed_sink_weight_warned = False
     processor.lock = threading.Lock()
@@ -414,14 +522,18 @@ def _quantize(path, weight, stale_meta=False):
     model = GPTQModel.load(path, QuantizeConfig(bits=4, group_size=32), device="cpu")
     assert model.tokenizer.bos_token_id == 0
     if stale_meta:
-        model.quantize_config.meta_set(key=META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT, value=2.0)
+        model.quantize_config.meta_set(
+            key=META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES,
+            value=[{"token_id": 1, "exclude": True, "weight": None}],
+        )
     # Every row starts with BOS (id 0); 12 rows of 16 tokens.
     rows = [{"input_ids": [0] + [4 + (index + step) % 60 for step in range(15)]} for index in range(12)]
+    policies = [SinkTokenPolicy(weight=weight)] if weight is not None else []
     model.quantize(
         CalibrationConfig(
             dataset=rows,
             batch_size=4,
-            attention_sink=AttentionSinkConfig(weight=weight),
+            attention_sink=policies,
         )
     )
     assert model.quantized
@@ -430,13 +542,15 @@ def _quantize(path, weight, stale_meta=False):
 
 def test_provenance_meta_round_trips():
     qcfg = GPTQConfig(bits=4, group_size=128)
-    qcfg.meta_set(key=META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT, value=WEIGHT)
+    policies = [{"token_id": None, "exclude": False, "weight": WEIGHT}]
+    qcfg.meta_set(key=META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES, value=policies)
     payload = qcfg.to_dict()
-    assert payload["meta"][META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT] == WEIGHT
+    assert payload["meta"][META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES] == policies
     restored = GPTQConfig.from_quant_config(payload)
-    assert restored.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT) == WEIGHT
+    assert restored.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES) == policies
     default_payload = GPTQConfig(bits=4, group_size=128).to_dict()
-    assert META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT not in default_payload.get("meta", {})
+    assert META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES not in default_payload.get("meta", {})
+    assert META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS not in default_payload.get("meta", {})
 
 
 def test_quantize_end_to_end_weights_the_sinks_and_records_provenance(tiny_llama_bos_dir, tmp_path, monkeypatch):
@@ -454,9 +568,11 @@ def test_quantize_end_to_end_weights_the_sinks_and_records_provenance(tiny_llama
     weighted = _quantize(tiny_llama_bos_dir, WEIGHT)
     assert grid_masks and all(shape[1] == 16 for shape in grid_masks)
     monkeypatch.undo()
-    assert weighted.quantize_config.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT) == WEIGHT
+    assert weighted.quantize_config.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES) == [
+        {"token_id": None, "exclude": False, "weight": WEIGHT}
+    ]
     plain = _quantize(tiny_llama_bos_dir, None, stale_meta=True)
-    assert META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT not in (plain.quantize_config.meta or {})
+    assert META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES not in (plain.quantize_config.meta or {})
 
     weighted_q = {k: v for k, v in weighted.model.state_dict().items() if k.endswith("qweight")}
     plain_q = {k: v for k, v in plain.model.state_dict().items() if k.endswith("qweight")}
@@ -465,6 +581,8 @@ def test_quantize_end_to_end_weights_the_sinks_and_records_provenance(tiny_llama
 
     weighted.save(str(tmp_path))
     reloaded = GPTQModel.load(str(tmp_path), device="cpu")
-    assert reloaded.quantize_config.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_WEIGHT) == WEIGHT
+    assert reloaded.quantize_config.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES) == [
+        {"token_id": None, "exclude": False, "weight": WEIGHT}
+    ]
     with torch.inference_mode():
         assert torch.isfinite(reloaded.model(input_ids=torch.tensor([[0, 4, 5, 6]])).logits).all()

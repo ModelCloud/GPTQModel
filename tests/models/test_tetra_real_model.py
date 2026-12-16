@@ -23,11 +23,11 @@ from safetensors.torch import load_file, save_file
 
 from gptqmodel import (
     BACKEND,
-    AttentionSinkConfig,
     CalibrationConfig,
     CodeBookSearchConfig,
     GPTQModel,
     LLVQConfig,
+    SinkTokenPolicy,
 )
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
@@ -139,7 +139,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     model.quantize(CalibrationConfig(
         dataset=[{"input_ids": row} for row in ids],
         min_length=1,
-        attention_sink=AttentionSinkConfig(exclude=exclude_sinks),
+        attention_sink=[SinkTokenPolicy(exclude=exclude_sinks)],
     ))
 
     before = _packed_state(model)

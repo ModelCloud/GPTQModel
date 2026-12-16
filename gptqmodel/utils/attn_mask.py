@@ -272,24 +272,24 @@ def calibration_row_keep(input_ids, attention_mask=None) -> tuple[torch.Tensor, 
     return ids, keep
 
 
-def attention_sink_token_ids(tokenizer, policy) -> tuple[int, ...] | None:
-    """Return the token ids ``AttentionSinkConfig`` selects for a tokenizer.
+def tokenizer_bos_token_id(tokenizer) -> int | None:
+    """Return the tokenizer's BOS id, or ``None`` when it defines none."""
 
-    An explicit ``policy.token_ids`` wins. ``None`` selects the tokenizer's
-    BOS token (the leading token and each document-boundary BOS of a
-    concatenated calibration window); tokenizers without a BOS token have no
-    default sink and return ``None``.
-    """
-
-    if policy.token_ids is not None:
-        return policy.token_ids
     for candidate in (tokenizer, getattr(tokenizer, "tokenizer", None)):
         if candidate is None:
             continue
         bos_token_id = getattr(candidate, "bos_token_id", None)
         if isinstance(bos_token_id, int) and not isinstance(bos_token_id, bool):
-            return (bos_token_id,)
+            return bos_token_id
     return None
+
+
+def resolve_sink_token_id(tokenizer, token_id: int | None) -> int | None:
+    """Resolve a policy's ``token_id`` (``None`` = tokenizer BOS) to a token id."""
+
+    if token_id is not None:
+        return token_id
+    return tokenizer_bos_token_id(tokenizer)
 
 
 def sink_token_positions(

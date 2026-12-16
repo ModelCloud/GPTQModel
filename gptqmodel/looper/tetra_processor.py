@@ -54,9 +54,9 @@ class TetraProcessor(SharedInputCaptureProcessor):
         forward: Optional[ForwardConfig] = None,
         calculate_w_wq_diff: bool = False,
     ):
-        if calibration is not None and calibration.attention_sink.exclude and not self.supports_attention_sink_exclusion:
+        if calibration is not None and calibration.has_attention_sink_exclusion and not self.supports_attention_sink_exclusion:
             raise ValueError(
-                "Tetra does not support `AttentionSinkConfig.exclude`; leave it False."
+                "Tetra does not support `SinkTokenPolicy.exclude`; leave it False."
             )
         super().__init__(
             tokenizer=tokenizer,

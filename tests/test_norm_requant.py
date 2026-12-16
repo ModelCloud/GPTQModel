@@ -13,7 +13,7 @@ from safetensors.torch import load_file, save_file
 from torch import nn
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import AttentionSinkConfig, CalibrationConfig, NormConfig, NormType, QuantizeEmbed
+from gptqmodel import CalibrationConfig, NormConfig, NormType, QuantizeEmbed, SinkTokenPolicy
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
@@ -349,7 +349,7 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
 @pytest.mark.parametrize(
     "calibration_kwargs,norm_kwargs,tokenizer,error",
     [
-        ({"attention_sink": AttentionSinkConfig(exclude=True)}, {}, None, ValueError),
+        ({"attention_sink": [SinkTokenPolicy(exclude=True)]}, {}, None, ValueError),
         ({"adapter_dataset": ["x"]}, {}, None, ValueError),
         ({}, {"types": ["layernorm"]}, None, ValueError),
         ({}, {}, "not-a-tokenizer", ValueError),

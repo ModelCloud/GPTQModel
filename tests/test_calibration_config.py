@@ -25,8 +25,8 @@ from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import (
     META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
-    AttentionSinkConfig,
     GPTQConfig,
+    SinkTokenPolicy,
 )
 
 
@@ -63,8 +63,8 @@ def test_defaults_match_the_previous_quantize_defaults():
     assert config.batch_size == 1
     assert config.min_length == 10
     assert config.concat_separator is None
-    assert config.attention_sink == AttentionSinkConfig()  # model default (#6498)
-    assert config.attention_sink.exclude is None
+    assert config.attention_sink == (SinkTokenPolicy(),)  # model default (#6498)
+    assert config.attention_sink[0].exclude is None
     assert config.adapter_dataset is None
     assert config.spill_path is None  # layer inputs stay in memory
     assert config.prepare_dataset is None
@@ -274,7 +274,7 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
             batch_size=2,
             min_length=3,
             concat_separator=" ",
-            attention_sink=AttentionSinkConfig(exclude=False),  # the Llama default would turn it on (#6498)
+            attention_sink=[SinkTokenPolicy(exclude=False)],  # the Llama default would turn it on (#6498)
         )
     )
 
@@ -305,7 +305,7 @@ def test_quantize_end_to_end_with_sink_provenance(tiny_llama_dir, tmp_path):
     model.quantize(CalibrationConfig(
             dataset=_texts(),
             batch_size=4,
-            attention_sink=AttentionSinkConfig(exclude=True),
+            attention_sink=[SinkTokenPolicy(exclude=True)],
         ))
     assert model.quantized
     assert model.quantize_config.meta_get(META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS) is True

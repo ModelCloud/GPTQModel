@@ -905,7 +905,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         """Store the active sequence mask for the current worker thread.
 
         ``mask`` is the calibration row mask every statistic uses (padding and,
-        with ``AttentionSinkConfig.exclude``, the attention-sink
+        with ``SinkTokenPolicy.exclude``, the attention-sink
         tokens). ``padding_mask`` is the attention padding alone; it drives the
         forward-visible MoE padding zeroing and activation ranges, which must
         never alter a real token. It defaults to ``mask``.
