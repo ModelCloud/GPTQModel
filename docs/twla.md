@@ -79,6 +79,10 @@ has a scale-dependent Gaussian normalizer, but its step-to-step differences do
 not, so the threshold is scale invariant. Set `kotms_tol=0` to run the exact
 fixed-step schedule.
 
+The loop tracks the best objective and stale-step count on the device and reads
+the stop flag every second step, so a plateau stops within one step of the
+`kotms_patience` window without synchronizing on every Adam step.
+
 The same rotation is applied to the layer input at inference. Because a
 Kronecker product of orthogonal factors is orthogonal, the full-precision
 function is preserved:
