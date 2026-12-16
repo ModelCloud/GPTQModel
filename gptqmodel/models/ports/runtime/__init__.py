@@ -104,6 +104,7 @@ from .decorators import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from .distributed import DistributedConfig
 from .generation import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
@@ -359,6 +360,7 @@ __all__ = [
     "DECISION_PROMPT",
     "DecisionConfig",
     "DecisionMixin",
+    "DistributedConfig",
     "Question",
     "label_token_ids",
     "parse_questions",

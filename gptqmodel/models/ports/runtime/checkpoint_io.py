@@ -40,6 +40,7 @@ from .checkpoint import (
     dot_natural_key,
     get_checkpoint_conversion_mapping,
 )
+from .distributed import DistributedConfig
 from .logging import get_logger
 
 
@@ -993,9 +994,9 @@ def from_pretrained(
             "Set tensor-parallel options on `DistributedConfig` when using it."
         )
     if has_standalone_tp_args:
-        from transformers.distributed.configuration_utils import DistributedConfig
-
         distributed_config = DistributedConfig(tp_plan=tp_plan, tp_size=tp_size)
+    elif isinstance(distributed_config, dict):
+        distributed_config = DistributedConfig.from_dict(distributed_config)
     if distributed_config is not None:
         from transformers.distributed.mixin import DistributedMixin
 
