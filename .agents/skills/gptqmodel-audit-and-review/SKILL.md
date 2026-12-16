@@ -98,6 +98,12 @@ and link any corresponding repository issues.
 - For [autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve),
   check where the test enters and exits the scope. A correct Hessian can
   still feed a narrowed solve that selects different codes.
+- Trace [per-device reductions](../gptqmodel-quantization-quality/SKILL.md#per-device-calibration-reductions)
+  through auxiliary moments and any first-record target selection. Check
+  that the expected order is independent of the production sort helper.
+- For [codebook fits](../gptqmodel-quantization-quality/SKILL.md#row-normalized-codebook-fitting),
+  derive the mean from the decoded error. Check whether the test repeats
+  an unweighted update even though scales vary across cluster members.
 - For [ByteLevel decode](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   check a literal whose characters all have byte mappings. A lookup-error
   test alone misses silent corruption.
