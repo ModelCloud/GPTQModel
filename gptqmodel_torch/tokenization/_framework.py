@@ -13,7 +13,6 @@ from importlib import import_module
 _EXPORTS = {
     "AutoConfig": ("transformers", "AutoConfig"),
     "AutoTokenizer": ("transformers", "AutoTokenizer"),
-    "PreTrainedModel": ("transformers", "PreTrainedModel"),
     "PreTrainedTokenizer": ("transformers.tokenization_python", "PreTrainedTokenizer"),
     "PreTrainedTokenizerBase": ("transformers", "PreTrainedTokenizerBase"),
     "PreTrainedTokenizerFast": ("transformers", "PreTrainedTokenizerFast"),
@@ -24,7 +23,6 @@ _EXPORTS = {
     "TOKENIZER_MAPPING_NAMES": ("transformers.models.auto.tokenization_auto", "TOKENIZER_MAPPING_NAMES"),
     "TikTokenConverter": ("transformers.convert_slow_tokenizer", "TikTokenConverter"),
     "TokenizersBackend": ("transformers.tokenization_utils_tokenizers", "TokenizersBackend"),
-    "cached_file": ("transformers.utils.hub", "cached_file"),
     "get_class_from_dynamic_module": ("transformers.dynamic_module_utils", "get_class_from_dynamic_module"),
     "tokenizer_class_from_name": ("transformers.models.auto.tokenization_auto", "tokenizer_class_from_name"),
 }

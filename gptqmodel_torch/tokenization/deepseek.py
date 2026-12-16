@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 from ._framework import TokenizersBackend as _RustTokenizersBackend
-from ._framework import cached_file
 from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _native_decoder_builder
 from .saved_graph_encode import SavedGraphEncodeMixin, saved_graph_supported
+from .util import _tokenizer_file
 
 
 _DOWNLOAD_KEYS = {"cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder", "_commit_hash"}
@@ -20,8 +20,8 @@ class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokeni
 
 
 def _checkpoint_json(path, filename, options):
-    resolved = cached_file(
-        path, filename, _raise_exceptions_for_missing_entries=False,
+    resolved = _tokenizer_file(
+        path, filename,
         **{key: value for key, value in options.items() if key in _DOWNLOAD_KEYS},
     )
     return {} if resolved is None else json.loads(Path(resolved).read_bytes())
