@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Seam for the framework checkpoint conversion primitives.
+"""Seam for the checkpoint conversion primitives.
 
 Ports describe released-checkpoint key renames and tensor reshapes with these
-classes. They are re-exported here so modeling code has one import surface;
-owning the conversion engine is a later step.
+classes. The tensor operations are package-owned; the framework still provides
+the transform wrappers and the state-dict loading engine until that engine is
+package-owned as well.
 """
 
 from transformers.conversion_mapping import (
@@ -13,14 +14,7 @@ from transformers.conversion_mapping import (
     register_checkpoint_conversion_mapping,
 )
 from transformers.core_model_loading import (
-    Chunk,
-    Concatenate,
-    ConversionOps,
-    Interleave,
-    MergeModulelist,
     PrefixChange,
-    Split,
-    Transpose,
     WeightConverter,
     WeightRenaming,
     apply_converters,
@@ -28,6 +22,16 @@ from transformers.core_model_loading import (
     build_glob_alternation,
     convert_and_load_state_dict_in_model,
     dot_natural_key,
+)
+
+from .conversion_ops import (
+    Chunk,
+    Concatenate,
+    ConversionOps,
+    Interleave,
+    MergeModulelist,
+    Split,
+    Transpose,
 )
 
 
