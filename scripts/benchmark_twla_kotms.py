@@ -88,7 +88,6 @@ def main() -> int:
             weight,
             iters=args.kotms_iters,
             lr=0.01,
-            seed=args.seed,
             factors=(dim_l, dim_r),
             tol=args.kotms_tol,
             patience=args.kotms_patience,

@@ -214,7 +214,6 @@ def learn_kotms_rotation(
     sigma_min: float = 1e-6,
     sigma0_ratio: float = 0.25,
     sigma1_ratio: float = 0.25,
-    seed: int = 0,
     factors: Optional[Tuple[int, int]] = None,
     tol: float = 1e-3,
     patience: int = 5,
@@ -267,8 +266,6 @@ def learn_kotms_rotation(
             )
     w3 = w.reshape(rows, dim_l, dim_r)
 
-    generator = torch.Generator(device=device)
-    generator.manual_seed(int(seed))
     s_left = torch.zeros(dim_l, dim_l, device=device, dtype=torch.float32)
     s_right = torch.zeros(dim_r, dim_r, device=device, dtype=torch.float32)
     s_left.requires_grad_(True)
@@ -967,7 +964,6 @@ class TWLA(GPTQ):
                     sigma_min=float(self.qcfg.kotms_sigma_min),
                     sigma0_ratio=float(self.qcfg.kotms_sigma0_ratio),
                     sigma1_ratio=float(self.qcfg.kotms_sigma1_ratio),
-                    seed=int(self.qcfg.kotms_seed),
                     factors=(dim_l, dim_r),
                     tol=float(self.qcfg.kotms_tol),
                     patience=int(self.qcfg.kotms_patience),

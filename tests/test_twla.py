@@ -204,7 +204,7 @@ def test_rotate_second_moment_matches_explicit_kronecker():
 def test_kotms_learns_orthogonal_factors_and_preserves_function():
     generator = torch.Generator().manual_seed(9)
     weight = torch.randn(8, 12, generator=generator)
-    left, right, rotated = learn_kotms_rotation(weight, iters=8, lr=0.05, seed=11)
+    left, right, rotated = learn_kotms_rotation(weight, iters=8, lr=0.05)
     torch.testing.assert_close(left @ left.mT, torch.eye(left.shape[0]), rtol=0, atol=1e-5)
     torch.testing.assert_close(right @ right.mT, torch.eye(right.shape[0]), rtol=0, atol=1e-5)
     x = torch.randn(5, 12, generator=generator)
@@ -238,7 +238,6 @@ def test_kotms_stops_early_when_objective_plateaus(monkeypatch):
         torch.randn(8, 12, generator=torch.Generator().manual_seed(41)),
         iters=100,
         lr=0.05,
-        seed=11,
         tol=1e-4,
         patience=3,
     )
@@ -260,7 +259,6 @@ def test_kotms_tol_zero_runs_every_iteration(monkeypatch):
         torch.randn(8, 12, generator=torch.Generator().manual_seed(42)),
         iters=7,
         lr=0.05,
-        seed=11,
         tol=0.0,
         patience=3,
     )
@@ -1242,6 +1240,17 @@ def test_config_defaults():
     assert cfg.e2m_iters == 15
     assert cfg.act_bits == 16
     assert cfg.ila_amp is False
+
+
+def test_config_drops_unused_kotms_seed_and_ignores_legacy_value():
+    cfg = TWLAConfig()
+    assert "kotms_seed" not in cfg.to_dict()
+
+    legacy = cfg.to_dict()
+    legacy["kotms_seed"] = 7
+    restored = QuantizeConfig.from_quant_config(legacy)
+    assert restored.method is METHOD.TWLA
+    assert not hasattr(restored, "kotms_seed")
 
 
 def test_config_factory_resolves_twla():
