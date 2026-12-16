@@ -138,6 +138,19 @@ def _should_use_mlx_qqq_quantization(
     )
 
 
+def _static_group_runs(start: int, stop: int, group_size: int):
+    """Yield ``(group_index, run_start, run_stop)`` for contiguous static groups."""
+
+    if group_size <= 0:
+        raise ValueError("group_size must be positive")
+    run_start = start
+    while run_start < stop:
+        group_index = run_start // group_size
+        run_stop = min(stop, (group_index + 1) * group_size)
+        yield group_index, run_start, run_stop
+        run_start = run_stop
+
+
 def quantize(x, scale, zero, maxq, sym, groupsize, *, code_lo=None, code_hi=None):
     if maxq < 0:
         return (x > scale / 2).float() * scale + (x < zero / 2).float() * zero
@@ -1359,35 +1372,62 @@ class QQQ:
                         block_code_his = []
                         column_groups = []
                         parameter_indices = {}
-                        for i in range(count):
-                            column = i1 + i
-                            if not static_groups:
-                                if column % groupsize == 0:
-                                    self.quantizer.fit_weight(W[:, column: column + groupsize], limits)
-
-                                if (column // groupsize) - now_idx == -1:
-                                    scale.append(self.quantizer.scale)
-                                    zero.append(self.quantizer.zero)
-                                    now_idx += 1
-                            else:
-                                idx = column
-                                if actorder:
-                                    idx = perm[idx]
-                                self.quantizer = groups[idx // groupsize]
-
-                            key = id(self.quantizer.scale)
-                            group_index = parameter_indices.get(key)
-                            if group_index is None:
-                                group_index = len(block_scales)
-                                parameter_indices[key] = group_index
-                                block_scales.append(self.quantizer.scale.flatten())
-                                block_zeros.append(self.quantizer.zero.flatten())
-                                bound_lo, bound_hi = _fused_code_bounds(
-                                    self.quantizer, W.device
+                        if static_groups and not actorder:
+                            # Static groups are contiguous when there is no
+                            # activation permutation. Collect one entry per
+                            # unique group instead of branching on every column.
+                            for group_index, run_start, run_stop in _static_group_runs(
+                                i1, i2, groupsize
+                            ):
+                                self.quantizer = groups[group_index]
+                                scale_value = self.quantizer.scale
+                                key = id(scale_value)
+                                parameter_index = parameter_indices.get(key)
+                                if parameter_index is None:
+                                    parameter_index = len(block_scales)
+                                    parameter_indices[key] = parameter_index
+                                    block_scales.append(scale_value.flatten())
+                                    block_zeros.append(self.quantizer.zero.flatten())
+                                    bound_lo, bound_hi = _fused_code_bounds(
+                                        self.quantizer, W.device
+                                    )
+                                    block_code_los.append(bound_lo)
+                                    block_code_his.append(bound_hi)
+                                column_groups.extend(
+                                    [parameter_index] * (run_stop - run_start)
                                 )
-                                block_code_los.append(bound_lo)
-                                block_code_his.append(bound_hi)
-                            column_groups.append(group_index)
+                        else:
+                            for i in range(count):
+                                column = i1 + i
+                                if not static_groups:
+                                    if column % groupsize == 0:
+                                        self.quantizer.fit_weight(
+                                            W[:, column: column + groupsize], limits
+                                        )
+
+                                    if (column // groupsize) - now_idx == -1:
+                                        scale.append(self.quantizer.scale)
+                                        zero.append(self.quantizer.zero)
+                                        now_idx += 1
+                                else:
+                                    idx = column
+                                    if actorder:
+                                        idx = perm[idx]
+                                    self.quantizer = groups[idx // groupsize]
+
+                                key = id(self.quantizer.scale)
+                                group_index = parameter_indices.get(key)
+                                if group_index is None:
+                                    group_index = len(block_scales)
+                                    parameter_indices[key] = group_index
+                                    block_scales.append(self.quantizer.scale.flatten())
+                                    block_zeros.append(self.quantizer.zero.flatten())
+                                    bound_lo, bound_hi = _fused_code_bounds(
+                                        self.quantizer, W.device
+                                    )
+                                    block_code_los.append(bound_lo)
+                                    block_code_his.append(bound_hi)
+                                column_groups.append(group_index)
 
                         block_scale = torch.stack(block_scales)
                         block_zero = torch.stack(block_zeros)
