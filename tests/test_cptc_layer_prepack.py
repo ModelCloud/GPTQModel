@@ -54,7 +54,11 @@ def _fixture(tmp_path):
 
 
 def _quantize_and_save(path, output, tokenizer, workers, monkeypatch):
-    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: workers)
+    pool_workers = workers
+    monkeypatch.setattr(
+        "gptqmodel.utils.threadx.cpu_pack_workers",
+        lambda total=None, *, workers=None: pool_workers,
+    )
     calibration = [
         {
             "input_ids": tokenizer(text, return_tensors="pt")["input_ids"],

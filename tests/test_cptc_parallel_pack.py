@@ -160,7 +160,7 @@ def test_parallel_prepack_declines_other_methods_and_short_batches(monkeypatch):
 
     # Force the pool gate open so the test observes the method/batch decision
     # itself, and record any dispatch to worker processes.
-    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: 8)
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None, *, workers=None: 8)
     monkeypatch.setattr("gptqmodel.utils.threadx.cpu_parallel_map", spy)
 
     processor = object.__new__(WeightOnlyProcessor)
@@ -190,7 +190,7 @@ def test_parallel_prepack_never_dispatches_a_gpu_encode(monkeypatch):
         dispatched.append(list(items))
         return [fn(item) for item in items]
 
-    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: 8)
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None, *, workers=None: 8)
     monkeypatch.setattr("gptqmodel.utils.threadx.cpu_parallel_map", spy)
 
     k, n = 64, 32
@@ -223,7 +223,7 @@ def test_parallel_prepack_layer_encodes_all_subsets_in_one_batch(monkeypatch):
         dispatched.append(list(items))
         return [(object(), 0.0) for _ in items]
 
-    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: 8)
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None, *, workers=None: 8)
     monkeypatch.setattr("gptqmodel.utils.threadx.cpu_parallel_map", spy)
 
     k, n = 64, 32

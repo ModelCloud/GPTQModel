@@ -955,7 +955,10 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
     pack_device = request.getfixturevalue("cptc_gpu")[0] if pack_on_gpu else torch.device("cpu")
     if not pack_on_gpu:
         # Keep the encoder spy in the process that runs the CPU encode.
-        monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: 1)
+        monkeypatch.setattr(
+            "gptqmodel.utils.threadx.cpu_pack_workers",
+            lambda total=None, *, workers=None: 1,
+        )
     instream = codebook == CPTC_CODEBOOK_INSTREAM
     legacy = codebook == CPTC_CODEBOOK_E2M5
     depth = 16 if instream and pack_on_gpu else 8
@@ -1712,7 +1715,7 @@ def test_cptc_calibration_failure_cancels_inflight_pool_prewarm(tmp_path, monkey
     qcfg = CPTCConfig(yaqa=True, trellis_depth=8, offload_to_disk=False, device="cpu")
     model = GPTQModel.load(str(folder), quantize_config=qcfg, dtype=torch.float32)
     threadx.shutdown_cpu_process_pool()
-    monkeypatch.setattr(threadx, "cpu_pack_workers", lambda total=None: 2)
+    monkeypatch.setattr(threadx, "cpu_pack_workers", lambda total=None, *, workers=None: 2)
     entered, resume = threading.Event(), threading.Event()
     running = []
     original = cptc_cpu.cpu_ops
@@ -1745,7 +1748,10 @@ def test_cptc_calibration_failure_cancels_inflight_pool_prewarm(tmp_path, monkey
 
 
 def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path, monkeypatch):
-    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda: 1)
+    monkeypatch.setattr(
+        "gptqmodel.utils.threadx.cpu_pack_workers",
+        lambda total=None, *, workers=None: 1,
+    )
     dense, quantized, resaved = (tmp_path / name for name in ("dense", "quantized", "resaved"))
     config = LlamaConfig(
         vocab_size=32, hidden_size=128, intermediate_size=128, num_hidden_layers=1,
