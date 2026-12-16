@@ -12,7 +12,7 @@ from shutil import copyfile
 
 from tokenizers import AddedToken
 
-from .._framework import PreTrainedTokenizer
+from .._framework import PythonBackend
 from .config import EngineConfig
 from .sentencepiece import ModelProto, SentencePieceProcessor
 
@@ -24,7 +24,7 @@ VOCAB_FILES_NAMES = {"vocab_file": "tokenizer.model"}
 SPIECE_UNDERLINE = "\u2581"
 
 
-class SentencePieceBackend(PreTrainedTokenizer):
+class SentencePieceBackend(PythonBackend):
     """Base class for tokenizers that load a SentencePiece ``.model`` file."""
 
     vocab_files_names = VOCAB_FILES_NAMES
