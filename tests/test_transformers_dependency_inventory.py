@@ -25,9 +25,6 @@ _REMAINING_IMPORTS = {
     "gptqmodel/models/base.py": {
         "transformers",
     },
-    "gptqmodel/models/loader.py": {
-        "transformers.dynamic_module_utils",
-    },
     "gptqmodel/models/ports/runtime/gguf_quantizer.py": {
         "transformers.quantizers",
         "transformers.quantizers.quantizer_gguf",
