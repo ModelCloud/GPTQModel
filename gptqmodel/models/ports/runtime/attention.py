@@ -16,6 +16,7 @@ from torch import nn
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
+from .flash_attention import flash_attention_forward
 from .flex_attention import flex_attention_forward
 
 
@@ -168,13 +169,6 @@ def eager_paged_attention_forward(module, query, key, value, attention_mask, sca
 
     attn_output = torch.matmul(attn_weights, value)
     return attn_output.transpose(1, 2).contiguous(), attn_weights
-
-
-def flash_attention_forward(*args, **kwargs):
-    """Flash-attention backends; the kernel module is imported on first use."""
-    from transformers.integrations.flash_attention import flash_attention_forward as forward
-
-    return forward(*args, **kwargs)
 
 
 def slice_logits_to_keep(hidden_states: torch.Tensor, logits_to_keep: int | torch.Tensor) -> torch.Tensor:

@@ -163,6 +163,7 @@ Modeling code imports framework primitives from
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
 | `runtime.distributed` | `DistributedConfig` (package-owned parallel sizes and sharding plans; the framework distributed mixin still applies them) |
+| `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | checkpoint conversion primitives (`WeightConverter`, `WeightRenaming`, `PrefixChange`) and `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` (seam until the conversion engine is package-owned); tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`) are package-owned in `runtime.conversion_ops`, and the apply/sort helpers (`apply_converters`, `apply_renamings`, `build_glob_alternation`, `dot_natural_key`) are package-owned in `runtime.conversion_utils` |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
