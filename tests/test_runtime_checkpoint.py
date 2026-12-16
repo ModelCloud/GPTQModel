@@ -128,18 +128,51 @@ def test_checkpoint_transform_helpers_classify_owned_and_framework_transforms():
         assert not checkpoint.is_prefix_change(converter)
 
 
-def test_runtime_checkpoint_modules_do_not_import_the_framework_engine():
-    runtime_dir = Path("gptqmodel/models/ports/runtime")
-    offenders = []
-    for path in sorted(runtime_dir.glob("*.py")):
-        tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module in (
+_FRAMEWORK_CHECKPOINT_IMPORT_ALLOWLIST = {}
+
+
+def _framework_checkpoint_imports(path):
+    """Yield framework checkpoint conversion module names imported by ``path``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in (
+                    "transformers.core_model_loading",
+                    "transformers.conversion_mapping",
+                ):
+                    yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module in (
                 "transformers.core_model_loading",
                 "transformers.conversion_mapping",
             ):
-                offenders.append(f"{path}:{node.lineno}")
+                yield node.lineno, node.module
+            elif node.module == "transformers":
+                for alias in node.names:
+                    if alias.name in ("core_model_loading", "conversion_mapping"):
+                        yield node.lineno, f"transformers.{alias.name}"
+
+
+def test_runtime_checkpoint_modules_do_not_import_the_framework_engine():
+    runtime_dir = Path("gptqmodel/models/ports/runtime")
+    offenders = []
+    allowed = set()
+    for path in sorted(runtime_dir.glob("*.py")):
+        relative = path.relative_to(runtime_dir).as_posix()
+        for lineno, module in _framework_checkpoint_imports(path):
+            key = (relative, module)
+            if key in _FRAMEWORK_CHECKPOINT_IMPORT_ALLOWLIST:
+                allowed.add(key)
+                continue
+            offenders.append(f"{path}:{lineno} {module}")
     assert offenders == []
+    stale = sorted(
+        f"{path} {module}"
+        for path, module in _FRAMEWORK_CHECKPOINT_IMPORT_ALLOWLIST
+        if (path, module) not in allowed
+    )
+    assert stale == [], f"Remove stale checkpoint import allowlist entries: {stale}"
 
 
 def test_checkpoint_seam_owns_conversion_helpers():
