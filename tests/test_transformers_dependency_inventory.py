@@ -31,7 +31,7 @@ _REMAINING_IMPORTS = {
     "gptqmodel/models/ports/runtime/cache.py": {
         "transformers.cache_utils",
     },
-    "gptqmodel/models/ports/runtime/checkpoint_io.py": {
+    "gptqmodel/models/ports/runtime/gguf_quantizer.py": {
         "transformers.quantizers",
         "transformers.quantizers.quantizer_gguf",
     },
