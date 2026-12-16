@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from gptqmodel.quantization.config import NVFP4Config
+from gptqmodel.quantization.gptq import SharedHessianFactorCache
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4_MAX_HALF_WINDOW,
@@ -20,6 +21,8 @@ from gptqmodel.quantization.nvfp4 import (
     _e2m1_index,
     _e2m1_index_finite,
     _e2m1_values_finite,
+    _initialize_scale_grid,
+    _quantize_rtn,
     e4m3_positive_values,
     gptq_nvfp4_quantize,
     max_scale_per_block,
@@ -140,6 +143,73 @@ def test_global_scale_and_zero_tensor():
     result = gptq_nvfp4_quantize(weight, torch.eye(32), selector="schur_replay")
     assert torch.equal(result.weight, weight)
     assert torch.all(result.scales > 0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_scale_grid_initialization_keeps_the_peak_on_device(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    block_amax = torch.tensor([[0.0, 0.25, 4.0]], device=device)
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU]
+    ) as profile:
+        global_scale, grid, scales, peak = _initialize_scale_grid(block_amax)
+
+    reads = sum(
+        event.count
+        for event in profile.key_averages()
+        if event.key == "aten::_local_scalar_dense"
+    )
+    assert reads == 0
+    assert peak.device == block_amax.device
+    torch.testing.assert_close(peak, block_amax.amax(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        global_scale, nvfp4_global_scale(block_amax.amax()), rtol=0, atol=0
+    )
+    assert grid.shape == (len(e4m3_positive_values()),)
+    assert scales.shape == block_amax.shape
+
+    zero_global, _, _, zero_peak = _initialize_scale_grid(torch.zeros_like(block_amax))
+    assert zero_peak.item() == 0.0
+    assert zero_global.item() == 1.0
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_nvfp4_rejects_non_finite_weight_peak(device, bad):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    weight = torch.zeros(4, 32, device=device)
+    weight[0, 0] = bad
+    hessian = torch.eye(32, device=device)
+
+    with pytest.raises(ValueError, match="finite weight maximum"):
+        gptq_nvfp4_quantize(weight, hessian, selector="max")
+    with pytest.raises(ValueError, match="finite weight maximum"):
+        gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    with pytest.raises(ValueError, match="finite weight maximum"):
+        _quantize_rtn(weight)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("shared_factor", [False, True])
+def test_nvfp4_reports_non_finite_weight_when_factorization_fails(device, shared_factor):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.ones(4, 32, device=device)
+    weight[0, 0] = float("nan")
+    hessian = torch.eye(32, device=device)
+    hessian[0, 1] = hessian[1, 0] = 4.0
+    cache = SharedHessianFactorCache(0, "test") if shared_factor else None
+
+    with pytest.raises(ValueError, match="finite weight maximum"):
+        gptq_nvfp4_quantize(weight, hessian, _factor_cache=cache)
+
+    weight[0, 0] = 1.0
+    with pytest.raises(RuntimeError, match="Hessian inverse failed"):
+        gptq_nvfp4_quantize(weight, hessian, _factor_cache=cache)
 
 
 def test_commit_matches_manual_max_commit():

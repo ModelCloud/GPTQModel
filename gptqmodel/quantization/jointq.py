@@ -1155,9 +1155,10 @@ class JointQ(GPTQ):
         # so small weights retain their relative error in FP32.
         weight = weight.float()
         peak = weight.abs().amax()
-        if peak.item() == 0:
-            return 0.0
+        zero_peak = peak == 0
+        safe_peak = torch.where(zero_peak, torch.ones_like(peak), peak)
         difference = quantized.float() - weight
-        numerator = difference.div_(peak).square_().sum()
-        denominator = (weight / peak).square_().sum()
-        return float((numerator / denominator).item())
+        numerator = difference.div_(safe_peak).square_().sum()
+        denominator = (weight / safe_peak).square_().sum()
+        ratio = torch.where(zero_peak, torch.zeros_like(numerator), numerator / denominator)
+        return float(ratio.item())

@@ -864,6 +864,35 @@ def test_adaptive_retry_uses_relative_error_for_small_weights():
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_relative_weight_error_reads_one_scalar(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    generator = torch.Generator().manual_seed(11)
+    weight = (torch.randn(8, 16, generator=generator) * 2.0**-25).to(device)
+    quantized = weight + (torch.randn(8, 16, generator=generator) * 2.0**-27).to(device)
+    difference = quantized.double() - weight.double()
+    expected = float(
+        (difference.square().sum() / weight.double().square().sum()).item()
+    )
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU]
+    ) as profile:
+        actual = JointQ._relative_weight_error(quantized, weight)
+
+    assert actual == pytest.approx(expected, rel=1e-6)
+    reads = sum(
+        event.count
+        for event in profile.key_averages()
+        if event.key == "aten::_local_scalar_dense"
+    )
+    assert reads == 1
+    zeros = torch.zeros_like(weight)
+    assert JointQ._relative_weight_error(zeros, zeros) == 0.0
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_jointq_retry_checks_solver_precision_once(device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA or ROCm")
