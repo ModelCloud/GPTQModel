@@ -41,7 +41,9 @@ def _runtime_classes():
         classes = {}
         for module_name in _RUNTIME_MODULES:
             module = import_module(f"{__package__}.{module_name}")
-            for name in getattr(module, "__all__", ()):
+            exported = getattr(module, "__all__", None)
+            names = exported if exported is not None else (name for name in dir(module) if not name.startswith("_"))
+            for name in names:
                 value = getattr(module, name, None)
                 if isinstance(value, type):
                     classes.setdefault(name, value)
