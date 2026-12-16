@@ -338,14 +338,15 @@ _HIPIFY_REWRITTEN_SYMBOLS = frozenset({"__nv_bfloat16", "__nv_bfloat162"})
 # HIP-only NFX tiled GEMV path) are listed here too: they are compiler-provided,
 # not CUDA-only spellings that need a file-local shim.
 _HIP_NATIVE_SYMBOLS = frozenset("""
-    __syncthreads __syncthreads_or __activemask __shfl_down __shfl_down_sync __shfl_sync __shfl_up_sync __shfl_xor_sync
+    __syncthreads __syncthreads_or __activemask __ballot_sync
+    __shfl_down __shfl_down_sync __shfl_sync __shfl_up_sync __shfl_xor_sync
     __int_as_float __float_as_int __uint_as_float __float_as_uint __byte_perm
     __funnelshift_r __funnelshift_l __funnelshift_rc __funnelshift_lc
     __fadd_rn __fsub_rn __fmul_rn __fdiv_rn __frcp_rn __fsqrt_rn __fmaf_rn
     __dadd_rn __dsub_rn __dmul_rn __ddiv_rn
     __fminf __fmaxf __min __max __sincosf __saturatef
     __float2int_rn __syncwarp
-    __popc __clzll __brev __brevll __umul64hi
+    __popc __clzll __ffs __brev __brevll __umul64hi
     __longlong_as_double __double_as_longlong
     __half __half_raw __half2 __half2float __float2half __float2half_rn __float2half_rz
     __halves2half2 __low2half __high2half __half22float2 __floats2half2_rn
