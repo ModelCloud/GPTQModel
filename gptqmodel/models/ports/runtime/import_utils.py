@@ -287,6 +287,38 @@ def is_timm_available() -> bool:
 
 
 @lru_cache
+def is_hqq_available(min_version: str = "0.2.1") -> bool:
+    raw = _package_version("hqq")
+    if raw is None:
+        return False
+    try:
+        return Version(raw) >= Version(min_version)
+    except InvalidVersion:
+        return False
+
+
+@lru_cache
+def is_optimum_quanto_available() -> bool:
+    return _package_available("optimum") and _package_available("optimum.quanto")
+
+
+@lru_cache
+def is_quanto_greater(library_version: str, accept_dev: bool = False) -> bool:
+    if not is_optimum_quanto_available():
+        return False
+    raw = _package_version("optimum.quanto")
+    if raw is None:
+        return False
+    try:
+        current = Version(raw)
+        if accept_dev:
+            current = Version(current.base_version)
+        return current > Version(library_version)
+    except InvalidVersion:
+        return False
+
+
+@lru_cache
 def is_mistral_common_available(min_version: str = _MISTRAL_COMMON_MIN_VERSION) -> bool:
     raw = _package_version("mistral_common")
     if raw is None or not is_vision_available():
@@ -444,11 +476,14 @@ __all__ = [
     "is_cv2_available",
     "is_decord_available",
     "is_flash_attn_2_available",
+    "is_hqq_available",
     "is_jinja_available",
     "is_mistral_common_available",
     "is_mlx_available",
     "is_num2words_available",
+    "is_optimum_quanto_available",
     "is_protobuf_available",
+    "is_quanto_greater",
     "is_rocm_platform",
     "is_soundfile_available",
     "is_timm_available",
