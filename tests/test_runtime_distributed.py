@@ -271,3 +271,212 @@ def test_runtime_distributed_does_not_import_transformers():
 def test_checkpoint_io_does_not_import_framework_distributed_config():
     path = Path("gptqmodel/models/ports/runtime/checkpoint_io.py")
     assert "transformers.distributed.configuration_utils" not in _transformers_imports(path)
+
+
+def test_distributed_apply_does_not_import_framework_distributed_mixin():
+    path = Path("gptqmodel/models/ports/runtime/distributed_apply.py")
+    assert "transformers.distributed.mixin" not in _transformers_imports(path)
+
+
+def test_supported_parallel_styles_match_framework_registry():
+    import transformers.distributed.expert_parallel  # noqa: F401 - registers EP styles
+    import transformers.distributed.tensor_parallel  # noqa: F401 - registers TP styles
+    from transformers.distributed.parallel_utils import ALL_PARALLEL_STYLES
+
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    assert tuple(distributed_apply._ALL_PARALLEL_STYLES) == tuple(ALL_PARALLEL_STYLES.keys())
+
+
+def test_plan_helpers_match_framework():
+    import transformers.distributed.parallel_utils as framework_parallel
+
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    for name in ("layers.12.mlp.gate.weight", "model.layers.0.self_attn.q.weight", "w1"):
+        assert distributed_apply.replace_layer_number_by_wildcard(name) == (
+            framework_parallel.replace_layer_number_by_wildcard(name)
+        )
+
+    plan = {"layers.*.weight": "colwise", "layers.*.mlp": "rowwise"}
+    for name, is_weight in (
+        ("layers.0.weight", True),
+        ("layers.0.mlp", False),
+        ("layers.0.mlp.gate.weight", True),
+        ("layers.0.other", True),
+    ):
+        assert distributed_apply._get_parameter_plan(name, plan, is_weight=is_weight) == (
+            framework_parallel._get_parameter_plan(name, plan, is_weight=is_weight)
+        )
+
+
+class _PlanModel:
+    """Minimal model surface needed by plan resolution."""
+
+    def __init__(self, tp_plan=None, ep_plan=None, fsdp_plan=None, dtype_plan=None):
+        from types import SimpleNamespace
+
+        import torch
+        from torch import nn
+
+        self._torch = torch
+        self._config = SimpleNamespace()
+        self._dtype_plan = dict(dtype_plan or {})
+        self._root = nn.Module()
+        self._root.layers = nn.ModuleList([nn.Module()])
+        self._root.layers[0].self_attn = nn.Linear(4, 4)
+        self._root.layers[0].mlp = nn.Module()
+        self._root.layers[0].mlp.experts = nn.Linear(4, 4)
+        self._root.embed_tokens = nn.Embedding(8, 4)
+        self._root.lm_head = nn.Linear(4, 8, bias=False)
+        self._tp_plan = dict(tp_plan or {})
+        self._ep_plan = dict(ep_plan or {})
+        self._fsdp_plan = dict(fsdp_plan or {})
+        self._pp_plan = {}
+        self._device_mesh = None
+        self._is_distributed_loading_by_transformers = False
+        self._mesh_manager = None
+        self._tp_size = None
+        self._fsdp_size = None
+        self.all_tied_weights_keys = {}
+
+    @property
+    def config(self):
+        return self._config
+
+    @config.setter
+    def config(self, value):
+        self._config = value
+
+    def named_modules(self, *args, **kwargs):
+        return self._root.named_modules(*args, **kwargs)
+
+    def named_parameters(self, *args, **kwargs):
+        return self._root.named_parameters(*args, **kwargs)
+
+    def named_children(self):
+        return self._root.named_children()
+
+    def get_submodule(self, name):
+        return self._root.get_submodule(name)
+
+    def get_input_embeddings(self):
+        return self._root.embed_tokens
+
+    def get_output_embeddings(self):
+        return self._root.lm_head
+
+    @property
+    def dtype(self):
+        return self._torch.float32
+
+    def _get_dtype_plan(self, dtype):
+        return dict(self._dtype_plan)
+
+    @property
+    def tp_plan(self):
+        return self._tp_plan
+
+    @tp_plan.setter
+    def tp_plan(self, plan):
+        self._tp_plan = {} if plan is None else plan
+
+    @property
+    def ep_plan(self):
+        return self._ep_plan
+
+    @ep_plan.setter
+    def ep_plan(self, plan):
+        self._ep_plan = {} if plan is None else plan
+
+    @property
+    def fsdp_plan(self):
+        return self._fsdp_plan
+
+    @fsdp_plan.setter
+    def fsdp_plan(self, plan):
+        self._fsdp_plan = {} if plan is None else plan
+
+
+def test_resolve_parallel_plans_matches_framework():
+    from transformers.distributed.mixin import DistributedMixin
+
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    class FrameworkPlanModel(DistributedMixin, _PlanModel):
+        pass
+
+    tp_plan = {
+        "layers.*.self_attn": "colwise",
+        "layers.*.mlp.experts": "grouped_gemm",
+        "embed_tokens": "embedding_rowwise",
+    }
+    ep_plan = {"layers.*.mlp.experts": "ep_dispatch_experts"}
+    fsdp_plan = {"layers.*": "free_full_weight", "lm_head": "keep_full_weight"}
+    config = DistributedConfig(tp_size=2, ep_size=2, fsdp_size=2)
+
+    ours = distributed_apply.resolve_parallel_plans(
+        _PlanModel(tp_plan, ep_plan, fsdp_plan), config
+    )
+    theirs = FrameworkPlanModel(tp_plan, ep_plan, fsdp_plan)._resolve_parallel_plans(config)
+    assert ours == theirs
+
+
+def test_resolve_parallel_plans_validates_styles_and_overrides():
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    with pytest.raises(ValueError, match="Unsupported `tp_plan` styles"):
+        distributed_apply.resolve_parallel_plans(
+            _PlanModel(tp_plan={"layers.*.self_attn": "bogus"}), DistributedConfig(tp_size=2)
+        )
+
+    with pytest.raises(ValueError, match="`tp_plan` keys"):
+        distributed_apply.resolve_parallel_plans(
+            _PlanModel(), DistributedConfig(tp_size=2, tp_plan={"missing": "colwise"})
+        )
+
+    with pytest.raises(ValueError, match="has no `tp_plan`"):
+        distributed_apply.resolve_parallel_plans(_PlanModel(), DistributedConfig(tp_size=2))
+
+
+def test_resolve_parallel_plans_adds_fp32_fsdp_group():
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    model = _PlanModel(
+        fsdp_plan={"layers.*": "free_full_weight"},
+        dtype_plan={"layers.*.self_attn.weight": "float32"},
+    )
+    _, _, fsdp_plan = distributed_apply.resolve_parallel_plans(
+        model, DistributedConfig(dp_replicate_size=2)
+    )
+    assert fsdp_plan["layers.0.self_attn"] == "free_full_weight"
+
+
+def test_maybe_distribute_model_delegates_tp_plan(monkeypatch):
+    import transformers.distributed.tensor_parallel as framework_tp
+
+    from gptqmodel.models.ports.runtime import distributed_apply
+
+    calls = []
+
+    def fake_apply(model, mesh, plan):
+        calls.append((model, mesh, plan))
+        return model
+
+    monkeypatch.setattr(framework_tp, "apply_tensor_parallelism", fake_apply)
+    model = _PlanModel(tp_plan={"layers.*.self_attn.weight": "colwise"})
+    mesh = _FakeMesh("dense")
+    manager = runtime_distributed.DistributedDeviceMesh(mesh, _FakeMesh("expert"))
+    config = DistributedConfig(tp_size=2)
+
+    assert distributed_apply.maybe_distribute_model(model, config, None) is model
+    assert distributed_apply.maybe_distribute_model(model, config, manager) is model
+    assert model._mesh_manager is manager
+    assert model._device_mesh == ("dense", ("pp", "fsdp", "tp"))
+    assert model._is_distributed_loading_by_transformers is True
+    assert model._tp_size == 2
+    assert len(calls) == 1
+    called_model, called_mesh, called_plan = calls[0]
+    assert called_model is model
+    assert called_mesh == ("dense", ("tp",))
+    assert called_plan == {"layers.0.self_attn.weight": "colwise"}

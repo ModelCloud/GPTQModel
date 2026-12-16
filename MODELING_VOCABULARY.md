@@ -168,7 +168,8 @@ Modeling code imports framework primitives from
 | `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`) and the `AddedToken` / `BatchEncoding` / `PreTrainedTokenizerBase` / `PreTrainedTokenizer` / `TokenizersBackend` seams |
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
-| `runtime.distributed` | `DistributedConfig` (parallel sizes and sharding plans), `DistributedDeviceMesh`, `initialize_distributed_mesh` and `prepare_distribute_model` (package-owned mesh creation; the framework distributed mixin still applies the plans) |
+| `runtime.distributed` | `DistributedConfig` (parallel sizes and sharding plans), `DistributedDeviceMesh`, `initialize_distributed_mesh` and `prepare_distribute_model` (package-owned mesh creation) |
+| `runtime.distributed_apply` | package-owned parallel-plan resolution (`resolve_parallel_plans`) and `maybe_distribute_model` orchestration; applying the resolved tensor/expert/pipeline/FSDP plans still delegates lazily to the framework parallel modules until they are ported |
 | `runtime.sharding` | package-owned `DtensorShardOperation` shard-on-read slicing for DTensor checkpoint loading |
 | `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
@@ -198,10 +199,11 @@ conversion engine and its transform wrappers live in
 `runtime/conversion_mapping.py`. Tensor,
 pipeline, expert and FSDP loading (`tp_plan`, `tp_size`, `device_mesh`,
 `distributed_config`) takes its configuration from the package-owned
-`runtime/distributed.py`, which also prepares the device mesh. Plan
-application (pipeline, tensor, expert and FSDP) still delegates to the
-framework's distributed mixin (`transformers.distributed`) from
-`runtime/checkpoint_io.py`; no modeling file imports `transformers.modeling_*`.
+`runtime/distributed.py`, which also prepares the device mesh. Plan resolution
+and the `maybe_distribute_model` orchestration live in
+`runtime/distributed_apply.py`; applying the pipeline, tensor, expert and FSDP
+plans still delegates lazily to the framework's `transformers.distributed`
+parallel modules. No modeling file imports `transformers.modeling_*`.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the
