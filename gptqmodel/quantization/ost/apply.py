@@ -10,6 +10,7 @@ from typing import Dict, Sequence
 import torch
 
 from ...utils.logger import setup_logger
+from ...utils.tied_weights import snapshot_materialized_tied_weights
 from ..config import METHOD
 from .common import extract_logits as _extract_logits
 from .state import build_ost_state, fuse_state
@@ -216,6 +217,12 @@ def apply_ostquant(
         # longer needed for rollback. Unbind them now instead of holding the
         # full host copy through staging and the GPTQ loop.
         del rollback
+        if tied:
+            # The student split the tied pair before training and the fused
+            # model now owns independent embedding and head storage. Refresh
+            # the load-time snapshot so writers and the GPTQ loop resolve the
+            # head from the live layout instead of the original checkpoint.
+            snapshot_materialized_tied_weights(model)
         logger.info(
             "OSTQuant: fused %d layers (neutrality error %.3e, final loss %.6f).",
             len(state.layers),

@@ -25,6 +25,7 @@ from gptqmodel.quantization.ost.state import (
     streamed_layer_parameters,
 )
 from gptqmodel.quantization.quantizer import FitLimits, Quantizer
+from gptqmodel.utils.tied_weights import snapshot_tied_weights_keys, tied_weights_keys
 
 
 class _Owner:
@@ -373,12 +374,47 @@ def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
         assert model.lm_head.weight is model.model.embed_tokens.weight
 
 
+def test_fuse_state_refreshes_tied_weights_snapshot_and_rolls_it_back():
+    model = _qwen2_model()
+    snapshot_tied_weights_keys(model)
+    tied_pair = {"lm_head.weight": "model.embed_tokens.weight"}
+    assert tied_weights_keys(model) == tied_pair
+    state = _state(model)
+
+    rollback = fuse_state(state, model)
+    assert model.config.tie_word_embeddings is False
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+    assert tied_weights_keys(model) == {}
+
+    rollback()
+    assert model.config.tie_word_embeddings is True
+    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert tied_weights_keys(model) == tied_pair
+
+
+def test_ostquant_unties_head_and_refreshes_snapshot():
+    model = _qwen2_model()
+    snapshot_tied_weights_keys(model)
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=1, ost_kl_top=8)
+    batch = {"input_ids": torch.arange(1, 9).unsqueeze(0)}
+
+    ost_apply.apply_ostquant(owner, [batch])
+
+    assert model.config.tie_word_embeddings is False
+    assert model.lm_head.weight is not model.model.embed_tokens.weight
+    assert tied_weights_keys(model) == {}
+
+
 def test_failed_ostquant_preserves_teacher_state(monkeypatch):
     model = _qwen2_model().train()
     model.model.layers[0].eval()
     model.model.norm.weight.requires_grad_(False)
     owner = _Owner(model)
     owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=1, ost_kl_top=8)
+    snapshot_tied_weights_keys(model)
+    tied_pair = {"lm_head.weight": "model.embed_tokens.weight"}
+    assert tied_weights_keys(model) == tied_pair
     tied_weight = model.model.embed_tokens.weight
     grad_flags = {name: p.requires_grad for name, p in model.named_parameters()}
     training_modes = {name: module.training for name, module in model.named_modules()}
@@ -396,6 +432,7 @@ def test_failed_ostquant_preserves_teacher_state(monkeypatch):
     assert all(p.grad is None for p in model.parameters())
     assert model.model.embed_tokens.weight is model.lm_head.weight is tied_weight
     assert model.config.tie_word_embeddings is True
+    assert tied_weights_keys(model) == tied_pair
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")

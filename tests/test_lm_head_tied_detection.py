@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.looper.module_looper import ModuleLooper
+from gptqmodel.utils.tied_weights import lm_head_is_tied
 
 
 class _TiedModel(nn.Module):
@@ -120,3 +121,21 @@ def test_resolved_tied_snapshot_wins_over_independent_storage():
     model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
 
     assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_explicit_untie_overrides_stale_tied_snapshot():
+    """Clearing the config flag and cloning the head unties the live model."""
+
+    model = _TiedModel(tie_word_embeddings=False, declared=True)
+    model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+
+    assert lm_head_is_tied(model) is False
+    assert not ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_explicit_untie_config_with_shared_storage_stays_tied():
+    model = _TiedModel(tie_word_embeddings=False, declared=True)
+    model.lm_head.weight = model.embed_tokens.weight
+    model._gptqmodel_tied_weights_keys = {"lm_head.weight": "embed_tokens.weight"}
+
+    assert lm_head_is_tied(model) is True

@@ -120,7 +120,7 @@ from .packing import (
     _requests_auto_pack_impl,
 )
 from .tensor import tensor_buffer
-from .tied_weights import tied_weights_keys
+from .tied_weights import snapshot_materialized_tied_weights, tied_weights_keys
 from .torch import HAS_CUDA, as_torch_device, release_pinned_host_cache, torch_empty_cache
 
 
@@ -6634,6 +6634,7 @@ def untie_word_embeddings(model: nn.Module) -> nn.Module:
     if output_embeddings is not input_embeddings:
         _transfer_cpu_offload_hook(model, output_embeddings, new_head)
     model.set_output_embeddings(new_head)
+    snapshot_materialized_tied_weights(model)
     return model
 
 
