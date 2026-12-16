@@ -29,9 +29,22 @@ from gptqmodel.quantization.vptq import VPTQ, _chunked_assign
 # pre-fix reference implementations
 # ---------------------------------------------------------------------------
 def legacy_chunked_assign(
-    data, centroids, *, chunk_bytes=vptq_module._DISTANCE_CHUNK_BYTES
+    data,
+    centroids,
+    *,
+    chunk_bytes=vptq_module._DISTANCE_CHUNK_BYTES,
+    screen_cache=None,
+    component_scale=None,
 ):
     """`_chunked_assign` exactly as it was before issue #4391 item 2."""
+
+    # Keep the pre-fix arithmetic while accepting the current call contract.
+    # The bitwise comparison case has no normalization component scale.
+    del screen_cache
+    if component_scale is not None:
+        raise AssertionError(
+            "legacy_chunked_assign does not implement component_scale"
+        )
 
     num_rows = data.shape[0]
     num_centroids = centroids.shape[0]
