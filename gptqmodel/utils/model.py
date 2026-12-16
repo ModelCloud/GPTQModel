@@ -47,6 +47,7 @@ from ..models._const import (
 from ..models.ports.runtime import Conv1D, PretrainedConfig, build_glob_alternation, id_tensor_storage
 from ..nn_modules.qlinear import (
     QZEROS_FORMAT_BUFFER,
+    AWQuantLinear,
     BaseQuantLinear,
     GPTQQuantLinear,
     checkpoint_qzeros_layout,
@@ -116,6 +117,7 @@ from .p2p import safe_module_to, safe_move_to
 from .packing import (
     _auto_pack_impl,
     _is_accelerator_pack_family,
+    _normalize_pack_impl,
     _pack_target_family,
     _requests_auto_pack_impl,
 )
@@ -1794,9 +1796,38 @@ def pack_module(
     if module_cls.PACK_ARGS:
         s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
         tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra, "codes": q_codes}
-        packer_label = "module.pack"
-        with log_time_block(packer_label, logger=log, module_name=name):
-            module.pack(linear=layer, **{arg: tensors[arg] for arg in module_cls.PACK_ARGS})
+        pack_args = {arg: tensors[arg] for arg in module_cls.PACK_ARGS}
+        awq_pack_gpu = False
+        if isinstance(module, AWQuantLinear) and callable(getattr(module, "pack", None)):
+            awq_pack_gpu = _normalize_pack_impl(
+                pack_impl=pack_impl,
+                module=module,
+                linear=layer,
+                target=target_device,
+            ) == "gpu"
+        if awq_pack_gpu:
+            try:
+                with log_time_block("module.pack_gpu", logger=log, module_name=name):
+                    module.pack_gpu(
+                        linear=layer,
+                        scales=pack_args.get("scales"),
+                        zeros=pack_args.get("zeros"),
+                        g_idx=pack_args.get("g_idx"),
+                        device=target_device,
+                    )
+                packer_label = "module.pack_gpu"
+            except (ValueError, NotImplementedError):
+                log.warning(
+                    "pack_module: AWQ GPU packing rejected `%s`; falling back to module.pack.",
+                    type(module).__name__,
+                )
+                packer_label = "module.pack"
+                with log_time_block(packer_label, logger=log, module_name=name):
+                    module.pack(linear=layer, **pack_args)
+        else:
+            packer_label = "module.pack"
+            with log_time_block(packer_label, logger=log, module_name=name):
+                module.pack(linear=layer, **pack_args)
     else:
         auto_selected = _requests_auto_pack_impl(pack_impl)
         effective_impl = (pack_impl or "original").strip().lower()

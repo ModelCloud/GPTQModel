@@ -148,10 +148,14 @@ def _auto_pack_impl(
     """
     if isinstance(linear, nn.Embedding):
         return "original"
-    # Both accelerated packers emit 32-bit storage words only, so narrow words
+    # GPTQ's pack_gpu emits 32-bit storage words only, so narrow words
     # (int8/int16 continuous layouts) must stay on the original packer instead
-    # of raising from the packer after a speculative device copy (#5806).
-    if int(getattr(module, "pack_dtype_bits", 32)) != 32:
+    # of raising after a speculative device copy (#5806). AWQ's GPU path stages
+    # and reuses the module's own packer, including GEMV_FAST's int16 words.
+    if (
+        int(getattr(module, "pack_dtype_bits", 32)) != 32
+        and not getattr(module, "PACK_GPU_SUPPORTS_NARROW_WORDS", False)
+    ):
         return "original"
     if (
         _is_accelerator_pack_family(_pack_target_family(target))
@@ -651,8 +655,9 @@ def hf_pack_layer(
             ``"gpu"``.  AUTO keeps the accelerator packer only when ``device``
             is unspecified or names a CUDA/ROCm accelerator; an explicit CPU
             ``device`` resolves to the CPU block packer.  GPU/block requests
-            fall back to the original packer when unavailable.  Ignored by QQQ
-            and AWQ kernels, which expose a single ``pack()`` implementation.
+            fall back to the original packer when unavailable.  AWQ kernels
+            accept the same GPU/CPU selection through their shared GPU
+            staging path; QQQ keeps its single ``pack()`` implementation.
         device: Target CUDA/ROCm device for ``pack_impl="gpu"``. Also the
             explicit target AUTO honours: ``"cpu"`` selects the CPU block
             packer even when a GPU is visible.
@@ -708,12 +713,40 @@ def hf_pack_layer(
             s_extra=scales_extra,
         )
     elif is_awq:
-        module.pack(
+        resolved_zeros = _resolve_zeros(module=module, scales=scales, zeros=zeros)
+        effective_impl = _normalize_pack_impl(
+            pack_impl=pack_impl,
+            module=module,
             linear=linear,
-            scales=scales,
-            zeros=_resolve_zeros(module=module, scales=scales, zeros=zeros),
-            g_idx=g_idx,
+            target=device,
         )
+        if effective_impl == "gpu" and callable(getattr(module, "pack", None)):
+            try:
+                module.pack_gpu(
+                    linear=linear,
+                    scales=scales,
+                    zeros=resolved_zeros,
+                    g_idx=g_idx,
+                    device=device,
+                )
+            except (ValueError, NotImplementedError):
+                log.warning(
+                    "hf_pack_layer: AWQ GPU packing failed for `%s`; falling back to the CPU packer.",
+                    type(module).__name__,
+                )
+                module.pack(
+                    linear=linear,
+                    scales=scales,
+                    zeros=resolved_zeros,
+                    g_idx=g_idx,
+                )
+        else:
+            module.pack(
+                linear=linear,
+                scales=scales,
+                zeros=resolved_zeros,
+                g_idx=g_idx,
+            )
     else:
         if not hasattr(module, "pack_original"):
             raise ValueError(

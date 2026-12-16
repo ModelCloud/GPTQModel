@@ -3768,6 +3768,9 @@ class PackableQuantLinear(GPTQQuantLinear):
 
 class AWQuantLinear(PackedGroupedQuantLinear):
     PACK_ARGS = ("scales", "zeros", "g_idx")
+    # pack_gpu stages and reuses this module's own packer, so unlike GPTQ's
+    # 32-bit-only pack_gpu it also handles GEMV_FAST's int16 storage words.
+    PACK_GPU_SUPPORTS_NARROW_WORDS = True
 
     def __init__(self,
                  bias: bool = False,
@@ -3803,6 +3806,85 @@ class AWQuantLinear(PackedGroupedQuantLinear):
                 self.register_buffer("bias", t.zeros(out_features, dtype=self.bias_dtype))
             else:
                 self.bias = None
+
+    @t.no_grad()
+    @t.inference_mode(False)
+    def pack_gpu(
+        self,
+        linear: nn.Module,
+        scales: t.Tensor,
+        zeros: t.Tensor,
+        g_idx: Optional[t.Tensor] = None,
+        *,
+        block_in: int = 8192,
+        device: Optional[t.device] = None,
+    ):
+        """Run the layer's AWQ ``pack()`` with its operands staged on CUDA.
+
+        AWQ kernels have one N-axis packer regardless of the checkpoint
+        backend, written as tensor operations. Staging the dense weight and
+        affine tables on the accelerator reuses that exact codec instead of
+        maintaining a second CUDA implementation. The packed buffers are
+        moved back to CPU because that is the checkpoint/module contract.
+        """
+        del block_in
+
+        if not t.cuda.is_available():
+            raise RuntimeError("pack_gpu requires CUDA availability but none was detected.")
+        pack = getattr(self, "pack", None)
+        if not callable(pack):
+            raise NotImplementedError(
+                f"{type(self).__name__} does not expose an AWQ pack() implementation."
+            )
+        # Embeddings pack along a different axis and are not part of the
+        # linear AWQ contract; keep them on the existing CPU path.
+        if isinstance(linear, nn.Embedding):
+            raise ValueError("pack_gpu does not support embedding layers")
+
+        try:
+            target_device = t.device(device) if device is not None else t.device("cuda")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"pack_gpu expected a CUDA device, got `{device}`") from exc
+        if target_device.type != "cuda":
+            raise ValueError(f"pack_gpu expected a CUDA device, got `{target_device}`")
+
+        if scales is None or zeros is None:
+            raise ValueError("AWQ packing requires explicit scales and zeros")
+
+        # Do not move the caller's source layer: it may still be owned by the
+        # model. A shallow copy with staged parameters keeps Linears and
+        # Conv1D subclasses recognisable to the packer (e.g. Conv1D's transposed
+        # weight layout) while only the staging copy lands on the accelerator.
+        staged_linear = copy.copy(linear)
+        staged_linear._parameters = {
+            name: (param.detach().to(device=target_device) if isinstance(param, t.Tensor) else param)
+            for name, param in linear._parameters.items()
+        }
+        staged_linear._buffers = {
+            name: (buf.detach().to(device=target_device) if isinstance(buf, t.Tensor) else buf)
+            for name, buf in linear._buffers.items()
+        }
+
+        scales_dev = scales.to(device=target_device)
+        zeros_dev = zeros.to(device=target_device)
+        g_idx_dev = g_idx.to(device=target_device) if g_idx is not None else None
+
+        try:
+            pack(
+                linear=staged_linear,
+                scales=scales_dev,
+                zeros=zeros_dev,
+                g_idx=g_idx_dev,
+            )
+        except Exception:
+            # Do not leave a half-staged module behind when the caller wants
+            # to retry with the CPU packer.
+            self.to("cpu")
+            raise
+
+        # GPU packing is an execution detail: packed state stays CPU-resident
+        # and byte-identical to the CPU packer.
+        self.to("cpu")
 
     # TODO FIX ME. this hack was needed because other part of code forgot to call nn.module register_buffer()!
     def list_buffers(self) -> List:

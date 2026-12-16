@@ -136,9 +136,14 @@ flowchart TD
 | AWQ recognition (`gptqmodel/utils/packing.py:609`) | `QUANT_TYPE` prefix `awq_` or exact `llm-awq` only | prefix **or** declared `METHOD.AWQ` in `SUPPORTS_METHODS` |
 | AllSpark (`QUANT_TYPE="allspark"`, `METHOD.AWQ`) | fell through to the `pack_original` branch and raised `ValueError` | routed to its AWQ `pack()` |
 
+AWQ kernels accept the same `pack_impl` values. `auto`/`gpu` stage the source
+weight and affine tables on CUDA, call the kernel's existing N-axis `pack()`
+implementation, and return the packed buffers to CPU; explicit CPU targets and
+`original` keep the CPU path. QQQ keeps its single `pack()` implementation.
+
 ### Packing implementation selection
 
-Inside the GPTQ-family branch, `pack_impl="auto"` picks one of `pack_gpu`,
+Inside the packable-kernel branch, `pack_impl="auto"` picks one of `pack_gpu`,
 `pack_block` or `pack_original` per layer. The decision starts from the
 caller's resolved target, not only from device availability: an explicit CPU
 target selects the bounded CPU block packer even when a CUDA/ROCm GPU is
