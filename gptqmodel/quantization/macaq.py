@@ -51,6 +51,7 @@ from ..looper.named_module import NamedModule
 from ..utils.arch import rocm_arch
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..utils.python import is_free_threading_build
 from ..utils.quant_metrics import relative_error_from_energies
 from ..utils.rocm import IS_ROCM
 from .device_order import device_reduction_key as _device_reduction_key
@@ -579,24 +580,47 @@ def _flip_sweep(
 
 _COMPILED_FLIP_LOCK = threading.RLock()
 _COMPILED_FLIP_SWEEP = None
+_COMPILED_FLIP_WARMED = None
 
 
 def _compiled_flip_sweep(*args, **kwargs):
-    """Serialize Inductor's first-use autotuning across quantization workers."""
+    """Compile the flip sweep once and serialize only its first call.
 
-    global _COMPILED_FLIP_SWEEP
+    ``torch.compile`` returns a lazy wrapper; Dynamo tracing and Inductor
+    autotuning run on the first invocation. The first invocation runs under
+    ``_COMPILED_FLIP_LOCK`` so quantization workers do not race there. Warm
+    calls run directly. Free-threaded builds keep the lock around every call,
+    which is the qualification boundary for the ROCm gfx1201 path.
+    """
+
+    global _COMPILED_FLIP_SWEEP, _COMPILED_FLIP_WARMED
+    compiled = _COMPILED_FLIP_SWEEP
+    if (
+        compiled is not None
+        and _COMPILED_FLIP_WARMED is compiled
+        and not is_free_threading_build()
+    ):
+        return compiled(*args, **kwargs)
+
     with _COMPILED_FLIP_LOCK:
-        if _COMPILED_FLIP_SWEEP is None:
+        compiled = _COMPILED_FLIP_SWEEP
+        if compiled is None:
+            _COMPILED_FLIP_WARMED = None
             # ``fullgraph=True`` is load-bearing, not a debugging aid: a graph
             # break leaves the sweep's working set in Dynamo resume frames
             # that only a cyclic GC pass reclaims (issue #4801). The sweep is
             # written without data-dependent control flow so the whole call
             # traces into one graph, and a future break fails loudly here
             # instead of silently pinning the Hessian until ``gc.collect()``.
-            _COMPILED_FLIP_SWEEP = torch.compile(
+            compiled = torch.compile(
                 _flip_sweep, dynamic=True, fullgraph=True
             )
-        return _COMPILED_FLIP_SWEEP(*args, **kwargs)
+            _COMPILED_FLIP_SWEEP = compiled
+        if _COMPILED_FLIP_WARMED is not compiled:
+            result = compiled(*args, **kwargs)
+            _COMPILED_FLIP_WARMED = compiled
+            return result
+        return compiled(*args, **kwargs)
 
 
 def _compiled_flip_supported(device: torch.device) -> bool:
@@ -605,6 +629,11 @@ def _compiled_flip_supported(device: torch.device) -> bool:
     if IS_ROCM:
         # Qualified on R9700 with free-threaded Python and serialized calls.
         return rocm_arch(device) == "gfx1201"
+    if is_free_threading_build():
+        # Dynamo's eval-frame wrapper is not qualified on free-threaded Python
+        # builds even when importing a native extension re-enables the GIL at
+        # runtime. ``sys._is_gil_enabled()`` alone therefore cannot gate this.
+        return False
     return getattr(sys, "_is_gil_enabled", lambda: True)()
 
 
@@ -628,9 +657,9 @@ def flip_refine_levels(
     here, so this is bit-identical to the dense sweep.
 
     ``compile_flip`` fuses each repeated sweep through ``torch.compile`` on
-    NVIDIA CUDA with the GIL enabled and on ROCm gfx1201. Other devices use
-    the eager sweep. Calls to the compiled function are serialized because
-    concurrent Inductor autotuning is not qualified.
+    NVIDIA CUDA with a GIL-enabled build and on ROCm gfx1201. Other devices
+    and free-threaded NVIDIA Python use the eager sweep. The first compiled
+    call is serialized because concurrent Inductor autotuning is not qualified.
     """
 
     out_features, in_features = signed_index.shape
