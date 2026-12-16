@@ -13,9 +13,11 @@ from transformers import CompileConfig as FrameworkCompileConfig
 from transformers import GenerationConfig as FrameworkGenerationConfig
 from transformers import GPT2Config, GPT2LMHeadModel
 from transformers.generation import GenerationMode as FrameworkGenerationMode
+from transformers.generation.configuration_utils import ContinuousBatchingConfig as FrameworkContinuousBatchingConfig
 
 from gptqmodel.models.ports.runtime import (
     CompileConfig,
+    ContinuousBatchingConfig,
     GenerationConfig,
     GenerationMode,
     SynthIDTextWatermarkingConfig,
@@ -170,3 +172,35 @@ def test_generation_runtime_does_not_import_framework_configuration_module():
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     assert alias.name != "transformers.generation.configuration_utils"
+
+
+def test_continuous_batching_config_is_package_owned_with_framework_compatibility():
+    assert ContinuousBatchingConfig is not FrameworkContinuousBatchingConfig
+    assert issubclass(ContinuousBatchingConfig, FrameworkContinuousBatchingConfig)
+
+    ours = ContinuousBatchingConfig()
+    theirs = FrameworkContinuousBatchingConfig()
+    assert {field: getattr(ours, field) for field in vars(theirs)} == vars(theirs)
+    assert isinstance(ours, FrameworkContinuousBatchingConfig)
+
+    assert ours.cuda_graph_booleans == (False, False)
+    assert ContinuousBatchingConfig(use_cuda_graph=True).cuda_graph_booleans == (True, True)
+    assert ContinuousBatchingConfig(use_cuda_graph=(False, True)).cuda_graph_booleans == (False, True)
+    assert ours.fallback_max_blocks_per_request == 32
+
+    compiled = ContinuousBatchingConfig(
+        varlen_compile_config={"mode": "max-autotune"},
+        decode_compile_config={"mode": "default"},
+    )
+    assert isinstance(compiled.varlen_compile_config, CompileConfig)
+    assert isinstance(compiled.decode_compile_config, CompileConfig)
+    assert compiled.varlen_compile_config.mode == "max-autotune"
+    assert compiled.decode_compile_config.mode == "default"
+
+    deprecated = ContinuousBatchingConfig(
+        use_default_compile_configs=True,
+        max_cached_graphs=4,
+        block_size=64,
+    )
+    assert deprecated.default_compile_level == 3
+    assert deprecated.page_size == 64
