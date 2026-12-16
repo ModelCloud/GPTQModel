@@ -341,8 +341,7 @@ def test_generation_config_enables_sampling_before_validation(tmp_path):
 
 
 def test_unreadable_generation_config_is_reported(tmp_path, monkeypatch):
-    from transformers import GenerationConfig
-
+    from gptqmodel.models.ports.runtime import GenerationConfig
     from gptqmodel.utils import hf as hf_utils
 
     calls = []
