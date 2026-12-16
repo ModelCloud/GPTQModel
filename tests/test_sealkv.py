@@ -217,7 +217,7 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (2, 4), (3, 2), (3, 3), (4, 2), (4, 4)])
+@pytest.mark.parametrize("key_bits,value_bits", [(k, v) for k in (2, 3, 4) for v in (2, 3, 4)])
 @torch.inference_mode()
 def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
     from gptqmodel.utils import sealkv_cuda
@@ -244,13 +244,16 @@ def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
             key_bits, value_bits, None, dim**-0.5, strip=strip,
         )
 
-    torch.testing.assert_close(run(1).float(), run(4).float(), rtol=2e-2, atol=6e-3)
+    # Strip 1 exercises the register-expanded paths; strip 16 exercises the
+    # long-strip gather and split-word paths.
+    torch.testing.assert_close(run(1).float(), run(16).float(), rtol=2e-2, atol=6e-3)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (3, 3)])
 @pytest.mark.parametrize("dim", [32, 64, 256])
 @torch.inference_mode()
-def test_packed_attention_two_bit_matches_materialized_across_head_dims(dim):
+def test_packed_attention_matches_materialized_across_head_dims(dim, key_bits, value_bits):
     import torch.nn.functional as F
 
     from gptqmodel.utils import sealkv_cuda
@@ -261,7 +264,9 @@ def test_packed_attention_two_bit_matches_materialized_across_head_dims(dim):
         hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads,
         num_hidden_layers=1,
     )
-    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(2, 2))).layers[0]
+    layer = make_kv_quant_cache(
+        config, SealKVConfig(bits=KVBitsConfig(key_bits, value_bits)),
+    ).layers[0]
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
@@ -271,14 +276,19 @@ def test_packed_attention_two_bit_matches_materialized_across_head_dims(dim):
     records = [layer._seal({n: t[..., i : i + 16, :] for n, t in source.items()}) for i in (0, 16)]
     arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
     out = sealkv_cuda._packed_attention(
-        q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
+        q, sink, tail, arena, blocks, layer.book_lookup, layer.signs,
+        key_bits, value_bits, None, dim**-0.5,
     )
     dense = {
         name: torch.cat(
-            [sink[name], torch.cat([layer._read(records[i % 2], name, 2) for i in range(blocks)], dim=-2), tail[name]],
+            [
+                sink[name],
+                torch.cat([layer._read(records[i % 2], name, bits) for i in range(blocks)], dim=-2),
+                tail[name],
+            ],
             dim=-2,
         )
-        for name in ("k", "v")
+        for name, bits in (("k", key_bits), ("v", value_bits))
     }
     expected = F.scaled_dot_product_attention(
         q.float(), dense["k"].float(), dense["v"].float(), enable_gqa=True,
