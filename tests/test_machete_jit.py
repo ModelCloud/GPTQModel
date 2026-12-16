@@ -243,6 +243,51 @@ def test_machete_post_init_discards_loaded_qzeros_for_symmetric_gptq(machete_ext
     assert module.has_zero_points is False
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(("bits", "bias"), [(4, 8), (8, 128)])
+def test_machete_post_init_rejects_symmetric_affine_overflow_before_mutation(
+    machete_extension_mocked, monkeypatch, dtype, bits, bias
+):
+    module = machete_linear_module.MacheteLinear(
+        bits=bits,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        in_features=128,
+        out_features=128,
+        bias=False,
+        dtype=dtype,
+    )
+    maximum = torch.tensor(torch.finfo(dtype).max, dtype=dtype)
+    scale = (maximum / bias).to(dtype)
+    while not bool(torch.isfinite(scale * bias)):
+        scale = torch.nextafter(scale, torch.zeros_like(scale))
+    overflow_scale = torch.nextafter(
+        scale, torch.tensor(float("inf"), dtype=dtype)
+    )
+    with torch.no_grad():
+        module.scales = torch.nn.Parameter(
+            torch.full_like(module.scales, overflow_scale.item(), dtype=dtype),
+            requires_grad=False,
+        )
+        module.qweight.zero_()
+        module.g_idx.copy_(torch.arange(module.in_features, dtype=torch.int32))
+        module.qzeros.zero_()
+
+    before = {name: value.clone() for name, value in module.state_dict().items()}
+    monkeypatch.setattr(
+        machete_linear_module,
+        "machete_prepack_B",
+        lambda weight, **_kwargs: weight.contiguous(),
+    )
+
+    with pytest.raises(ValueError, match="Scaled symmetric weight product"):
+        module.post_init()
+
+    for name, value in before.items():
+        assert torch.equal(module.state_dict()[name], value)
+
+
 def test_machete_validate_accepts_asymmetric_gptq(monkeypatch):
     monkeypatch.setattr(
         machete_linear_module.MacheteLinear,

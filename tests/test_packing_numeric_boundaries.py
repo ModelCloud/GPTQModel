@@ -27,6 +27,7 @@ from gptqmodel.utils.packing import hf_pack_layer
 from gptqmodel.utils.packing_math import (
     scaled_zero_offset,
     validate_narrow_affine_products,
+    validate_narrow_symmetric_products,
 )
 from tests.fp8_test_utils import quantize_fp8_weight
 
@@ -378,6 +379,62 @@ def test_validate_narrow_affine_products_rejects_bad_group_size(device):
     scales = torch.ones((1, 2), dtype=torch.float16, device=device)
     with pytest.raises(ValueError, match="group_size must be positive"):
         validate_narrow_affine_products(codes, zeros, scales, 0)
+
+
+def _finite_and_overflow_scales(dtype, magnitude):
+    maximum = torch.tensor(torch.finfo(dtype).max, dtype=dtype)
+    finite = (maximum / magnitude).to(dtype)
+    while not bool(torch.isfinite(finite * magnitude)):
+        finite = torch.nextafter(finite, torch.zeros_like(finite))
+    overflow = torch.nextafter(
+        finite, torch.tensor(float("inf"), dtype=dtype)
+    )
+    assert torch.isfinite(finite * magnitude)
+    assert not torch.isfinite(overflow * magnitude)
+    return finite, overflow
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(("bias", "magnitude"), [(8, 8), (128, 128)])
+def test_validate_narrow_symmetric_products_group_boundaries(
+    device, dtype, bias, magnitude
+):
+    group_size = 4
+    groups = 3
+    columns = 6
+    rows = 2 * group_size + 2
+    codes = torch.full((rows, columns), bias, dtype=torch.int32, device=device)
+    scales = torch.ones((groups, columns), dtype=dtype, device=device)
+    finite, overflow = _finite_and_overflow_scales(dtype, magnitude)
+    scales[:, 0] = finite.to(device)
+
+    # A code equal to the bias decodes to zero even with a large scale.
+    validate_narrow_symmetric_products(codes, bias, scales, group_size)
+
+    for row in (0, 5, rows - 1):
+        bad_codes = codes.clone()
+        bad_codes[row, 0] = 0
+        # The largest finite product remains valid.
+        validate_narrow_symmetric_products(bad_codes, bias, scales, group_size)
+
+        # One representable scale step higher overflows the scale dtype.
+        bad_scales = scales.clone()
+        bad_scales[:, 0] = overflow.to(device)
+        with pytest.raises(ValueError) as exc_info:
+            validate_narrow_symmetric_products(
+                bad_codes, bias, bad_scales, group_size
+            )
+        assert str(exc_info.value) == (
+            f"Scaled symmetric weight product is not finite in {dtype}; "
+            "the dequantized weight cannot be represented by the kernel."
+        )
+
+        # The validator bounds the actual signed code, not an unused extreme.
+        closer_codes = codes.clone()
+        closer_codes[row, 0] = 1
+        validate_narrow_symmetric_products(
+            closer_codes, bias, bad_scales, group_size
+        )
 
 
 @pytest.mark.parametrize("remainder", [0, 3])
