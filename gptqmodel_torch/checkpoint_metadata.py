@@ -85,6 +85,44 @@ _GGUF_CONFIG_FIELDS = {
         "attention.sliding_window": "sliding_window",
         "vocab_size": "vocab_size",
     },
+    "bloom": {
+        "block_count": "n_layer",
+        "embedding_length": "hidden_size",
+        "attention.head_count": "n_head",
+        "attention.layer_norm_epsilon": "layer_norm_epsilon",
+        "vocab_size": "vocab_size",
+    },
+    "falcon": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "ffn_hidden_size",
+        "embedding_length": "hidden_size",
+        "rope.freq_base": "rope_theta",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_kv_heads",
+        "attention.layer_norm_rms_epsilon": "layer_norm_epsilon",
+        "vocab_size": "vocab_size",
+    },
+    "stablelm": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "intermediate_size",
+        "embedding_length": "hidden_size",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_key_value_heads",
+        "attention.layer_norm_epsilon": "layer_norm_eps",
+        "vocab_size": "vocab_size",
+    },
+    "starcoder2": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "intermediate_size",
+        "embedding_length": "hidden_size",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_key_value_heads",
+        "attention.layer_norm_epsilon": "norm_epsilon",
+        "vocab_size": "vocab_size",
+    },
 }
 
 
@@ -355,6 +393,24 @@ def read_gguf_config(path):
 
     if "vocab_size" not in payload and "token_embd.weight" in tensors:
         payload["vocab_size"] = max(tensors["token_embd.weight"])
+    if architecture == "falcon":
+        payload["bias"] = any(
+            name.endswith((".attn_qkv.bias", ".attn_output.bias", ".ffn_up.bias", ".ffn_down.bias"))
+            for name in tensors
+        )
+        payload["new_decoder_architecture"] = any(
+            name.endswith((".attn_norm_2.weight", ".attn_norm_2.bias")) for name in tensors
+        )
+        num_kv_heads = payload.get("num_kv_heads")
+        if num_kv_heads is not None and not payload["new_decoder_architecture"]:
+            payload["multi_query"] = num_kv_heads == 1
+    if architecture == "stablelm":
+        payload["use_qkv_bias"] = any(
+            name.endswith(("attn_q.bias", "attn_k.bias", "attn_v.bias")) for name in tensors
+        )
+        payload["use_parallel_residual"] = not any(".ffn_norm." in name for name in tensors)
+    if architecture == "starcoder2":
+        payload["use_bias"] = any(name.endswith(".attn_q.bias") for name in tensors)
     payload["tie_word_embeddings"] = "output.weight" not in tensors
     return payload
 

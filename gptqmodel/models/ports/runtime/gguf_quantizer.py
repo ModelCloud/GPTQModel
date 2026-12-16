@@ -6,11 +6,11 @@ The dense GGUF path reads the file through :mod:`gptqmodel.utils.internal_gguf`,
 maps each GGUF tensor name onto the port model's canonical parameter name, and
 dequantizes it to a dense tensor before the normal checkpoint engine loads it.
 
-Architectures covered by the package tensor name map (``llama``, ``mistral``,
-``gemma2``, ``gemma3``, ``phi3``, ``gpt2``, ``qwen2``, ``qwen3``) load here.
-Other GGUF architectures, including the packed ``qwen35``, ``qwen35moe`` and
-``lfm2`` integrations, delegate to the framework quantizer through a lazy
-fallback.
+Architectures covered by the package tensor name map (``bloom``, ``falcon``,
+``gemma2``, ``gemma3``, ``gpt2``, ``llama``, ``mistral``, ``phi3``, ``qwen2``,
+``qwen3``, ``stablelm``, ``starcoder2``) load here. Other GGUF architectures,
+including the packed ``qwen35``, ``qwen35moe`` and ``lfm2`` integrations,
+delegate to the framework quantizer through a lazy fallback.
 """
 
 from __future__ import annotations
@@ -21,7 +21,20 @@ from gptqmodel_torch.gguf_metadata import GGUFMetadataError, read_gguf_metadata
 
 
 _PACKAGE_ARCHITECTURES = frozenset(
-    {"llama", "mistral", "gemma2", "gemma3", "phi3", "gpt2", "qwen2", "qwen3"}
+    {
+        "bloom",
+        "falcon",
+        "gemma2",
+        "gemma3",
+        "gpt2",
+        "llama",
+        "mistral",
+        "phi3",
+        "qwen2",
+        "qwen3",
+        "stablelm",
+        "starcoder2",
+    }
 )
 _QK_PERMUTED_ARCHITECTURES = frozenset({"llama", "mistral"})
 _GPT2_TRANSPOSED_WEIGHTS = (
@@ -125,6 +138,22 @@ def _reverse_permute_qk(weights: torch.Tensor, n_head: int, n_kv_head: int, *, i
     return reshaped.transpose(1, 2).reshape(weights.shape)
 
 
+def _reverse_reshape_bloom_qkv(weights: torch.Tensor, n_head: int, n_embed: int) -> torch.Tensor:
+    if weights.ndim == 2:
+        q, k, v = weights.chunk(3, dim=0)
+        head_dim = n_embed // n_head
+        q = q.reshape(n_head, head_dim, n_embed)
+        k = k.reshape(n_head, head_dim, n_embed)
+        v = v.reshape(n_head, head_dim, n_embed)
+        return torch.stack((q, k, v), dim=1).reshape(weights.shape)
+    q, k, v = weights.chunk(3, dim=0)
+    head_dim = n_embed // n_head
+    q = q.reshape(n_head, head_dim)
+    k = k.reshape(n_head, head_dim)
+    v = v.reshape(n_head, head_dim)
+    return torch.stack((q, k, v), dim=1).reshape(weights.shape)
+
+
 def _process_gguf_tensor(tensor: torch.Tensor, name: str, architecture: str, model) -> torch.Tensor:
     if architecture in _QK_PERMUTED_ARCHITECTURES and (".attn_q." in name or ".attn_k." in name):
         config = _model_config(model)
@@ -142,6 +171,13 @@ def _process_gguf_tensor(tensor: torch.Tensor, name: str, architecture: str, mod
         tensor = tensor - 1
     elif architecture == "gpt2" and name.endswith(_GPT2_TRANSPOSED_WEIGHTS):
         tensor = tensor.transpose(-1, -2).contiguous()
+    elif architecture == "bloom" and ".attn_qkv." in name:
+        config = _model_config(model)
+        num_heads = getattr(config, "attention_heads", None)
+        if num_heads is None:
+            num_heads = getattr(config, "num_attention_heads", None)
+        if num_heads is not None:
+            tensor = _reverse_reshape_bloom_qkv(tensor, int(num_heads), int(config.hidden_size)).contiguous()
     return tensor
 
 
