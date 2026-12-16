@@ -6,7 +6,7 @@
 The looper processors consume the same class; there is no second definition.
 
 ```python
-from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, SinkTokenPolicy
 
 model = GPTQModel.load("Qwen/Qwen3-0.6B", GPTQConfig(bits=4, group_size=128))
 model.quantize(
@@ -17,7 +17,14 @@ model.quantize(
         batch_size=1,
         min_length=10,              # drop rows with <= 10 non-padding tokens
         concat_separator=None,
-        exclude_attention_sinks=None,  # model default; True / False override it
+        # Attention-sink policies; the default selects the tokenizer BOS
+        # token and defers exclusion to the model.
+        attention_sink=[SinkTokenPolicy()],
+        # Select other tokens or weight sink rows in plain GPTQ:
+        # attention_sink=[
+        #     SinkTokenPolicy(token_id=128009, exclude=True),
+        #     SinkTokenPolicy(token_id=128000, weight=16.0),
+        # ],
     ),
     backend=BACKEND.AUTO,
 )
@@ -31,7 +38,7 @@ model.quantize(
 | `batch_size` | `1` | positive `int` (not `bool`) |
 | `min_length` | `10` | non-negative `int` (not `bool`) |
 | `concat_separator` | `None` | `None` or `str` |
-| `exclude_attention_sinks` | `None` (model default: on for Llama 3 GPTQ, off otherwise) | `None` or `bool` ([attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498)) |
+| `attention_sink` | `(SinkTokenPolicy(),)` (`token_id=None`, `exclude=None`, `weight=None`) | a `SinkTokenPolicy` or a sequence of them (an empty sequence disables sink handling); each policy has `token_id` `None` (tokenizer BOS) or a non-negative `int`, `exclude` `None`/`bool` (model default on for Llama 3 GPTQ and QQQ, off otherwise), and `weight` `None` or finite `> 0`, not `bool`, GPTQ only, not with `exclude=True`; an explicit `token_id` needs `exclude` or `weight`; token ids must be unique ([attention-sink policies](calibration-attention-sinks.md)) |
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
 | `spill_path` | `None` | `None` or a path ([spilling layer inputs](#spilling-layer-inputs-to-disk)) |
 
@@ -89,7 +96,7 @@ flowchart TD
     T -- "CalibrationConfig" --> V["validated in __post_init__"]
     N --> P
     V --> P{"run plan"}
-    P -- "staged GSQ" --> G["quantize_llama_gsq_public(calibration=...)<br/>adapter_dataset / exclude_attention_sinks rejected"]
+    P -- "staged GSQ" --> G["quantize_llama_gsq_public(calibration=...)<br/>adapter_dataset / attention_sink rejected"]
     P -- "weight-only" --> W["_quantize_weight_only<br/>dataset ignored"]
     P -- "calibrated" --> D{"dataset is None"}
     D -- "yes" --> X3["ValueError: CalibrationConfig.dataset is required"]
@@ -97,7 +104,7 @@ flowchart TD
     L -- "yes" --> X4["ValueError"]
     L -- "no" --> B["_quantize_with_calibration<br/>calibration.bind(self.prepare_dataset,<br/>batch_size=run_plan.batch_size, adapter_dataset=None)"]
     B --> PR["every LoopProcessor<br/>prepare_dataset(concat_size, sort, batch_size,<br/>min_length, concat_separator)"]
-    B --> E["EoRA: calibration_config.bind(..., dataset=adapter_dataset or dataset,<br/>exclude_attention_sinks=False)"]
+    B --> E["EoRA: calibration_config.bind(..., dataset=adapter_dataset or dataset,<br/>attention_sink=())"]
     style X1 fill:#ffe8e8,stroke:#cc3333
     style X2 fill:#ffe8e8,stroke:#cc3333
     style X3 fill:#ffe8e8,stroke:#cc3333
@@ -208,10 +215,10 @@ flowchart LR
 | before (`main` at `2ed6a6e4f`) | after |
 | --- | --- |
 | `quantize(calibration=None, calibration_concat_size=None, calibration_sort="desc", batch_size=1, tokenizer=None, backend=..., adapter=None, adapter_calibration_dataset=None, calibration_data_min_length=10, calibration_concat_separator=None, ..., calibration_exclude_attention_sinks=False)` (`gptqmodel/models/base.py:2095`), every argument positional-or-keyword | `quantize(calibration: Optional[CalibrationConfig] = None, *, tokenizer, backend, adapter, embed_quant_config, embed_quant_mode, checkpoint, fuse)` (`gptqmodel/models/base.py:2095`) |
-| internal `CalibrationConfig(dataset, prepare_dataset, concat_size, sort=None, concat_separator, batch_size, exclude_attention_sinks)` (`gptqmodel/looper/loop_processor.py:334`) | one public `CalibrationConfig` (`gptqmodel/quantization/config.py:261`) with `min_length` and `adapter_dataset`; `prepare_dataset` set by `bind()` (`config.py:335`) |
+| internal `CalibrationConfig(dataset, prepare_dataset, concat_size, sort=None, concat_separator, batch_size, attention_sink)` (`gptqmodel/looper/loop_processor.py:334`) | one public `CalibrationConfig` (`gptqmodel/quantization/config.py:261`) with `min_length` and `adapter_dataset`; `prepare_dataset` set by `bind()` (`config.py:335`) |
 | `BaseQModel._build_calibration_config(...)` (`base.py:2835`) assembled it from seven arguments | removed; `calibration.bind(...)` (`base.py:2851`) |
 | `partial(self.prepare_dataset, calibration_data_min_length=...)` (`base.py:2897`) | `LoopProcessor` forwards `calibration.min_length` (`gptqmodel/looper/loop_processor.py:569`) |
-| EoRA config rebuilt from `adapter_calibration_dataset` (`base.py:2945`) | `calibration_config.bind(dataset=adapter_dataset or dataset, exclude_attention_sinks=False)` (`base.py:2895`) |
+| EoRA config rebuilt from `adapter_calibration_dataset` (`base.py:2945`) | `calibration_config.bind(dataset=adapter_dataset or dataset, attention_sink=())` (`base.py:2895`) |
 | `requantize(calibration, embed_quant_config, calibration_concat_size, ...)` (`base.py:2629`) | `requantize(calibration: CalibrationConfig, *, ...)` (`base.py:2630`) |
 | `GPTQModel.adapter.generate(..., calibration_dataset, calibration_dataset_concat_size, calibration_dataset_sort=None, batch_size, tokenizer, calibration_concat_separator)` (`gptqmodel/models/auto.py:1338`) | `generate(adapter, model_id_or_path, quantized_model_id_or_path, calibration: CalibrationConfig, *, tokenizer, ...)` (`auto.py:1344`) |
 | `quantize_llama_gsq_public(..., calibration_concat_size, calibration_sort, calibration_data_min_length, calibration_concat_separator, ...)` (`gptqmodel/looper/gsq_training_model.py:661`) | `quantize_llama_gsq_public(wrapper, *, calibration, tokenizer, backend, unsupported)` |
@@ -241,7 +248,7 @@ flowchart LR
   (or `BOTH`) on a tied head raises the tied-head `NotImplementedError`.
   `requantize()` is unaffected.
 * Norm tuning (`requantize(norm=...)`) and post-quantization EoRA generation
-  reject `exclude_attention_sinks` and `adapter_dataset`, which they cannot
+  reject `attention_sink` and `adapter_dataset`, which they cannot
   apply.
 * A combined `requantize(embed_quant_mode=..., norm=...)` validates the whole
   norm half first: the calibration flags, a non-empty

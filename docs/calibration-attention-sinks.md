@@ -1,16 +1,28 @@
-# Calibration attention-sink exclusion
+# Calibration attention-sink policy
 
-`quantize(CalibrationConfig(dataset=..., exclude_attention_sinks=True))`
-removes the BOS attention-sink tokens from every calibration statistic: Hessians (GPTQ,
-GPTAQ/FOEM `H` and `dXXT`, QQQ, MACaQ, the EXL3 capture), AWQ activation
-features (token-row sample, `x_mean`, scale-search loss),
-and the token totals used for averaging and the zero-sample fallback threshold.
-The tokens still run through every forward, so later tokens keep attending to
-them.
+`CalibrationConfig.attention_sink` is a sequence of `SinkTokenPolicy` entries.
+Each policy selects one token and either drops its attended calibration rows
+(`exclude`) or keeps them with a larger GPTQ Hessian row weight (`weight`).
+`token_id=None` (the default) selects the tokenizer's BOS token: the leading
+BOS and every document-boundary BOS of concatenated calibration. An explicit
+non-negative `token_id` (for example `128009` for a model whose sink is another
+special token) selects that token wherever it is attended. An explicit
+`token_id` requires an explicit `exclude` or `weight`, because the per-model
+default exclusion below is defined for BOS only. The default config is
+`(SinkTokenPolicy(),)`, a single BOS policy that defers to the model; an empty
+sequence disables sink handling. Several policies may be listed for different
+sink tokens, but each token id may appear only once.
+
+Exclusion removes the selected attention-sink tokens from every calibration
+statistic: Hessians (GPTQ, GPTAQ/FOEM `H` and `dXXT`, QQQ, MACaQ, the EXL3
+capture), AWQ activation features (token-row sample, `x_mean`, scale-search
+loss), and the token totals used for averaging and the zero-sample fallback
+threshold. The tokens still run through every forward, so later tokens keep
+attending to them.
 
 ## Default: per model, off unless measured (#6498)
 
-`exclude_attention_sinks` defaults to `None`, which defers to the model
+`SinkTokenPolicy.exclude` defaults to `None` on the default BOS policy, which defers to the model
 definition. A definition opts in by listing quantization methods in
 `attention_sink_exclusion_methods` in its **own** class body (subclasses do not
 inherit it) and may narrow it with an `attention_sink_exclusion_applies(config)`
@@ -44,7 +56,7 @@ about 0.4-0.5 perplexity.
 
 ```mermaid
 flowchart TD
-    A["CalibrationConfig.exclude_attention_sinks"] --> B{"value"}
+    A["SinkTokenPolicy.exclude"] --> B{"value"}
     B -- "True / False" --> Z["use it"]
     B -- "None (default)" --> C{"definition's own<br/>attention_sink_exclusion_methods<br/>has the run's method?"}
     C -- no --> F["False: unchanged quantization"]
@@ -82,7 +94,7 @@ raised GPTQ wikitext-2 perplexity from 21.17 to 23.26 (issue #4459).
 
 ```mermaid
 flowchart TD
-    Q["BaseQModel.quantize(CalibrationConfig(exclude_attention_sinks=True))"] --> C["BaseQModel._quantize_with_calibration<br/>CalibrationConfig.bind(prepare_dataset)"]
+    Q["BaseQModel.quantize(CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)]))"] --> C["BaseQModel._quantize_with_calibration<br/>CalibrationConfig.bind(prepare_dataset)"]
     C --> P["LoopProcessor.__init__<br/>_compute_attention_sink_positions: per-batch [B,S] BOS positions<br/>total_calibration_tokens -= excluded"]
     P --> F["ForwardExecutor / forward_batch_worker<br/>keep_mask = normalize_seq_mask(attention_mask)"]
     F --> K["LoopProcessor.calibration_keep_mask<br/>utils.attn_mask.exclude_attention_sinks"]
@@ -121,7 +133,7 @@ flowchart LR
       B1 -. rejected .-> B3["GPTAQ / FOEM / QQQ / VPTQ / AWQ<br/>Paro / EXL3 / MACaQ / ..."]
     end
     subgraph After
-      A1["CalibrationConfig.exclude_attention_sinks"] --> A2["LoopProcessor.calibration_keep_mask<br/>drop every attended BOS"]
+      A1["SinkTokenPolicy.exclude"] --> A2["LoopProcessor.calibration_keep_mask<br/>drop every selected attended token"]
       A2 --> A3["every calibration processor hook"]
       A1 -. rejected .-> A4["VPTQ / Paro / staged GSQ"]
     end
@@ -139,7 +151,7 @@ model default turned it on); a run that resolves to off writes nothing.
   its Hessian made perplexity 4.5-4.7x worse (table below). Paro optimizes
   whole replayed layer outputs, not per-token rows, and raises too. Staged GSQ
   rejects it with its other unsupported `quantize()` arguments. The EoRA pass
-  binds a copy with `exclude_attention_sinks=False` and is unaffected; weight-only methods warn that it has
+  binds a copy with `attention_sink=()` and is unaffected; weight-only methods warn that it has
   no effect.
 * **Natively routed MoE experts** see `[routed_rows, H]` inputs whose rows
   cannot be mapped back to a sequence position, so their statistics keep the
@@ -147,12 +159,71 @@ model default turned it on); a run that resolves to off writes nothing.
   them. MoE padding zeroing (`GPTQProcessor.register_moe_root_capture_hook`)
   uses the padding-only mask so the sink token's forward is never altered.
 * **Inputs the mask wrapper cannot place** (`LoopProcessor.calibration_rows`,
-  used by QQQ, MACaQ and the EXL3 capture) lose only their BOS rows; their
+  used by QQQ, MACaQ and the EXL3 capture) lose only their selected sink rows; their
   padding rows stay, as with the option off.
 * **VLMs that expand placeholders inside the forward** produce a layer sequence
-  longer than `input_ids`. The BOS positions cannot be placed, so that batch
-  keeps its default mask (`exclude_attention_sinks` shape check).
+  longer than `input_ids`. The selected positions cannot be placed, so that batch
+  keeps its default mask (`SinkTokenPolicy.exclude` shape check).
 * **NVFP4 activation ranges** keep the sink rows: inference sees them.
+
+## Weighting the sinks instead (`weight`)
+
+`quantize(CalibrationConfig(dataset=..., attention_sink=[SinkTokenPolicy(weight=w)]))` keeps every
+attended sink-token row in the GPTQ Hessian and multiplies its contribution by `w`:
+`H = 2 X^T diag(r) X / n`, with `r = w` on the sink rows and `1` on every other
+row. `n` still counts rows, so the padding mask, the token totals and the
+zero-sample threshold do not change. The positions are the ones that
+[exclusion](#which-tokens-are-sinks) would drop.
+
+Exclusion and weighting treat the same rows in opposite directions. Every later
+token attends to the sink, so the sink's projections reach every output.
+Exclusion leaves the quantized sink outputs unconstrained; a weight `w > 1` asks
+GPTQ to keep them close to the original. This is the token-weighted layer
+objective of [RSQ](https://arxiv.org/abs/2503.01820) applied to the sink tokens;
+[IntactKV](https://arxiv.org/abs/2403.01241) shows that keeping the pivot
+tokens' KV cache lossless helps quantized models.
+
+* **Plain GPTQ only.** `resolve_calibration_attention_sinks` raises a
+  `ValueError` for any other method (ADMM-Q and TWLA included), a weight-only
+  run and staged GSQ. A GPTQ run with GPTAQ, FOEM, JointQ, G2PTQ or MoEQuant
+  AGQ raises too: the option is validated for the plain GPTQ Hessian only.
+* **Not with exclusion on the same policy.** `exclude=True` and a weight on
+  one `SinkTokenPolicy` raise a `ValueError`. A weight resolves the model
+  default (`None`) to `False`, so the Llama 3 default exclusion is off for that
+  token. Different policies may mix exclusion and weighting for different
+  tokens.
+* **Every row-aligned capture is weighted.** A batch without padding gets an
+  all-`True` keep mask over its grid, so `[B, S, H]` inputs, flattened
+  `[B*S, H]` rows (all-expert MoE bypass, shared experts) and MLA latents get
+  the same weights as in a padded batch.
+* **Rows that cannot be placed keep weight 1**: natively routed MoE expert rows
+  (one warning per run), embedding captures and VLM batches whose layer
+  sequence is longer than `input_ids`. With `desc_act=True` the sink-row norm
+  cap applies first.
+* **Provenance.** The checkpoint records `meta.calibration_exclude_attention_sinks`
+  when any policy excludes, and `meta.calibration_attention_sink_policies` (a
+  list of `token_id`/`exclude`/`weight` entries) for policies with an explicit
+  `token_id` or `weight`.
+
+```mermaid
+flowchart TD
+    A["SinkTokenPolicy(weight=w)"] --> B{"__post_init__: finite, > 0, not bool,<br/>exclude is not True?"}
+    B -- no --> X1["TypeError / ValueError"]
+    B -- yes --> C{"resolve_calibration_attention_sinks:<br/>calibrated METHOD.GPTQ, not staged GSQ?"}
+    C -- no --> X2["ValueError"]
+    C -- yes --> D["exclude: None resolves to False"]
+    D --> E{"processor.supports_attention_sink_weight?<br/>(GPTQProcessor only; not MoEQuant AGQ)"}
+    E -- no --> X3["ValueError at construction"]
+    E -- yes --> P{"GPTQProcessor.preprocess:<br/>task is plain GPTQ?"}
+    P -- no --> X4["ValueError (GPTAQ, FOEM, JointQ)"]
+    P -- yes --> F["LoopProcessor.calibration_row_weights(batch)<br/>[B, S]: w at weighted token rows, 1 elsewhere"]
+    F --> K["LoopProcessor.calibration_keep_mask:<br/>no padding mask: all-True grid mask"]
+    K --> G{"GPTQProcessor._sink_row_weights:<br/>grid matches the keep mask?"}
+    G -- "no, or routed experts" --> W1["weight 1 (routed experts: one warning)"]
+    G -- yes --> I["GPTQ.add_batch(row_weights=r)<br/>H = 2 X^T diag(r) X / n"]
+    classDef fail fill:#fde2e2,stroke:#b42318,color:#000
+    class X1,X2,X3,X4 fail
+```
 
 ## Measured effect
 

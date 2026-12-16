@@ -521,6 +521,7 @@ from .quantization import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     RTNConfig,
+    SinkTokenPolicy,
     SINQConfig,
     TelemetryConfig,
     TetraConfig,

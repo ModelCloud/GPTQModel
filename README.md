@@ -53,7 +53,7 @@
 
 - **New quantizers:** [SINQ](docs/sinq.md) (calibration-free, or calibrated A-SINQ with `SINQConfig(awq=True)`; NF4/NF3 codebooks and opt-in 2D tiling), [TWLA](docs/twla.md) ternary weights with optional low-bit activations, [Tetra](docs/tetra.md) 2-bit Leech-lattice blocks, [NVFP4](docs/nvfp4.md) weight-only with Schur Replay, an [OSTQuant](docs/ostquant.md) W4A16 stage, [JointQ](docs/jointq.md), [ADMM-Q](docs/admmq.md), [MoEQuant](docs/moequant.md) EBSS/AGQ calibration for MoE models, [G2PTQ](docs/g2ptq.md), [LeapQuant](docs/leapquant.md) recurrent-state quantization, and [CPTC](docs/cptc.md) trellis coding with two-sided YAQA calibration.
 - **New `package()` API:** `gptqmodel.package(PackageConfig)` converts a quantized checkpoint into a single-file runtime container and is the long-term replacement for export. Its first target, `GGUFPackageConfig`, writes a llama.cpp `.gguf` byte-exactly, with no re-quantization ([GGUF packaging](docs/gguf-package.md)).
-- **Calibration accuracy:** `CalibrationConfig.exclude_attention_sinks` now defaults to `None`, so each model decides. Llama 3 models exclude the BOS attention sink for GPTQ and QQQ by default. On Llama-3.2-1B this takes default QQQ from unusable (perplexity 135) to 10.9 ([attention sinks](docs/calibration-attention-sinks.md)).
+- **Calibration accuracy:** `SinkTokenPolicy.exclude` (in `CalibrationConfig.attention_sink`) defaults to `None`, so each model decides. Llama 3 models exclude the BOS attention sink for GPTQ and QQQ by default. On Llama-3.2-1B this takes default QQQ from unusable (perplexity 135) to 10.9 ([attention sinks](docs/calibration-attention-sinks.md)).
 - **Calibration memory:** `CalibrationConfig(spill_path=...)` streams the layer-to-layer calibration activations to disk instead of RAM or VRAM, for every quantization method ([spilling layer inputs](docs/calibration-config.md#spilling-layer-inputs-to-disk)).
 - **Checkpoints:** Quantization runs can [resume at subset granularity](docs/looper-checkpoint-redesign.md), and resume validates the packed tensor schema. Interrupted and resumed GPTQ/AWQ runs produce bit-identical checkpoints. `model.save(..., split_by="layer")` is re-enabled and writes one directory per decoder layer; SGLang cannot load that layout yet, so save with `split_by=None` for SGLang ([per-layer save](docs/quantization-guide.md)).
 - **Inference:** New [TurboQuant](docs/turboquant.md) runtime KV-cache quantization for softmax attention (no checkpoint change). New [Humming](docs/humming.md) CUDA GEMM backend, a native BF16 epilogue for QQQ W4A8, and a retuned portable W4A8 GEMM. Whole-model `cpu>`/`disk>` placement keeps weights off the accelerator, tied embeddings stay with the output head under an explicit placement, and FNUZ FP8 checkpoints load. AWQ GEMV_FAST checkpoints dequantize much faster on ROCm.
@@ -588,7 +588,7 @@ model.save("Qwen3-0.6B-GPTQ-4bit")
 
 `quantize()` takes every calibration choice in one `CalibrationConfig`: `dataset`,
 `concat_size`, `sort` (`"desc"`), `batch_size` (`1`), `min_length` (`10`),
-`concat_separator`, `exclude_attention_sinks` (`None`: per-model default, on for Llama 3 GPTQ and QQQ), the EoRA
+`concat_separator`, `attention_sink` (`[SinkTokenPolicy()]`: per-model default, on for Llama 3 GPTQ and QQQ; or `[SinkTokenPolicy(weight=...)]` to weight the sink rows in GPTQ), the EoRA
 `adapter_dataset` and `spill_path`, which streams layer inputs to disk for every method. See
 [the calibration API](https://github.com/ModelCloud/GPTQModel/blob/main/docs/calibration-config.md).
 

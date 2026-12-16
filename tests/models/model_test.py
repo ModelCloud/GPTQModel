@@ -125,7 +125,7 @@ except Exception:  # pragma: no cover - availability check
     def is_flash_attn_2_available():  # type: ignore
         return False
 
-from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, SinkTokenPolicy  # noqa: E402
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
@@ -362,7 +362,7 @@ class ModelTest(unittest.TestCase):
     DYNAMIC = None
     HESSIAN_CHUNK_SIZE = None
     # Calibration opt-in (#4393): drop every attended BOS attention-sink token from every
-    # processor's calibration statistics via `quantize(calibration_exclude_attention_sinks=...)`.
+    # processor's calibration statistics via `CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`.
     EXCLUDE_ATTENTION_SINKS = False
     WEIGHT_ONLY = None
     BNB_FORMAT = None
@@ -1864,7 +1864,7 @@ class ModelTest(unittest.TestCase):
                         concat_separator=self.DATASET_CONCAT_SEPARATOR,
                         sort=self.DATASET_SORT,
                         batch_size=batch_size,
-                        exclude_attention_sinks=self.EXCLUDE_ATTENTION_SINKS,
+                        attention_sink=[SinkTokenPolicy(exclude=self.EXCLUDE_ATTENTION_SINKS)],
                     ),
                     backend=self.QUANT_BACKEND,
                 )

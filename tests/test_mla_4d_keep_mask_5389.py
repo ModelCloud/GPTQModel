@@ -8,7 +8,7 @@ hook matched a keep mask by its leading dims, so ``shape[:2]`` was ``(B, 1)``
 and the masked path never ran: at ``batch_size > 1`` the padded positions of
 the whole layer landed in that one projection's sample (46% of it on
 DeepSeek-V2-Lite with unsorted calibration), while ``q_proj``/``o_proj``/...
-saw only real rows. ``exclude_attention_sinks`` was ignored there too.
+saw only real rows. ``SinkTokenPolicy.exclude`` was ignored there too.
 
 #5343 fixed only the ``.t()`` crash in GPTAQ/FOEM/QQQ. The masking predicates
 are shared by GPTQ, the GPTAQ/FOEM native side, AWQ, QQQ, MACaQ, EXL3 and the
@@ -141,7 +141,7 @@ def test_calibration_rows_mask_a_single_head_capture():
     no_padding = torch.ones(BATCH, SEQ, dtype=torch.bool)
     sink_mask = no_padding.clone()
     sink_mask[:, 0] = False
-    # `exclude_attention_sinks` on: the calibration mask is the padding mask
+    # `SinkTokenPolicy.exclude` on: the calibration mask is the padding mask
     # minus the sink positions.
     processor._mask_tls.value = sink_mask
     processor._mask_tls.padding_value = no_padding

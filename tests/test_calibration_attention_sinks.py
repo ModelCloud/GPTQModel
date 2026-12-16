@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""`CalibrationConfig.exclude_attention_sinks` (issue #4393).
+"""`SinkTokenPolicy.exclude` (issue #4393).
 
 Every BOS token is an attention sink whose activation norm can dwarf the text
 tokens (Llama-3.2-1B: ~500-1100 vs ~1.8 at ``layers.1.mlp.down_proj``), so a
@@ -55,6 +55,7 @@ from gptqmodel.quantization.config import (
     ParoConfig,
     QQQConfig,
     QuantizeConfig,
+    SinkTokenPolicy,
     TetraConfig,
     VPTQConfig,
 )
@@ -116,7 +117,7 @@ def _flagged_processor(cls, *, exclude: bool = True, **attrs):
     """A processor of ``cls`` whose sink flags come from the shared helper."""
 
     processor = object.__new__(cls)
-    processor.calibration = CalibrationConfig(exclude_attention_sinks=exclude)
+    processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=exclude)])
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
     processor.attention_sink_positions = (
@@ -247,7 +248,7 @@ def _loop_processor(*, exclude: bool, bos_token_id=BOS, dataset=None) -> _Proces
     return _Processor(
         tokenizer=SimpleNamespace(bos_token_id=bos_token_id),
         qcfg=QuantizeConfig(bits=4, group_size=8),
-        calibration=CalibrationConfig(dataset=dataset, exclude_attention_sinks=exclude).bind(_identity_prepare),
+        calibration=CalibrationConfig(dataset=dataset, attention_sink=[SinkTokenPolicy(exclude=exclude)]).bind(_identity_prepare),
     )
 
 
@@ -322,8 +323,8 @@ def test_set_processor_mask_keeps_padding_separate():
 
 
 def test_calibration_config_rejects_non_bool():
-    with pytest.raises(TypeError, match="exclude_attention_sinks"):
-        CalibrationConfig(exclude_attention_sinks=1)
+    with pytest.raises(TypeError, match="exclude"):
+        SinkTokenPolicy(exclude=1)
 
 
 # --------------------------------------------------------------------------
@@ -383,7 +384,7 @@ def test_gptaq_foem_hessian_and_dxxt_use_the_retained_rows(kind):
     x_quant = x_native + 0.01 * torch.randn_like(x_native)
 
     native = NativeProcessor(tokenizer=SimpleNamespace(bos_token_id=BOS), qcfg=qcfg,
-                             calibration=CalibrationConfig(exclude_attention_sinks=True))
+                             calibration=CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)]))
     native.attention_sink_positions = native._compute_attention_sink_positions(
         [{"input_ids": _batch()[0], "attention_mask": _batch()[1]}], BOS
     )[0]
@@ -733,7 +734,7 @@ def test_real_llama_bos_rows_are_excluded_after_the_dataset_is_released():
     processor = GPTQProcessor(
         tokenizer=tokenizer,
         qcfg=qcfg,
-        calibration=CalibrationConfig(dataset=dataset, exclude_attention_sinks=True).bind(_identity_prepare),
+        calibration=CalibrationConfig(dataset=dataset, attention_sink=[SinkTokenPolicy(exclude=True)]).bind(_identity_prepare),
     )
     attended = sum(int(row["attention_mask"].sum()) for row in dataset)
     assert processor.total_calibration_tokens == attended - 3
@@ -799,11 +800,11 @@ def test_gptq_config_no_longer_accepts_the_option():
 def test_methods_that_cannot_use_the_option_reject_it(cls):
     kwargs = {"gptq_model": None, "model": None} if cls is ParoProcessor else {}
     qcfg = VPTQConfig() if cls is VPTQProcessor else QuantizeConfig(method="paro", bits=4, group_size=128)
-    with pytest.raises(ValueError, match=r"CalibrationConfig\.exclude_attention_sinks"):
+    with pytest.raises(ValueError, match=r"SinkTokenPolicy\.exclude"):
         cls(
             tokenizer=SimpleNamespace(bos_token_id=BOS),
             qcfg=qcfg,
-            calibration=CalibrationConfig(exclude_attention_sinks=True),
+            calibration=CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)]),
             **kwargs,
         )
 
@@ -816,9 +817,9 @@ def test_calibration_config_carries_the_sink_option():
     parameters = inspect.signature(BaseQModel.quantize).parameters
     assert "calibration_exclude_attention_sinks" not in parameters
     assert "CalibrationConfig" in str(parameters["calibration"].annotation)
-    assert CalibrationConfig().exclude_attention_sinks is None  # model default (#6498)
-    config = CalibrationConfig(exclude_attention_sinks=True).bind(_identity_prepare, batch_size=2)
-    assert config.exclude_attention_sinks is True
+    assert CalibrationConfig().attention_sink[0].exclude is None  # model default (#6498)
+    config = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)]).bind(_identity_prepare, batch_size=2)
+    assert config.attention_sink[0].exclude is True
     assert config.batch_size == 2
 
 
@@ -826,7 +827,7 @@ def test_rejects_a_per_module_sink_rule():
     from gptqmodel.models.base import BaseQModel
 
     # Construction rejects the rule, before any module is matched.
-    with pytest.raises(ValueError, match=r"CalibrationConfig\(exclude_attention_sinks=True\)"):
+    with pytest.raises(ValueError, match=r"CalibrationConfig\(attention_sink=\[SinkTokenPolicy\(exclude=True\)\]\)"):
         GPTQConfig(
             bits=4,
             group_size=128,
@@ -837,7 +838,7 @@ def test_rejects_a_per_module_sink_rule():
     model = object.__new__(BaseQModel)
     model.quantize_config = GPTQConfig(bits=4, group_size=128)
     model.quantize_config.dynamic = {r"+:.*down_proj.*": {"exclude_attention_sinks": True}}
-    with pytest.raises(ValueError, match=r"CalibrationConfig\(exclude_attention_sinks=True\)"):
+    with pytest.raises(ValueError, match=r"CalibrationConfig\(attention_sink=\[SinkTokenPolicy\(exclude=True\)\]\)"):
         model.quantize()
 
 

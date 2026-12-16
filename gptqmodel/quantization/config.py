@@ -14,7 +14,7 @@ import threading
 import weakref
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 from functools import total_ordering
@@ -129,9 +129,12 @@ META_FIELD_TRUE_SEQUENTIAL = "true_sequential"
 META_FIELD_MSE = "mse"
 META_FIELD_ACT_GROUP_AWARE = "act_group_aware"
 
-# Provenance of `CalibrationConfig(exclude_attention_sinks=True)`. Written
-# only when the option was on, so a default run's config stays byte-identical.
+# Provenance of an excluding `SinkTokenPolicy`. Written only when the
+# option was on, so a default run's config stays byte-identical.
 META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS = "calibration_exclude_attention_sinks"
+# Provenance of non-default `CalibrationConfig.attention_sink` entries (explicit
+# `token_id` or `weight`), written only when one was set.
+META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES = "calibration_attention_sink_policies"
 
 META_FIELD_GPTAQ_ENABLED = "gptaq"
 
@@ -410,6 +413,94 @@ def _require_optional_positive_int(name: str, value: Any) -> None:
 
 
 @dataclass(frozen=True)
+class SinkTokenPolicy:
+    """One attention-sink token selection and what to do with its rows.
+
+    ``token_id=None`` selects the tokenizer's BOS token (the leading BOS and
+    each document-boundary BOS of concatenated calibration; issue #4393).
+    Tokenizers without a BOS token then have no default sink. Any other
+    non-negative token id selects that token wherever it is attended.
+
+    ``exclude``: drop the selected token's rows from every calibration
+    statistic (``True``), keep them (``False``), or defer to the model
+    definition (``None``). Only the default BOS policy (``token_id=None``)
+    may defer; an explicit token id requires ``exclude=True``/``False`` or a
+    ``weight``.
+
+    ``weight``: keep the selected rows in the plain GPTQ Hessian at this row
+    weight instead of 1. ``None`` leaves them at weight 1. Must be finite and
+    positive, and cannot be combined with ``exclude=True``. With a weight set,
+    ``exclude=None`` resolves to ``False``.
+    """
+
+    token_id: Optional[int] = None
+    exclude: Optional[bool] = None
+    weight: Optional[float] = None
+
+    def __post_init__(self):
+        # Strict, like `QuantizeConfig._validate_bool_fields` (#4668):
+        # `bool("False")` would silently turn the option on.
+        if self.token_id is not None:
+            if isinstance(self.token_id, bool) or not isinstance(self.token_id, int):
+                raise TypeError(
+                    "SinkTokenPolicy.token_id must be an int or None, "
+                    f"got {type(self.token_id).__name__} ({self.token_id!r})."
+                )
+            if self.token_id < 0:
+                raise ValueError(f"SinkTokenPolicy.token_id must be non-negative, got {self.token_id}.")
+        if self.exclude is not None and not isinstance(self.exclude, bool):
+            raise TypeError(
+                "SinkTokenPolicy.exclude must be a bool or None, "
+                f"got {type(self.exclude).__name__} ({self.exclude!r})."
+            )
+        if self.weight is not None:
+            weight = self.weight
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+                raise TypeError(
+                    "SinkTokenPolicy.weight must be a float or None, "
+                    f"got {type(weight).__name__} ({weight!r})."
+                )
+            if not math.isfinite(weight) or weight <= 0:
+                raise ValueError(f"SinkTokenPolicy.weight must be finite and positive, got {weight!r}.")
+            object.__setattr__(self, "weight", float(weight))
+            if self.exclude:
+                raise ValueError(
+                    "SinkTokenPolicy.weight cannot be combined with "
+                    "SinkTokenPolicy.exclude=True: the exclusion drops the rows the weight applies to."
+                )
+        if self.token_id is not None and self.exclude is None and self.weight is None:
+            raise ValueError(
+                "SinkTokenPolicy with an explicit token_id requires exclude or weight."
+            )
+
+
+def _normalize_sink_policies(raw) -> Tuple["SinkTokenPolicy", ...]:
+    """Validate ``CalibrationConfig.attention_sink`` into a tuple of policies."""
+
+    if isinstance(raw, SinkTokenPolicy):
+        raw = (raw,)
+    elif isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise TypeError(
+            "CalibrationConfig.attention_sink must be a sequence of SinkTokenPolicy, "
+            f"got {type(raw).__name__}."
+        )
+    policies = tuple(raw)
+    seen = set()
+    for policy in policies:
+        if not isinstance(policy, SinkTokenPolicy):
+            raise TypeError(
+                "CalibrationConfig.attention_sink entries must be SinkTokenPolicy, "
+                f"got {type(policy).__name__}."
+            )
+        if policy.token_id in seen:
+            raise ValueError(
+                "CalibrationConfig.attention_sink has more than one policy for "
+                f"token_id={policy.token_id!r}."
+            )
+        seen.add(policy.token_id)
+    return policies
+
+@dataclass(frozen=True)
 class CalibrationConfig:
     """Calibration data and preparation policy for ``quantize()``/``requantize()``.
 
@@ -435,19 +526,11 @@ class CalibrationConfig:
     min_length: int = 10
     # Text inserted between samples joined by ``concat_size``.
     concat_separator: Optional[str] = None
-    # Drop attention-sink tokens (every attended BOS token: the leading one
-    # and each document-boundary BOS of concatenated calibration) from every
-    # calibration statistic (issue #4393). Tokenizers without a BOS token have
-    # no sink to drop, so nothing changes for them (issue #4459). The tokens
-    # still run through the forward, so later tokens keep attending to them;
-    # only the per-token rows each processor accumulates (Hessians, AWQ
-    # features, sample counts) skip them. Applied once, by
-    # ``LoopProcessor.calibration_keep_mask``.
-    #
-    # ``None`` (default) defers to the model definition: off for every model
-    # unless its definition opts in for the quantization method (Llama + GPTQ,
-    # issue #6498). ``True`` / ``False`` always win over the model default.
-    exclude_attention_sinks: Optional[bool] = None
+    # Attention-sink row policies: each selects a token (``None`` = tokenizer
+    # BOS) and drops its calibration rows or weights them in the GPTQ Hessian.
+    # The default defers BOS handling to the model definition (issue #6498);
+    # an empty sequence disables sink handling.
+    attention_sink: Tuple[SinkTokenPolicy, ...] = (SinkTokenPolicy(),)
     # EoRA adapter samples, prepared with this same policy. ``None`` reuses
     # ``dataset``. Only valid with a ``Lora`` adapter.
     adapter_dataset: Any = None
@@ -495,13 +578,9 @@ class CalibrationConfig:
                 "CalibrationConfig.concat_separator must be a str or None, "
                 f"got {type(self.concat_separator).__name__}."
             )
-        # Strict, like `QuantizeConfig._validate_bool_fields` (#4668):
-        # `bool("False")` would silently turn the option on.
-        if self.exclude_attention_sinks is not None and not isinstance(self.exclude_attention_sinks, bool):
-            raise TypeError(
-                "CalibrationConfig.exclude_attention_sinks must be a bool or None, "
-                f"got {type(self.exclude_attention_sinks).__name__} ({self.exclude_attention_sinks!r})."
-            )
+        object.__setattr__(
+            self, "attention_sink", _normalize_sink_policies(self.attention_sink)
+        )
         if self.spill_path is not None and not isinstance(self.spill_path, (str, os.PathLike)):
             raise TypeError(
                 "CalibrationConfig.spill_path must be a path or None, "
@@ -520,6 +599,16 @@ class CalibrationConfig:
         bound = replace(self, **changes)
         object.__setattr__(bound, "prepare_dataset", prepare_dataset)
         return bound
+
+    @property
+    def has_attention_sink_exclusion(self) -> bool:
+        """Whether any attention-sink policy drops its selected rows."""
+        return any(policy.exclude for policy in self.attention_sink)
+
+    @property
+    def has_attention_sink_weight(self) -> bool:
+        """Whether any attention-sink policy weights its selected rows."""
+        return any(policy.weight is not None for policy in self.attention_sink)
 
 
 class NormType(str, Enum):
@@ -5663,7 +5752,8 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
         # option that does apply it (#4393).
         raise ValueError(
             f"{owner.__class__.__name__}: `dynamic['{layer_name}'].exclude_attention_sinks` is "
-            "not a per-module option; use `CalibrationConfig(exclude_attention_sinks=True)`."
+            "not a per-module option; use "
+            "`CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`."
         )
     if "moequant" in layer_dict:
         raise ValueError(
@@ -8891,8 +8981,9 @@ class GPTQConfig(PreProcessorConfig):
                 "channels are ordered first and their quantization error saturates the columns correlated "
                 "with them (issue #4742). A row-norm cap on the Hessian is applied by default for this "
                 "case (`HessianConfig.sink_row_cap_median_multiple`); consider "
-                "`CalibrationConfig(exclude_attention_sinks=True)` as well, and validate the checkpoint "
-                "before shipping it. Set `act_group_aware=False` explicitly to silence this warning."
+                "`CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])` as well, and "
+                "validate the checkpoint before shipping it. Set `act_group_aware=False` explicitly "
+                "to silence this warning."
             )
             self.act_group_aware = False
 

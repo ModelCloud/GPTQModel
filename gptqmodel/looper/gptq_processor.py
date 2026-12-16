@@ -186,6 +186,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
     reuses_native_capture = True
     offloads_finalized_modules = True
     preprocess_receives_loop_fallback = True
+    supports_attention_sink_weight = True
 
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
@@ -233,6 +234,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             from ..utils.moe_affinity import MoEAffinityCapture
 
             self._moe_affinity = MoEAffinityCapture()
+            if calibration.has_attention_sink_weight:
+                raise ValueError(
+                    "Weighted SinkTokenPolicy cannot be combined with MoEQuant AGQ, "
+                    "which sets its own calibration row weights."
+                )
+        self._routed_sink_weight_warned = False
 
     @staticmethod
     def _activation_key(name: str, module: torch.nn.Module | None = None) -> str:
@@ -398,6 +405,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         else:
             tmp = GPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
             tmp.fallback = qcfg_clone.fallback
+        if self.calibration.has_attention_sink_weight and type(tmp) is not GPTQ:
+            raise ValueError(
+                "Weighted SinkTokenPolicy applies to plain GPTQ only; "
+                f"`{module.full_name}` resolves to {type(tmp).__name__}."
+            )
 
         # Percentage fallback thresholds resolve against the calibration token
         # count for every selector. GPTAQ and FOEM inherited the GPTQ default
@@ -624,6 +636,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 and keep_mask.shape[:2] == inp_tensor.shape[:2]
             ):
                 out_tensor = out if torch.is_tensor(out) else None
+                sink_weights = (
+                    self._sink_row_weights(batch_idx, keep_mask.shape, inp_tensor.device)
+                    if inp_tensor.dim() == 3
+                    else None
+                )
                 # Keep per-sample boundaries here so batched calibration
                 # accumulates GPTQ stats with the same semantics as batch_size=1.
                 mask_tls = getattr(self, "_mask_tls", None)
@@ -646,7 +663,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                         ].contiguous()
                     else:
                         sample_out = out
-                    g.add_batch(sample_inp.data, _capture_payload(sample_out), batch_index=batch_idx)  # noqa: F821
+                    # Without sink weights the call stays exactly the unweighted one.
+                    weighted = {} if sink_weights is None else {"row_weights": sink_weights[sample_index][input_keep]}
+                    g.add_batch(sample_inp.data, _capture_payload(sample_out), batch_index=batch_idx, **weighted)  # noqa: F821
             elif (
                 torch.is_tensor(inp_tensor)
                 and torch.is_tensor(keep_mask)
@@ -676,6 +695,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 if sample_has_tokens is None:
                     sample_has_tokens = keep_mask.any(dim=1).tolist()
                 seq_len = int(keep_mask.shape[1])
+                sink_weights = self._sink_row_weights(batch_idx, keep_mask.shape, inp_tensor.device)
                 for sample_index, has_tokens in enumerate(sample_has_tokens):
                     if not has_tokens:
                         continue
@@ -686,10 +706,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                         sample_out = out_rows[start:start + seq_len][sample_keep].contiguous()
                     else:
                         sample_out = out
+                    weighted = {} if sink_weights is None else {"row_weights": sink_weights[sample_index][sample_keep]}
                     g.add_batch(
                         sample_inp.data,
                         _capture_payload(sample_out),
                         batch_index=batch_idx,
+                        **weighted,
                     )  # noqa: F821
             elif (
                 torch.is_tensor(inp_tensor)
@@ -706,6 +728,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 # padding-only expert never reaches GPTQ with a zero Hessian
                 # (which would let ``_neutralize_dead_columns`` zero its whole
                 # weight), and so `nsamples` counts only real calibration rows.
+                self._warn_routed_sink_weight(name)
                 mask_tls = getattr(self, "_mask_tls", None)
                 padding_present = getattr(mask_tls, "mask_has_padding", None)
                 if padding_present is None:
@@ -740,6 +763,38 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 )  # noqa: F821
             del inp, out
         return tmp
+
+    def _sink_row_weights(self, batch_index, grid_shape, device) -> Optional[torch.Tensor]:
+        """Return this batch's ``[B, S]`` attention-sink row weights on ``device``, or ``None``.
+
+        ``None`` when ``CalibrationConfig.has_attention_sink_weight`` is off, the batch has no
+        BOS token, or the keep-mask grid does not match the calibration rows
+        (for example a VLM whose forward expands image placeholders); such
+        batches keep weight 1, as ``SinkTokenPolicy(exclude=False)`` keeps
+        their rows. The weights are indexed with the same row mask as the
+        captured rows.
+        """
+
+        weights = self.calibration_row_weights(batch_index)
+        if weights is None or tuple(weights.shape) != tuple(grid_shape):
+            return None
+        return weights.to(device=device)
+
+    def _warn_routed_sink_weight(self, name: str) -> None:
+        """Warn once that natively routed expert rows keep weight 1."""
+
+        calibration = getattr(self, "calibration", None)
+        if (
+            calibration is None
+            or not calibration.has_attention_sink_weight
+            or getattr(self, "_routed_sink_weight_warned", False)
+        ):
+            return
+        self._routed_sink_weight_warned = True
+        log.warn(
+            "Calibration: Weighted SinkTokenPolicy does not reach natively routed experts such as "
+            f"`{name}`: their rows are not token positions, so they keep weight 1."
+        )
 
     def register_moe_root_capture_hook(self, moe_block: Module, moe_block_name: str, handles: List[Any]) -> bool:
         """Zero calibration padding rows on the MoE block input.

@@ -5,8 +5,8 @@
 GPTQ on Llama-3.2-1B lost the whole model to the BOS attention sink in layer 0
 ``down_proj`` (wikitext2 PPL 53.9 vs 15.0 with the BOS token excluded). The
 exclusion is not a safe global default (it must not change other models), so
-``CalibrationConfig.exclude_attention_sinks=None`` resolves to the model
-definition's own opt-in, and an explicit ``True`` / ``False`` always wins.
+``SinkTokenPolicy.exclude=None`` resolves to the model definition's own
+opt-in, and an explicit ``True`` / ``False`` always wins.
 """
 
 from types import SimpleNamespace
@@ -16,27 +16,35 @@ import pytest
 from gptqmodel.models.base import BaseQModel, resolve_calibration_attention_sinks
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
-from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, GPTQConfig, QQQConfig, RTNConfig
+from gptqmodel.quantization.config import (
+    AWQConfig,
+    CalibrationConfig,
+    GPTQConfig,
+    QQQConfig,
+    RTNConfig,
+    SinkTokenPolicy,
+)
 
 
 LLAMA3 = SimpleNamespace(rope_parameters={"rope_type": "llama3", "factor": 32.0})
 LLAMA2 = SimpleNamespace(rope_parameters={"rope_type": "default"})  # TinyLlama, Llama 2
 
 
-def _resolved(model_cls, quantize_config, model_config=LLAMA3, **calibration):
+def _resolved(model_cls, quantize_config, model_config=LLAMA3, **sink):
+    calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(**sink)])
     return resolve_calibration_attention_sinks(
-        model_cls, quantize_config, CalibrationConfig(**calibration), model_config
-    ).exclude_attention_sinks
+        model_cls, quantize_config, calibration, model_config
+    ).attention_sink[0].exclude
 
 
 def test_default_is_deferred_to_the_model():
-    assert CalibrationConfig().exclude_attention_sinks is None
+    assert CalibrationConfig().attention_sink[0].exclude is None
 
 
 @pytest.mark.parametrize("value", ["False", 0, 1])
 def test_non_bool_values_are_still_rejected(value):
     with pytest.raises(TypeError, match="bool or None"):
-        CalibrationConfig(exclude_attention_sinks=value)
+        SinkTokenPolicy(exclude=value)
 
 
 def test_llama3_gptq_excludes_attention_sinks_by_default():
@@ -81,5 +89,5 @@ def test_weight_only_runs_resolve_to_false():
 
 @pytest.mark.parametrize("explicit", [True, False])
 def test_an_explicit_value_always_wins(explicit):
-    assert _resolved(LlamaQModel, GPTQConfig(bits=4, group_size=128), exclude_attention_sinks=explicit) is explicit
-    assert _resolved(Qwen2QModel, GPTQConfig(bits=4, group_size=128), exclude_attention_sinks=explicit) is explicit
+    assert _resolved(LlamaQModel, GPTQConfig(bits=4, group_size=128), exclude=explicit) is explicit
+    assert _resolved(Qwen2QModel, GPTQConfig(bits=4, group_size=128), exclude=explicit) is explicit

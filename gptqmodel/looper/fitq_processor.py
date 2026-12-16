@@ -48,9 +48,9 @@ class FITQProcessor(SharedInputCaptureProcessor):
         forward: Optional[ForwardConfig] = None,
         calculate_w_wq_diff: bool = False,
     ):
-        if calibration is not None and calibration.exclude_attention_sinks:
+        if calibration is not None and calibration.has_attention_sink_exclusion:
             raise ValueError(
-                "FITQ does not support `CalibrationConfig.exclude_attention_sinks`; leave it False."
+                "FITQ does not support `SinkTokenPolicy.exclude`; leave it False."
             )
         super().__init__(
             tokenizer=tokenizer,

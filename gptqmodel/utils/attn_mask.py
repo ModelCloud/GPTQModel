@@ -272,6 +272,62 @@ def calibration_row_keep(input_ids, attention_mask=None) -> tuple[torch.Tensor, 
     return ids, keep
 
 
+def tokenizer_bos_token_id(tokenizer) -> int | None:
+    """Return the tokenizer's BOS id, or ``None`` when it defines none."""
+
+    for candidate in (tokenizer, getattr(tokenizer, "tokenizer", None)):
+        if candidate is None:
+            continue
+        bos_token_id = getattr(candidate, "bos_token_id", None)
+        if isinstance(bos_token_id, int) and not isinstance(bos_token_id, bool):
+            return bos_token_id
+    return None
+
+
+def resolve_sink_token_id(tokenizer, token_id: int | None) -> int | None:
+    """Resolve a policy's ``token_id`` (``None`` = tokenizer BOS) to a token id."""
+
+    if token_id is not None:
+        return token_id
+    return tokenizer_bos_token_id(tokenizer)
+
+
+def sink_token_positions(
+    input_ids,
+    attention_mask=None,
+    token_ids=None,
+) -> torch.Tensor | None:
+    """Return the ``[B, S]`` attended positions whose token is in ``token_ids``.
+
+    A selected token is treated as an attention sink wherever it appears: at
+    the start of a row and at every document boundary of a concatenated
+    calibration window. ``None`` means there is none to act on (no token ids
+    selected, or no attended position holds one).
+    """
+
+    if token_ids is None:
+        return None
+    if isinstance(token_ids, int):
+        token_ids = (token_ids,)
+    selected = tuple(int(token_id) for token_id in token_ids)
+    if not selected:
+        return None
+    row = calibration_row_keep(input_ids, attention_mask)
+    if row is None:
+        return None
+    ids, keep = row
+    if len(selected) == 1:
+        positions = (ids == selected[0]) & keep
+    else:
+        matches = torch.zeros(ids.shape, dtype=torch.bool, device=ids.device)
+        for token_id in selected:
+            matches |= ids == token_id
+        positions = matches & keep
+    if not bool(positions.any()):
+        return None
+    return positions.cpu()
+
+
 def bos_token_positions(
     input_ids,
     attention_mask=None,
@@ -287,14 +343,7 @@ def bos_token_positions(
 
     if bos_token_id is None:
         return None
-    row = calibration_row_keep(input_ids, attention_mask)
-    if row is None:
-        return None
-    ids, keep = row
-    positions = (ids == int(bos_token_id)) & keep
-    if not bool(positions.any()):
-        return None
-    return positions.cpu()
+    return sink_token_positions(input_ids, attention_mask, (bos_token_id,))
 
 
 def exclude_attention_sinks(

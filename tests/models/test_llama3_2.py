@@ -26,7 +26,7 @@ class TestLlama3_2(ModelTest):
     EVAL_BATCH_SIZE = 64
     DATASET_CONCAT_SIZE = 2048
     # Every calibration document's BOS token is an attention sink (#4393); exclude them from the
-    # calibration statistics via `quantize(calibration_exclude_attention_sinks=True)`. Most
+    # calibration statistics via `CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`. Most
     # concatenated windows start mid-document, so only the document-boundary BOS tokens go.
     EXCLUDE_ATTENTION_SINKS = True
     EVAL_TASKS_SLOW = {

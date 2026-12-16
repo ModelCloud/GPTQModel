@@ -2424,7 +2424,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         A masked capture is shared too: the cached host copy is the masked
         result, and the key carries the identity of the active keep-mask, which
         the looper binds once per calibration batch. Before
-        ``CalibrationConfig.exclude_attention_sinks`` only padded batches had a
+        ``SinkTokenPolicy.exclude`` only padded batches had a
         mask; with it every batch does, and refusing to share would copy each
         q/k/v and gate/up activation once per sibling. Calibration runs under
         ``inference_mode``, so the captured tensor
@@ -2719,7 +2719,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             return cached[1]
         masks = getattr(cache, "attention_masks", None) or []
         exclude_sinks = bool(
-            getattr(getattr(self, "calibration", None), "exclude_attention_sinks", False)
+            getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
         )
         lengths = []
         for b, batch_inputs in enumerate(layer_inputs):
@@ -3338,7 +3338,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         attended), and ``form`` is the captured mask's form. ``None`` means the
         cached mask does not describe exactly these rows.
 
-        ``sink_positions`` turns on ``CalibrationConfig.exclude_attention_sinks``
+        ``sink_positions`` turns on ``SinkTokenPolicy.exclude``
         handling: it is the batch's ``[B, S]`` BOS positions, and the kept set
         loses the same sink positions the capture hook dropped. Without a
         captured mask the batch is an unpadded ``[B, S]`` grid; it is rebuilt
@@ -3505,7 +3505,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             row_count,
             self.attention_sink_positions_for_batch(batch_index),
             exclude_sinks=bool(
-                getattr(getattr(self, "calibration", None), "exclude_attention_sinks", False)
+                getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
             ),
         )
         if structure is None:
@@ -3722,7 +3722,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 row_count,
                 self.attention_sink_positions_for_batch(batch_index),
                 exclude_sinks=bool(
-                    getattr(getattr(self, "calibration", None), "exclude_attention_sinks", False)
+                    getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
                 ),
             )
             if structure is None:

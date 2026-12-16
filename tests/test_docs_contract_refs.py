@@ -212,7 +212,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/backend-selection.md", 0): (
         "dfb3dd1056f4", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
-        "1da583cef122", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
+        "af6c8771161b", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
          "0f0fa22a03ab", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (

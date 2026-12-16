@@ -23,7 +23,11 @@ import gptqmodel
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
-from gptqmodel.quantization.config import META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, GPTQConfig
+from gptqmodel.quantization.config import (
+    META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
+    GPTQConfig,
+    SinkTokenPolicy,
+)
 
 
 OLD_QUANTIZE_KWARGS = {
@@ -59,7 +63,8 @@ def test_defaults_match_the_previous_quantize_defaults():
     assert config.batch_size == 1
     assert config.min_length == 10
     assert config.concat_separator is None
-    assert config.exclude_attention_sinks is None  # model default (#6498)
+    assert config.attention_sink == (SinkTokenPolicy(),)  # model default (#6498)
+    assert config.attention_sink[0].exclude is None
     assert config.adapter_dataset is None
     assert config.spill_path is None  # layer inputs stay in memory
     assert config.prepare_dataset is None
@@ -85,7 +90,9 @@ def test_valid_sort_orders(sort):
         ({"min_length": -1}, ValueError, "min_length"),
         ({"min_length": 1.5}, TypeError, "min_length"),
         ({"concat_separator": 1}, TypeError, "concat_separator"),
-        ({"exclude_attention_sinks": 1}, TypeError, "exclude_attention_sinks"),
+        ({"attention_sink": 1}, TypeError, "attention_sink"),
+        ({"exclude_attention_sinks": True}, TypeError, "exclude_attention_sinks"),
+        ({"attention_sink_weight": 4.0}, TypeError, "attention_sink_weight"),
         ({"dataset": "one string"}, TypeError, "dataset"),
         ({"adapter_dataset": b"bytes"}, TypeError, "adapter_dataset"),
         ({"dataset": CalibrationConfig()}, TypeError, "dataset"),
@@ -267,7 +274,7 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
             batch_size=2,
             min_length=3,
             concat_separator=" ",
-            exclude_attention_sinks=False,  # the Llama default would turn it on (#6498)
+            attention_sink=[SinkTokenPolicy(exclude=False)],  # the Llama default would turn it on (#6498)
         )
     )
 
@@ -295,7 +302,11 @@ def test_default_run_on_a_non_llama3_checkpoint_writes_no_sink_provenance(tiny_l
 
 def test_quantize_end_to_end_with_sink_provenance(tiny_llama_dir, tmp_path):
     model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
-    model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4, exclude_attention_sinks=True))
+    model.quantize(CalibrationConfig(
+            dataset=_texts(),
+            batch_size=4,
+            attention_sink=[SinkTokenPolicy(exclude=True)],
+        ))
     assert model.quantized
     assert model.quantize_config.meta_get(META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS) is True
 

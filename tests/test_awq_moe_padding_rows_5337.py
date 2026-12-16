@@ -19,7 +19,7 @@ import torch
 from torch import nn
 
 from gptqmodel.looper.awq_processor import AWQProcessor
-from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.quantization.config import CalibrationConfig, SinkTokenPolicy
 
 
 def _processor():
@@ -36,7 +36,7 @@ def _processor():
     processor.lifecycle = SimpleNamespace(
         forward=SimpleNamespace(activation_capture=True)
     )
-    processor.calibration = CalibrationConfig(exclude_attention_sinks=False)
+    processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=False)])
     model = SimpleNamespace()
     model.awq_input_feature_aggregation = lambda name: None
     processor.gptq_model = model

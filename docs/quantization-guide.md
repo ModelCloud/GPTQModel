@@ -226,20 +226,22 @@ qcfg = GPTQConfig(
 The cap is a no-op whenever `act_group_aware` is active, so the default GPTQ
 path is bit-for-bit unchanged. It is a mitigation, not a guarantee: still
 validate the checkpoint per model, and consider dropping the sink rows
-outright with `CalibrationConfig(exclude_attention_sinks=True)` below.
+outright with `CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])` below.
 
 Tokenizers that prepend a BOS token make it an attention sink: its activation
 norm can exceed the text tokens by hundreds of times, so a few rows dominate the
 input Hessian and the quantizer stops optimizing for text tokens (issue #4393).
-`CalibrationConfig(exclude_attention_sinks=True)` drops every attended BOS token (the
+`CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])` drops every attended BOS token (the
 leading one and each document-boundary BOS of concatenated calibration) from
 every calibration method's statistics (GPTQ, GPTAQ, FOEM, QQQ, MACaQ, EXL3, AWQ) while still running it through the forward:
 
 ```python
-model.quantize(CalibrationConfig(dataset=texts, exclude_attention_sinks=True))
+model.quantize(
+    CalibrationConfig(dataset=texts, attention_sink=[SinkTokenPolicy(exclude=True)])
+)
 ```
 
-The default (`None`) is per model: Llama 3 checkpoints quantized with GPTQ
+The default policy (`SinkTokenPolicy()`) is per model: Llama 3 checkpoints quantized with GPTQ
 or QQQ exclude the sinks automatically (Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0,
 issue #6498); every other model keeps them unless you pass `True`. See
 [attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498).

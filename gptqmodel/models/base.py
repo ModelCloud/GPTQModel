@@ -62,6 +62,7 @@ from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.awq.utils.module import get_op_name
 from ..quantization.config import (
     FORMAT,
+    META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES,
     META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS,
     METHOD,
     QUANTIZE_BLACK_LIST,
@@ -73,6 +74,7 @@ from ..quantization.config import (
     NormConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    SinkTokenPolicy,
     VramStrategy,
     configure_dynamic_override_cache_for_model,
     dynamic_get,
@@ -101,7 +103,7 @@ from ..quantization.rotation.rotation import (
     validate_rotation_dimensions,
 )
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_chat_template
-from ..utils.attn_mask import normalize_seq_mask, position_ids_from_mask
+from ..utils.attn_mask import normalize_seq_mask, position_ids_from_mask, resolve_sink_token_id
 from ..utils.backend import (
     BACKEND,
     awq_gemm_pack_backend,
@@ -1715,40 +1717,73 @@ def _global_state_reader(method):
 def resolve_calibration_attention_sinks(
     model_cls, quantize_config, calibration: CalibrationConfig, model_config=None,
 ) -> CalibrationConfig:
-    """Resolve ``CalibrationConfig.exclude_attention_sinks=None`` to the model default.
+    """Resolve default attention-sink policies against the model definition.
 
-    Off unless the model definition itself (its own class body, not a base
-    class) lists the run's quantization method in
-    ``attention_sink_exclusion_methods`` and, if it also defines
+    A policy with ``token_id=None`` (the tokenizer's BOS token) and no explicit
+    ``exclude``/``weight`` defers to the model definition: off unless the model
+    class body (not a base class) lists the run's quantization method in
+    ``attention_sink_exclusion_methods`` and, if it defines
     ``attention_sink_exclusion_applies(model_config)``, that predicate accepts
-    the checkpoint. A definition opts in only for the checkpoints where the
-    exclusion was measured to help, so no other model's quantization changes
-    (issue #6498). An explicit ``True`` / ``False`` always wins. Weight-only
-    runs (no calibration rows) and staged GSQ (which does not support the
-    option) resolve to ``False``.
+    the checkpoint (issue #6498). An explicit ``True`` / ``False`` always wins.
+    Weight-only runs (no calibration rows) and staged GSQ resolve to ``False``.
+
+    A weighted policy is accepted only for a calibrated GPTQ run that is not
+    staged GSQ, and resolves ``exclude=None`` to ``False``. Policies with an
+    explicit ``token_id`` must already set ``exclude`` or ``weight``.
     """
 
-    if calibration.exclude_attention_sinks is not None:
-        return calibration
-    methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
+    sink_policies = calibration.attention_sink
     staged_gsq = getattr(quantize_config, "gsq_training", None)
-    enabled = bool(
+    if calibration.has_attention_sink_weight:
+        method = getattr(quantize_config, "method", None)
+        if method != METHOD.GPTQ:
+            unsupported = f"method `{getattr(method, 'value', method)}`"
+        elif not quantize_config.requires_calibration_dataset():
+            unsupported = "a weight-only run"
+        elif staged_gsq is not None and getattr(staged_gsq, "enabled", False):
+            unsupported = "staged GSQ"
+        else:
+            unsupported = None
+        if unsupported is not None:
+            raise ValueError(
+                "Weighted SinkTokenPolicy applies to calibrated GPTQ only; "
+                f"it is not supported with {unsupported}."
+            )
+
+    methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
+    default_enabled = bool(
         getattr(quantize_config, "method", None) in methods
         and quantize_config.requires_calibration_dataset()
         and not (staged_gsq is not None and getattr(staged_gsq, "enabled", False))
     )
-    if enabled and "attention_sink_exclusion_applies" in model_cls.__dict__:
-        enabled = bool(getattr(model_cls, "attention_sink_exclusion_applies")(model_config))
-    if enabled:
-        log.info(
-            "Calibration: %s excludes BOS attention-sink tokens from calibration statistics by "
-            "default for %s (issue #6498); pass `CalibrationConfig(exclude_attention_sinks=False)` "
-            "to keep them.",
-            model_cls.__name__,
-            getattr(quantize_config.method, "value", quantize_config.method),
-        )
-    return dataclasses.replace(calibration, exclude_attention_sinks=enabled)
+    if default_enabled and "attention_sink_exclusion_applies" in model_cls.__dict__:
+        default_enabled = bool(getattr(model_cls, "attention_sink_exclusion_applies")(model_config))
 
+    changed = False
+    resolved = []
+    for policy in sink_policies:
+        exclude = policy.exclude
+        if policy.weight is not None and exclude is None:
+            exclude = False
+            changed = True
+        elif policy.token_id is None and exclude is None and policy.weight is None:
+            if default_enabled:
+                log.info(
+                    "Calibration: %s excludes BOS attention-sink tokens from calibration statistics by "
+                    "default for %s (issue #6498); set "
+                    "`SinkTokenPolicy(exclude=False)` on the BOS policy to keep them.",
+                    model_cls.__name__,
+                    getattr(quantize_config.method, "value", quantize_config.method),
+                )
+            exclude = default_enabled
+            changed = True
+        if exclude is not policy.exclude:
+            resolved.append(SinkTokenPolicy(token_id=policy.token_id, exclude=exclude, weight=policy.weight))
+        else:
+            resolved.append(policy)
+    if not changed:
+        return calibration
+    return dataclasses.replace(calibration, attention_sink=tuple(resolved))
 
 def _generate_prompt_device(model: nn.Module) -> torch.device:
     """Device a tokenized text prompt is moved to before ``model.generate``.
@@ -3474,7 +3509,8 @@ class BaseQModel(nn.Module):
                 # one module, so a per-module rule would silently do nothing.
                 raise ValueError(
                     f"QuantizeConfig: `dynamic['{pattern}'].exclude_attention_sinks` is not a "
-                    "per-module option; use `CalibrationConfig(exclude_attention_sinks=True)`."
+                    "per-module option; use "
+                    "`CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`."
                 )
         vram_devices = _quantize_vram_devices(self.quantize_config)
         _reset_peak_vram_stats(vram_devices)
@@ -3591,8 +3627,8 @@ class BaseQModel(nn.Module):
                             "CalibrationConfig.adapter_dataset": calibration.adapter_dataset,
                             "embed_quant_config": embed_quant_config,
                             "checkpoint": checkpoint,
-                            "CalibrationConfig.exclude_attention_sinks": (
-                                True if calibration.exclude_attention_sinks else None
+                            "attention_sink": (
+                                True if calibration.has_attention_sink_exclusion else None
                             ),
                         },
                     )
@@ -3948,10 +3984,13 @@ class BaseQModel(nn.Module):
 
                 self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
             if run_plan.weight_only:
-                if calibration.exclude_attention_sinks and not self.quantize_config.requires_calibration_dataset():
+                if (
+                    calibration.has_attention_sink_exclusion
+                    and not self.quantize_config.requires_calibration_dataset()
+                ):
                     log.warn(
-                        "Quantize: `CalibrationConfig.exclude_attention_sinks` has no effect on "
-                        "weight-only quantization, which uses no calibration rows."
+                        "Quantize: an excluding `SinkTokenPolicy` has no effect on weight-only "
+                        "quantization, which uses no calibration rows."
                     )
                 result = self._quantize_weight_only(
                     run_plan=run_plan,
@@ -3969,13 +4008,32 @@ class BaseQModel(nn.Module):
                 # Record the calibration row policy for provenance. The key is
                 # absent for the default policy, so a default run never changes
                 # the serialized config.
-                if calibration.exclude_attention_sinks:
+                sink_policies = calibration.attention_sink
+                if calibration.has_attention_sink_exclusion:
                     self.quantize_config.meta_set(
                         key=META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, value=True
                     )
                 elif isinstance(self.quantize_config.meta, dict):
                     self.quantize_config.meta.pop(
                         META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, None
+                    )
+                custom_policies = [
+                    {
+                        "token_id": policy.token_id,
+                        "exclude": policy.exclude,
+                        "weight": policy.weight,
+                    }
+                    for policy in sink_policies
+                    if policy.token_id is not None or policy.weight is not None
+                ]
+                if custom_policies:
+                    self.quantize_config.meta_set(
+                        key=META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES,
+                        value=custom_policies,
+                    )
+                elif isinstance(self.quantize_config.meta, dict):
+                    self.quantize_config.meta.pop(
+                        META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES, None
                     )
                 result = self._quantize_with_calibration(
                     run_plan=run_plan,
@@ -4215,12 +4273,16 @@ class BaseQModel(nn.Module):
         validate_tuning_model(self.model)
         if calibration.dataset is None:
             raise ValueError("Norm tuning requires CalibrationConfig.dataset.")
-        if calibration.exclude_attention_sinks or calibration.adapter_dataset is not None:
+        if (
+            calibration.has_attention_sink_exclusion
+            or calibration.has_attention_sink_weight
+            or calibration.adapter_dataset is not None
+        ):
             # Norm tuning distills whole-sequence logits; it has no per-row
             # calibration statistics and no adapter pass.
             raise ValueError(
-                "Norm tuning does not support CalibrationConfig.exclude_attention_sinks "
-                "or CalibrationConfig.adapter_dataset."
+                "Norm tuning does not support attention-sink policies or "
+                "CalibrationConfig.adapter_dataset."
             )
 
         names = self.norm_module_names(norm.types, norm.skip)
@@ -4757,7 +4819,7 @@ class BaseQModel(nn.Module):
                             else prepared_dataset
                         ),
                         batch_size=adapter_batch_size or run_plan.batch_size,
-                        exclude_attention_sinks=False,
+                        attention_sink=(),
                     )
                     processors.append(factory(
                         tokenizer=self.tokenizer,
@@ -4982,8 +5044,15 @@ class BaseQModel(nn.Module):
                 batches = self._prepare_calibration_before_mutation(
                     calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
                 )
+                exclude_token_ids = []
+                for policy in calibration.attention_sink:
+                    if not policy.exclude:
+                        continue
+                    token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+                    if token_id is not None and token_id not in exclude_token_ids:
+                        exclude_token_ids.append(token_id)
                 sketches = collect_model_hessian_sketches(
-                    self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
+                    self, batches, exclude_token_ids=tuple(exclude_token_ids) or None,
                 )
             elif calibration.dataset is not None and not (
                 isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
@@ -5048,12 +5117,16 @@ class BaseQModel(nn.Module):
             )
         if calibration.dataset is None:
             raise ValueError("EoRA generation requires CalibrationConfig.dataset.")
-        if calibration.exclude_attention_sinks or calibration.adapter_dataset is not None:
+        if (
+            calibration.has_attention_sink_exclusion
+            or calibration.has_attention_sink_weight
+            or calibration.adapter_dataset is not None
+        ):
             # Post-quantization generation has a single calibration pass and
             # accumulates no quantizer statistics.
             raise ValueError(
                 "EoRA generation uses CalibrationConfig.dataset only; "
-                "exclude_attention_sinks and adapter_dataset do not apply."
+                "attention-sink policies and adapter_dataset do not apply."
             )
         if self.quantized:
             raise EnvironmentError("eora_generate() is called a model that is already quantized")

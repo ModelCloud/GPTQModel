@@ -18,7 +18,7 @@ from torch import nn
 
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
-from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
+from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig, SinkTokenPolicy
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.looper_helpers import bind_processor_masks, forward_batch_worker
 
@@ -52,7 +52,7 @@ def _run(x, padding_mask, *, worker, routed=False):
     calibration = CalibrationConfig(
         dataset=[{"input_ids": ids, "attention_mask": padding_mask}],
         min_length=1,
-        exclude_attention_sinks=routed,
+        attention_sink=[SinkTokenPolicy(exclude=routed)],
     ).bind(_identity_prepare)
     proc = GPTQProcessor(
         tokenizer=SimpleNamespace(bos_token_id=0),
