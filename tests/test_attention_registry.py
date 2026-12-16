@@ -32,9 +32,9 @@ def test_paged_prefix_resolves_to_the_unprefixed_backend():
 
 
 def test_runtime_bridge_has_no_attention_resolver():
-    from gptqmodel.models.ports.runtime import _framework_io
+    from gptqmodel.models.ports.runtime import checkpoint_io
 
-    assert not hasattr(_framework_io, "get_framework_attention_interface")
+    assert not hasattr(checkpoint_io, "get_framework_attention_interface")
 
 
 def test_runtime_attention_module_has_no_framework_import():

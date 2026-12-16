@@ -180,10 +180,14 @@ Modeling code imports framework primitives from
 | `runtime.generation` | `GenerationMixin`, `GenerationConfig`, `GenerationMode`, the logits processors and warpers, stopping criteria, streamers — re-exports, see below |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
-`PreTrainedAudioTokenizerBase`) that every port inherits. The framework loader
-and saver are confined to `runtime/_framework_io.py`, the single
-checkpoint-boundary bridge; it is the next migration target, so a new modeling
-file must not add a second one.
+`PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
+and saving are package-owned in `runtime/checkpoint_io.py`; only the state-dict
+conversion engine and conversion primitives still come from the framework
+(`transformers.core_model_loading` / `transformers.conversion_mapping`) until
+that engine is migrated. Transformers distributed loading (`tp_plan`,
+`device_mesh`, `distributed_config`) still uses the framework model base in
+`runtime/_framework_io.py`, entered only when one of those options is passed.
+A new modeling file must not import `transformers.modeling_*`.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned model base and checkpoint reader for every port.
 
-``PreTrainedModel`` is defined in :mod:`model_base`; the framework loader and
-saver live only in :mod:`_framework_io` at the checkpoint boundary. The
-Accelerate isolation shim (``gptqmodel/_accelerate_isolation.py``) is not
-modeling code and deliberately imports the framework module it rebinds.
+``PreTrainedModel`` is defined in :mod:`model_base`; checkpoint loading and
+saving live in :mod:`checkpoint_io` at the boundary. The Accelerate isolation
+shim (``gptqmodel/_accelerate_isolation.py``) is not modeling code and
+deliberately imports the framework module it rebinds.
 """
 
 import os
