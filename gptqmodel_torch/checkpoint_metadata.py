@@ -34,6 +34,57 @@ _GGUF_COMMON_FIELDS = {
     "vocab_size": "vocab_size",
 }
 
+_T5_GGUF_CONFIG_FIELDS = {
+    "context_length": "n_positions",
+    "block_count": "num_layers",
+    "feed_forward_length": "d_ff",
+    "embedding_length": "d_model",
+    "attention.key_length": "d_kv",
+    "attention.head_count": "num_heads",
+    "attention.head_count_kv": "num_key_value_heads",
+    "attention.layer_norm_epsilon": "layer_norm_epsilon",
+    "attention.relative_buckets_count": "relative_attention_num_buckets",
+    "decoder_start_token_id": "decoder_start_token_id",
+    "vocab_size": "vocab_size",
+}
+
+_QWEN2_MOE_GGUF_CONFIG_FIELDS = _GGUF_COMMON_FIELDS | {
+    "rope.freq_base": "rope_theta",
+    "expert_count": "num_experts",
+    "expert_used_count": "num_experts_per_tok",
+}
+
+_QWEN3_MOE_GGUF_CONFIG_FIELDS = _GGUF_COMMON_FIELDS | {
+    "attention.key_length": "head_dim",
+    "rope.freq_base": "rope_theta",
+    "expert_count": "num_experts",
+    "expert_used_count": "num_experts_per_tok",
+}
+
+_GPT_OSS_GGUF_CONFIG_FIELDS = _GGUF_COMMON_FIELDS | {
+    "rope.freq_base": "rope_theta",
+    "expert_count": "num_local_experts",
+    "expert_used_count": "num_experts_per_tok",
+    "sliding_window": "sliding_window",
+}
+
+_MINIMAX_M2_GGUF_CONFIG_FIELDS = {
+    "context_length": "max_position_embeddings",
+    "block_count": "num_hidden_layers",
+    "feed_forward_length": "intermediate_size",
+    "embedding_length": "hidden_size",
+    "rope.dimension_count": "rotary_dim",
+    "rope.freq_base": "rope_theta",
+    "attention.head_count": "num_attention_heads",
+    "attention.head_count_kv": "num_key_value_heads",
+    "attention.key_length": "head_dim",
+    "attention.layer_norm_rms_epsilon": "rms_norm_eps",
+    "expert_count": "num_local_experts",
+    "expert_used_count": "num_experts_per_tok",
+    "vocab_size": "vocab_size",
+    "expert_gating_func": "scoring_func",
+}
+
 _GGUF_CONFIG_FIELDS = {
     "llama": _GGUF_COMMON_FIELDS | {
         "rope.dimension_count": "head_dim",
@@ -123,6 +174,52 @@ _GGUF_CONFIG_FIELDS = {
         "attention.layer_norm_epsilon": "norm_epsilon",
         "vocab_size": "vocab_size",
     },
+    "qwen2_moe": _QWEN2_MOE_GGUF_CONFIG_FIELDS,
+    "qwen2moe": _QWEN2_MOE_GGUF_CONFIG_FIELDS,
+    "qwen3_moe": _QWEN3_MOE_GGUF_CONFIG_FIELDS,
+    "qwen3moe": _QWEN3_MOE_GGUF_CONFIG_FIELDS,
+    "gpt_oss": _GPT_OSS_GGUF_CONFIG_FIELDS,
+    "gpt-oss": _GPT_OSS_GGUF_CONFIG_FIELDS,
+    "mamba": {
+        "vocab_size": "vocab_size",
+        "context_length": "max_position_embeddings",
+        "embedding_length": "hidden_size",
+        "attention.layer_norm_rms_epsilon": "layer_norm_epsilon",
+        "block_count": "num_hidden_layers",
+        "ssm.conv_kernel": "conv_kernel",
+        "ssm.state_size": "state_size",
+        "ssm.time_step_rank": "time_step_rank",
+        "ssm.inner_size": "intermediate_size",
+    },
+    "nemotron": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "intermediate_size",
+        "embedding_length": "hidden_size",
+        "rope.freq_base": "rope_theta",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_key_value_heads",
+        "attention.layer_norm_rms_epsilon": "norm_eps",
+        "vocab_size": "vocab_size",
+    },
+    "deci": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
+    "gemma4": {
+        "context_length": "max_position_embeddings",
+        "block_count": "num_hidden_layers",
+        "feed_forward_length": "intermediate_size",
+        "embedding_length": "hidden_size",
+        "attention.key_length": "global_head_dim",
+        "attention.head_count": "num_attention_heads",
+        "attention.head_count_kv": "num_key_value_heads",
+        "attention.layer_norm_rms_epsilon": "rms_norm_eps",
+        "attention.sliding_window": "sliding_window",
+        "vocab_size": "vocab_size",
+    },
+    "t5": _T5_GGUF_CONFIG_FIELDS,
+    "umt5": _T5_GGUF_CONFIG_FIELDS,
+    "t5encoder": _T5_GGUF_CONFIG_FIELDS,
+    "minimax_m2": _MINIMAX_M2_GGUF_CONFIG_FIELDS,
+    "minimax-m2": _MINIMAX_M2_GGUF_CONFIG_FIELDS,
 }
 
 
@@ -335,6 +432,52 @@ _GGUF_FAST_CONFIG_BUILDERS = {
     "lfm2": _lfm2_config,
 }
 
+_GGUF_ARCHITECTURE_MODEL_TYPES = {
+    "qwen2moe": "qwen2_moe",
+    "qwen3moe": "qwen3_moe",
+    "gpt-oss": "gpt_oss",
+    "minimax-m2": "minimax_m2",
+}
+
+_GPT_OSS_ROPE_SCALING_FIELDS = (
+    "type",
+    "factor",
+    "alpha",
+    "attn_factor",
+    "attention_factor",
+    "original_context_length",
+    "original_max_position_embeddings",
+    "finetuned",
+    "yarn_log_multiplier",
+    "yarn_ext_factor",
+    "yarn_attn_factor",
+    "yarn_beta_fast",
+    "yarn_beta_slow",
+    "beta_fast",
+    "beta_slow",
+)
+
+
+def _gpt_oss_rope_scaling(metadata):
+    rope_type = metadata.get("gpt-oss.rope.scaling.type")
+    if rope_type is None:
+        return None
+    rope_scaling = {"rope_type": rope_type}
+    prefix = "gpt-oss.rope.scaling."
+    for key, value in metadata.items():
+        if not key.startswith(prefix):
+            continue
+        suffix = key[len(prefix):]
+        if suffix == "type":
+            continue
+        if suffix in ("factor", "attention_factor", "beta_fast", "beta_slow"):
+            value = float(value)
+        elif suffix in ("original_context_length", "original_max_position_embeddings"):
+            suffix = "original_max_position_embeddings"
+            value = int(value)
+        rope_scaling[suffix] = value
+    return rope_scaling
+
 
 def read_gguf_config(path):
     """Translate supported GGUF architecture metadata into config fields."""
@@ -353,6 +496,9 @@ def read_gguf_config(path):
         wanted_fields.update(f"{architecture}.{source}" for source in mapping)
     for architecture, fields in _GGUF_FAST_CONFIG_FIELDS.items():
         wanted_fields.update(f"{architecture}.{field}" for field in fields)
+    wanted_fields.update(
+        f"gpt-oss.rope.scaling.{field}" for field in _GPT_OSS_ROPE_SCALING_FIELDS
+    )
     metadata, tensors = read_gguf_metadata(
         path,
         wanted_fields=wanted_fields,
@@ -360,28 +506,42 @@ def read_gguf_config(path):
     )
     architecture = metadata.get("general.architecture")
     if architecture is None:
-        return None
+        raise ValueError("GGUF metadata has no `general.architecture` field.")
     builder = _GGUF_FAST_CONFIG_BUILDERS.get(architecture)
     if builder is not None:
         return builder(metadata, tuple(tensors))
     fields = _GGUF_CONFIG_FIELDS.get(architecture)
     if fields is None:
-        return None
+        raise ValueError(f"GGUF model with architecture {architecture} is not supported yet.")
 
-    model_type = architecture
+    model_type = _GGUF_ARCHITECTURE_MODEL_TYPES.get(architecture, architecture)
     if architecture == "llama" and "mistral" in str(metadata.get("general.name", "")).lower():
         model_type = "mistral"
     elif architecture == "gemma3":
         model_type = "gemma3_text"
+    elif architecture == "gemma4":
+        model_type = "gemma4_text"
+    elif "t5" in architecture:
+        model_type = "umt5" if "umt5" in str(metadata.get("general.name", "")).lower() else "t5"
     payload = {"model_type": model_type}
+    if architecture in ("gemma3", "gemma4"):
+        prefixes = (architecture,)
+    elif model_type != architecture:
+        prefixes = (architecture, model_type)
+    else:
+        prefixes = (architecture,)
     for source, target in fields.items():
-        key = f"{architecture}.{source}"
-        if key in metadata:
-            value = metadata[key]
-            if architecture == "qwen3" and target == "head_dim":
-                if type(value) is not int or value <= 0 or payload.get(target, value) != value:
-                    raise ValueError("Qwen3 GGUF requires equal, positive integer attention key and value lengths.")
-            payload[target] = value
+        for prefix in prefixes:
+            key = f"{prefix}.{source}"
+            if key in metadata:
+                value = metadata[key]
+                break
+        else:
+            continue
+        if architecture == "qwen3" and target == "head_dim":
+            if type(value) is not int or value <= 0 or payload.get(target, value) != value:
+                raise ValueError("Qwen3 GGUF requires equal, positive integer attention key and value lengths.")
+        payload[target] = value
     for source, target in {
         "tokenizer.ggml.bos_token_id": "bos_token_id",
         "tokenizer.ggml.eos_token_id": "eos_token_id",
@@ -391,8 +551,11 @@ def read_gguf_config(path):
         if source in metadata:
             payload[target] = metadata[source]
 
-    if "vocab_size" not in payload and "token_embd.weight" in tensors:
-        payload["vocab_size"] = max(tensors["token_embd.weight"])
+    if "vocab_size" not in payload:
+        if "token_embd.weight" in tensors:
+            payload["vocab_size"] = max(tensors["token_embd.weight"])
+        elif "tokenizer.ggml.tokens" in metadata:
+            payload["vocab_size"] = metadata["tokenizer.ggml.tokens"]
     if architecture == "falcon":
         payload["bias"] = any(
             name.endswith((".attn_qkv.bias", ".attn_output.bias", ".ffn_up.bias", ".ffn_down.bias"))
@@ -411,6 +574,27 @@ def read_gguf_config(path):
         payload["use_parallel_residual"] = not any(".ffn_norm." in name for name in tensors)
     if architecture == "starcoder2":
         payload["use_bias"] = any(name.endswith(".attn_q.bias") for name in tensors)
+    if model_type == "qwen3_moe":
+        payload.setdefault("norm_topk_prob", True)
+    if model_type == "minimax_m2":
+        payload.setdefault("use_routing_bias", True)
+        scoring_func = payload.get("scoring_func")
+        if isinstance(scoring_func, int):
+            payload["scoring_func"] = {0: "none", 1: "softmax", 2: "sigmoid"}.get(
+                scoring_func, "softmax"
+            )
+    if model_type == "gemma4_text":
+        payload["eos_token_id"] = [1, 106, 50]
+    if "t5" in architecture:
+        payload["is_gated_act"] = True
+        if "t5encoder" in architecture:
+            payload["architectures"] = [
+                "UMT5EncoderModel" if model_type == "umt5" else "T5EncoderModel"
+            ]
+    if model_type == "gpt_oss":
+        rope_scaling = _gpt_oss_rope_scaling(metadata)
+        if rope_scaling is not None:
+            payload["rope_scaling"] = rope_scaling
     payload["tie_word_embeddings"] = "output.weight" not in tensors
     return payload
 

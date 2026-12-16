@@ -183,6 +183,115 @@ def test_package_gguf_config_builders_match_framework(monkeypatch):
     )
 
 
+def test_package_gguf_config_reader_covers_framework_architectures(tmp_path):
+    gguf = pytest.importorskip("gguf")
+    from transformers.modeling_gguf_pytorch_utils import load_gguf_checkpoint
+
+    from gptqmodel_torch.checkpoint_metadata import read_gguf_config
+
+    value_types = gguf.GGUFValueType
+    common = {
+        "context_length": (32, value_types.UINT32),
+        "block_count": (1, value_types.UINT32),
+        "feed_forward_length": (64, value_types.UINT32),
+        "embedding_length": (16, value_types.UINT32),
+        "attention.head_count": (2, value_types.UINT32),
+        "attention.head_count_kv": (1, value_types.UINT32),
+        "attention.layer_norm_rms_epsilon": (1e-5, value_types.FLOAT32),
+        "rope.freq_base": (10000.0, value_types.FLOAT32),
+        "vocab_size": (100, value_types.UINT32),
+    }
+    qwen_moe = {
+        "expert_count": (4, value_types.UINT32),
+        "expert_used_count": (2, value_types.UINT32),
+    }
+    qwen3_moe = qwen_moe | {"attention.key_length": (8, value_types.UINT32)}
+    minimax = {
+        "attention.key_length": (8, value_types.UINT32),
+        "attention.value_length": (999, value_types.UINT32),
+        "expert_count": (4, value_types.UINT32),
+        "expert_used_count": (2, value_types.UINT32),
+        "expert_feed_forward_length": (999, value_types.UINT32),
+        "expert_gating_func": (2, value_types.UINT32),
+        "rope.dimension_count": (4, value_types.UINT32),
+    }
+    t5 = {
+        "attention.key_length": (8, value_types.UINT8),
+        "attention.layer_norm_epsilon": (1e-5, value_types.FLOAT32),
+        "attention.relative_buckets_count": (32, value_types.UINT32),
+        "decoder_start_token_id": (0, value_types.UINT32),
+    }
+    cases = (
+        ("qwen2moe", None, qwen_moe),
+        ("qwen2_moe", None, qwen_moe),
+        ("qwen3moe", None, qwen3_moe),
+        ("qwen3_moe", None, qwen3_moe),
+        (
+            "gpt-oss",
+            None,
+            {
+                "expert_count": (4, value_types.UINT32),
+                "expert_used_count": (2, value_types.UINT32),
+                "sliding_window": (16, value_types.UINT32),
+            },
+        ),
+        (
+            "gpt_oss",
+            None,
+            {
+                "expert_count": (4, value_types.UINT32),
+                "expert_used_count": (2, value_types.UINT32),
+                "sliding_window": (16, value_types.UINT32),
+            },
+        ),
+        ("minimax-m2", None, minimax),
+        ("minimax_m2", None, minimax),
+        (
+            "mamba",
+            None,
+            {
+                "ssm.conv_kernel": (4, value_types.UINT32),
+                "ssm.state_size": (16, value_types.UINT32),
+                "ssm.time_step_rank": (8, value_types.UINT32),
+                "ssm.inner_size": (32, value_types.UINT32),
+            },
+        ),
+        ("nemotron", None, {}),
+        ("deci", None, {}),
+        (
+            "gemma4",
+            None,
+            {
+                "attention.key_length": (8, value_types.UINT32),
+                "attention.sliding_window": (16, value_types.UINT32),
+            },
+        ),
+        ("t5", "umt5-small", t5),
+        ("t5", None, t5),
+        ("t5encoder", "umt5-small", t5),
+        ("t5encoder", None, t5),
+        ("umt5", None, t5),
+        ("umt5", "umt5-small", t5),
+    )
+    for architecture, name, extra in cases:
+        fields = common | extra
+        path = tmp_path / f"{architecture}-{name or 'default'}.gguf"
+        writer = gguf.GGUFWriter(str(path), architecture)
+        if name is not None:
+            writer.add_name(name)
+        for key, (value, value_type) in fields.items():
+            writer.add_key_value(f"{architecture}.{key}", value, value_type)
+        writer.add_token_list(["a", "b", "c"])
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+        writer.close()
+
+        expected = load_gguf_checkpoint(str(path), return_tensors=False)["config"]
+        expected.pop("_model_name_or_path", None)
+        assert read_gguf_config(path) == expected, architecture
+
+
 def test_package_gguf_metadata_can_count_arrays(tmp_path):
     import struct
 
@@ -209,3 +318,42 @@ def test_package_gguf_metadata_can_count_arrays(tmp_path):
     )
     assert metadata == {"general.architecture": "llama", "tokenizer.ggml.tokens": 2}
     assert tensors == {}
+
+
+def test_package_gguf_config_reader_reconstructs_gpt_oss_rope_scaling(monkeypatch):
+    from gptqmodel_torch import checkpoint_metadata, gguf_metadata
+
+    metadata = {
+        "general.architecture": "gpt-oss",
+        "gpt-oss.rope.scaling.type": "yarn",
+        "gpt-oss.rope.scaling.factor": 4.0,
+        "gpt-oss.rope.scaling.original_context_length": 128,
+    }
+    monkeypatch.setattr(
+        gguf_metadata,
+        "read_gguf_metadata",
+        lambda path, *, wanted_fields=(), counted_arrays=(): (metadata, {}),
+    )
+
+    config = checkpoint_metadata.read_gguf_config("fake.gguf")
+
+    assert config["model_type"] == "gpt_oss"
+    assert config["rope_scaling"] == {
+        "rope_type": "yarn",
+        "factor": 4.0,
+        "original_max_position_embeddings": 128,
+    }
+
+
+def test_package_gguf_config_reader_rejects_unknown_architecture(monkeypatch):
+    from gptqmodel_torch import checkpoint_metadata, gguf_metadata
+
+    metadata = {"general.architecture": "unknown"}
+    monkeypatch.setattr(
+        gguf_metadata,
+        "read_gguf_metadata",
+        lambda path, *, wanted_fields=(), counted_arrays=(): (metadata, {}),
+    )
+
+    with pytest.raises(ValueError, match="not supported yet"):
+        checkpoint_metadata.read_gguf_config("fake.gguf")
