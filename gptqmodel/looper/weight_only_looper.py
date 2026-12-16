@@ -40,6 +40,7 @@ from ..quantization.config import (
     BitsAndBytesConfig,
     CalibrationConfig,
     CPTCConfig,
+    FTQConfig,
     GGUFConfig,
     NF12Config,
     QuantizeEmbed,
@@ -1027,11 +1028,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         quant_config = self.gptq_model.quantize_config
         if not isinstance(
             quant_config,
-            (RTNConfig, SINQConfig, GGUFConfig, BitsAndBytesConfig, NF12Config, CPTCConfig),
+            (RTNConfig, SINQConfig, GGUFConfig, BitsAndBytesConfig, NF12Config, CPTCConfig, FTQConfig),
         ):
             raise NotImplementedError(
                 "Weight-only looper only supports `RTNConfig`, `SINQConfig`, `GGUFConfig`, "
-                "`BitsAndBytesConfig`, `NF12Config`, and `CPTCConfig`."
+                "`BitsAndBytesConfig`, `NF12Config`, `CPTCConfig`, and `FTQConfig`."
             )
 
         embedding_targets = self._embedding_quant_targets()

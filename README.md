@@ -44,7 +44,7 @@
 - **Models** add Qwen4 dense and MoE (including 35B-A3B), Molmo3, and the standalone ports above. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
 - **Quantization memory** keeps two embedding-table copies instead of four, permutes the activation-order working weight in place, and accumulates the GPTQ trailing block error with `addmm(out=...)` — all bit-identical. [Quantization memory](docs/quantization-memory.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
-- **FTQ** adds 1–8 bpw trellis encoding and packed PyTorch linear inference with FTQ Safetensors v1 interchange. [FTQ](docs/ftq.md)
+- **FTQ** adds 1–8 bpw model quantization, FTQ Safetensors v1 projection interchange, and GB10 kernels for encoding, decode, prefill, and grouped experts. [FTQ](docs/ftq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
 - **EXL3 quantization** uses a persistent Viterbi encoder with smaller scratch buffers for integer bit rates and speeds up LDLQ. It fixes tail-biting state selection and keeps tensors alive across CUDA streams. ReLU² layers use bounded output scales and input-scale-weighted Hessians, and workers can finalize their private Hessians concurrently. [Kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md) · [EXL3 numerical diagnostics](docs/exl3-numerical-diagnostics.md)
 - **DataShoal** handles calibration datasets and SafeTensors I/O. The `media` extra replaces `vision`. [7.15.0 changelog](docs/changelog/recent.md#7150)

@@ -529,7 +529,9 @@ def _iter_dynamic_contracts(
 
         contract_bits = overrides.get("bits", bits)
         if contract_bits is not None:
-            contract_bits = quant_bits_width(_normalize_quant_bits(contract_bits, format_value=format_value))
+            contract_bits = _normalize_quant_bits(contract_bits, format_value=format_value)
+            if format_value != FORMAT.FTQ:
+                contract_bits = quant_bits_width(contract_bits)
         else:
             contract_bits = bits
 
@@ -2470,7 +2472,7 @@ def select_quant_linear(
         concrete_bits = float(bits)
     else:
         concrete_bits = _normalize_quant_bits(bits, format_value=format)
-    bits = quant_bits_width(concrete_bits)
+    bits = concrete_bits if quant_method == METHOD.FTQ else quant_bits_width(concrete_bits)
     gguf_qtype = None
     if quant_method == METHOD.GGUF:
         # A GGUF bit width is ambiguous: 4 bits can be Q4_0, Q4_K or IQ4_NL.

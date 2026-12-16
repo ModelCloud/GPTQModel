@@ -7,6 +7,8 @@ from statistics import NormalDist
 
 import torch
 
+from ..utils.deterministic_order import deterministic_topk
+
 
 _MIN_RATE = 8
 _MAX_RATE = 64
@@ -117,7 +119,7 @@ def _search_closed_path(target: torch.Tensor, rate: int, delta: float, lut: torc
             if fine_bits:
                 error = error - delta * (_fine_codes(pair, coarse, delta, levels) - levels / 2)
             cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
-            scores, choice = cost.topk(min(16, cost.shape[-1]), largest=False)
+            scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False)
             states = candidates.flatten(1).gather(1, choice)
             if close:
                 parents.append((choice // symbols.shape[-1], states & ((1 << width) - 1)))
@@ -131,10 +133,16 @@ def _search_closed_path(target: torch.Tensor, rate: int, delta: float, lut: torc
     return torch.cat(path[::-1], dim=1)
 
 
-def _encode_tiles(tiles: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> torch.Tensor:
+def _encode_tiles(
+    tiles: torch.Tensor, rate: int, delta: float, lut: torch.Tensor, *, gb10: bool = False
+) -> torch.Tensor:
     coarse_bytes, fine_bits = _rate_layout(rate)
-    pairs = tiles.reshape(-1, 128, 2)
-    symbols = _search_closed_path(pairs, rate, delta, lut)
+    if gb10:
+        from .ftq_gb10 import search
+
+        symbols = search(tiles, rate, delta, lut)
+    else:
+        symbols = _search_closed_path(tiles.reshape(-1, 128, 2), rate, delta, lut)
     ends = [step * coarse_bytes // 8 for step in range(129)]
     shifts = torch.tensor(
         [shift for start, end in zip(ends, ends[1:]) for shift in range(end - start - 1, -1, -1)],
