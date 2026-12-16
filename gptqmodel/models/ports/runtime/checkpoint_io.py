@@ -332,7 +332,6 @@ def _resolve_dtype(dtype, checkpoint_files, config, sharded_metadata, state_dict
 def _get_gguf_quantizer(config, gguf_file: str, weights_only: bool):
     from transformers.quantizers import AutoHfQuantizer
     from transformers.quantizers.quantizer_gguf import GgufConfig
-    from transformers.utils.quantization_config import QuantizationMethod
 
     quantization_config = GgufConfig(gguf_file=gguf_file)
     quantization_from_config = getattr(config, "quantization_config", None)
@@ -346,7 +345,8 @@ def _get_gguf_quantizer(config, gguf_file: str, weights_only: bool):
     else:
         config.quantization_config = quantization_config
     hf_quantizer = AutoHfQuantizer.from_config(config.quantization_config, pre_quantized=pre_quantized)
-    if hf_quantizer.quantization_config.quant_method != QuantizationMethod.GGUF:
+    quant_method = hf_quantizer.quantization_config.quant_method
+    if getattr(quant_method, "value", quant_method) != "gguf":
         raise ValueError(
             "You cannot combine Quantization and loading a model from a GGUF file, try again by making sure "
             "you did not pass a `quantization_config`."
@@ -879,9 +879,52 @@ def _adjust_missing_and_unexpected_keys(model, loading_info) -> None:
         }
 
 
-def _finalize_model_loading(model, load_config, loading_info):
-    from transformers.utils.loading_report import log_state_dict_report
+def _log_loading_report(model, pretrained_model_name_or_path, ignore_mismatched_sizes, loading_info) -> None:
+    """Log a compact load report and raise on unconvertible or mismatched weights."""
 
+    if loading_info.error_msgs:
+        error_msg = "\n\t".join(loading_info.error_msgs)
+        if "size mismatch" in error_msg:
+            error_msg += (
+                "\n\tYou may consider adding `ignore_mismatched_sizes=True` to `from_pretrained(...)` if appropriate."
+            )
+        raise RuntimeError(f"Error(s) in loading state_dict for {model.__class__.__name__}:\n\t{error_msg}")
+
+    lines = []
+    if loading_info.unexpected_keys:
+        lines.append("UNEXPECTED (checkpoint keys absent from the model):")
+        lines.extend(f"  {key}" for key in sorted(loading_info.unexpected_keys))
+    if loading_info.missing_keys:
+        lines.append("MISSING (model keys absent from the checkpoint):")
+        lines.extend(f"  {key}" for key in sorted(loading_info.missing_keys))
+    if loading_info.mismatched_keys:
+        lines.append("MISMATCH (reinitialized due to a shape mismatch):")
+        for key, checkpoint_shape, model_shape in sorted(loading_info.mismatched_keys):
+            lines.append(f"  {key}: checkpoint {tuple(checkpoint_shape)} vs model {tuple(model_shape)}")
+    if loading_info.conversion_errors:
+        lines.append("CONVERSION errors:")
+        for key, error in sorted(loading_info.conversion_errors.items()):
+            lines.append(f"  {key}: {error}")
+    if lines:
+        logger.warning(
+            "%s LOAD REPORT from: %s\n%s",
+            model.__class__.__name__,
+            pretrained_model_name_or_path,
+            "\n".join(lines),
+        )
+
+    if loading_info.conversion_errors:
+        raise RuntimeError(
+            "We encountered some issues during automatic conversion of the weights. For details look at the "
+            "`CONVERSION` entries of the above report!"
+        )
+    if not ignore_mismatched_sizes and loading_info.mismatched_keys:
+        raise RuntimeError(
+            "You set `ignore_mismatched_sizes` to `False`, thus raising an error. For details look at the above report!"
+        )
+
+
+def _finalize_model_loading(model, load_config, loading_info):
     try:
         _mark_tied_weights_as_initialized(model, loading_info)
         _move_missing_keys_from_meta_to_device(model, loading_info.missing_and_mismatched())
@@ -889,12 +932,11 @@ def _finalize_model_loading(model, load_config, loading_info):
         model.tie_weights(missing_keys=loading_info.missing_keys, recompute_mapping=False)
         _adjust_missing_and_unexpected_keys(model, loading_info)
     finally:
-        log_state_dict_report(
-            model=model,
-            pretrained_model_name_or_path=load_config.pretrained_model_name_or_path,
-            ignore_mismatched_sizes=load_config.ignore_mismatched_sizes,
-            loading_info=loading_info,
-            logger=logger,
+        _log_loading_report(
+            model,
+            load_config.pretrained_model_name_or_path,
+            load_config.ignore_mismatched_sizes,
+            loading_info,
         )
     return loading_info
 
