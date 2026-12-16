@@ -19,13 +19,22 @@ _OWNED_OPERATIONS = (
     "Chunk",
     "Concatenate",
     "ConversionOps",
+    "ErnieFuseAndSplitTextVisionExperts",
+    "ErnieSplitAndDecoupleTextVisionExperts",
+    "Inkling2LoopDequantizeExperts",
+    "Inkling2LoopMergeMessageQueries",
+    "Inkling2UnpadVocab",
     "Interleave",
     "MergeModulelist",
+    "PermuteForRope",
     "Split",
     "Transpose",
 )
 
 _OWNED_TRANSFORMS = (
+    "GroupWeightRename",
+    "Inkling2IndexOffsetWeightRename",
+    "LayerPairCollapse",
     "PrefixChange",
     "WeightConverter",
     "WeightRenaming",
@@ -487,4 +496,214 @@ def test_owned_operation_reverse_is_owned():
         checkpoint.Transpose(dim0=0, dim1=1),
     )
     for operation in operations:
+        assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
+
+
+def _assert_nested_close(left, right):
+    if isinstance(left, dict):
+        assert set(left) == set(right)
+        for key in left:
+            _assert_nested_close(left[key], right[key])
+    elif isinstance(left, (list, tuple)):
+        assert len(left) == len(right)
+        for a, b in zip(left, right):
+            _assert_nested_close(a, b)
+    else:
+        assert torch.equal(left, right)
+
+
+def test_owned_permute_for_rope_matches_framework():
+    config = SimpleNamespace(num_attention_heads=2)
+    config.vision_config = SimpleNamespace(num_attention_heads=1)
+    tensor_2d = torch.arange(24, dtype=torch.float32).reshape(8, 3)
+    tensor_1d = torch.arange(8, dtype=torch.float32)
+    for inverse in (False, True):
+        for subconfig_key in (None, "vision_config"):
+            for tensor in (tensor_2d, tensor_1d):
+                ours = checkpoint.PermuteForRope(subconfig_key=subconfig_key, inverse=inverse)
+                theirs = framework_core.PermuteForRope(subconfig_key=subconfig_key, inverse=inverse)
+                _assert_nested_close(
+                    ours.convert({"q.weight": tensor}, ["q.weight"], ["q.weight"], config=config),
+                    theirs.convert({"q.weight": tensor}, ["q.weight"], ["q.weight"], config=config),
+                )
+                assert type(ours.reverse_op) is checkpoint.PermuteForRope
+                assert ours.reverse_op.inverse is (not inverse)
+
+    ours = checkpoint.PermuteForRope(permute_layer_names=["q_proj"])
+    theirs = framework_core.PermuteForRope(permute_layer_names=["q_proj"])
+    for name in ("q_proj.weight", "k_proj.weight"):
+        _assert_nested_close(
+            ours.convert({name: tensor_2d}, [name], [name], config=config),
+            theirs.convert({name: tensor_2d}, [name], [name], config=config),
+        )
+
+
+def test_owned_ernie_expert_fusion_matches_framework():
+    tensors = {
+        "experts.*.gate.weight": [torch.arange(4, dtype=torch.float32).reshape(2, 2) + i for i in range(4)],
+        "experts.*.up.weight": [torch.arange(4, dtype=torch.float32).reshape(2, 2) + 10 + i for i in range(4)],
+    }
+    source_patterns = ["experts.*.gate.weight", "experts.*.up.weight"]
+    target_patterns = ["text.weight", "vision.weight"]
+    ours = checkpoint.ErnieFuseAndSplitTextVisionExperts(stack_dim=0, concat_dim=1)
+    theirs = framework_core.ErnieFuseAndSplitTextVisionExperts(stack_dim=0, concat_dim=1)
+    fused_ours = ours.convert(tensors, source_patterns, target_patterns, config=None)
+    fused_theirs = theirs.convert(tensors, source_patterns, target_patterns, config=None)
+    _assert_nested_close(fused_ours, fused_theirs)
+
+    split_ours = ours.reverse_op
+    split_theirs = theirs.reverse_op
+    assert isinstance(split_ours, checkpoint.ErnieSplitAndDecoupleTextVisionExperts)
+    decoded_ours = split_ours.convert(
+        {name: [value] for name, value in fused_ours.items()}, target_patterns, source_patterns, config=None
+    )
+    decoded_theirs = split_theirs.convert(
+        {name: [value] for name, value in fused_theirs.items()}, target_patterns, source_patterns, config=None
+    )
+    _assert_nested_close(decoded_ours, decoded_theirs)
+    assert set(decoded_ours) == {
+        f"{pattern.replace('*', str(index))}"
+        for pattern in tensors
+        for index in range(len(tensors[pattern]))
+    }
+    for pattern, values in tensors.items():
+        for index, value in enumerate(values):
+            assert torch.equal(decoded_ours[f"{pattern.replace('*', str(index))}"], value)
+
+
+def _dequantize_inputs():
+    torch.manual_seed(0)
+    # MXFP8 layout: weight [E, rows, cols], scale [E, rows, cols // 32]
+    mx_weight = torch.randn(2, 2, 32, dtype=torch.float32)
+    mx_scale = torch.randint(120, 130, (2, 2, 1), dtype=torch.uint8)
+    # NVFP4 layout: weight [E, rows, cols // 2], scale [E, rows, cols // 16]
+    nv_weight = torch.randint(0, 255, (2, 2, 16), dtype=torch.uint8)
+    nv_scale = torch.rand(2, 2, 2, dtype=torch.float32)
+    nv_amax = torch.tensor([1.0, 2.0], dtype=torch.float32)
+    nv_denom = torch.tensor([448.0, 448.0], dtype=torch.float32)
+    return mx_weight, mx_scale, nv_weight, nv_scale, nv_amax, nv_denom
+
+
+def test_owned_inkling2_dequantize_experts_matches_framework():
+    mx_weight, mx_scale, nv_weight, nv_scale, nv_amax, nv_denom = _dequantize_inputs()
+    model = nn.Module()
+    model.weight = nn.Parameter(torch.zeros(1, dtype=torch.float32))
+
+    for source_patterns, input_dict in (
+        (["w", "s", "amax", "denom"], {"w": [mx_weight], "s": [mx_scale]}),
+        (["w", "s", "amax", "denom"], {"w": [nv_weight], "s": [nv_scale], "amax": [nv_amax], "denom": [nv_denom]}),
+    ):
+        ours = checkpoint.Inkling2LoopDequantizeExperts().convert(
+            input_dict, source_patterns, ["out"], model=model, full_layer_name="weight"
+        )
+        theirs = framework_core.Inkling2LoopDequantizeExperts().convert(
+            input_dict, source_patterns, ["out"], model=model, full_layer_name="weight"
+        )
+        _assert_nested_close(ours, theirs)
+
+    # Single-tensor pass-through
+    passthrough = {"w": [torch.arange(3, dtype=torch.float32)]}
+    assert torch.equal(
+        checkpoint.Inkling2LoopDequantizeExperts().convert(passthrough, ["w"], ["out"])["out"],
+        framework_core.Inkling2LoopDequantizeExperts().convert(passthrough, ["w"], ["out"])["out"],
+    )
+
+
+def test_owned_inkling2_message_queries_match_framework():
+    torch.manual_seed(1)
+    queries = torch.randn(4, 8)
+    kv_queries = torch.randn(4, 8)
+    ours = checkpoint.Inkling2LoopMergeMessageQueries()
+    theirs = framework_core.Inkling2LoopMergeMessageQueries()
+    ours_out = ours.convert({"q": [queries], "kv": [kv_queries]}, ["q", "kv"], ["merged"])
+    theirs_out = theirs.convert({"q": [queries], "kv": [kv_queries]}, ["q", "kv"], ["merged"])
+    _assert_nested_close(ours_out, theirs_out)
+
+    inverse_input = {"merged": [ours_out["merged"]]}
+    _assert_nested_close(
+        ours.reverse_op.convert(inverse_input, ["merged"], ["q", "kv"]),
+        theirs.reverse_op.convert(inverse_input, ["merged"], ["q", "kv"]),
+    )
+
+
+def test_owned_inkling2_unpad_vocab_matches_framework():
+    text_config = SimpleNamespace(vocab_size=8, unpadded_vocab_size=5)
+    config = SimpleNamespace(get_text_config=lambda: text_config)
+    model = nn.Module()
+    model.weight = nn.Parameter(torch.zeros(8, 3, dtype=torch.float16))
+
+    padded = torch.arange(24, dtype=torch.float32).reshape(8, 3)
+    ours = checkpoint.Inkling2UnpadVocab()
+    theirs = framework_core.Inkling2UnpadVocab()
+    ours_out = ours.convert({"w": [padded]}, ["w"], ["w"], config=config, model=model, full_layer_name="weight")
+    theirs_out = theirs.convert({"w": [padded]}, ["w"], ["w"], config=config, model=model, full_layer_name="weight")
+    _assert_nested_close(ours_out, theirs_out)
+
+    unpadded = ours_out["w"]
+    _assert_nested_close(
+        ours.reverse_op.convert({"w": [unpadded]}, ["w"], ["w"], config=config),
+        theirs.reverse_op.convert({"w": [unpadded]}, ["w"], ["w"], config=config),
+    )
+
+
+def test_owned_group_weight_rename_matches_framework():
+    source = [r"^norm0\.", r"^norm1\."]
+    target = ["norm1.", "norm2."]
+    ours = checkpoint.GroupWeightRename(source, target)
+    theirs = framework_core.GroupWeightRename(source, target)
+    for key in ("norm0.weight", "norm1.weight", "norm2.weight", "other.weight"):
+        assert ours.rename_source_key(key) == theirs.rename_source_key(key)
+
+    # A fresh pair loading an already-converted checkpoint must skip dependent renames.
+    ours_fresh = checkpoint.GroupWeightRename(source, target)
+    theirs_fresh = framework_core.GroupWeightRename(source, target)
+    assert ours_fresh.rename_source_key("norm1.weight") == theirs_fresh.rename_source_key("norm1.weight")
+
+    assert ours.reverse_transform().rename_source_key("norm2.weight") == (
+        theirs.reverse_transform().rename_source_key("norm2.weight")
+    )
+
+
+def test_owned_inkling2_index_offset_rename_matches_framework():
+    for offset in (1, -1):
+        ours = checkpoint.Inkling2IndexOffsetWeightRename(
+            r"^attn_queries\.(\d+)\.", r"layers.\1.attn_queries.", offset=offset
+        )
+        theirs = framework_core.Inkling2IndexOffsetWeightRename(
+            r"^attn_queries\.(\d+)\.", r"layers.\1.attn_queries.", offset=offset
+        )
+        for key in ("attn_queries.0.weight", "attn_queries.3.bias", "layers.1.attn_queries.weight"):
+            assert ours.rename_source_key(key) == theirs.rename_source_key(key)
+        reverse_ours = ours.reverse_transform()
+        reverse_theirs = theirs.reverse_transform()
+        assert isinstance(reverse_ours, checkpoint.Inkling2IndexOffsetWeightRename)
+        assert reverse_ours.offset == -offset
+        key = "layers.1.attn_queries.weight"
+        assert reverse_ours.rename_source_key(key) == reverse_theirs.rename_source_key(key)
+
+
+def test_owned_layer_pair_collapse_matches_framework():
+    ours = checkpoint.LayerPairCollapse()
+    theirs = framework_core.LayerPairCollapse()
+    for key in (
+        "layers.3.mixer.q_proj.weight",
+        "layers.4.mixer.up_proj.weight",
+        "layers.1.mlp_alpha",
+        "layers.2.attn_alpha",
+        "layers.0.self_attn.q_proj.weight",
+    ):
+        assert ours.rename_source_key(key) == theirs.rename_source_key(key)
+    assert ours.reverse_transform() is ours
+
+
+def test_owned_special_operations_reverse_is_owned():
+    for operation in (
+        checkpoint.PermuteForRope(),
+        checkpoint.ErnieFuseAndSplitTextVisionExperts(),
+        checkpoint.ErnieSplitAndDecoupleTextVisionExperts(),
+        checkpoint.Inkling2LoopDequantizeExperts(),
+        checkpoint.Inkling2LoopMergeMessageQueries(),
+        checkpoint.Inkling2UnpadVocab(),
+    ):
+        assert isinstance(operation, checkpoint.ConversionOps)
         assert isinstance(operation.reverse_op, checkpoint.ConversionOps)

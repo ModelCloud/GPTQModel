@@ -338,6 +338,109 @@ class PrefixChange(WeightRenaming):
         return result
 
 
+class GroupWeightRename(WeightRenaming):
+    """Apply paired renames activated by the first ("guard") source pattern."""
+
+    __slots__ = ("_active",)
+
+    def __init__(self, source_patterns: list[str], target_patterns: list[str]):
+        if len(source_patterns) != len(target_patterns):
+            raise ValueError(
+                "GroupWeightRename requires N:N length matching, but found "
+                f"len(source_patterns)={len(source_patterns)} != len(target_patterns)={len(target_patterns)}"
+            )
+        super().__init__(source_patterns=source_patterns, target_patterns=target_patterns)
+        self._active = None
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        matched = self._scoped_match(source_key)
+        if matched is None:
+            return source_key, None
+
+        prefix_dot, key_to_match, match_object = matched
+        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        group_index = int(matching_group_name[1:])
+
+        if group_index == 0:
+            self._active = True
+        elif not self._active:
+            return source_key, None
+
+        self._was_used = True
+        replacement = self.target_patterns[group_index]
+        if pcre.search(r"\\\d", replacement):
+            group_start = self.compiled_sources.groupindex[matching_group_name]
+            replacement = pcre.sub(
+                r"\\(\d+)",
+                lambda match: match_object.group(group_start + int(match.group(1))),
+                replacement,
+            )
+        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
+        if prefix_dot is not None:
+            renamed_key = prefix_dot + renamed_key
+        return renamed_key, self.source_patterns[group_index]
+
+    def reverse_transform(self) -> GroupWeightRename:
+        pairs = sorted(zip(self._original_target_patterns, self._original_source_patterns))
+        reversed_srcs = [pair[0] for pair in pairs]
+        reversed_tgts = [pair[1] for pair in pairs]
+        result = GroupWeightRename(source_patterns=reversed_srcs, target_patterns=reversed_tgts)
+        result.scope_prefix = self.scope_prefix
+        result.base_model_prefix = self.base_model_prefix
+        return result
+
+
+class Inkling2IndexOffsetWeightRename(WeightRenaming):
+    """Rename with a captured index shifted by ``offset``."""
+
+    __slots__ = ("offset",)
+
+    def __init__(self, source_patterns: str | list[str], target_patterns: str | list[str], offset: int):
+        self.offset = offset
+        super().__init__(source_patterns=source_patterns, target_patterns=target_patterns)
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        matched = self._scoped_match(source_key)
+        if matched is None:
+            return source_key, None
+
+        prefix_dot, key_to_match, match_object = matched
+        self._was_used = True
+        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        index = int(match_object.group(self.compiled_sources.groupindex[matching_group_name] + 1))
+        replacement = self.target_patterns[0].replace(r"\1", str(index + self.offset))
+        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
+        if prefix_dot is not None:
+            renamed_key = prefix_dot + renamed_key
+        return renamed_key, self.source_patterns[int(matching_group_name[1:])]
+
+    def reverse_transform(self) -> Inkling2IndexOffsetWeightRename:
+        return self.copy(self._original_target_patterns, self._original_source_patterns, offset=-self.offset)
+
+
+class LayerPairCollapse(WeightRenaming):
+    """Collapse two-block attention/mlp layer checkpoints into single layers."""
+
+    __slots__ = ()
+    pattern = pcre.compile(r"layers\.(\d+)\.(mixer|attn_alpha|mlp_alpha)(?=\.|$)")
+
+    def __init__(self):
+        super().__init__(source_patterns=r"layers\.(\d+)", target_patterns=r"layers.\1")
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        match = self.pattern.search(source_key)
+        if match is None:
+            return source_key, None
+        self._was_used = True
+        index, name = int(match[1]), match[2]
+        name = {"attn_alpha": "lambda_1", "mlp_alpha": "lambda_2"}.get(name, ("self_attn", "mlp")[index % 2])
+        renamed = f"layers.{index // 2}.{name}"
+        return source_key[: match.start()] + renamed + source_key[match.end() :], self.source_patterns[0]
+
+    def reverse_transform(self) -> WeightTransform:
+        return self
+
+
 class WeightConverter(WeightTransform):
     __slots__ = ("operations", "force_cpu")
 
@@ -712,6 +815,9 @@ def convert_and_load_state_dict_in_model(model, state_dict, load_config, disk_of
 
 __all__ = [
     "GLOBAL_WORKERS",
+    "GroupWeightRename",
+    "Inkling2IndexOffsetWeightRename",
+    "LayerPairCollapse",
     "LoadStateDictInfo",
     "PrefixChange",
     "SkipParameters",
