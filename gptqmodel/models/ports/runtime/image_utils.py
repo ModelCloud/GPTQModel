@@ -11,9 +11,10 @@ from typing import TYPE_CHECKING, Union
 
 import numpy as np
 
-# Seam: framework image-processing bases check ``isinstance(size, SizeDict)``,
-# so the runtime must keep the exact framework class until those bases are
-# package-owned.
+# Seam: framework image-processing bases check ``isinstance(size, SizeDict)``
+# in ``_standardize_kwargs`` and ``get_size_dict``, and ``SizeDict.__eq__`` /
+# ``__or__`` compare against the same class. The runtime must keep the exact
+# framework class until those bases are package-owned.
 from transformers.image_utils import SizeDict
 
 from . import logging

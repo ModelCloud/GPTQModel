@@ -7,7 +7,9 @@ it to ``forward``, and the ports reject foreign caches with ``isinstance``, so a
 package copy would silently break every cached decode until generation itself
 is package-owned. This module is the single seam where that future copy will
 live; until then it re-exports the framework classes so no port imports
-``transformers.cache_utils`` directly.
+``transformers.cache_utils`` directly. ``ALL_COMPRESSED_CACHES`` is a pure
+string set, but it is consumed alongside ``Cache`` by masking and moves with
+the cache classes.
 """
 
 from transformers.cache_utils import (

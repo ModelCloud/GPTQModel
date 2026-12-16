@@ -1,6 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Image and video processor bases and size helpers shared by the ports."""
+"""Image and video processor bases and size helpers shared by the ports.
+
+The processor bases stay framework-owned: ports subclass them directly, and
+framework mixins check ``isinstance(size, SizeDict)`` (see
+``ImageProcessingMixin._standardize_kwargs``) and type-check processor
+instances. A package copy of ``SizeDict`` would make framework-produced sizes
+foreign to the port processors, so ``SizeDict`` is re-exported from
+``runtime.image_utils`` and only the pure size helpers are package-owned.
+"""
 
 from __future__ import annotations
 
