@@ -18,6 +18,9 @@ from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/sup
     AutoConfig,
     AutoModelForCausalLM,
 )
+from transformers import (
+    GenerationConfig as FrameworkGenerationConfig,
+)
 from transformers.initialization import no_init_weights
 
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
@@ -1464,7 +1467,7 @@ def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
         # fields. Reconstructing it as the generic GenerationConfig destroys
         # those fields (notably sampler_config), and AR-only sanitization is not
         # applicable to their generate() implementation.
-        if type(model.generation_config) is not GenerationConfig:
+        if type(model.generation_config) not in (GenerationConfig, FrameworkGenerationConfig):
             log.info(
                 "Model: Preserving specialized `generation_config` type `%s`.",
                 type(model.generation_config).__name__,

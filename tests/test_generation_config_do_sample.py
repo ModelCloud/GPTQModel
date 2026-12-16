@@ -13,8 +13,8 @@ import json
 import pytest
 import torch
 from transformers import GenerationConfig
-from transformers.generation import GenerationMode
 
+from gptqmodel.models.ports.runtime import GenerationMode
 from gptqmodel.models.writer import _save_generation_config, _save_model_configs_without_weights
 from gptqmodel.utils import hf as hf_utils
 

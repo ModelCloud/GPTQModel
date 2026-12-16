@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned generation primitives.
 
-The decode loop (``GenerationMixin``) and ``GenerationConfig`` remain framework
-objects, but the generation-mode enum, cache-implementation constants, logits
-processors, stopping criteria and streamers are pure values or PyTorch
-callables. The framework accepts duck-typed processors and stopping criteria,
-so the package owns them directly.
+The decode loop (``GenerationMixin``) remains a framework object, but the
+generation-mode enum, cache-implementation constants, logits processors,
+stopping criteria and streamers are pure values or PyTorch callables.
+``GenerationConfig`` lives in :mod:`runtime.generation_config`. The framework
+accepts duck-typed processors and stopping criteria, so the package owns them
+directly.
 """
 
 from __future__ import annotations

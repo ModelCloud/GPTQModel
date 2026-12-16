@@ -4,22 +4,26 @@
 
 The generation-mode enum, cache-implementation constants, logits processors,
 stopping criteria and streamers are package-owned in
-:mod:`runtime.generation_primitives`; the generate output dataclasses and union
+:mod:`runtime.generation_primitives`; ``GenerationConfig``, the watermarking
+configuration objects and ``CompileConfig`` are package-owned in
+:mod:`runtime.generation_config`; the generate output dataclasses and union
 are package-owned in :mod:`runtime.generation_outputs`. The decode loop
-(``GenerationMixin``), ``GenerationConfig`` and the continuous-batching
-config/cache objects stay framework-owned until generation itself is
-package-owned.
+(``GenerationMixin``) and the continuous-batching config/cache objects stay
+framework-owned until generation itself is package-owned.
 """
 
 from transformers.generation import (
-    GenerationConfig,
-    GenerationMixin,
-)
-from transformers.generation.configuration_utils import (
     ContinuousBatchingConfig,
+    GenerationMixin,
 )
 from transformers.generation.continuous_batching.cache import PagedAttentionCache
 
+from .generation_config import (
+    CompileConfig,
+    GenerationConfig,
+    SynthIDTextWatermarkingConfig,
+    WatermarkingConfig,
+)
 from .generation_outputs import (
     GenerateBeamDecoderOnlyOutput,
     GenerateBeamEncoderDecoderOutput,
@@ -60,6 +64,7 @@ __all__ = [
     "ALL_STATIC_CACHE_IMPLEMENTATIONS",
     "BaseStreamer",
     "ClassifierFreeGuidanceLogitsProcessor",
+    "CompileConfig",
     "ContinuousBatchingConfig",
     "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
     "EosTokenCriteria",
@@ -83,10 +88,12 @@ __all__ = [
     "StoppingCriteria",
     "StoppingCriteriaList",
     "SuppressTokensAtBeginLogitsProcessor",
+    "SynthIDTextWatermarkingConfig",
     "SuppressTokensLogitsProcessor",
     "TemperatureLogitsWarper",
     "TopKLogitsWarper",
     "TopPLogitsWarper",
+    "WatermarkingConfig",
     "WhisperNoSpeechDetection",
     "WhisperTimeStampLogitsProcessor",
 ]
