@@ -6,12 +6,10 @@ from __future__ import annotations
 
 from tokenizers import AddedToken
 from transformers.tokenization_python import PreTrainedTokenizer, PythonBackend
-from transformers.tokenization_utils_base import (
-    BatchEncoding,
-    PreTrainedTokenizerBase,
-    _get_prepend_scheme,
-)
+from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from transformers.tokenization_utils_tokenizers import PreTrainedTokenizerFast, TokenizersBackend
+
+from .tokenization_base import BatchEncoding, _get_prepend_scheme
 
 
 TextInput = str

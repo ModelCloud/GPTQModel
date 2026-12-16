@@ -67,6 +67,11 @@ def _torch_version() -> Version | None:
 
 
 @lru_cache
+def is_mlx_available() -> bool:
+    return _package_available("mlx")
+
+
+@lru_cache
 def is_torch_available() -> bool:
     version = _torch_version()
     return version is not None and version >= Version("2.6.0")
@@ -377,6 +382,7 @@ def requires(*, backends=()):
 __all__ = [
     "is_flash_attn_2_available",
     "is_mistral_common_available",
+    "is_mlx_available",
     "is_num2words_available",
     "is_rocm_platform",
     "is_soundfile_available",
