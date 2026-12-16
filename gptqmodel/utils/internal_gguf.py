@@ -164,6 +164,9 @@ _DENSE_DECODER_DIRECT_NAME_MAP = {
     "model.token_embedding": "token_embd",
     "model.final_layernorm": "output_norm",
     "model.norm": "output_norm",
+    "transformer.token_embedding": "token_embd",
+    "transformer.wpe": "position_embd",
+    "transformer.final_layernorm": "output_norm",
     "lm_head": "output",
 }
 _DENSE_DECODER_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
@@ -192,6 +195,36 @@ _GEMMA2_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.pre_feedforward_layernorm$"), "blk.{bid}.ffn_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.post_feedforward_layernorm$"), "blk.{bid}.post_ffw_norm"),
 )
+_GEMMA3_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = _GEMMA2_BLOCK_PATTERNS + (
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q_norm$"), "blk.{bid}.attn_q_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k_norm$"), "blk.{bid}.attn_k_norm"),
+)
+_PHI3_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.fused_qkv$"), "blk.{bid}.attn_qkv"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.out$"), "blk.{bid}.attn_output"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate_up_proj$"), "blk.{bid}.ffn_up"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
+)
+_GPT2_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
+    (pcre.compile(r"^transformer\.h\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
+    (pcre.compile(r"^transformer\.h\.(\d+)\.self_attn\.fused_qkv$"), "blk.{bid}.attn_qkv"),
+    (pcre.compile(r"^transformer\.h\.(\d+)\.self_attn\.out$"), "blk.{bid}.attn_output"),
+    (pcre.compile(r"^transformer\.h\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
+    (pcre.compile(r"^transformer\.h\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
+    (pcre.compile(r"^transformer\.h\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
+)
+_TENSOR_NAME_PATTERNS_BY_ARCH: dict[str, tuple[tuple[pcre.Pattern, str], ...]] = {
+    "llama": _DENSE_DECODER_BLOCK_PATTERNS,
+    "mistral": _DENSE_DECODER_BLOCK_PATTERNS,
+    "gemma2": _GEMMA2_BLOCK_PATTERNS,
+    "gemma3": _GEMMA3_BLOCK_PATTERNS,
+    "qwen2": _DENSE_DECODER_BLOCK_PATTERNS,
+    "qwen3": _DENSE_DECODER_BLOCK_PATTERNS,
+    "phi3": _PHI3_BLOCK_PATTERNS,
+    "gpt2": _GPT2_BLOCK_PATTERNS,
+}
 _QWEN3_LINEAR_TENSOR_RE = pcre.compile(
     r"^blk\.\d+\.(attn_q|attn_k|attn_v|attn_output|ffn_gate|ffn_up|ffn_down)\.weight$"
 )
@@ -459,14 +492,14 @@ class _MinimalTensorNameMap:
         self.n_blocks = n_blocks
 
     def get_name(self, hf_name: str):
-        if self.arch not in ("llama", "mistral", "gemma2", "qwen2", MODEL_ARCH_QWEN3):
+        patterns = _TENSOR_NAME_PATTERNS_BY_ARCH.get(self.arch)
+        if patterns is None:
             return None
 
         direct = _DENSE_DECODER_DIRECT_NAME_MAP.get(hf_name)
         if direct is not None:
             return direct
 
-        patterns = _GEMMA2_BLOCK_PATTERNS if self.arch == "gemma2" else _DENSE_DECODER_BLOCK_PATTERNS
         for pattern, template in patterns:
             match = pattern.fullmatch(hf_name)
             if match is None:

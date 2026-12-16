@@ -7,9 +7,10 @@ maps each GGUF tensor name onto the port model's canonical parameter name, and
 dequantizes it to a dense tensor before the normal checkpoint engine loads it.
 
 Architectures covered by the package tensor name map (``llama``, ``mistral``,
-``gemma2``, ``qwen2``, ``qwen3``) load here. Other GGUF architectures,
-including the packed ``qwen35``, ``qwen35moe`` and ``lfm2`` integrations,
-delegate to the framework quantizer through a lazy fallback.
+``gemma2``, ``gemma3``, ``phi3``, ``gpt2``, ``qwen2``, ``qwen3``) load here.
+Other GGUF architectures, including the packed ``qwen35``, ``qwen35moe`` and
+``lfm2`` integrations, delegate to the framework quantizer through a lazy
+fallback.
 """
 
 from __future__ import annotations
@@ -19,8 +20,16 @@ import torch
 from gptqmodel_torch.gguf_metadata import GGUFMetadataError, read_gguf_metadata
 
 
-_PACKAGE_ARCHITECTURES = frozenset({"llama", "mistral", "gemma2", "qwen2", "qwen3"})
+_PACKAGE_ARCHITECTURES = frozenset(
+    {"llama", "mistral", "gemma2", "gemma3", "phi3", "gpt2", "qwen2", "qwen3"}
+)
 _QK_PERMUTED_ARCHITECTURES = frozenset({"llama", "mistral"})
+_GPT2_TRANSPOSED_WEIGHTS = (
+    ".attn_qkv.weight",
+    ".attn_output.weight",
+    ".ffn_up.weight",
+    ".ffn_down.weight",
+)
 
 
 class GgufConfig:
@@ -129,8 +138,10 @@ def _process_gguf_tensor(tensor: torch.Tensor, name: str, architecture: str, mod
             num_kv_heads = num_heads
         if num_heads is not None and num_kv_heads is not None:
             tensor = _reverse_permute_qk(tensor, int(num_heads), int(num_kv_heads), is_q=".attn_q." in name)
-    elif architecture == "gemma2" and "norm.weight" in name:
+    elif architecture in {"gemma2", "gemma3"} and "norm.weight" in name:
         tensor = tensor - 1
+    elif architecture == "gpt2" and name.endswith(_GPT2_TRANSPOSED_WEIGHTS):
+        tensor = tensor.transpose(-1, -2).contiguous()
     return tensor
 
 
