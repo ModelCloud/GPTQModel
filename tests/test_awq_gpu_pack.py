@@ -183,6 +183,35 @@ def test_hf_pack_layer_awq_auto_respects_explicit_cpu_target(monkeypatch):
     assert module.qweight.device.type == "cpu"
 
 
+def test_pack_module_selects_gpu_for_gemv_fast_int16_words():
+    linear, scales, zeros = _inputs(4, 128)
+    module = _make(AwqGEMVFastLinear, bits=4, group_size=128, backend=BACKEND.AWQ_GEMV_FAST)
+    reference = _make(AwqGEMVFastLinear, bits=4, group_size=128, backend=BACKEND.AWQ_GEMV_FAST)
+    reference.pack(linear, scales, zeros)
+    config = QuantizeConfig(
+        bits=4,
+        group_size=128,
+        method="awq",
+        format="gemv_fast",
+        pack_impl="auto",
+        device="cuda",
+    )
+    label = pack_module(
+        "layer",
+        {"layer": module},
+        scales,
+        zeros,
+        torch.arange(K, dtype=torch.int32) // 128,
+        {"layer": linear},
+        type(module),
+        None,
+        quantize_config=config,
+        device=torch.device("cuda"),
+    )
+    assert label == "module.pack_gpu"
+    _assert_packed_identical(reference, module)
+
+
 def test_pack_module_selects_awq_gpu_packer():
     linear, scales, zeros = _inputs(4, 32)
     module = _make(AwqTorchLinear, bits=4, group_size=32, backend=BACKEND.AWQ_TORCH)

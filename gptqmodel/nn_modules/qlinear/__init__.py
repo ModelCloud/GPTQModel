@@ -3768,6 +3768,9 @@ class PackableQuantLinear(GPTQQuantLinear):
 
 class AWQuantLinear(PackedGroupedQuantLinear):
     PACK_ARGS = ("scales", "zeros", "g_idx")
+    # pack_gpu stages and reuses this module's own packer, so unlike GPTQ's
+    # 32-bit-only pack_gpu it also handles GEMV_FAST's int16 storage words.
+    PACK_GPU_SUPPORTS_NARROW_WORDS = True
 
     def __init__(self,
                  bias: bool = False,
