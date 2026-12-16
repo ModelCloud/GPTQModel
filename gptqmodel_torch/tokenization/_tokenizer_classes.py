@@ -13,6 +13,25 @@ from __future__ import annotations
 from importlib import import_module
 
 
+def _canonical_tokenizer_name(name: str) -> str:
+    if name in {"BloomTokenizer", "BloomTokenizerFast"}:
+        return "TokenizersBackend"
+    return name
+
+
+def package_tokenizer_class_from_name(name: str):
+    """Resolve ``name`` through the package-owned tokenizer registry, if any."""
+    if not isinstance(name, str) or not name:
+        return None
+    name = _canonical_tokenizer_name(name)
+    # Imported lazily: the native auto registry imports the package runtime,
+    # which must not be pulled in while this registry module is being defined.
+    from gptqmodel.models.ports.native.auto import _by_name
+
+    value = _by_name(name)
+    return value if isinstance(value, type) else None
+
+
 def _framework_tokenizer_class(name: str):
     """Resolve a tokenizer class exported by the framework package, if any."""
     transformers = import_module("transformers")
@@ -24,13 +43,15 @@ def tokenizer_class_from_name(class_name: str):
     """Return the tokenizer class named ``class_name``, or ``None`` when absent."""
     if not isinstance(class_name, str) or not class_name:
         return None
-    if class_name in {"BloomTokenizer", "BloomTokenizerFast"}:
-        return _framework_tokenizer_class("TokenizersBackend")
-    tokenizer_class = _framework_tokenizer_class(class_name)
+    lookup_name = _canonical_tokenizer_name(class_name)
+    tokenizer_class = package_tokenizer_class_from_name(lookup_name)
     if tokenizer_class is not None:
         return tokenizer_class
-    if class_name.endswith("Fast"):
-        return tokenizer_class_from_name(class_name[:-4])
+    tokenizer_class = _framework_tokenizer_class(lookup_name)
+    if tokenizer_class is not None:
+        return tokenizer_class
+    if lookup_name.endswith("Fast"):
+        return tokenizer_class_from_name(lookup_name[:-4])
     return None
 
 
@@ -401,4 +422,9 @@ FRAMEWORK_TOKENIZER_CLASS_NAMES = frozenset({
     "XLNetTokenizer", "convert_slow_tokenizer",
 })
 
-__all__ = ["FRAMEWORK_TOKENIZER_CLASS_NAMES", "TOKENIZER_MAPPING_NAMES", "tokenizer_class_from_name"]
+__all__ = [
+    "FRAMEWORK_TOKENIZER_CLASS_NAMES",
+    "TOKENIZER_MAPPING_NAMES",
+    "package_tokenizer_class_from_name",
+    "tokenizer_class_from_name",
+]
