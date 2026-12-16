@@ -49,7 +49,19 @@ __global__ void gptq_marlin_repack_kernel(
 
   constexpr int stage_n_threads = tile_n_size / 4;
   constexpr int stage_k_threads = has_perm ? tile_k_size : tile_ints;
-  constexpr int stage_size = stage_k_threads * stage_n_threads;
+  constexpr int stage_elems = stage_k_threads * stage_n_threads;
+  // The permuted repack loads one 4-byte word per row; padding each row by
+  // one 16-byte vector spreads the four rows read by a warp across all 32
+  // banks instead of aliasing 4-way. The unpermuted path broadcasts within a
+  // row and keeps its original layout. Padding is restricted to SM120+: on
+  // SM89 the extra address arithmetic outweighs the conflict savings and
+  // regresses the common shapes, so SM89 keeps the original layout.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+  constexpr int stage_row_stride = has_perm ? stage_n_threads + 1 : stage_n_threads;
+#else
+  constexpr int stage_row_stride = stage_n_threads;
+#endif
+  constexpr int stage_size = stage_k_threads * stage_row_stride;
 
   auto load_perm_to_shared = [&](int k_tile_id) {
     int first_k_int4 = (k_tile_id * tile_k_size) / 4;
@@ -73,7 +85,7 @@ __global__ void gptq_marlin_repack_kernel(
     int4* sh_ptr = sh_pipe_ptr + stage_size * pipe;
 
     if constexpr (has_perm) {
-      if (threadIdx.x < stage_size) {
+      if (threadIdx.x < stage_elems) {
         auto k_id = threadIdx.x / stage_n_threads;
         auto n_id = threadIdx.x % stage_n_threads;
 
@@ -84,20 +96,20 @@ __global__ void gptq_marlin_repack_kernel(
         int src_k_packed = src_k / pack_factor;
 
         cp_async4(
-            &sh_ptr[k_id * stage_n_threads + n_id],
+            &sh_ptr[k_id * stage_row_stride + n_id],
             reinterpret_cast<int4 const*>(&(
                 b_q_weight_ptr[src_k_packed * size_n + first_n + (n_id * 4)])));
       }
 
     } else {
-      if (threadIdx.x < stage_size) {
+      if (threadIdx.x < stage_elems) {
         auto k_id = threadIdx.x / stage_n_threads;
         auto n_id = threadIdx.x % stage_n_threads;
 
         int first_k = k_tile_id * tile_k_size;
         int first_k_packed = first_k / pack_factor;
 
-        cp_async4(&sh_ptr[k_id * stage_n_threads + n_id],
+        cp_async4(&sh_ptr[k_id * stage_row_stride + n_id],
                   reinterpret_cast<int4 const*>(
                       &(b_q_weight_ptr[(first_k_packed + k_id) * size_n +
                                        first_n + (n_id * 4)])));
@@ -126,7 +138,7 @@ __global__ void gptq_marlin_repack_kernel(
 
     int cur_n = warp_id * 16 + tc_col;
 
-    constexpr int sh_stride = 64;
+    constexpr int sh_stride = stage_row_stride * 4;
     constexpr uint32_t mask = (1 << num_bits) - 1;
 
     int4* sh_stage_ptr = sh_pipe_ptr + stage_size * pipe;
