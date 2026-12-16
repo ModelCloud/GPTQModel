@@ -16,7 +16,7 @@ def test_registered_backends_are_package_functions(name):
     sentinel = object()
     resolved = ALL_ATTENTION_FUNCTIONS.get_interface(name, sentinel)
     assert resolved is not sentinel
-    assert resolved.__module__ == runtime_attention.__name__
+    assert resolved.__module__.startswith("gptqmodel.models.ports.runtime.")
 
 
 def test_unknown_backend_falls_back_to_the_caller_default():
@@ -42,7 +42,6 @@ def test_runtime_attention_module_has_no_framework_import():
     import ast
     from pathlib import Path
 
-    import gptqmodel.models.ports.runtime.attention as runtime_attention
 
     tree = ast.parse(Path(runtime_attention.__file__).read_text())
     module_level = [
@@ -55,3 +54,18 @@ def test_runtime_attention_module_has_no_framework_import():
         if (isinstance(node, ast.ImportFrom) and (node.module or "").startswith("transformers"))
         or (isinstance(node, ast.Import) and any(alias.name.startswith("transformers") for alias in node.names))
     ]
+
+
+def test_flex_attention_module_has_no_framework_import():
+    import ast
+    from pathlib import Path
+
+    path = Path("gptqmodel/models/ports/runtime/flex_attention.py")
+    tree = ast.parse(path.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("transformers"):
+            raise AssertionError(f"{path} imports {node.module}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("transformers"):
+                    raise AssertionError(f"{path} imports {alias.name}")
