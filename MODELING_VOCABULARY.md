@@ -163,6 +163,7 @@ Modeling code imports framework primitives from
 | `runtime.configuration` | `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types` (seam until config ownership) |
 | `runtime.decision` | `DecisionConfig`, `DecisionMixin`, `Question`, prompt/input helpers for the JEV decision surface |
 | `runtime.distributed` | `DistributedConfig` (package-owned parallel sizes and sharding plans; the framework distributed mixin still applies them) |
+| `runtime.sharding` | package-owned `DtensorShardOperation` shard-on-read slicing for DTensor checkpoint loading |
 | `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | package-owned checkpoint conversion engine (`convert_and_load_state_dict_in_model`), transform classes (`WeightConverter`, `WeightRenaming`, `PrefixChange`) and tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`), plus apply/sort helpers (`apply_converters`, `apply_renamings`, `build_glob_alternation`, `dot_natural_key`); `get_checkpoint_conversion_mapping` / `register_checkpoint_conversion_mapping` remain the seam to the framework mapping tables |
