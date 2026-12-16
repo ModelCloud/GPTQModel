@@ -3,20 +3,20 @@
 """The tokenization package imports framework primitives only through its seam."""
 
 import ast
+import json
 from pathlib import Path
 
 from gptqmodel_torch.tokenization import _framework
 
 
 def test_framework_seam_preserves_framework_identities():
-    from transformers import AutoTokenizer, PreTrainedTokenizerBase
+    from transformers import PreTrainedTokenizerBase
     from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
     from gptqmodel.models.ports.runtime import PreTrainedTokenizerBase as PackagePreTrainedTokenizerBase
     from gptqmodel.models.ports.runtime import PythonBackend as PackagePythonBackend
     from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
-    assert _framework.AutoTokenizer is AutoTokenizer
     assert _framework.PreTrainedTokenizerBase is PackagePreTrainedTokenizerBase
     assert _framework.FrameworkPreTrainedTokenizerBase is PreTrainedTokenizerBase
     assert _framework.PythonBackend is PackagePythonBackend
@@ -24,6 +24,15 @@ def test_framework_seam_preserves_framework_identities():
     assert _framework.TokenizersBackend is TokenizersBackend
     assert tokenizer_class_from_name("PreTrainedTokenizerFast") is TokenizersBackend
     assert tokenizer_class_from_name("MissingTokenizer") is None
+
+
+def test_framework_seam_routes_auto_classes_through_package():
+    from transformers import AutoTokenizer as FrameworkAutoTokenizer
+
+    from gptqmodel.models.ports.native.auto import AutoConfig as PackageAutoConfig
+
+    assert _framework.AutoTokenizer is not FrameworkAutoTokenizer
+    assert _framework.AutoConfig is PackageAutoConfig
 
 
 def test_owned_tokenizer_registry_matches_framework():
@@ -36,6 +45,7 @@ def test_owned_tokenizer_registry_matches_framework():
 
     from gptqmodel_torch.tokenization._tokenizer_classes import (
         TOKENIZER_MAPPING_NAMES,
+        package_tokenizer_class_from_name,
         tokenizer_class_from_name,
     )
 
@@ -50,7 +60,59 @@ def test_owned_tokenizer_registry_matches_framework():
         "MistralCommonBackend",
         "MissingTokenizer",
     ):
-        assert tokenizer_class_from_name(name) is framework_lookup(name), name
+        resolved = tokenizer_class_from_name(name)
+        expected = framework_lookup(name)
+        if expected is None:
+            assert resolved is None, name
+            continue
+        assert resolved is not None and resolved.__name__ == expected.__name__, name
+        package_class = package_tokenizer_class_from_name(name)
+        if package_class is not None:
+            assert resolved is package_class, name
+        else:
+            assert resolved is expected, name
+
+
+def _write_tokenizer_checkpoint(path, model_type, tokenizer_class, *, vocab_file=False):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    path.mkdir(parents=True)
+    (path / "config.json").write_text(json.dumps({"model_type": model_type}), encoding="utf-8")
+    config = {"tokenizer_class": tokenizer_class}
+    if vocab_file:
+        config.update({"unk_token": "[UNK]", "pad_token": "[PAD]"})
+        (path / "vocab.txt").write_text(
+            "\n".join(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world"]),
+            encoding="utf-8",
+        )
+    else:
+        config["pad_token"] = "<pad>"
+        vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "[UNK]": 3, "a": 4, "b": 5, "Ġa": 6, "Ġb": 7}
+        backend = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+        backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+        backend.save(str(path / "tokenizer.json"))
+    (path / "tokenizer_config.json").write_text(json.dumps(config), encoding="utf-8")
+    return path
+
+
+def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch):
+    import transformers
+
+    def fail(*args, **kwargs):
+        raise AssertionError("framework AutoTokenizer should not be used")
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", classmethod(fail))
+    path = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
+    tokenizer = _framework.AutoTokenizer.from_pretrained(str(path))
+    assert type(tokenizer).__module__.startswith("gptqmodel.models.ports.")
+    assert tokenizer("a b")["input_ids"] == [4, 5]
+
+
+def test_package_auto_tokenizer_falls_back_for_framework_only_class(tmp_path):
+    path = _write_tokenizer_checkpoint(tmp_path / "bert", "bert", "BertTokenizer", vocab_file=True)
+    tokenizer = _framework.AutoTokenizer.from_pretrained(str(path))
+    assert type(tokenizer).__module__.startswith("transformers.models.bert.")
+    assert tokenizer("hello world")["input_ids"]
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():
