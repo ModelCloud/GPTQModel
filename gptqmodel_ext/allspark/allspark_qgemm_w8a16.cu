@@ -270,7 +270,12 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
 
   __device__ void lds(const int& smem_stage_idx, const int& reg_buf_idx,
                       const int& k_phase_idx, const int& group_idx) {
-    ldg_params(group_idx);
+    // A K group spans one or more 32-K tiles; reload its metadata only when
+    // the pipeline crosses a group boundary rather than on every half tile.
+    if (group_idx != loaded_group) {
+      ldg_params(group_idx);
+      loaded_group = group_idx;
+    }
     uint32_t A_smem_addr =
         A_smem_base_addr + A_smem_stage_stride * smem_stage_idx;
     uint32_t B_smem_addr =
@@ -563,6 +568,7 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
   FType* this_block_C_base_ptr = nullptr;
 
   int params_n_idx;
+  int loaded_group = -1;
   const uint32_t A_smem_base_addr, BQ_smem_base_addr;
   const uint32_t A_smem_stage_stride, BQ_smem_stage_stride;
 
