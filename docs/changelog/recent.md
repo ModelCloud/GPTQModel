@@ -6,8 +6,6 @@ Release highlights from 7.8.0 onward.
 
 ## 7.15.0
 
-Unreleased.
-
   * **NF28 and NF57** extend NF12-style packing to FP32 and FP64, with nominal rates of 28 and 57 bits per weight before escapes and metadata. Each format reconstructs the original weight bits, including escaped groups. The standalone linear layers support CPU, CUDA, ROCm and MLX/Metal. Arithmetic mode and reduction order determine output rounding. [Format and kernels](../../gptqmodel_ext/nfx/README.md)
 
   * **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](../llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)

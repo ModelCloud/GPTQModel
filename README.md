@@ -32,7 +32,7 @@
 
 ## Latest News 🗞️🚀
 
-**7.15.0** · Unreleased
+**7.15.0**
 
 - **Standalone PyTorch** supports checkpoint conversion, packed inference, calibrated GPTQ, and continuous decoding without installing Transformers. Coverage varies by model. New ports include DeepSeek V4.1, Kimi Linear, LongCat Flash, MiMo V2 and V2.5, and MiniMax M3. [Coverage matrix](docs/standalone-transformers-coverage.md)
 - **Model support** adds Qwen4 dense and MoE, including 35B-A3B, and Molmo3. `EngramConfig` quantizes Qwen4 MoE’s tagged n-gram embedding tables separately. The integrated package requires Transformers 5.26.0 or later. [Qwen4](docs/qwen4.md) · [Engram usage](https://github.com/ModelCloud/GPTQModel/pull/6849) · [Model ports](docs/transformers5-model-ports.md)
