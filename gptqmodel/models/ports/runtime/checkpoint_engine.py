@@ -27,6 +27,7 @@ import torch
 from .conversion_ops import ConversionOps
 from .conversion_utils import build_glob_alternation, dot_natural_key
 from .logging import get_logger
+from .sharding import DtensorShardOperation, _dtensor_from_local_like
 
 
 logger = get_logger(__name__)
@@ -101,19 +102,6 @@ def _is_dtensor(tensor) -> bool:
     except Exception:
         return False
     return isinstance(tensor, DTensor)
-
-
-def _dtensor_from_local_like(local_tensor, ref):
-    from torch.distributed.tensor import DTensor
-
-    return DTensor.from_local(
-        local_tensor.contiguous(),
-        ref.device_mesh,
-        ref.placements,
-        run_check=False,
-        shape=ref.shape,
-        stride=tuple(ref.stride()),
-    )
 
 
 def _process_target_pattern(pattern: str) -> tuple[str, str | None]:
@@ -662,8 +650,6 @@ def convert_and_load_state_dict_in_model(model, state_dict, load_config, disk_of
             param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
             sharding_op = None
             if _is_dtensor(empty_param):
-                from transformers.distributed.sharding_utils import DtensorShardOperation
-
                 sharding_op = DtensorShardOperation(empty_param)
 
             if sharding_op is None and is_weight_converter(mapping) and getattr(mapping, "force_cpu", False):
