@@ -1,9 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Packed Q4NX projections for DeepSeek V4.1 Flash."""
+"""Packed EXL3 routed-expert projections for DeepSeek V4.1 Flash.
+
+Routed experts use either the Q4NX codebook (fused ``exl3_moe_coop`` path) or a
+standard EXL3 trellis codebook (3inst / mcg / mul1, K in {2, 3}), which runs
+through the grouped expert kernels of :mod:`gptqmodel.exllamav3.moe_grouped`.
+Either fused path falls back to the per-expert loop when it cannot run.
+"""
 
 import math
+import os
 import weakref
 from dataclasses import dataclass
 
@@ -23,21 +30,27 @@ def is_routed_projection(path):
     return pcre.fullmatch(r"layers\.\d+\.mlp\.experts\.\d+\.(gate|up|down)", path) is not None
 
 
+# Routed-expert codebooks the DeepSeek V4.1 EXL3 checkpoint accepts.
+ROUTED_CODEBOOKS = ("q4nx", "3inst", "mcg", "mul1")
+
+
 def make_q4nx_projection(source, path, spec, backend, kernel=None):
-    if not isinstance(spec, dict) or set(spec) != {"bits", "codebook"} or spec["codebook"] != "q4nx":
-        raise ValueError(f"Invalid DeepSeek V4.1 Q4NX projection specification for {path}")
+    if (not isinstance(spec, dict) or set(spec) != {"bits", "codebook"}
+            or spec["codebook"] not in ROUTED_CODEBOOKS):
+        raise ValueError(f"Invalid DeepSeek V4.1 EXL3 projection specification for {path}")
     if not is_routed_projection(path) or not getattr(source, "fp4", False):
-        raise ValueError(f"DeepSeek V4.1 Q4NX checkpoint cannot replace {path}")
+        raise ValueError(f"DeepSeek V4.1 EXL3 checkpoint cannot replace {path}")
     k, n = source.in_features, source.out_features
     stored_n = validate_exl3_quantization_geometry(k, n, label=path)
-    bits = spec["bits"]
-    validate_trellis_k(bits, False, False, q4nx=True)
+    bits, codebook = spec["bits"], spec["codebook"]
+    validate_trellis_k(bits, codebook == "mcg", codebook == "mul1", q4nx=codebook == "q4nx")
     tensors = {
         "trellis": torch.empty((k // 16, stored_n // 16, int(bits * 16)), dtype=torch.int16),
         "suh": torch.empty(k, dtype=torch.float16),
         "svh": torch.empty(stored_n, dtype=torch.float16),
-        "q4nx": torch.empty((), dtype=torch.int32),
     }
+    if codebook != "3inst":
+        tensors[codebook] = torch.empty((), dtype=torch.int32)
     if backend in (BACKEND.TORCH, BACKEND.EXL3_TORCH):
         return ExllamaV3TorchLinear.from_tensors(in_features=k, out_features=n, name=path, tensors=tensors)
     return V41Q4NXLinear.from_tensors(in_features=k, out_features=n, name=path, tensors=tensors, kernel=kernel)
@@ -48,7 +61,7 @@ class V41Q4NXLinear(ExllamaV3Linear):
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
-        if name in ("trellis", "suh", "svh", "q4nx", "bias"):
+        if name in ("trellis", "suh", "svh", "q4nx", "mcg", "mul1", "bias"):
             self._clear_routing_tables()
 
     def _clear_routing_tables(self):
@@ -114,6 +127,9 @@ def _routing_tables(layer, device, width):
     shapes = []
     if any(expert.limit != layer.experts[0].limit for expert in layer.experts):
         return False
+    if all(isinstance(linear, V41Q4NXLinear) and getattr(linear, "q4nx", None) is None
+           for bank in banks for linear in bank):
+        return _grouped_tables(banks, experts, device, width)
     for bank in banks:
         first = bank[0]
         if not isinstance(first, V41Q4NXLinear) or first.trellis is None:
@@ -160,6 +176,46 @@ def _routing_tables(layer, device, width):
     )
 
 
+@dataclass(frozen=True)
+class _GroupedTables:
+    grouped: object
+    experts: tuple
+    scale_versions: tuple
+    width: int
+
+
+# ``GPTQMODEL_EXL3_EXACT_DECODE=1`` makes the grouped decode kernels multiply the
+# bit-exact fp16 codebook weights instead of the unrounded codebook values.
+_EXACT_DECODE = os.environ.get("GPTQMODEL_EXL3_EXACT_DECODE", "0") == "1"
+
+
+def _grouped_tables(banks, experts, device, width):
+    """Pointer tables for standard-codebook (3inst / mcg / mul1) routed experts."""
+
+    from ....exllamav3.moe_grouped import build_grouped_experts
+
+    if any(linear.bias is not None or linear.trellis is None or linear.trellis.is_meta
+           for bank in banks for linear in bank):
+        return False
+    grouped = build_grouped_experts(*banks, device)
+    if grouped is None or grouped.hidden != width:
+        return False
+    versions = tuple((linear.suh, linear.suh._version) for bank in banks for linear in bank
+                     if not linear.suh.is_inference())
+    return _GroupedTables(grouped, experts, versions, width)
+
+
+def _routed_grouped(tables, x, indices, weights, limit, activation_bound):
+    from ....exllamav3.moe_grouped import grouped_experts_forward
+
+    if tables.grouped.workspace.device != x.device:
+        return None
+    return grouped_experts_forward(
+        tables.grouped, x, indices, weights, limit=limit, activation_bound=activation_bound,
+        exact=_EXACT_DECODE,
+    )
+
+
 def routed_q4nx(layer, x, indices, weights):
     if (x.dtype != torch.bfloat16 or x.numel() == 0 or not x.is_cuda
             or torch.version.hip is not None or x.requires_grad or weights.requires_grad):
@@ -186,6 +242,8 @@ def routed_q4nx(layer, x, indices, weights):
         layer._q4nx_tables = tables
     if tables is False:
         return None
+    if isinstance(tables, _GroupedTables):
+        return _routed_grouped(tables, x, indices, weights, limit, activation_bound)
 
     if (tables.pointers[0].device != x.device or tables.width != x.size(1)
             or not activation_bound * tables.down_scale <= FP16_SAFE_AMAX / 2):
