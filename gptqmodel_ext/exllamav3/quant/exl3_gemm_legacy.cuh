@@ -32,6 +32,20 @@ void exl3_gemm_kernel_inner
     const int sh_b_stage_size = TILEBLOCKS_K * TILEBLOCKS_N * 256 / 16 * bits;   // in uint16s
     const int sh_c_size = 4 * EXL3_GEMM_BASE_THREADS;                            // in floats
 
+    // XOR-swizzle constants for bank-conflict-free A fragment loads.  The
+    // swizzle pays off on multi-K-block shapes and on Blackwell; on earlier
+    // architectures the single-K-block shapes (1, 4) and 2-bit tiles are
+    // faster with the linear layout.
+    constexpr bool SWIZZLE_A =
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1200)
+        true;
+#else
+        TILESIZE_K == 32 && bits >= 3;
+#endif
+    const int A_COLS = TILESIZE_K / 8;                                            // int4 columns per row
+    const int A_SWIZZLE_MASK = A_COLS - 1;
+    const int A_SWIZZLE_SHIFT = (A_COLS <= 2) ? 2 : 1;
+
     // Sanity checks
     static_assert(EXL3_GEMM_BASE_THREADS == 256);
     static_assert(TILESIZE_M % 16 == 0, "Invalid kernel params");
@@ -41,6 +55,11 @@ void exl3_gemm_kernel_inner
     (
         SMEM_MAX >= SH_STAGES * (2 * sh_a_stage_size + 2 * sh_b_stage_size) + 4 * sh_c_size,
         "Invalid kernel params (insufficient shared memory for shape)"
+    );
+    static_assert
+    (
+        (SH_STAGES * (sh_a_stage_size + sh_b_stage_size) * 2) % 16 == 0,
+        "sh_c must be 16-byte aligned for vectorized reduction stores"
     );
 
     // Shared memory
@@ -92,11 +111,16 @@ void exl3_gemm_kernel_inner
     const int load_a_iters = CEIL_DIVIDE(sh0_a_stride_m / 8, EXL3_GEMM_BASE_THREADS);
     bool pred_a_gl[load_a_iters];
     int load_a_gl[load_a_iters];
+    int load_a_sh[load_a_iters];
     for (int i = 0; i < load_a_iters; ++i)
     {
         int k = (i * EXL3_GEMM_BASE_THREADS + t) % (gl_a_stride_k / 8);
         int m = (i * EXL3_GEMM_BASE_THREADS + t) / (gl_a_stride_k / 8);
         load_a_gl[i] = m * size_k / 8 + k;
+        if constexpr (SWIZZLE_A)
+            load_a_sh[i] = m * A_COLS + (k ^ ((m >> A_SWIZZLE_SHIFT) & A_SWIZZLE_MASK));
+        else
+            load_a_sh[i] = EXL3_GEMM_BASE_THREADS * i + t;
         pred_a_gl[i] = m < max_m;
     }
 
@@ -215,9 +239,8 @@ void exl3_gemm_kernel_inner
                 #pragma unroll
                 for (int i = 0; i < load_a_iters; ++i)
                 {
-                    // TODO: Rearrange into ldmatrix friendly layout while loading?
                     // cp_async_pred(sh + EXL3_GEMM_BASE_THREADS * i + t, gl + load_a_gl[i], pred_a_gl[i]);
-                    if (pred_a_gl[i]) cp_async(sh + EXL3_GEMM_BASE_THREADS * i + t, gl + load_a_gl[i]);
+                    if (pred_a_gl[i]) cp_async(sh + load_a_sh[i], gl + load_a_gl[i]);
                 }
             }
 
@@ -248,13 +271,26 @@ void exl3_gemm_kernel_inner
 
         // A fragments
         {
-            // TODO: Resolve bank conflicts
             int r = (lane_id % 8) + 8 * ((lane_id / 8) % 2);
-            int c = lane_id / 16;
-            int4* sha = (int4*) sh1_a_ptr + r * TILESIZE_K / 8 + c;
-            #pragma unroll
-            for (int m = 0; m < TILEBLOCKS_M; ++m)
-                ldsm4(frag_a[buf][m], sha + (m * 16) * TILESIZE_K / 8 + sub_k * 16 / 8);
+            if constexpr (SWIZZLE_A)
+            {
+                int base_c = lane_id / 16 + sub_k * 2;
+                #pragma unroll
+                for (int m = 0; m < TILEBLOCKS_M; ++m)
+                {
+                    int R = r + m * 16;
+                    int c_swizzled = base_c ^ ((R >> A_SWIZZLE_SHIFT) & A_SWIZZLE_MASK);
+                    ldsm4(frag_a[buf][m], (int4*) sh1_a_ptr + R * A_COLS + c_swizzled);
+                }
+            }
+            else
+            {
+                int c = lane_id / 16;
+                int4* sha = (int4*) sh1_a_ptr + r * TILESIZE_K / 8 + c;
+                #pragma unroll
+                for (int m = 0; m < TILEBLOCKS_M; ++m)
+                    ldsm4(frag_a[buf][m], sha + (m * 16) * TILESIZE_K / 8 + sub_k * 16 / 8);
+            }
         }
 
         // B fragments
@@ -286,19 +322,18 @@ void exl3_gemm_kernel_inner
     {
         auto store = [&] (int i, int m, int n)
         {
-            // TODO: Shuffle to avoid bank conflicts here? Doesn't seem to be a bottleneck
+            // One 8/16-byte vector per thread keeps the per-thread slots
+            // adjacent instead of striding them across bank groups.
             if (sub_k == i)
             {
-                float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4) * t;
                 if (size_m <= 8)
                 {
-                    #pragma unroll
-                    for (int i = 0; i < 2; ++i) *sh_red++ = frag_c[m][n][i];
+                    reinterpret_cast<float2*>(sh_c)[t] = make_float2(frag_c[m][n][0], frag_c[m][n][1]);
                 }
                 else
                 {
-                    #pragma unroll
-                    for (int i = 0; i < 4; ++i) *sh_red++ = frag_c[m][n][i];
+                    reinterpret_cast<float4*>(sh_c)[t] =
+                        make_float4(frag_c[m][n][0], frag_c[m][n][1], frag_c[m][n][2], frag_c[m][n][3]);
                 }
             }
             __syncthreads();
@@ -308,16 +343,19 @@ void exl3_gemm_kernel_inner
         {
             if (sub_k == i)
             {
-                float* sh_red = sh_c + (FRAGS_N_PER_WARP * 4) * t;
                 if (size_m <= 8)
                 {
-                    #pragma unroll
-                    for (int i = 0; i < 2; ++i) frag_c[m][n][i] += *sh_red++;
+                    float2 v = reinterpret_cast<const float2*>(sh_c)[t];
+                    frag_c[m][n][0] += v.x;
+                    frag_c[m][n][1] += v.y;
                 }
                 else
                 {
-                    #pragma unroll
-                    for (int i = 0; i < 4; ++i) frag_c[m][n][i] += *sh_red++;
+                    float4 v = reinterpret_cast<const float4*>(sh_c)[t];
+                    frag_c[m][n][0] += v.x;
+                    frag_c[m][n][1] += v.y;
+                    frag_c[m][n][2] += v.z;
+                    frag_c[m][n][3] += v.w;
                 }
             }
             __syncthreads();
