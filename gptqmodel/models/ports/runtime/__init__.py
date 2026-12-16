@@ -162,6 +162,7 @@ from .generic import (
     maybe_autocast,
     to_py_obj,
 )
+from .heterogeneity import AmbiguousGlobalPerLayerAttributeError, HeterogeneousConfigMixin
 from .hooks import force_module_hooks
 from .image_processing import (
     VALID_SIZE_DICT_KEYS,
@@ -333,6 +334,7 @@ from .processing import (
     VideosKwargs,
 )
 from .pytorch_utils import Conv1D, id_tensor_storage, is_conv1d
+from .rope_config import RotaryEmbeddingConfigMixin, rope_config_validation
 from .tokenization import (
     TOKENIZER_CONFIG_FILE,
     AddedToken,
@@ -390,6 +392,10 @@ __all__ = [
     "SubConfigSpec",
     "classproperty",
     "remap_legacy_layer_types",
+    "AmbiguousGlobalPerLayerAttributeError",
+    "HeterogeneousConfigMixin",
+    "RotaryEmbeddingConfigMixin",
+    "rope_config_validation",
     "DECISION_PROMPT",
     "DecisionConfig",
     "DecisionMixin",
