@@ -563,6 +563,11 @@ class ADMMQ(GPTQ):
         batches_per_round = max(1, int(cfg.pairswap_batch))
         host_columns = torch.empty((batches_per_round, count, 2), dtype=torch.int64, device="cpu")
         flips = torch.zeros((), dtype=torch.int64, device=device)
+        sign_table = torch.tensor(
+            ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)),
+            dtype=torch.float32,
+            device=device,
+        )
 
         for _ in range(rounds):
             # Preserve the seeded per-batch draws and stage only the used
@@ -571,10 +576,10 @@ class ADMMQ(GPTQ):
                 host_columns[batch_index].copy_(
                     torch.randperm(self.columns, generator=generator, device="cpu")[: 2 * count].view(count, 2)
                 )
-            orders = host_columns.to(device)
-            applied_any = False
+            round_orders = host_columns.to(device)
+            applied_any = torch.zeros((), dtype=torch.bool, device=device)
             for batch_index in range(batches_per_round):
-                pairs = orders[batch_index]
+                pairs = round_orders[batch_index]
                 first = pairs[:, 0]
                 second = pairs[:, 1]
                 first_group = first // group_size
@@ -603,37 +608,41 @@ class ADMMQ(GPTQ):
                 masked = [torch.where(ok, delta, zero_delta) for ok, delta in zip(valid, deltas)]
                 best_delta, best_combo = torch.stack(masked, dim=0).min(dim=0)
                 gain = (-best_delta).relu().sum(dim=0)
-                # Keep the first winner on ties. Return a negative sentinel
-                # for an inactive batch and recover columns from the host draw.
+                # Keep the first winner on ties and apply the selected pair
+                # entirely on the device so the batch performs no host
+                # synchronization.
                 best_gain, pair_index = gain.max(dim=0)
-                chosen_pair = int(torch.where(best_gain <= 0.0, -1, pair_index).item())
-                if chosen_pair < 0:
-                    continue
-                first_column, second_column = host_columns[batch_index, chosen_pair].tolist()
+                accepted = ~(best_gain <= 0.0)
+                chosen_pair = torch.where(accepted, pair_index, torch.zeros_like(pair_index))
+                selected = pairs.index_select(0, chosen_pair.view(1)).view(2)
 
-                improving = best_delta[:, chosen_pair] < 0.0
-                combo = best_combo[:, chosen_pair]
-                sign_first = torch.where((combo == 0) | (combo == 1), 1.0, -1.0)
-                sign_second = torch.where((combo == 0) | (combo == 2), 1.0, -1.0)
+                selected_delta = best_delta.index_select(1, chosen_pair.view(1)).squeeze(1)
+                combo = best_combo.index_select(1, chosen_pair.view(1)).squeeze(1)
+                improving = (selected_delta < 0.0) & accepted
                 # Decode the updated integer codes. Repeatedly adding the
                 # FP32 grid step would accumulate error in the replay weight.
-                code[:, first_column] += torch.where(improving, sign_first, 0.0)
-                code[:, second_column] += torch.where(improving, sign_second, 0.0)
-                selected_first = first_column // group_size
-                selected_second = second_column // group_size
-                new_first = scale[:, selected_first] * (code[:, first_column] - zero[:, selected_first])
-                new_second = scale[:, selected_second] * (code[:, second_column] - zero[:, selected_second])
-                shift_first = new_first - quantized[:, first_column]
-                shift_second = new_second - quantized[:, second_column]
-                quantized[:, first_column] = new_first
-                quantized[:, second_column] = new_second
-                gradient.addr_(shift_first, hessian[first_column], alpha=-1.0)
-                gradient.addr_(shift_second, hessian[second_column], alpha=-1.0)
-                # Accumulate on the device; one read at the end replaces one
-                # host round trip per applied pair.
+                signs = sign_table.index_select(0, combo)
+                code_columns = code.index_select(1, selected)
+                code_columns.add_(torch.where(improving.unsqueeze(1), signs, 0.0))
+                code.index_copy_(1, selected, code_columns)
+
+                groups = selected // group_size
+                old_columns = quantized.index_select(1, selected)
+                new_columns = torch.where(
+                    accepted,
+                    scale.index_select(1, groups) * (code_columns - zero.index_select(1, groups)),
+                    old_columns,
+                )
+                shifts = new_columns - old_columns
+                quantized.index_copy_(1, selected, new_columns)
+                hessian_rows = hessian.index_select(0, selected)
+                gradient.addr_(shifts[:, 0], hessian_rows[0], alpha=-1.0)
+                gradient.addr_(shifts[:, 1], hessian_rows[1], alpha=-1.0)
+                # Accumulate on the device; the only host reads are one
+                # round-activity check and the final flip count.
                 flips += improving.sum()
-                applied_any = True
-            if not applied_any:
+                applied_any = applied_any | accepted
+            if not bool(applied_any.item()):
                 break
 
         return quantized, int(flips.item())
