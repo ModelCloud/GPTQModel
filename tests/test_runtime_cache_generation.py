@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The cache seam re-exports framework objects; generation owns its pure helpers.
+"""The cache seam re-exports framework objects; generation owns its pure values.
 
 ``GenerationMixin._prepare_cache_for_generation`` builds a cache and hands it to
 ``forward``, and the ports reject foreign caches with ``isinstance``. Until
-generation itself is package-owned, the decode loop, config and cache objects
-must be the *same* objects the framework exposes. Logits processors, stopping
-criteria and streamers are package-owned in ``runtime.generation_primitives``.
+generation itself is package-owned, the decode loop, config, continuous-batching
+config/cache objects and generate output union must be the *same* objects the
+framework exposes. The generation-mode enum, cache-implementation constants,
+logits processors, stopping criteria and streamers are package-owned in
+``runtime.generation_primitives``.
 """
 
 import importlib
@@ -56,6 +58,35 @@ def test_generation_mixin_is_the_one_generation_builds_caches_with():
     assert generation.GenerationMixin is transformers.generation.GenerationMixin
     # The mixin's cache factory must produce an instance our seam's Cache accepts.
     assert issubclass(cache.DynamicCache, cache.Cache)
+
+
+def test_owned_generation_mode_matches_framework_values_and_equality():
+    framework_mode = transformers.generation.GenerationMode
+    assert generation.GenerationMode is generation_primitives.GenerationMode
+    assert generation.GenerationMode is not framework_mode
+    assert {member.name: member.value for member in generation.GenerationMode} == {
+        member.name: member.value for member in framework_mode
+    }
+    for name in (member.name for member in framework_mode):
+        ours = generation.GenerationMode[name]
+        theirs = framework_mode[name]
+        assert ours == theirs
+        assert theirs == ours
+        assert ours in (theirs,)
+    with pytest.raises(ValueError, match="not a valid GenerationMode"):
+        generation.GenerationMode("missing")
+
+
+def test_owned_cache_implementation_constants_match_framework():
+    framework = importlib.import_module("transformers.generation.configuration_utils")
+    for name in (
+        "STATIC_CACHE_IMPLEMENTATIONS",
+        "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
+        "ALL_STATIC_CACHE_IMPLEMENTATIONS",
+        "ALL_CACHE_IMPLEMENTATIONS",
+    ):
+        assert getattr(generation, name) == getattr(framework, name), name
+        assert getattr(generation, name) is getattr(generation_primitives, name), name
 
 
 def test_no_port_imports_the_framework_cache_or_generation_directly():

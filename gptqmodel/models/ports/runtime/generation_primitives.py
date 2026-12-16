@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned logits processors, stopping criteria and streamers.
+"""Package-owned generation primitives.
 
 The decode loop (``GenerationMixin``) and ``GenerationConfig`` remain framework
-objects, but these helpers are pure PyTorch callables. The framework accepts
-duck-typed processors and stopping criteria, so the package owns them directly.
+objects, but the generation-mode enum, cache-implementation constants, logits
+processors, stopping criteria and streamers are pure values or PyTorch
+callables. The framework accepts duck-typed processors and stopping criteria,
+so the package owns them directly.
 """
 
 from __future__ import annotations
@@ -14,10 +16,41 @@ from abc import ABC
 
 import torch
 
+from .generic import ExplicitEnum
 from .logging import get_logger
 
 
 logger = get_logger(__name__)
+
+
+class GenerationMode(ExplicitEnum):
+    """Possible generation modes, downstream of ``GenerationMixin.generate``."""
+
+    # Non-beam methods
+    CONTRASTIVE_SEARCH = "contrastive_search"
+    GREEDY_SEARCH = "greedy_search"
+    SAMPLE = "sample"
+    ASSISTED_GENERATION = "assisted_generation"
+    DOLA_GENERATION = "dola_generation"
+    # Beam methods
+    BEAM_SEARCH = "beam_search"
+    BEAM_SAMPLE = "beam_sample"
+    CONSTRAINED_BEAM_SEARCH = "constrained_beam_search"
+    GROUP_BEAM_SEARCH = "group_beam_search"
+
+
+STATIC_CACHE_IMPLEMENTATIONS = ("static", "offloaded_static")
+DYNAMIC_CACHE_IMPLEMENTATIONS = ("dynamic", "offloaded", "quantized")
+# Redundant and deprecated, kept for parity with the framework constants.
+DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS = (
+    "sliding_window",
+    "hybrid",
+    "hybrid_chunked",
+    "offloaded_hybrid",
+    "offloaded_hybrid_chunked",
+)
+ALL_STATIC_CACHE_IMPLEMENTATIONS = STATIC_CACHE_IMPLEMENTATIONS + DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS
+ALL_CACHE_IMPLEMENTATIONS = ALL_STATIC_CACHE_IMPLEMENTATIONS + DYNAMIC_CACHE_IMPLEMENTATIONS
 
 
 LOGITS_PROCESSOR_INPUTS_DOCSTRING = r"""
@@ -485,9 +518,13 @@ class StoppingCriteriaList(list):
 
 
 __all__ = [
+    "ALL_CACHE_IMPLEMENTATIONS",
+    "ALL_STATIC_CACHE_IMPLEMENTATIONS",
     "BaseStreamer",
     "ClassifierFreeGuidanceLogitsProcessor",
+    "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
     "EosTokenCriteria",
+    "GenerationMode",
     "LOGITS_PROCESSOR_INPUTS_DOCSTRING",
     "LogitsProcessor",
     "LogitsProcessorList",
@@ -495,6 +532,7 @@ __all__ = [
     "MinPLogitsWarper",
     "NoRepeatNGramLogitsProcessor",
     "RepetitionPenaltyLogitsProcessor",
+    "STATIC_CACHE_IMPLEMENTATIONS",
     "StoppingCriteria",
     "StoppingCriteriaList",
     "SuppressTokensAtBeginLogitsProcessor",

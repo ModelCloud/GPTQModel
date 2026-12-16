@@ -187,7 +187,7 @@ Modeling code imports framework primitives from
 | `runtime.moe_kernels` | optional fused MoE kernel bridges (`deepgemm_bf16_experts_forward`, `sonicmoe_experts_forward`) loaded from Kernel Hub on first use |
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | the key/value cache classes (`Cache`, `DynamicCache`, `EncoderDecoderCache`, the static and compressed layers) — re-exports, see below |
-| `runtime.generation` | package-owned logits processors/warpers, stopping criteria and streamers (`runtime.generation_primitives`); `GenerationMixin`, `GenerationConfig`, `GenerationMode` and continuous-batching caches stay framework seams, see below |
+| `runtime.generation` | package-owned `GenerationMode`, cache-implementation constants, logits processors/warpers, stopping criteria and streamers (`runtime.generation_primitives`); `GenerationMixin`, `GenerationConfig`, `ContinuousBatchingConfig`, `PagedAttentionCache` and `GenerateOutput` stay framework seams, see below |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
 `PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
@@ -222,7 +222,7 @@ class identity and break `isinstance` against values the framework creates.
 | Module | Why it must stay the framework's class |
 | --- | --- |
 | `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. Re-exported through `runtime.cache`. |
-| `transformers.generation` | `GenerationMixin` constructs those caches and owns the decode loop, and `GenerationConfig` owns the generation-mode selection. Re-exported through `runtime.generation`; the pure logits processors, stopping criteria and streamers are package-owned. |
+| `transformers.generation` | `GenerationMixin` constructs those caches and owns the decode loop, and `GenerationConfig` owns the generation-mode selection. `GenerationMixin`, `GenerationConfig`, `ContinuousBatchingConfig`, `PagedAttentionCache` and `GenerateOutput` are re-exported through `runtime.generation`; the generation-mode enum, cache-implementation constants, logits processors, stopping criteria and streamers are package-owned. |
 | `transformers.configuration_utils` | Port configs subclass `PreTrainedConfig`, and `PreTrainedConfig.__init_subclass__` resolves `sub_configs_defaults` with `isinstance(spec, SubConfigSpec)`; a package copy would be re-wrapped and fail `create_subconfig`. Re-exported through `runtime.configuration`; `classproperty` and the layer-type remap are package-owned. |
 | `transformers.image_utils` / `transformers.processing_utils` / processor bases | Port processors subclass `ProcessorMixin`, `OmniModalProcessorMixin`, `PilBackend`, `TorchvisionBackend` and the other bases, and framework mixins check `isinstance(size, SizeDict)` and `isinstance(processor, ProcessorMixin)`. Re-exported through `runtime.image_utils`, `runtime.image_processing` and `runtime.processing`; the kwargs, validators and size helpers are package-owned. |
 
