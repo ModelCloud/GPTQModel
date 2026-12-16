@@ -20,7 +20,9 @@ from gptqmodel.models.ports.runtime import (
     concatenate_list,
     get_channel_dimension_axis,
     get_image_size,
+    get_image_size_for_max_height_width,
     get_image_type,
+    get_max_height_width,
     infer_channel_dimension_format,
     is_batched,
     is_pil_image,
@@ -28,10 +30,15 @@ from gptqmodel.models.ports.runtime import (
     is_valid_image,
     is_valid_list_of_images,
     load_image,
+    load_image_as_tensor,
+    load_images,
     make_flat_list_of_images,
     make_list_of_images,
     make_nested_list_of_images,
+    max_across_indices,
+    pil_torch_interpolation_mapping,
     to_numpy_array,
+    torch_pil_interpolation_mapping,
     valid_images,
     validate_kwargs,
     validate_preprocess_arguments,
@@ -107,6 +114,28 @@ def test_image_size_and_channel_dimension_match_the_framework():
     assert ChannelDimension.FIRST == framework.ChannelDimension.FIRST
 
 
+def test_size_and_interpolation_helpers_match_the_framework():
+    for image_size, max_height, max_width in (
+        ((100, 200), 50, 50),
+        ((100, 200), 200, 500),
+        ((64, 64), 32, 128),
+    ):
+        assert get_image_size_for_max_height_width(image_size, max_height, max_width) == (
+            framework.get_image_size_for_max_height_width(image_size, max_height, max_width)
+        )
+
+    shapes = [(3, 4, 5), (3, 6, 2)]
+    assert max_across_indices(shapes) == framework.max_across_indices(shapes)
+    images = [np.zeros(shape, dtype=np.uint8) for shape in shapes]
+    assert tuple(get_max_height_width(images)) == tuple(framework.get_max_height_width(images))
+    last_images = [image.transpose(1, 2, 0) for image in images]
+    assert tuple(get_max_height_width(last_images, ChannelDimension.LAST)) == tuple(
+        framework.get_max_height_width(last_images, framework.ChannelDimension.LAST)
+    )
+    assert pil_torch_interpolation_mapping == framework.pil_torch_interpolation_mapping
+    assert torch_pil_interpolation_mapping == framework.torch_pil_interpolation_mapping
+
+
 def test_load_image_from_base64_and_pil(tmp_path):
     pil = Image.fromarray(np.zeros((8, 6, 3), dtype=np.uint8))
     buffer = io.BytesIO()
@@ -117,6 +146,33 @@ def test_load_image_from_base64_and_pil(tmp_path):
         expected = framework.load_image(value)
         assert loaded.size == expected.size
         assert np.array_equal(np.asarray(loaded), np.asarray(expected))
+
+
+def test_load_images_handles_nesting_and_paths(tmp_path):
+    pil = Image.fromarray(np.arange(6 * 8 * 3, dtype=np.uint8).reshape(6, 8, 3))
+    path = tmp_path / "image.png"
+    pil.save(path)
+    single = load_images(str(path))
+    assert single.size == pil.size
+    group = load_images([pil, str(path)])
+    assert [image.size for image in group] == [pil.size, pil.size]
+    nested = load_images([[pil], [str(path), pil]])
+    assert [[image.size for image in row] for row in nested] == [[pil.size], [pil.size, pil.size]]
+
+
+def test_load_image_as_tensor_matches_the_framework(tmp_path):
+    pytest.importorskip("torchvision")
+    pil = Image.fromarray(np.arange(6 * 8 * 3, dtype=np.uint8).reshape(6, 8, 3))
+    path = tmp_path / "image.png"
+    pil.save(path)
+    buffer = io.BytesIO()
+    pil.save(buffer, format="PNG")
+    encoded = f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}"
+    for image in (str(path), pil, encoded):
+        ours = load_image_as_tensor(image)
+        theirs = framework.load_image_as_tensor(image)
+        assert ours.dtype == theirs.dtype
+        assert torch.equal(ours, theirs)
 
 
 def test_validate_kwargs_and_preprocess_arguments(caplog):

@@ -6,20 +6,31 @@ import ast
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
+from PIL import Image
 from transformers import image_transforms as framework
 
 from gptqmodel.models.ports.runtime import (
     ChannelDimension,
     PaddingMode,
+    center_crop,
+    center_to_corners_format,
+    convert_to_rgb,
+    corners_to_center_format,
     divide_to_patches,
+    flip_channel_order,
     get_resize_output_image_size,
     get_size_with_aspect_ratio,
     group_images_by_shape,
+    id_to_rgb,
+    normalize,
     pad,
     reorder_images,
     rescale,
     resize,
+    rgb_to_id,
+    safe_squeeze,
     split_to_tiles,
     to_channel_dimension_format,
     to_pil_image,
@@ -72,6 +83,98 @@ def test_pad_and_padding_mode_match_the_framework():
         pad(image, 2, constant_values=1),
         framework.pad(image, 2, constant_values=1),
     )
+
+
+def test_normalize_matches_the_framework():
+    image = np.arange(3 * 4 * 5, dtype=np.uint8).reshape(3, 4, 5)
+    for data_format in (None, ChannelDimension.LAST):
+        for mean, std in ((0.5, 0.5), ([0.1, 0.2, 0.3], [0.4, 0.5, 0.6])):
+            ours = normalize(image, mean, std, data_format=data_format)
+            theirs = framework.normalize(image, mean, std, data_format=data_format)
+            assert np.allclose(ours, theirs)
+    channels_last = image.transpose(1, 2, 0)
+    assert np.allclose(
+        normalize(channels_last, 0.5, 0.5, input_data_format=ChannelDimension.LAST),
+        framework.normalize(channels_last, 0.5, 0.5, input_data_format=ChannelDimension.LAST),
+    )
+    with pytest.raises(TypeError):
+        normalize([1, 2, 3], 0.5, 0.5)
+    with pytest.raises(ValueError):
+        normalize(image, [0.1, 0.2], 0.5)
+    with pytest.raises(ValueError):
+        normalize(image, 0.5, [0.1, 0.2])
+
+
+def test_center_crop_matches_the_framework():
+    image = np.arange(3 * 8 * 10, dtype=np.uint8).reshape(3, 8, 10)
+    for size in ((4, 6), (12, 14)):
+        for data_format in (None, ChannelDimension.LAST):
+            ours = center_crop(image, size, data_format=data_format)
+            theirs = framework.center_crop(image, size, data_format=data_format)
+            assert np.array_equal(ours, theirs)
+    with pytest.raises(ValueError):
+        center_crop(image, (4,))
+    with pytest.raises(TypeError):
+        center_crop([[1, 2]], (4, 4))
+
+
+def test_convert_to_rgb_and_flip_channel_order_match_the_framework():
+    rgb = Image.fromarray(np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3))
+    rgba = Image.fromarray(np.arange(4 * 5 * 4, dtype=np.uint8).reshape(4, 5, 4))
+    for image in (rgb, rgba):
+        for return_numpy in (False, True):
+            ours = convert_to_rgb(image, return_numpy=return_numpy)
+            theirs = framework.convert_to_rgb(image, return_numpy=return_numpy)
+            if return_numpy:
+                assert np.array_equal(ours, theirs)
+            else:
+                assert np.array_equal(np.asarray(ours), np.asarray(theirs))
+
+    array = np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3)
+    assert np.array_equal(convert_to_rgb(array, return_numpy=True), framework.convert_to_rgb(array, return_numpy=True))
+    gray = np.arange(4 * 5, dtype=np.uint8).reshape(4, 5, 1)
+    assert np.array_equal(convert_to_rgb(gray, return_numpy=True), framework.convert_to_rgb(gray, return_numpy=True))
+    rgba_array = np.concatenate([array, np.full((4, 5, 1), 128, dtype=np.uint8)], axis=-1)
+    assert np.array_equal(
+        convert_to_rgb(rgba_array, return_numpy=True), framework.convert_to_rgb(rgba_array, return_numpy=True)
+    )
+
+    for data_format in (None, ChannelDimension.LAST, ChannelDimension.FIRST):
+        ours = flip_channel_order(array, data_format=data_format)
+        theirs = framework.flip_channel_order(array, data_format=data_format)
+        assert np.array_equal(ours, theirs)
+    first = array.transpose(2, 0, 1)
+    assert np.array_equal(
+        flip_channel_order(first, input_data_format=ChannelDimension.FIRST),
+        framework.flip_channel_order(first, input_data_format=ChannelDimension.FIRST),
+    )
+
+
+def test_bbox_and_panoptic_helpers_match_the_framework():
+    bboxes = np.array([[10.0, 20.0, 4.0, 6.0], [1.0, 2.0, 3.0, 4.0]])
+    assert np.array_equal(center_to_corners_format(bboxes), framework.center_to_corners_format(bboxes))
+    corners = center_to_corners_format(bboxes)
+    assert np.array_equal(corners_to_center_format(corners), framework.corners_to_center_format(corners))
+    tensor = torch.tensor(bboxes)
+    assert torch.equal(center_to_corners_format(tensor), framework.center_to_corners_format(tensor))
+    assert torch.equal(corners_to_center_format(torch.tensor(corners)), framework.corners_to_center_format(torch.tensor(corners)))
+
+    color = np.array([10, 20, 30], dtype=np.int32)
+    assert rgb_to_id(color) == framework.rgb_to_id(color)
+    ids = np.array([[1, 256], [65536, 7]])
+    assert np.array_equal(id_to_rgb(ids), framework.id_to_rgb(ids))
+    assert id_to_rgb(65537) == framework.id_to_rgb(65537)
+
+
+def test_safe_squeeze_matches_the_framework():
+    array = np.zeros((1, 3, 1))
+    for axis in (None, 0, 1, 2):
+        ours = safe_squeeze(array, axis=axis)
+        theirs = framework.safe_squeeze(array, axis=axis)
+        assert ours.shape == theirs.shape
+    tensor = torch.zeros(1, 3, 1)
+    for axis in (None, 0, 1):
+        assert torch.equal(safe_squeeze(tensor, axis=axis), framework.safe_squeeze(tensor, axis=axis))
 
 
 def test_divide_and_tile_helpers_match_the_framework():

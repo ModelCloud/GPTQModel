@@ -14,9 +14,14 @@ import importlib
 import importlib.metadata
 import importlib.util
 from functools import lru_cache
+from typing import Literal
 
 from packaging.version import InvalidVersion, Version
 
+from .logging import get_logger
+
+
+logger = get_logger(__name__)
 
 _MISTRAL_COMMON_MIN_VERSION = "1.11.5"
 
@@ -84,6 +89,72 @@ def is_torchvision_available() -> bool:
 @lru_cache
 def is_torchvision_v2_available() -> bool:
     return is_torchvision_available()
+
+
+@lru_cache
+def is_rocm_platform() -> bool:
+    if is_torch_available():
+        import torch
+
+        return getattr(torch, "version").hip is not None
+    return False
+
+
+@lru_cache
+def is_torchvision_greater_or_equal(library_version: str) -> bool:
+    if not is_torchvision_available():
+        return False
+    current = _package_version("torchvision")
+    if current is None:
+        return False
+    try:
+        return Version(current) >= Version(library_version)
+    except InvalidVersion:
+        return False
+
+
+@lru_cache
+def is_torchcodec_available() -> bool:
+    return _package_available("torchcodec")
+
+
+@lru_cache
+def is_torchcodec_greater_or_equal(library_version: str) -> bool:
+    if not is_torchcodec_available():
+        return False
+    current = _package_version("torchcodec")
+    if current is None:
+        return False
+    try:
+        return Version(current) >= Version(library_version)
+    except InvalidVersion:
+        return False
+
+
+@lru_cache
+def is_torchcodec_usable(decode: Literal["image", "audio", "video"]) -> bool:
+    if not is_torchcodec_available():
+        return False
+
+    try:
+        import torchcodec
+    except Exception as error:
+        while error.__cause__ is not None:
+            error = error.__cause__
+        logger.warning_once(
+            f"torchcodec is installed but failed to load ({error}), so it will not be used. Check its requirements "
+            "(e.g. a build matching the installed torch): see "
+            "https://github.com/meta-pytorch/torchcodec#installing-torchcodec."
+        )
+        return False
+
+    if decode != "image" and is_torchcodec_greater_or_equal("0.16") and torchcodec.ffmpeg_major_version is None:
+        logger.warning_once(
+            "torchcodec loaded but could not load FFmpeg, so it will not be used to decode audio or video. Install a "
+            "supported FFmpeg: https://github.com/meta-pytorch/torchcodec#installing-torchcodec."
+        )
+        return False
+    return True
 
 
 @lru_cache
@@ -298,16 +369,21 @@ __all__ = [
     "is_flash_attn_2_available",
     "is_mistral_common_available",
     "is_num2words_available",
+    "is_rocm_platform",
     "is_soundfile_available",
     "is_timm_available",
     "is_torch_available",
     "is_torch_flex_attn_available",
     "is_torch_greater_or_equal",
     "is_torch_less_or_equal",
+    "is_torchcodec_available",
+    "is_torchcodec_greater_or_equal",
+    "is_torchcodec_usable",
     "is_torch_xpu_available",
     "is_torchaudio_available",
     "is_torchdynamo_exporting",
     "is_torchvision_available",
+    "is_torchvision_greater_or_equal",
     "is_torchvision_v2_available",
     "transformers_version",
     "is_vision_available",

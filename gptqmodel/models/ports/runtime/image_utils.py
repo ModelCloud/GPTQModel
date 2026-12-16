@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import base64
 import os
+from collections.abc import Iterable
+from functools import partial
 from io import BytesIO
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Any, Union
 
 import numpy as np
 
@@ -19,7 +21,15 @@ from transformers.image_utils import SizeDict
 
 from . import logging
 from .generic import ExplicitEnum, is_numpy_array, is_torch_tensor
-from .import_utils import is_vision_available, requires_backends
+from .import_utils import (
+    is_torchcodec_greater_or_equal,
+    is_torchcodec_usable,
+    is_torchvision_available,
+    is_torchvision_greater_or_equal,
+    is_vision_available,
+    requires,
+    requires_backends,
+)
 
 
 if is_vision_available():
@@ -29,6 +39,23 @@ if is_vision_available():
     PILImageResampling = PIL.Image.Resampling
 else:
     PILImageResampling = None
+
+if is_torchvision_available():
+    from torchvision.transforms import InterpolationMode
+    from torchvision.transforms.functional import pil_to_tensor
+
+    pil_torch_interpolation_mapping = {
+        PILImageResampling.NEAREST: InterpolationMode.NEAREST_EXACT,
+        PILImageResampling.BOX: InterpolationMode.BOX,
+        PILImageResampling.BILINEAR: InterpolationMode.BILINEAR,
+        PILImageResampling.HAMMING: InterpolationMode.HAMMING,
+        PILImageResampling.BICUBIC: InterpolationMode.BICUBIC,
+        PILImageResampling.LANCZOS: InterpolationMode.LANCZOS,
+    }
+    torch_pil_interpolation_mapping = {v: k for k, v in pil_torch_interpolation_mapping.items()}
+else:
+    pil_torch_interpolation_mapping = {}
+    torch_pil_interpolation_mapping = {}
 
 if TYPE_CHECKING:
     import torch
@@ -234,6 +261,40 @@ def get_image_size(
     raise ValueError(f"Unsupported data format: {channel_dim}")
 
 
+def get_image_size_for_max_height_width(
+    image_size: tuple[int, int],
+    max_height: int,
+    max_width: int,
+) -> tuple[int, int]:
+    """Return the aspect-preserving size that fits ``max_height`` x ``max_width``."""
+    height, width = image_size
+    height_scale = max_height / height
+    width_scale = max_width / width
+    min_scale = min(height_scale, width_scale)
+    new_height = int(height * min_scale)
+    new_width = int(width * min_scale)
+    return new_height, new_width
+
+
+def max_across_indices(values: Iterable[Any]) -> list[Any]:
+    """Return the maximum value across all indices of an iterable of values."""
+    return [max(values_i) for values_i in zip(*values)]
+
+
+def get_max_height_width(
+    images: list[Union["torch.Tensor", np.ndarray]],
+    input_data_format: str | ChannelDimension = ChannelDimension.FIRST,
+) -> list[int]:
+    """Get the maximum height and width across all images in a batch."""
+    if input_data_format == ChannelDimension.FIRST:
+        _, max_height, max_width = max_across_indices([img.shape for img in images])
+    elif input_data_format == ChannelDimension.LAST:
+        max_height, max_width, _ = max_across_indices([img.shape for img in images])
+    else:
+        raise ValueError(f"Invalid channel dimension format: {input_data_format}")
+    return (max_height, max_width)
+
+
 def load_image(image: Union[str, "PIL.Image.Image"], timeout: float | None = None):
     """Load an image from a URL, local path, base64 string, or PIL image as an RGB PIL image."""
     from huggingface_hub.utils import httpx
@@ -262,6 +323,67 @@ def load_image(image: Union[str, "PIL.Image.Image"], timeout: float | None = Non
     image = PIL.ImageOps.exif_transpose(image)
     image = image.convert("RGB")
     return image
+
+
+@requires(backends=("torchvision",))
+def load_image_as_tensor(
+    image: Union[str, "PIL.Image.Image"],
+    timeout: float | None = None,
+) -> "torch.Tensor":
+    """Load an image directly to a ``[C, H, W]`` RGB uint8 tensor."""
+    import torch
+    from huggingface_hub.utils import httpx
+
+    if is_torchcodec_greater_or_equal("0.16.0") and is_torchcodec_usable(decode="image"):
+        from torchcodec.decoders import ImageReadMode, decode_image
+    else:
+        from torchvision.io import ImageReadMode, decode_image
+
+        decode_image = partial(decode_image, apply_exif_orientation=True)
+
+        if is_torchvision_greater_or_equal("0.29.0"):
+            logger.warning_once(
+                "Image decoding with `torchvision` is deprecated and will be removed in future versions. "
+                "Please install `torchcodec>=0.16.0` instead."
+            )
+
+    if isinstance(image, str):
+        if image.startswith("http://") or image.startswith("https://"):
+            raw = httpx.get(image, timeout=timeout, follow_redirects=True).content
+            buffer = torch.frombuffer(bytearray(raw), dtype=torch.uint8)
+            return decode_image(buffer, mode=ImageReadMode.RGB)
+        elif os.path.isfile(image):
+            return decode_image(image, mode=ImageReadMode.RGB)
+        else:
+            if image.startswith("data:image/"):
+                image = image.split(",")[1]
+            try:
+                raw = base64.decodebytes(image.encode())
+            except Exception as error:
+                raise ValueError(
+                    "Incorrect image source. Must be a valid URL starting with `http://` or `https://`, "
+                    f"a valid path to an image file, or a base64 encoded string. Got {image}. Failed with {error}"
+                ) from error
+            buffer = torch.frombuffer(bytearray(raw), dtype=torch.uint8)
+            return decode_image(buffer, mode=ImageReadMode.RGB)
+    elif isinstance(image, PIL.Image.Image):
+        image = PIL.ImageOps.exif_transpose(image)
+        return pil_to_tensor(image.convert("RGB"))
+    else:
+        raise TypeError(
+            "Incorrect format used for image. Should be a URL, a local path, a base64 string, or a PIL image."
+        )
+
+
+def load_images(
+    images: Union[list, tuple, str, "PIL.Image.Image"], timeout: float | None = None
+) -> Union["PIL.Image.Image", list["PIL.Image.Image"], list[list["PIL.Image.Image"]]]:
+    """Load images, handling a single image, a list, or a list of lists."""
+    if isinstance(images, (list, tuple)):
+        if len(images) and isinstance(images[0], (list, tuple)):
+            return [[load_image(image, timeout=timeout) for image in image_group] for image_group in images]
+        return [load_image(image, timeout=timeout) for image in images]
+    return load_image(images, timeout=timeout)
 
 
 def validate_preprocess_arguments(
@@ -308,7 +430,9 @@ __all__ = [
     "concatenate_list",
     "get_channel_dimension_axis",
     "get_image_size",
+    "get_image_size_for_max_height_width",
     "get_image_type",
+    "get_max_height_width",
     "infer_channel_dimension_format",
     "is_batched",
     "is_pil_image",
@@ -316,10 +440,15 @@ __all__ = [
     "is_valid_image",
     "is_valid_list_of_images",
     "load_image",
+    "load_image_as_tensor",
+    "load_images",
     "make_flat_list_of_images",
     "make_list_of_images",
     "make_nested_list_of_images",
+    "max_across_indices",
+    "pil_torch_interpolation_mapping",
     "to_numpy_array",
+    "torch_pil_interpolation_mapping",
     "valid_images",
     "validate_kwargs",
     "validate_preprocess_arguments",

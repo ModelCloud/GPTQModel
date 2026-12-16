@@ -35,6 +35,20 @@ def test_availability_matches_the_framework(name):
     assert getattr(import_utils, name)() == getattr(framework, name)(), name
 
 
+def test_platform_and_versioned_availability_matches_the_framework():
+    assert import_utils.is_rocm_platform() == framework.is_rocm_platform()
+    assert import_utils.is_torchcodec_available() == framework.is_torchcodec_available()
+    for version in ("0.0.0", "0.29.0", "99.0.0"):
+        assert import_utils.is_torchvision_greater_or_equal(version) == framework.is_torchvision_greater_or_equal(
+            version
+        )
+        assert import_utils.is_torchcodec_greater_or_equal(version) == framework.is_torchcodec_greater_or_equal(
+            version
+        )
+    for decode in ("image", "audio", "video"):
+        assert import_utils.is_torchcodec_usable(decode) == framework.is_torchcodec_usable(decode)
+
+
 @pytest.mark.parametrize("version", ["2.0.0", "2.6.0", "99.0.0"])
 def test_torch_version_comparisons_match_the_framework(version):
     for accept_dev in (False, True):
