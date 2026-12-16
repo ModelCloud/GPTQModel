@@ -14,9 +14,9 @@ checkpoint owner and treat the other as disposable derived state.
 
 | Layout | Tensors | Registered | Serialized |
 | --- | --- | --- | --- |
-| GPTQ 8-bit checkpoint | `qweight` `(K/4, N)` int32, `scales` `(1, N)` | persistent parameter | yes |
-| AWQ 8-bit checkpoint | `qweight` `(K, N/4)`, `qzeros` `(1, N/4)` int32, `scales` `(1, N)` | persistent parameter | yes |
-| CUDA N32K16 kernel cache | `qweight_packed` `(N32, K)` uint8, `scales_packed` `(N32,)` | non-persistent buffer | no |
+| GPTQ 8-bit checkpoint | `qweight` `(K/4, N)` int32, `scales` `(K/g, N)` (`(1, N)` for per-channel) | persistent parameter | yes |
+| AWQ 8-bit checkpoint | `qweight` `(K, N/4)`, `qzeros` `(K/g, N/4)` int32, `scales` `(K/g, N)` (`(1, N)` for per-channel) | persistent parameter | yes |
+| CUDA N32K16 kernel cache | `qweight_packed` `(N32, K)` uint8, `scales_packed` `(g, N32)` (`(N32,)` for per-channel) | non-persistent buffer | no |
 | ROCm WMMA cache | `qweight_packed` `(N128, K)` uint8, `scales_packed`/`zeros_packed` `(N128,)` | non-persistent buffer | no |
 
 Both extension layouts are *derived*: they are reproducible from the checkpoint
@@ -28,7 +28,8 @@ For CUDA grouped checkpoints (`group_size` 32, 64, or 128) the checkpoint
 format stays `gptq` / `gemm`; only the existing group axis in `scales` and
 `qzeros` is populated.  The derived kernel metadata is group-major: CUDA
 `scales_packed` / `zeros_packed` have shape `(groups, N32)`, while the
-per-channel (`group_size=-1`) alias keeps the original one-dimensional shape.
+per-channel (`group_size=-1` or `K`) alias keeps the original one-dimensional
+shape.
 A grouped load is CUDA-only in this draft; the RDNA4 port is a follow-up.
 The HIP/source layout and `group_size=-1` checkpoint bytes are unchanged.
 

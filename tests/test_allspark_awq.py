@@ -371,8 +371,44 @@ def test_awq_backend_registered():
     # One shared AllSpark backend; the checkpoint method picks the AWQ module.
     assert BACKEND.ALLSPARK in get_kernel_backends(AllSparkAwqLinear)
     assert set(AllSparkAwqLinear.SUPPORTS_DEVICES) == {DEVICE.CUDA, DEVICE.ROCM}
-    # Per-output-channel zeros only.
-    assert AllSparkAwqLinear.SUPPORTS_GROUP_SIZE == [-1]
+    # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
+    assert AllSparkAwqLinear.SUPPORTS_GROUP_SIZE == [-1, 32, 64, 128]
+
+
+@pytest.mark.parametrize("group_size", [32, 64, 128])
+def test_rocm_rejects_grouped_allspark_modules(group_size):
+    """Grouped W8A16 is CUDA-only in this draft; ROCm must reject at construction."""
+    from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
+    from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
+
+    with pytest.raises(NotImplementedError, match="CUDA-only"):
+        AllSparkLinear(
+            bits=8, group_size=group_size, desc_act=False, sym=True,
+            in_features=256, out_features=128, bias=False, dtype=torch.float16,
+        )
+    with pytest.raises(NotImplementedError, match="CUDA-only"):
+        AllSparkAwqLinear(
+            bits=8, group_size=group_size, sym=True, desc_act=False,
+            in_features=256, out_features=128, bias=False,
+            register_buffers=True, dtype=torch.float16,
+        )
+
+
+@pytest.mark.parametrize("group_size", [-1, 256])
+def test_rocm_accepts_per_channel_and_k_alias(group_size):
+    """The per-channel alias (``-1`` and ``K``) stays supported on RDNA4."""
+    from gptqmodel.nn_modules.qlinear.allspark import AllSparkLinear
+    from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
+
+    AllSparkLinear(
+        bits=8, group_size=group_size, desc_act=False, sym=True,
+        in_features=256, out_features=128, bias=False, dtype=torch.float16,
+    )
+    AllSparkAwqLinear(
+        bits=8, group_size=group_size, sym=True, desc_act=False,
+        in_features=256, out_features=128, bias=False,
+        register_buffers=True, dtype=torch.float16,
+    )
 
 
 def test_awq_selectable_through_registry():
