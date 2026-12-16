@@ -8982,7 +8982,6 @@ class TWLAConfig(GPTQConfig):
     kotms_sigma_min: float = field(default=1e-6)
     kotms_sigma0_ratio: float = field(default=0.25)
     kotms_sigma1_ratio: float = field(default=0.25)
-    kotms_seed: int = field(default=0)
     # Keep the shaped rotation only when it improves the calibrated E2M
     # reconstruction; ``False`` runs the unguarded paper schedule.
     kotms_guard: bool = field(default=True)
@@ -9020,7 +9019,6 @@ class TWLAConfig(GPTQConfig):
         "kotms_sigma_min",
         "kotms_sigma0_ratio",
         "kotms_sigma1_ratio",
-        "kotms_seed",
         "kotms_guard",
         "kotms_tol",
         "kotms_patience",
@@ -9072,7 +9070,6 @@ class TWLAConfig(GPTQConfig):
         for name, minimum in (
             ("e2m_iters", 0),
             ("kotms_iters", 0),
-            ("kotms_seed", 0),
             ("ila_amp_rows", 1),
             ("ila_amp_seq_len", 1),
         ):
