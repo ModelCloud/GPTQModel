@@ -35,9 +35,6 @@ _REMAINING_IMPORTS = {
         "transformers.quantizers",
         "transformers.quantizers.quantizer_gguf",
     },
-    "gptqmodel/models/ports/runtime/configuration.py": {
-        "transformers.configuration_utils",
-    },
     "gptqmodel/models/ports/runtime/framework.py": {
         "transformers",
     },
