@@ -481,15 +481,13 @@ declared still counts, so a genuinely mixed model (the #4140 corruption) still
 raises; so does a declared module left in a dtype other than float32, or a
 declared parameter stranded on the meta device.
 
-### Init suspension is a compatibility no-op
+### Model construction leaves torch initialization untouched
 
-`suspend_hf_weight_init` (`gptqmodel/utils/hf.py`) is a re-entrant no-op
-compatibility scope. It does not patch `torch.nn.init` or Transformers'
-`PreTrainedModel.init_weights`, and it leaves process-wide torch/Transformers
-state untouched. Package-owned construction uses meta devices or per-parameter
-`_is_hf_initialized` guards, and framework loaders apply their own construction
-context. Model-global-state changes remain governed by
-`model_global_state_lock`.
+GPT-QModel does not patch `torch.nn.init` or Transformers'
+`PreTrainedModel.init_weights` during model construction. Package-owned
+construction uses meta devices or per-parameter `_is_hf_initialized` guards,
+and framework loaders apply their own construction context. Model-global-state
+changes remain governed by `model_global_state_lock`.
 
 ### No cross-run AWQ scratch size
 

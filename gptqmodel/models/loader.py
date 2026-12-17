@@ -115,7 +115,6 @@ from ..utils.hf import (
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
     set_hf_config_dtype,
-    suspend_hf_weight_init,
 )
 from ..utils.importer import (
     _selector_devices,
@@ -3766,110 +3765,109 @@ def ModelLoader(cls):
 
         check_versions(cls, cls.require_pkgs)
 
-        with suspend_hf_weight_init():
-            # normalize and auto select quantization device is not passed
-            if quantize_config.device is None:
-                # A quantization pool may span compute capabilities; the
-                # single-capability rule only guards inference kernel selection
-                # (#4875).
-                requested_devices = _explicit_requested_devices(
-                    device, validate_families=False
-                )
-                # `quantize_config.device` only carries an accelerator family
-                # (ordinals are stripped by `normalize_device`), so an explicit
-                # device list is expressed through the compute filter.
-                quantize_config.device = auto_select_device(None, None)
-                if requested_devices is not None and quantize_config.compute_device_filter is None:
-                    wanted = {str(target) for target in requested_devices}
-                    quantize_config.compute_device_filter = (
-                        lambda devices, _wanted=wanted: [
-                            target for target in devices if str(target) in _wanted
-                        ]
-                    )
-            else:
-                quantize_config.device = normalize_device(quantize_config.device)
-
-            # enforce some values despite user specified. The non-quantized
-            # source always loads on CPU (Transformers' default; GPT-QModel
-            # never hands Transformers a placement).
-            model_init_kwargs_without_internal["dtype"] = dtype
-            model_init_kwargs_without_internal["_fast_init"] = cls.require_fast_init
-            #model_init_kwargs["low_cpu_mem_usage"] = True
-
-            _call_before_model_load(
-                cls,
-                model_local_path=checkpoint_dir,
-                load_quantized_model=False,
+        # normalize and auto select quantization device is not passed
+        if quantize_config.device is None:
+            # A quantization pool may span compute capabilities; the
+            # single-capability rule only guards inference kernel selection
+            # (#4875).
+            requested_devices = _explicit_requested_devices(
+                device, validate_families=False
             )
-            from ..utils.hf import build_shell_model
+            # `quantize_config.device` only carries an accelerator family
+            # (ordinals are stripped by `normalize_device`), so an explicit
+            # device list is expressed through the compute filter.
+            quantize_config.device = auto_select_device(None, None)
+            if requested_devices is not None and quantize_config.compute_device_filter is None:
+                wanted = {str(target) for target in requested_devices}
+                quantize_config.compute_device_filter = (
+                    lambda devices, _wanted=wanted: [
+                        target for target in devices if str(target) in _wanted
+                    ]
+                )
+        else:
+            quantize_config.device = normalize_device(quantize_config.device)
 
-            # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
-            if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
-                quantize_config.offload_to_disk = False
+        # enforce some values despite user specified. The non-quantized
+        # source always loads on CPU (Transformers' default; GPT-QModel
+        # never hands Transformers a placement).
+        model_init_kwargs_without_internal["dtype"] = dtype
+        model_init_kwargs_without_internal["_fast_init"] = cls.require_fast_init
+        #model_init_kwargs["low_cpu_mem_usage"] = True
 
-            if quantize_config.offload_to_disk:
-                shell_config = copy.deepcopy(config)
-                try:
-                    model = build_shell_model(cls.loader, config=shell_config, **model_init_kwargs_without_internal)
-                except RuntimeError as exc:
-                    if not _is_meta_shell_build_error(exc):
-                        raise
-                    if mimo_source:
-                        raise RuntimeError(
-                            "MiMo mixed sources require a checkpoint-backed shell; "
-                            "direct HF loading cannot preserve their packed layout."
-                        ) from exc
+        _call_before_model_load(
+            cls,
+            model_local_path=checkpoint_dir,
+            load_quantized_model=False,
+        )
+        from ..utils.hf import build_shell_model
 
-                    log.warn(
-                        "Loader: meta-device shell build failed for `%s`; falling back to direct CPU load without checkpoint_source: %s",
-                        model_local_path,
-                        exc,
-                    )
-                    log.info("Loader: loading model directly to CPU (meta shell unsupported; checkpoint_source disabled)")
-                    fallback_init_kwargs = model_init_kwargs_without_internal.copy()
-                    fallback_init_kwargs["low_cpu_mem_usage"] = False
-                    # Records the kwargs without the GGUF selection, unlike the
-                    # no-offload load below.
-                    model = _direct_cpu_build(
-                        cls, model_local_path, checkpoint_dir, config, fallback_init_kwargs,
-                        hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
-                    )
-                    checkpoint_source = None
-                else:
-                    _convert_model_with_defuser(cls, model, cleanup_original=False)
-                    shell_model_init_kwargs = dict(model_init_kwargs_without_internal)
-                    shell_model_init_kwargs.update(hf_gguf_load_kwargs)
-                    model._model_init_kwargs = shell_model_init_kwargs
-                    _maybe_print_module_tree(model=model)
-                    checkpoint_source = CheckpointSource.from_checkpoint(
-                        model_local_path=model_local_path,
-                        config=config if mimo_source else model.config,
-                        model_init_kwargs=shell_model_init_kwargs,
-                        module_tree=copy.deepcopy(getattr(cls, "module_tree", None)),
-                        hf_conversion_map_reversed=copy.deepcopy(
-                            cls.resolve_hf_conversion_map_reversed(target_model=model)
-                        ),
-                        target_model=model,
-                        checkpoint_aliases=getattr(cls, "lazy_checkpoint_aliases", ()),
-                        zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
-                    )
+        # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
+        if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
+            quantize_config.offload_to_disk = False
 
-                    if checkpoint_source is None:
-                        raise RuntimeError(
-                            f"Loader: can't open model path `{model_local_path}` for offload_to_disk."
-                        )
+        if quantize_config.offload_to_disk:
+            shell_config = copy.deepcopy(config)
+            try:
+                model = build_shell_model(cls.loader, config=shell_config, **model_init_kwargs_without_internal)
+            except RuntimeError as exc:
+                if not _is_meta_shell_build_error(exc):
+                    raise
+                if mimo_source:
+                    raise RuntimeError(
+                        "MiMo mixed sources require a checkpoint-backed shell; "
+                        "direct HF loading cannot preserve their packed layout."
+                    ) from exc
 
-                    log.info(
-                        "Loader: using checkpoint-backed source for `%s`",
-                        model_local_path,
-                    )
-            else:
-                log.info("Loader: loading model directly to CPU (not using meta device or checkpoint_source)")
+                log.warn(
+                    "Loader: meta-device shell build failed for `%s`; falling back to direct CPU load without checkpoint_source: %s",
+                    model_local_path,
+                    exc,
+                )
+                log.info("Loader: loading model directly to CPU (meta shell unsupported; checkpoint_source disabled)")
+                fallback_init_kwargs = model_init_kwargs_without_internal.copy()
+                fallback_init_kwargs["low_cpu_mem_usage"] = False
+                # Records the kwargs without the GGUF selection, unlike the
+                # no-offload load below.
                 model = _direct_cpu_build(
-                    cls, model_local_path, checkpoint_dir, config, model_init_kwargs_without_internal,
-                    hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
+                    cls, model_local_path, checkpoint_dir, config, fallback_init_kwargs,
+                    hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
                 )
                 checkpoint_source = None
+            else:
+                _convert_model_with_defuser(cls, model, cleanup_original=False)
+                shell_model_init_kwargs = dict(model_init_kwargs_without_internal)
+                shell_model_init_kwargs.update(hf_gguf_load_kwargs)
+                model._model_init_kwargs = shell_model_init_kwargs
+                _maybe_print_module_tree(model=model)
+                checkpoint_source = CheckpointSource.from_checkpoint(
+                    model_local_path=model_local_path,
+                    config=config if mimo_source else model.config,
+                    model_init_kwargs=shell_model_init_kwargs,
+                    module_tree=copy.deepcopy(getattr(cls, "module_tree", None)),
+                    hf_conversion_map_reversed=copy.deepcopy(
+                        cls.resolve_hf_conversion_map_reversed(target_model=model)
+                    ),
+                    target_model=model,
+                    checkpoint_aliases=getattr(cls, "lazy_checkpoint_aliases", ()),
+                    zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
+                )
+
+                if checkpoint_source is None:
+                    raise RuntimeError(
+                        f"Loader: can't open model path `{model_local_path}` for offload_to_disk."
+                    )
+
+                log.info(
+                    "Loader: using checkpoint-backed source for `%s`",
+                    model_local_path,
+                )
+        else:
+            log.info("Loader: loading model directly to CPU (not using meta device or checkpoint_source)")
+            model = _direct_cpu_build(
+                cls, model_local_path, checkpoint_dir, config, model_init_kwargs_without_internal,
+                hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
+            )
+            checkpoint_source = None
 
         _apply_requested_module_tree(
             cls, model, module_tree, quantize_config, allow_auto=True
@@ -4413,160 +4411,159 @@ def ModelLoader(cls):
 
         # == step2: convert model to gptq-model (replace Linear with QuantLinear) == #
         gguf_tensor_key_mapping = None
-        with suspend_hf_weight_init():
-            _call_before_model_load(
-                cls,
-                model_local_path=checkpoint_dir,
-                load_quantized_model=True,
+        _call_before_model_load(
+            cls,
+            model_local_path=checkpoint_dir,
+            load_quantized_model=True,
+        )
+
+        supports_flash_attn = _model_class_supports_flash_attn(_definition_model_class(cls, config))
+
+        args = {}
+        if supports_flash_attn and selector_device_family(device) in [DEVICE.CUDA, DEVICE.ROCM]:
+            if attn_implementation is not None:
+                args[ATTN_IMPLEMENTATION] = attn_implementation
+            elif is_flash_attn_2_available():
+                args = {ATTN_IMPLEMENTATION: "flash_attention_2"}
+                log.info("Loader: Auto enabling flash attention2")
+        args["dtype"] = dtype
+
+        try:
+            # ``from_config`` opens transformers' ``local_torch_dtype``
+            # window, and that window holds the model-global-state writer
+            # (#5304). Nothing else in this call is exclusive, so weight
+            # I/O, packing and kernel post-init stay concurrent with
+            # optimized forwards (#5209, #5268).
+            model = cls.loader.from_config(
+                config, trust_remote_code=trust_remote_code, **args
             )
+        except FileNotFoundError as exc:
+            # trust_remote_code dynamic-module caches can be incomplete for
+            # legacy Deci files; rebuild missing shim + refresh once.
+            missing_path = str(exc)
+            if (
+                trust_remote_code
+                and "transformers_modules" in missing_path
+                and "No such file or directory" in missing_path
+            ):
+                missing_file = None
+                if "'" in missing_path:
+                    parts = missing_path.split("'")
+                    if len(parts) >= 2:
+                        missing_file = parts[1]
 
-            supports_flash_attn = _model_class_supports_flash_attn(_definition_model_class(cls, config))
+                if (
+                    missing_file
+                    and missing_file.endswith("__configuration_llama.py")
+                    and not os.path.exists(missing_file)
+                ):
+                    os.makedirs(os.path.dirname(missing_file), exist_ok=True)
+                    with open(missing_file, "w", encoding="utf-8") as fp:
+                        fp.write("from gptqmodel.models.ports.native.llama.configuration_llama import *\n")
 
-            args = {}
-            if supports_flash_attn and selector_device_family(device) in [DEVICE.CUDA, DEVICE.ROCM]:
-                if attn_implementation is not None:
-                    args[ATTN_IMPLEMENTATION] = attn_implementation
-                elif is_flash_attn_2_available():
-                    args = {ATTN_IMPLEMENTATION: "flash_attention_2"}
-                    log.info("Loader: Auto enabling flash attention2")
-            args["dtype"] = dtype
+                auto_map = getattr(config, "auto_map", None) or {}
+                class_ref = auto_map.get("AutoModelForCausalLM")
+                if isinstance(class_ref, str):
+                    get_class_from_dynamic_module(
+                        class_ref,
+                        str(getattr(config, "_name_or_path", "")),
+                        force_download=True,
+                    )
 
-            try:
-                # ``from_config`` opens transformers' ``local_torch_dtype``
-                # window, and that window holds the model-global-state writer
-                # (#5304). Nothing else in this call is exclusive, so weight
-                # I/O, packing and kernel post-init stay concurrent with
-                # optimized forwards (#5209, #5268).
                 model = cls.loader.from_config(
                     config, trust_remote_code=trust_remote_code, **args
                 )
-            except FileNotFoundError as exc:
-                # trust_remote_code dynamic-module caches can be incomplete for
-                # legacy Deci files; rebuild missing shim + refresh once.
-                missing_path = str(exc)
-                if (
-                    trust_remote_code
-                    and "transformers_modules" in missing_path
-                    and "No such file or directory" in missing_path
-                ):
-                    missing_file = None
-                    if "'" in missing_path:
-                        parts = missing_path.split("'")
-                        if len(parts) >= 2:
-                            missing_file = parts[1]
-
-                    if (
-                        missing_file
-                        and missing_file.endswith("__configuration_llama.py")
-                        and not os.path.exists(missing_file)
-                    ):
-                        os.makedirs(os.path.dirname(missing_file), exist_ok=True)
-                        with open(missing_file, "w", encoding="utf-8") as fp:
-                            fp.write("from gptqmodel.models.ports.native.llama.configuration_llama import *\n")
-
-                    auto_map = getattr(config, "auto_map", None) or {}
-                    class_ref = auto_map.get("AutoModelForCausalLM")
-                    if isinstance(class_ref, str):
-                        get_class_from_dynamic_module(
-                            class_ref,
-                            str(getattr(config, "_name_or_path", "")),
-                            force_download=True,
-                        )
-
-                    model = cls.loader.from_config(
-                        config, trust_remote_code=trust_remote_code, **args
-                    )
-                else:
-                    raise
-            # ``from_pretrained`` records the caller's id/path on the config
-            # (and the model); ``from_config`` does not, so a quantized load
-            # otherwise reports "" or the quantizer's stale ``_name_or_path``
-            # through ``config.name_or_path`` (#6189).
-            model.config.name_or_path = str(model_id_or_path)
-            model.name_or_path = str(model_id_or_path)
-            # This path replaces the fused experts with quantized kernels and
-            # fills them from the checkpoint, so keep Defuser's per-expert
-            # copies off the host (issue #4400).
-            _defuse_export_shell(cls, model)
-            model.checkpoint_file_name = model_save_name
-            if native_gguf_qspec is not None:
-                gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
-
-            _canonicalize_external_checkpoint_filters(cls, model, qcfg, model_save_name)
-            _canonicalize_checkpoint_dynamic(cls, model, qcfg, model_save_name)
-            dynamic_cache_stats_before = dynamic_override_cache_stats(qcfg.dynamic) if qcfg.dynamic else None
-            _apply_requested_module_tree(
-                cls, model, module_tree, qcfg, allow_auto=False
-            )
-            effective_module_tree = cls._resolve_effective_module_tree(model, qcfg)
-            if effective_module_tree is None:
-                raise ValueError(
-                    f"Unsupported model_type {config.model_type}: no explicit module_tree is registered."
-                )
-            model.gptqmodel_effective_module_tree = copy.deepcopy(effective_module_tree)
-
-            with cls._module_tree_context(effective_module_tree):
-                extract_layers_node = cls.extract_layers_node()
-                if qcfg.dynamic:
-                    planning_layer_modules = cls.full_layer_modules(
-                        model_config=config,
-                        is_awq_quantize=qcfg.method == METHOD.AWQ,
-                        include_capture_only=True,
-                    )
-                    configure_dynamic_override_cache_for_model(
-                        model, qcfg,
-                        layer_modules=planning_layer_modules,
-                        layer_prefixes=extract_layers_node,
-                    )
-                    model._gptqmodel_dynamic_cache_prepared_for = weakref.ref(qcfg)
-                    model._gptqmodel_dynamic_cache_stats_before = dynamic_cache_stats_before
-                # Get the first layer to determine layer type
-                layers, _ = get_layers_with_prefixes(model, extract_layers_node)
-
-                # `_build_layerwise_assignment` below places these base modules.
-                ignore_modules = [cls.lm_head] + cls.get_base_modules(model)
-
-            modules = _select_export_shell_modules(
-                cls, model, qcfg, config,
-                checkpoint_dir=checkpoint_dir,
-                module_tree_context=cls._module_tree_context(effective_module_tree),
-            )
-
-            if resolve_model_rotation(qcfg):
-                if format_code not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
-                    raise NotImplementedError(
-                        f"`rotation` is only supported for GPTQ/GPTQ_V2 checkpoints, got `{format_code}`."
-                    )
-                backend = normalize_backend(backend, quant_method=qcfg.export_quant_method())
-                backend = _admit_checkpoint_backend(_ROTATION_BACKENDS, backend, qcfg)
-
-            if format_code == FORMAT.EXL3:
-                if not isinstance(qcfg.tensor_storage, dict) or not qcfg.tensor_storage:
-                    raise ValueError("EXL3 checkpoints require `quantization_config.tensor_storage` metadata.")
-
-                exl3_module_cls = (ExllamaV3TorchLinear if backend in (BACKEND.EXL3_TORCH, BACKEND.MLX)
-                                   else ExllamaV3Linear)
-                replace_exllamav3_placeholders(
-                    model=model,
-                    module_names=list(qcfg.tensor_storage.keys()),
-                    tensor_storage=qcfg.tensor_storage,
-                    module_cls=exl3_module_cls,
-                    kernel=kernel_policy,
-                    key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
-                )
-                preload_qlinear_kernel = exl3_module_cls
             else:
-                preload_qlinear_kernel = make_quant(
-                    model,
-                    qcfg=qcfg,
-                    quant_result=modules,
-                    backend=backend,
-                    lm_head_name=cls.lm_head,
-                    device=device,
-                    dtype=dtype,
-                    is_sharded=is_sharded,
-                    cpu_offload=cpu_offload,
+                raise
+        # ``from_pretrained`` records the caller's id/path on the config
+        # (and the model); ``from_config`` does not, so a quantized load
+        # otherwise reports "" or the quantizer's stale ``_name_or_path``
+        # through ``config.name_or_path`` (#6189).
+        model.config.name_or_path = str(model_id_or_path)
+        model.name_or_path = str(model_id_or_path)
+        # This path replaces the fused experts with quantized kernels and
+        # fills them from the checkpoint, so keep Defuser's per-expert
+        # copies off the host (issue #4400).
+        _defuse_export_shell(cls, model)
+        model.checkpoint_file_name = model_save_name
+        if native_gguf_qspec is not None:
+            gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
+
+        _canonicalize_external_checkpoint_filters(cls, model, qcfg, model_save_name)
+        _canonicalize_checkpoint_dynamic(cls, model, qcfg, model_save_name)
+        dynamic_cache_stats_before = dynamic_override_cache_stats(qcfg.dynamic) if qcfg.dynamic else None
+        _apply_requested_module_tree(
+            cls, model, module_tree, qcfg, allow_auto=False
+        )
+        effective_module_tree = cls._resolve_effective_module_tree(model, qcfg)
+        if effective_module_tree is None:
+            raise ValueError(
+                f"Unsupported model_type {config.model_type}: no explicit module_tree is registered."
+            )
+        model.gptqmodel_effective_module_tree = copy.deepcopy(effective_module_tree)
+
+        with cls._module_tree_context(effective_module_tree):
+            extract_layers_node = cls.extract_layers_node()
+            if qcfg.dynamic:
+                planning_layer_modules = cls.full_layer_modules(
+                    model_config=config,
+                    is_awq_quantize=qcfg.method == METHOD.AWQ,
+                    include_capture_only=True,
                 )
+                configure_dynamic_override_cache_for_model(
+                    model, qcfg,
+                    layer_modules=planning_layer_modules,
+                    layer_prefixes=extract_layers_node,
+                )
+                model._gptqmodel_dynamic_cache_prepared_for = weakref.ref(qcfg)
+                model._gptqmodel_dynamic_cache_stats_before = dynamic_cache_stats_before
+            # Get the first layer to determine layer type
+            layers, _ = get_layers_with_prefixes(model, extract_layers_node)
+
+            # `_build_layerwise_assignment` below places these base modules.
+            ignore_modules = [cls.lm_head] + cls.get_base_modules(model)
+
+        modules = _select_export_shell_modules(
+            cls, model, qcfg, config,
+            checkpoint_dir=checkpoint_dir,
+            module_tree_context=cls._module_tree_context(effective_module_tree),
+        )
+
+        if resolve_model_rotation(qcfg):
+            if format_code not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
+                raise NotImplementedError(
+                    f"`rotation` is only supported for GPTQ/GPTQ_V2 checkpoints, got `{format_code}`."
+                )
+            backend = normalize_backend(backend, quant_method=qcfg.export_quant_method())
+            backend = _admit_checkpoint_backend(_ROTATION_BACKENDS, backend, qcfg)
+
+        if format_code == FORMAT.EXL3:
+            if not isinstance(qcfg.tensor_storage, dict) or not qcfg.tensor_storage:
+                raise ValueError("EXL3 checkpoints require `quantization_config.tensor_storage` metadata.")
+
+            exl3_module_cls = (ExllamaV3TorchLinear if backend in (BACKEND.EXL3_TORCH, BACKEND.MLX)
+                               else ExllamaV3Linear)
+            replace_exllamav3_placeholders(
+                model=model,
+                module_names=list(qcfg.tensor_storage.keys()),
+                tensor_storage=qcfg.tensor_storage,
+                module_cls=exl3_module_cls,
+                kernel=kernel_policy,
+                key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
+            )
+            preload_qlinear_kernel = exl3_module_cls
+        else:
+            preload_qlinear_kernel = make_quant(
+                model,
+                qcfg=qcfg,
+                quant_result=modules,
+                backend=backend,
+                lm_head_name=cls.lm_head,
+                device=device,
+                dtype=dtype,
+                is_sharded=is_sharded,
+                cpu_offload=cpu_offload,
+            )
 
         # The shell replaced only the modules named by `module_tree`. Let the
         # definition reattach any runtime modules it shares with those leaves

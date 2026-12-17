@@ -7,7 +7,6 @@ import json
 import os
 import warnings
 from collections import Counter
-from contextlib import contextmanager
 from typing import Any, Mapping, Optional
 
 import pcre
@@ -40,7 +39,6 @@ from .hub import cached_file
 
 
 __all__ = [
-    "suspend_hf_weight_init",
     "assert_loaded_model_state",
     "get_hf_config_dtype",
     "normalize_torch_dtype_kwarg",
@@ -219,20 +217,6 @@ def normalize_torch_dtype_kwarg(
     if explicit_dtype is _MISSING:
         kwargs["dtype"] = current_dtype
     return current_dtype
-
-
-@contextmanager
-def suspend_hf_weight_init():
-    """Compatibility scope for model construction.
-
-    GPT-QModel does not patch ``torch.nn.init`` or the Transformers model base
-    to suppress initialization. Package-owned construction uses meta devices or
-    per-parameter ``_is_hf_initialized`` guards, and framework loaders apply
-    their own construction context. This scope remains re-entrant and leaves
-    process-wide torch/Transformers state untouched.
-    """
-
-    yield
 
 
 _KEEP_IN_FP32_ATTRS = ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict")

@@ -7,8 +7,6 @@ import pytest
 import torch
 import torch.nn as nn
 
-from gptqmodel.utils.hf import suspend_hf_weight_init
-
 
 def _init_state():
     return (
@@ -18,48 +16,41 @@ def _init_state():
     )
 
 
-def test_suspend_hf_weight_init_does_not_patch_torch_globals():
+def test_init_suspension_compatibility_scope_is_removed():
+    import gptqmodel.utils.hf as hf_module
+
+    assert "suspend_hf_weight_init" not in vars(hf_module)
+    assert "suspend_hf_weight_init" not in hf_module.__all__
+
+
+def test_model_construction_leaves_torch_init_globals_untouched():
     original_state = _init_state()
-    with suspend_hf_weight_init():
-        assert _init_state() == original_state
-        linear = nn.Linear(32, 32, bias=False)
-        assert torch.isfinite(linear.weight).all()
-        assert torch.count_nonzero(linear.weight) > 0
+    linear = nn.Linear(32, 32, bias=False)
+    assert torch.isfinite(linear.weight).all()
+    assert torch.count_nonzero(linear.weight) > 0
     assert _init_state() == original_state
 
 
-def test_suspend_hf_weight_init_does_not_patch_transformers_init_weights():
+def test_model_construction_leaves_transformers_init_weights_untouched():
     pytest.importorskip("transformers")
     from transformers.modeling_utils import PreTrainedModel
 
     original = PreTrainedModel.init_weights
-    with suspend_hf_weight_init():
-        assert PreTrainedModel.init_weights is original
+    nn.Linear(16, 16)
     assert PreTrainedModel.init_weights is original
 
 
-def test_suspend_hf_weight_init_is_nested_and_exception_safe():
-    original_state = _init_state()
-    with pytest.raises(RuntimeError, match="boom"):
-        with suspend_hf_weight_init():
-            with suspend_hf_weight_init():
-                assert _init_state() == original_state
-                raise RuntimeError("boom")
-    assert _init_state() == original_state
-
-
-def test_suspend_hf_weight_init_is_reentrant_across_threads():
+def test_concurrent_model_construction_leaves_torch_init_globals_untouched():
     original_state = _init_state()
     barrier = threading.Barrier(4)
     errors = []
 
     def worker():
         try:
-            with suspend_hf_weight_init():
-                barrier.wait(timeout=10)
-                assert _init_state() == original_state
-                with suspend_hf_weight_init():
-                    assert _init_state() == original_state
+            barrier.wait(timeout=10)
+            linear = nn.Linear(32, 32, bias=False)
+            assert torch.isfinite(linear.weight).all()
+            assert torch.count_nonzero(linear.weight) > 0
         except BaseException as exc:  # noqa: BLE001 - re-raised below
             errors.append(exc)
 
