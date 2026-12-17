@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import logging
+import os
 import time
 import warnings
 from abc import ABC, abstractmethod
@@ -286,11 +288,37 @@ class RequestState:
             self.lifespan = (time.perf_counter(), -1)
         if value >= RequestStatus.FINISHED:
             self.lifespan = (self.lifespan[0], time.perf_counter())
+            if logger.isEnabledFor(logging.DEBUG):
+                self.log_end_of_request()
         self._status = value
 
     @property
     def timestamps(self) -> list[float] | None:
         return self._timestamps if self.record_timestamps else None
+
+    def log_end_of_request(self) -> None:
+        prefill_len = len(self.initial_tokens)
+        decode_len = self.generated_len()
+        start_time = self.lifespan[0] - self.created_time
+        end_time = self.lifespan[1] - self.created_time
+        logger.debug(
+            f"Request {self.request_id} finished: {prefill_len = } {decode_len = } {start_time = } {end_time = }"
+        )
+
+    def __repr__(self) -> str:
+        msg = [
+            f"request_id={self.request_id}",
+            f"status={self._status}",
+            f"out_tokens={self.generated_len()}",
+            f"query_length={len(self.tokens_to_process)}",
+            f"remaining_tokens={len(self.remaining_prefill_tokens)}",
+            f"kv_length={self.position_offset}",
+            f"full_prompt_length={len(self.initial_tokens)}",
+            f"allocated_blocks={self.allocated_blocks}",
+            f"generated_tokens={self.generated_tokens}",
+            f"logit_processor_kwargs={self.logit_processor_kwargs}",
+        ]
+        return "RequestState(\n\t" + ",\n\t".join(msg) + "\n)"
 
     def current_len(self) -> int:
         """Return the current length of the sequence (prompt + generated tokens)."""
@@ -328,6 +356,35 @@ class RequestState:
         new_request._timestamps = []
         new_request.remaining_prefill_tokens = self.remaining_prefill_tokens[:]
         return new_request
+
+    def get_request_config(self) -> dict:
+        """Return all fields needed to recreate a request with the same configuration."""
+        return {
+            "streaming": self.streaming,
+            "record_timestamps": self.record_timestamps,
+            "max_new_tokens": self.max_new_tokens,
+            "eos_token_id": self.eos_token_id,
+            "num_children": self.num_children,
+            "logit_processor_kwargs": deepcopy(self.logit_processor_kwargs),
+        }
+
+    def create_equivalent_initial_request(self) -> "RequestState":
+        """Recreate the request with generated tokens folded into the initial prompt."""
+        request_config = self.get_request_config()
+        if self.max_new_tokens is not None:
+            request_config["max_new_tokens"] = self.max_new_tokens - len(self.generated_tokens)
+        new_state = RequestState(
+            request_id=self.request_id,
+            initial_tokens=self.initial_tokens + self.generated_tokens,
+            logprobs=self.logprobs[:],
+            _true_initial_tokens=self._true_initial_tokens + len(self.initial_tokens),
+            **request_config,
+        )
+        if self._true_initial_tokens:
+            new_state._true_initial_tokens = self._true_initial_tokens
+        else:
+            new_state._true_initial_tokens = len(self.initial_tokens)
+        return new_state
 
     def to_generation_output(self) -> GenerationOutput:
         if self._true_initial_tokens:
@@ -440,11 +497,58 @@ class DistributedHelper:
             torch.distributed.broadcast(value, src=self.tp_root_global_rank, async_op=False, group=self.tp_group)
         return value
 
+    def tp_all_reduce_state(
+        self, payload_size: int, stop_status: int, pause_requested: int = 0
+    ) -> tuple[int, int, int]:
+        if self.tp_size > 1:
+            self._cpu_int_acc[0] = payload_size
+            self._cpu_int_acc[1] = stop_status
+            self._cpu_int_acc[2] = pause_requested
+            torch.distributed.all_reduce(
+                self._cpu_int_acc,
+                op=torch.distributed.ReduceOp.MAX,
+                async_op=False,
+                group=self.cpu_comm_group,
+            )
+            payload_size, stop_status, pause_requested = self._cpu_int_acc.tolist()
+        return payload_size, stop_status, pause_requested
+
     def tp_all_reduce_min(self, value: torch.Tensor, on_cpu: bool = False) -> torch.Tensor:
         if self.tp_size > 1:
             group = self.cpu_comm_group if on_cpu else self.tp_group
             torch.distributed.all_reduce(value, op=torch.distributed.ReduceOp.MIN, group=group)
         return value
+
+    def tp_broadcast_object_from_rank_0(self, obj: T) -> T:
+        if self.tp_size <= 1:
+            return obj
+        holder = [obj] if self.is_tp_driver else [None]
+        torch.distributed.broadcast_object_list(
+            holder, src=self.tp_root_global_rank, group=self.cpu_comm_group, device=torch.device("cpu")
+        )
+        return holder[0]
+
+    def maybe_warn_nccl_graph_mixing(self) -> None:
+        tp_on = self.tp_size > 1
+        graph_mixing_not_disabled = os.environ.get("NCCL_GRAPH_MIXING_SUPPORT") != "0"
+        if tp_on and graph_mixing_not_disabled:
+            logger.warning(
+                "NCCL_GRAPH_MIXING_SUPPORT was not set to '0' before init_process_group: performance will be harmed. "
+                "Construct your `ContinuousBatchingConfig(...)` BEFORE calling "
+                "`from_pretrained(distributed_config=DistributedConfig(tp_size=...))`, or "
+                "set NCCL_GRAPH_MIXING_SUPPORT=0 in the launch environment."
+            )
+
+    def set_tp_seed(self, seed: int | None, model_device: torch.device) -> None:
+        if seed is None:
+            tp_seed_tensor = torch.randint(0, 2**32 - 1, (1,), dtype=torch.int64, device=model_device)
+        else:
+            tp_seed_tensor = torch.tensor(seed, dtype=torch.int64, device=model_device)
+        tp_seed_tensor = self.tp_broadcast_from_rank_0(tp_seed_tensor)
+        tp_seed = tp_seed_tensor.item()
+        if self.global_rank == 0 and seed is None:
+            logger.info(f"Found no user-specified seed in the config. Setting the config seed to: {tp_seed}.")
+        torch.manual_seed(tp_seed + self.dp_rank)
 
     def are_kv_heads_tp_ed(self) -> bool:
         for name in ("k_proj", "v_proj"):
