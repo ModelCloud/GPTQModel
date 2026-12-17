@@ -88,6 +88,8 @@ _PROVIDERS = {
     "layoutlmv3": ("legacy_layoutlmv3", "LayoutLMv3Tokenizer", "vocab.json"),
     "udop": ("legacy_udop", "UdopTokenizer", "spiece.model"),
     "videoprism": ("legacy_videoprism", "VideoPrismTokenizer", "spiece.model"),
+    "speech_to_text": ("legacy_speech2text", "Speech2TextTokenizer", "vocab.json"),
+    "tapas": ("legacy_tapas", "TapasTokenizer", "vocab.txt"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
