@@ -74,6 +74,44 @@ def _available_fp8_formats() -> list[str]:
     return list(available_float8_dtype_names())
 
 
+def test_cpu_floatx_threads_reuses_host_limit(monkeypatch):
+    import gptqmodel.quantization.dtype as dtype_module
+    from gptqmodel.utils.kernel import KernelConfig
+
+    host_limit = getattr(dtype_module, "_cpu_floatx_host_limit", None)
+    if host_limit is not None:
+        host_limit.cache_clear()
+
+    calls = 0
+
+    def cpu_count():
+        nonlocal calls
+        calls += 1
+        return 12
+
+    configured = {"threads": None}
+    monkeypatch.setattr(os, "cpu_count", cpu_count)
+    monkeypatch.setattr(
+        dtype_module,
+        "get_kernel_config",
+        lambda: KernelConfig(floatx_cpu_threads=configured["threads"]),
+    )
+
+    try:
+        assert dtype_module._cpu_floatx_threads(1024) == 8
+        assert calls == 1
+        assert dtype_module._cpu_floatx_threads(64 * 1024 * 1024, enable_large_threads=True) == 12
+
+        configured["threads"] = 64
+        assert dtype_module._cpu_floatx_threads(1024) == 12
+        configured["threads"] = 4
+        assert dtype_module._cpu_floatx_threads(64 * 1024 * 1024, enable_large_threads=True) == 4
+        assert calls == 1
+    finally:
+        if host_limit is not None:
+            host_limit.cache_clear()
+
+
 def _rss_bytes() -> int:
     if psutil is not None:
         return int(psutil.Process(os.getpid()).memory_info().rss)
