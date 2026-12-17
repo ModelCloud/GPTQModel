@@ -107,7 +107,7 @@ from ..utils.hf import (
     get_config_selection_kwargs,
     get_hf_config_dtype,
     get_hf_gguf_load_kwargs,
-    has_native_transformers_model_support,
+    has_native_model_port_support,
     load_hf_tokenizer,
     load_model_config,
     normalize_model_id_or_path_for_hf_gguf,
@@ -3610,7 +3610,7 @@ def ModelLoader(cls):
             raise ValueError(f"{cls} only supports desc_act={cls.supports_desc_act}, "
                              f"but quantize_config.desc_act is {quantize_config.desc_act}.")
 
-        native_support = has_native_transformers_model_support(
+        native_support = has_native_model_port_support(
             model_local_path, cls.loader, **get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs
         )
         if cls.require_trust_remote_code and not trust_remote_code and not native_support:
@@ -3926,7 +3926,7 @@ def ModelLoader(cls):
         if (
             cls.require_trust_remote_code
             and not trust_remote_code
-            and not has_native_transformers_model_support(model_local_path, cls.loader, **config_load_kwargs)
+            and not has_native_model_port_support(model_local_path, cls.loader, **config_load_kwargs)
         ):
             raise ValueError(
                 f"{model_id_or_path} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."

@@ -42,6 +42,10 @@ __all__ = [
     "assert_loaded_model_state",
     "get_hf_config_dtype",
     "normalize_torch_dtype_kwarg",
+    "has_native_model_port_support",
+    "has_native_model_port_causallm_support",
+    "is_package_native_config_type",
+    # Deprecated aliases kept for external compatibility.
     "has_native_transformers_causallm_support",
     "is_transformers_native_config_type",
     "CONFIG_SELECTION_KWARGS",
@@ -509,7 +513,9 @@ def normalize_model_id_or_path_for_hf_gguf(
     return normalized_model_id_or_path
 
 
-def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+    """Probe whether a checkpoint config maps to a package-owned causal LM port."""
+
     from ..models.ports.native.auto import AutoConfig, _by_name, causal_lm_class_name
 
     # Qwen-Drive's legacy top-level config may be registered by the optional
@@ -522,7 +528,7 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
     normalized_model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
         model_id_or_path,
         config_load_kwargs,
-        api_name="_detect_native_transformers_causallm_support",
+        api_name="_detect_native_model_port_causallm_support",
     )
     selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
     _validate_selected_gguf(normalized_model_id_or_path, selected)
@@ -722,14 +728,14 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
         return require_remote_code_permission(trust_remote_code)
 
     ensure_qwen_drive_registered(model_id_or_path)
-    native_supported, model_type, model_cls_name = _detect_native_transformers_causallm_support(str(model_id_or_path), **config_load_kwargs)
+    native_supported, model_type, model_cls_name = _detect_native_model_port_causallm_support(str(model_id_or_path), **config_load_kwargs)
     if not native_supported:
         # Multimodal definitions use auto classes other than causal LM. Inspect
         # their declared loader before considering any checkpoint Python.
         from ..models.auto import MODEL_MAP_CASEFOLD
 
         definition = MODEL_MAP_CASEFOLD.get(str(payload.get("model_type", "")).lower()) if isinstance(payload, Mapping) else None
-        if has_native_transformers_model_support(model_id_or_path, getattr(definition, "loader", None), **config_load_kwargs):
+        if has_native_model_port_support(model_id_or_path, getattr(definition, "loader", None), **config_load_kwargs):
             return False
         return require_remote_code_permission(trust_remote_code)
 
@@ -746,8 +752,8 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
     return False
 
 
-def has_native_transformers_model_support(model_id_or_path, loader, **config_load_kwargs) -> bool:
-    """Probe the definition's declared native auto class, including multimodal models."""
+def has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs) -> bool:
+    """Probe the definition's declared package-owned model port, including multimodal models."""
     from ..models.local import LocalModelLoader, local_model_loader_for_config
 
     if isinstance(loader, LocalModelLoader):
@@ -763,23 +769,25 @@ def has_native_transformers_model_support(model_id_or_path, loader, **config_loa
         return False
 
 
-def has_native_transformers_causallm_support(model_id_or_path: Optional[str]) -> bool:
+def has_native_model_port_causallm_support(model_id_or_path: Optional[str]) -> bool:
+    """Whether the checkpoint resolves to a package-owned causal LM port."""
+
     if not model_id_or_path:
         return False
 
-    native_supported, _, _ = _detect_native_transformers_causallm_support(str(model_id_or_path))
+    native_supported, _, _ = _detect_native_model_port_causallm_support(str(model_id_or_path))
     return native_supported
 
 
-def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
+def is_package_native_config_type(model_type: Optional[str]) -> bool:
     """Whether the package-owned config registry resolves ``model_type``.
 
-    GPT-QModel vendors the Transformers 5.26 config registry, so membership is
-    answered without importing Transformers. A package-owned port may serve a
-    model type outside that registry (MiniCPM-V, InternVL-Chat, ...). Such an
-    export must keep its released ``auto_map`` and checkpoint Python files so
-    ``AutoConfig`` can still resolve it (issue #6134). Only a natively
-    registered type can drop them.
+    GPT-QModel owns its config registry, so membership is answered without
+    importing Transformers. A package-owned port may serve a model type outside
+    that registry (MiniCPM-V, InternVL-Chat, ...). Such an export must keep its
+    released ``auto_map`` and checkpoint Python files so checkpoint AutoConfig
+    can still resolve it (issue #6134). Only a package-registered type can drop
+    them.
     """
 
     if not model_type:
@@ -788,6 +796,54 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     from ..models.ports.native.auto import CONFIG_MAPPING
 
     return str(model_type) in CONFIG_MAPPING
+
+
+def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+    """Deprecated alias for :func:`_detect_native_model_port_causallm_support`."""
+
+    warnings.warn(
+        "gptqmodel.utils.hf._detect_native_transformers_causallm_support() is deprecated; "
+        "use _detect_native_model_port_causallm_support() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return _detect_native_model_port_causallm_support(model_id_or_path, **config_selection_kwargs)
+
+
+def has_native_transformers_model_support(model_id_or_path, loader, **config_load_kwargs) -> bool:
+    """Deprecated alias for :func:`has_native_model_port_support`."""
+
+    warnings.warn(
+        "gptqmodel.utils.hf.has_native_transformers_model_support() is deprecated; "
+        "use has_native_model_port_support() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs)
+
+
+def has_native_transformers_causallm_support(model_id_or_path: Optional[str]) -> bool:
+    """Deprecated alias for :func:`has_native_model_port_causallm_support`."""
+
+    warnings.warn(
+        "gptqmodel.utils.hf.has_native_transformers_causallm_support() is deprecated; "
+        "use has_native_model_port_causallm_support() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return has_native_model_port_causallm_support(model_id_or_path)
+
+
+def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
+    """Deprecated alias for :func:`is_package_native_config_type`."""
+
+    warnings.warn(
+        "gptqmodel.utils.hf.is_transformers_native_config_type() is deprecated; "
+        "use is_package_native_config_type() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return is_package_native_config_type(model_type)
 
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):

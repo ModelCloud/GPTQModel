@@ -283,18 +283,18 @@ def test_native_transformers_probes_degrade_without_transformers(tmp_path):
         from gptqmodel.models.local import local_model_loader
         from gptqmodel.utils import hf
 
-        assert hf.is_transformers_native_config_type("llama") is True
-        assert hf.is_transformers_native_config_type("minicpmv") is False
-        assert hf._detect_native_transformers_causallm_support({str(checkpoint)!r}) == (
+        assert hf.is_package_native_config_type("llama") is True
+        assert hf.is_package_native_config_type("minicpmv") is False
+        assert hf._detect_native_model_port_causallm_support({str(checkpoint)!r}) == (
             False,
             "brumby",
             None,
         )
-        assert hf.has_native_transformers_causallm_support({str(checkpoint)!r}) is False
-        assert hf.has_native_transformers_model_support(
+        assert hf.has_native_model_port_causallm_support({str(checkpoint)!r}) is False
+        assert hf.has_native_model_port_support(
             {str(checkpoint)!r}, local_model_loader("brumby")
         ) is True
-        assert hf.has_native_transformers_model_support({str(checkpoint)!r}, object()) is False
+        assert hf.has_native_model_port_support({str(checkpoint)!r}, object()) is False
         assert not any(
             name == "transformers" or name.startswith("transformers.") for name in sys.modules
         )

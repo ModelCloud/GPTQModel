@@ -89,7 +89,7 @@ def test_remote_class_name_difference_keeps_native_layout(tmp_path, model_type, 
         },
     )
 
-    native_supported, _, native_cls_name = hf_utils._detect_native_transformers_causallm_support(checkpoint)
+    native_supported, _, native_cls_name = hf_utils._detect_native_model_port_causallm_support(checkpoint)
     assert native_supported
     assert native_cls_name == native_name
     assert native_cls_name != remote_ref.rsplit(".", 1)[-1]

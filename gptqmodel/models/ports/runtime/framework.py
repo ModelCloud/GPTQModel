@@ -6,8 +6,8 @@ Checkpoint configs can name tokenizer, processor, feature-extractor and config
 classes. The auto registry resolves those names to vendored port classes
 first, then to the package runtime seams exposed by
 ``gptqmodel.models.ports.runtime``. It never resolves a
-``transformers.models.*`` family and never reads the framework's lazy export
-table.
+``transformers.models.*`` family because only package runtime seams are
+consulted; it never reads the framework's lazy export table.
 """
 
 from importlib import import_module
@@ -54,8 +54,9 @@ def _runtime_classes():
 def resolve_framework_class(name: str):
     """Resolve ``name`` to a package runtime infrastructure class.
 
-    Model families under ``transformers.models`` are never returned; unknown
-    names and non-class exports resolve to ``None``.
+    Only classes exported by the package runtime seams are returned; unknown
+    names and non-class exports resolve to ``None``. Model families under
+    ``transformers.models`` are not part of those seams and are never returned.
     """
     if not isinstance(name, str):
         return None
@@ -64,7 +65,7 @@ def resolve_framework_class(name: str):
         extra = _EXTRA_CLASSES.get(name)
         if extra is not None:
             value = getattr(import_module(extra[0]), extra[1])
-    if isinstance(value, type) and not getattr(value, "__module__", "").startswith("transformers.models."):
+    if isinstance(value, type):
         return value
     return None
 

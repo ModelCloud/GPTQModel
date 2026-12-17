@@ -15,7 +15,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.hf import (
-    has_native_transformers_model_support,
+    has_native_model_port_support,
     load_hf_tokenizer,
     load_model_config,
     resolve_trust_remote_code,
@@ -629,7 +629,7 @@ def test_native_multimodal_support_uses_definition_auto_class(tmp_path):
 
     path = tmp_path / "vl"
     marker = checkpoint(path, "qwen2_vl")
-    assert has_native_transformers_model_support(path, AutoModelForImageTextToText, proxies={})
+    assert has_native_model_port_support(path, AutoModelForImageTextToText, proxies={})
     assert not marker.exists()
 
 

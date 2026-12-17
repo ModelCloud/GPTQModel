@@ -66,7 +66,7 @@ from ..utils.checkpoint_state import checkpoint_serialization
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
 from ..utils.hf import (
     get_hf_config_dtype,
-    is_transformers_native_config_type,
+    is_package_native_config_type,
     load_model_config,
     resolve_trust_remote_code,
     sanitize_generation_config_file,
@@ -742,13 +742,13 @@ def _preserve_remote_code_config(
 ) -> bool:
     """Apply the remote-code export rule to a serialized config.
 
-    A natively registered model type loads from installed Transformers, so an
-    inherited ``auto_map`` would point at checkpoint Python that the writer does
-    not copy. A definition-owned text type is native to GPT-QModel for the same
-    reason. A package-owned multimodal/processor-bearing port may serve a type
-    Transformers does not register; its export must keep the released
-    ``auto_map`` and architecture name (the runtime class can be an internal
-    subclass such as MiniCPMO26).
+    A package-registered config type resolves through GPT-QModel's own config
+    registry, so an inherited ``auto_map`` would point at checkpoint Python
+    that the writer does not copy. A definition-owned text type is package
+    native for the same reason. A package-owned multimodal/processor-bearing
+    port may serve a type outside that registry; its export must keep the
+    released ``auto_map`` and architecture name (the runtime class can be an
+    internal subclass such as MiniCPMO26).
 
     Returns whether checkpoint Python must be copied for this export.
     """
@@ -756,7 +756,7 @@ def _preserve_remote_code_config(
     saved_model_type = saved_config.get("model_type")
     if saved_model_type is None and source_config is not None:
         saved_model_type = source_config.get("model_type")
-    native_config_type = is_transformers_native_config_type(saved_model_type)
+    native_config_type = is_package_native_config_type(saved_model_type)
     preserve_remote_code = _remote_code_export_preserved(
         source_config if source_config is not None else saved_config,
         trust_remote_code=trust_remote_code,
