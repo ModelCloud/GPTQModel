@@ -48,7 +48,7 @@ jobs:
       - name: Generate version matrix
         id: parser
         run: |
-          uv pip install requests packaging
+          uv pip install requests packaging pypcre
           versions=$(python .github/scripts/ci_workflow.py loop-versions setuptools ">=84.2.1,<85")
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
 
