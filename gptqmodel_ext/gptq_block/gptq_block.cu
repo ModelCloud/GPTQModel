@@ -15,7 +15,8 @@ constexpr int kWidth = 128;
 __global__ void block_update_kernel(
     float* work, const float* hinv, const float* scale, const float* zero,
     const int32_t* column_group,
-    const float* code_lo, const float* code_hi, int64_t code_stride,
+    const float* code_lo, const float* code_hi,
+    int64_t code_lo_stride, int64_t code_hi_stride,
     float* quantized, float* errors, float* losses, int64_t rows,
     int64_t work_stride, int64_t hinv_stride_row, int64_t hinv_stride_col, int64_t scale_stride,
     int64_t zero_stride, int64_t column_group_stride, int64_t quant_stride, int64_t error_stride,
@@ -41,8 +42,8 @@ __global__ void block_update_kernel(
             // reconstruction stays inside the destination dtype's finite
             // range. A null pointer keeps the natural ``[0, maxq]`` grid so
             // existing callers stay bitwise identical.
-            const float lo = code_lo == nullptr ? 0.0f : code_lo[group * code_stride + row];
-            const float hi = code_hi == nullptr ? maxq : code_hi[group * code_stride + row];
+            const float lo = code_lo == nullptr ? 0.0f : code_lo[group * code_lo_stride + row];
+            const float hi = code_hi == nullptr ? maxq : code_hi[group * code_hi_stride + row];
             // CUDA fminf/fmaxf discard NaNs; torch.clamp preserves them.
             const float code = isnan(shifted) ? shifted : fminf(fmaxf(shifted, lo), hi);
             const float q = __fmul_rn(row_scale, __fsub_rn(code, row_zero));
@@ -99,14 +100,16 @@ void block_update_cuda(
     }
 
     // Optional per-(group, row) inclusive code range. Both entries must name
-    // the same `[groups, rows]` layout as `scale`/`zero`; a single missing
-    // entry is a caller bug because the kernel treats a null bound as the
-    // natural grid for that endpoint only.
+    // the same `[groups, rows]` shape as `scale`/`zero` and have contiguous
+    // rows, but each may use its own outer stride. A single missing entry is
+    // a caller bug because the kernel treats a null bound as the natural grid
+    // for that endpoint only.
     TORCH_CHECK(code_lo.has_value() == code_hi.has_value(),
                 "code_lo and code_hi must be provided together");
     const float* code_lo_ptr = nullptr;
     const float* code_hi_ptr = nullptr;
-    int64_t code_stride = 0;
+    int64_t code_lo_stride = 0;
+    int64_t code_hi_stride = 0;
     if (code_lo.has_value()) {
         for (const auto* bound : {&code_lo.value(), &code_hi.value()}) {
             TORCH_CHECK(bound->device() == device, "code bounds must use the work device");
@@ -116,7 +119,8 @@ void block_update_cuda(
         }
         code_lo_ptr = code_lo->const_data_ptr<float>();
         code_hi_ptr = code_hi->const_data_ptr<float>();
-        code_stride = code_lo->stride(0);
+        code_lo_stride = code_lo->stride(0);
+        code_hi_stride = code_hi->stride(0);
     }
 
     // A zero-row work matrix has nothing to update. Launching a zero-row grid
@@ -131,7 +135,7 @@ void block_update_cuda(
         work.data_ptr<float>(), hinv.const_data_ptr<float>(),
         scale.const_data_ptr<float>(), zero.const_data_ptr<float>(),
         column_group.const_data_ptr<int32_t>(),
-        code_lo_ptr, code_hi_ptr, code_stride,
+        code_lo_ptr, code_hi_ptr, code_lo_stride, code_hi_stride,
         quantized.data_ptr<float>(), errors.data_ptr<float>(),
         losses.data_ptr<float>(), rows, work.stride(0), hinv.stride(0), hinv.stride(1),
         scale.stride(0), zero.stride(0), column_group.stride(0),
