@@ -9,7 +9,14 @@ import pytest
 import torch
 from PIL import Image
 from torch.nn import functional as F
-from transformers import AutoConfig, AutoProcessor, AutoTokenizer, GotOcr2ImageProcessor
+from transformers import (
+    AutoConfig,
+    AutoProcessor,
+    AutoTokenizer,
+    GotOcr2ImageProcessor,
+    Qwen3Config,
+    Qwen3MoeConfig,
+)
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Model
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeModel
 
@@ -105,9 +112,10 @@ def test_unknown_nested_architecture_fails_then_same_path_retries(tmp_path):
 
 
 def native_text_reference(model):
-    config = model.config.text_config
+    config = model.config.text_config.to_dict()
+    config_class = Qwen3MoeConfig if model.is_moe_model else Qwen3Config
     reference = (Qwen3MoeModel if model.is_moe_model else Qwen3Model)._from_config(
-        config, dtype=next(model.parameters()).dtype,
+        config_class(**config), dtype=next(model.parameters()).dtype,
     ).eval()
     weights, experts = {}, {}
     for name, value in model.model.language_model.state_dict().items():

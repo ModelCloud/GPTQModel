@@ -9,9 +9,20 @@ from tokenizers.models import WordLevel
 from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 MODEL_TYPES = ("lara_mini", "minicpm5_moe")
+
+
+def _canonical_state_key(name, family):
+    key = canonicalize_checkpoint_key(name)
+    if family == "lara_mini":
+        key = key.replace(".linear_attn.out.", ".linear_attn.out_proj.")
+    key = key.replace(".mlp.experts.fused_gate_up", ".mlp.experts.gate_up_proj")
+    if family == "minicpm5_moe":
+        key = key.replace(".mlp.experts.down", ".mlp.experts.down_proj")
+    return key
 
 
 def dimensions(family):
@@ -59,8 +70,11 @@ def test_reference_checkpoint_forward_cache_generation_and_reload(tmp_path, fami
     loader = MODEL_MAP[family].loader
     local = loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=attn).eval()
     assert local.__class__.__module__.startswith("gptqmodel.models.ports.")
-    assert local.state_dict().keys() == oracle.state_dict().keys()
-    for name, param in oracle.state_dict().items():
+    expected_state = {
+        _canonical_state_key(name, family): param for name, param in oracle.state_dict().items()
+    }
+    assert local.state_dict().keys() == expected_state.keys()
+    for name, param in expected_state.items():
         torch.testing.assert_close(local.state_dict()[name], param, rtol=0, atol=0)
     ids = torch.tensor([[4, 6, 5, 7, 8, 9], [0, 3, 5, 8, 7, 4]])
     mask = ids.ne(0).long()
@@ -100,7 +114,8 @@ def test_full_size_meta_state_inventory(tmp_path, family):
         reference = AutoModelForCausalLM.from_config(config)
         local = loader.from_config(loader.load_config(tmp_path))
     assert {name: weight.shape for name, weight in local.state_dict().items()} == {
-        name: weight.shape for name, weight in reference.state_dict().items()
+        _canonical_state_key(name, family): weight.shape
+        for name, weight in reference.state_dict().items()
     }
 
 
@@ -133,7 +148,7 @@ def test_pack_declared_linears_and_reload(tmp_path, family, quantizer):
         for name, module in wrapper.model.named_modules()
         if isinstance(module, torch.nn.Linear)
         and name.startswith("model.layers.")
-        and not name.endswith((".in_proj_b", ".in_proj_a", ".gate"))
+        and not name.endswith((".in_proj_b", ".in_proj_a"))
     }
     wrapper.quantize(
         CalibrationConfig(

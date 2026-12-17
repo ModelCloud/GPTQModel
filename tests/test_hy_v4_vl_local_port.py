@@ -11,6 +11,13 @@ from gptqmodel.models.definitions.hy_v4_vl import HYV4VLQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.hy_v4_vl import HYV4VLConfig
 from gptqmodel.models.ports.hy_v4_vl.processing import HYV4VLImageProcessor, HYV4VLVideoProcessor
+from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+
+def _runtime_state(model, reference):
+    reference_state = reference.state_dict()
+    mapping = native_checkpoint_key_mapping(set(model.state_dict()), reference_state.keys())
+    return {mapping.get(name, name): value for name, value in reference_state.items()}
 
 
 def tiny_config():
@@ -81,7 +88,9 @@ def test_native_weight_formats_real_checkpoint_paths_and_defused_experts(tmp_pat
             tmp_path, attn_implementation="eager", output_loading_info=True
         )
         assert not any(info.values())
-        for name, value in reference.state_dict().items():
+        expected_state = _runtime_state(model, reference)
+        assert set(model.state_dict()) == set(expected_state)
+        for name, value in expected_state.items():
             torch.testing.assert_close(model.state_dict()[name], value, rtol=0, atol=0)
         model.eval()
         ids = torch.tensor([[1, 3, 7, 9, 8, 12]])
@@ -89,7 +98,7 @@ def test_native_weight_formats_real_checkpoint_paths_and_defused_experts(tmp_pat
         torch.testing.assert_close(model(ids).logits, expected, atol=2e-6, rtol=2e-5)
         assert _convert_model_with_defuser(HYV4VLQModel, model, False)
         assert isinstance(
-            model.model.language_model.layers[1].mlp.experts.get_submodule("3.gate_proj"), torch.nn.Linear
+            model.model.language_model.layers[1].mlp.experts.get_submodule("3.gate"), torch.nn.Linear
         )
         torch.testing.assert_close(model(ids).logits, expected, atol=2e-6, rtol=2e-5)
 
@@ -100,7 +109,7 @@ def test_image_video_text_oracle_prefill_decode_and_generation(modality):
         torch.manual_seed(52)
         reference = ReferenceModel(ReferenceConfig(**tiny_config())).eval()
         model = HYV4VLQModel.loader.from_config(HYV4VLConfig(**tiny_config()), attn_implementation="eager").eval()
-        model.load_state_dict(reference.state_dict(), strict=True)
+        model.load_state_dict(_runtime_state(model, reference), strict=True)
         inputs = {"input_ids": torch.tensor([[1, 4, 7, 9, 8]])}
         if modality != "text":
             still = modality == "image"
@@ -173,8 +182,12 @@ def test_bfloat16_checkpoint_preserves_fp32_controls_and_head(tmp_path):
         options = {"dtype": torch.bfloat16, "attn_implementation": "eager"}
         model = HYV4VLQModel.loader.from_pretrained(tmp_path, **options)
         reference = ReferenceModel.from_pretrained(tmp_path, **options)
+        reference_params = dict(reference.named_parameters())
+        mapping = native_checkpoint_key_mapping(
+            {name for name, _ in model.named_parameters()}, reference_params
+        )
         assert {k: v.dtype for k, v in model.named_parameters()} == {
-            k: v.dtype for k, v in reference.named_parameters()
+            mapping.get(k, k): v.dtype for k, v in reference_params.items()
         }
         ids = torch.tensor([[3, 15, 7, 6, 2, 14]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=1.5e-3, rtol=1e-2)

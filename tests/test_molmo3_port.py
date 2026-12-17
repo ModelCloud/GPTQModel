@@ -44,13 +44,35 @@ def tiny_molmo3_config():
     )
 
 
+def _released_parameter_name(name):
+    if ".vision_tower." in name:
+        name = name.replace(".input_layernorm.", ".layer_norm1.")
+        name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+        name = name.replace(".mlp.up.", ".mlp.fc1.")
+        name = name.replace(".mlp.down.", ".mlp.fc2.")
+    else:
+        name = name.replace(".mlp.gate.", ".mlp.gate_proj.")
+        name = name.replace(".mlp.up.", ".mlp.up_proj.")
+        name = name.replace(".mlp.down.", ".mlp.down_proj.")
+    name = name.replace("language_model.token_embedding", "language_model.embed_tokens")
+    for submodule in ("self_attn", "image_pooling_2d"):
+        name = name.replace(f".{submodule}.q.", f".{submodule}.q_proj.")
+        name = name.replace(f".{submodule}.k.", f".{submodule}.k_proj.")
+        name = name.replace(f".{submodule}.v.", f".{submodule}.v_proj.")
+        name = name.replace(f".{submodule}.out.", f".{submodule}.o_proj.")
+    name = name.replace(".image_projector.gate.", ".image_projector.gate_proj.")
+    name = name.replace(".image_projector.up.", ".image_projector.up_proj.")
+    name = name.replace(".image_projector.down.", ".image_projector.down_proj.")
+    return name
+
+
 @torch.inference_mode()
 def test_molmo3_reference_logits_cached_generation_and_grounding_keys():
     reference = Path(__file__).parent / "fixtures/ports/molmo3/upstream_parity.json"
     expected = json.loads(reference.read_text())
     model = Molmo3ForConditionalGeneration._from_config(tiny_molmo3_config(), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(414)
-    for _, weight in sorted(model.named_parameters()):
+    for _, weight in sorted(model.named_parameters(), key=lambda item: _released_parameter_name(item[0])):
         weight.copy_(torch.rand(weight.shape, generator=generator) * .3 - .15)
     text = model(torch.tensor([[3, 6, 11, 10]]), use_cache=False).logits[0, -2:, :8]
     torch.testing.assert_close(text, torch.tensor(expected["text_logits"]), atol=2e-6, rtol=1e-5)
@@ -78,7 +100,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     config = tiny_molmo3_config()
     model = Molmo3ForConditionalGeneration._from_config(config, attn_implementation="eager").eval()
     config.save_pretrained(tmp_path)
-    state = dict(model.state_dict())
+    state = {_released_parameter_name(name): value for name, value in model.state_dict().items()}
     decoder_prefix = "model.language_model.layers.0."
     original_prefix = "model.transformer.blocks.0."
     state[original_prefix + "att_proj.weight"] = torch.cat([

@@ -154,7 +154,7 @@ def test_legacy_safetensors_replacement_and_retry(tmp_path, dtype, model_type):
     # Malformed tensor payload fails before publishing a usable model; repairing
     # the same path and retrying must neither retain state nor alter default dtype.
     wrong = dict(payload)
-    wrong["model.layers.0.self_attn.q_proj.weight"] = torch.zeros(7, 7, dtype=dtype)
+    wrong["model.layers.0.self_attn.q.weight"] = torch.zeros(7, 7, dtype=dtype)
     save_file(wrong, tmp_path / "model.safetensors", metadata={"format": "pt"})
     default_dtype = torch.get_default_dtype()
     with pytest.raises((RuntimeError, ValueError), match="[Ss]ize mismatch|[Ss]hape mismatch|ignore_mismatched_sizes"):
@@ -203,7 +203,7 @@ def test_longllama_attention_memory_eviction_independent_oracle(positionals, sdp
     mask[1, :, :, 0] = torch.finfo(x.dtype).min
     q, k, v = [
         F.linear(x, projection.weight).view(2, 3, 4, 8).transpose(1, 2)
-        for projection in (attention.q_proj, attention.k_proj, attention.v_proj)
+        for projection in (attention.q, attention.k, attention.v)
     ]
     if positionals:
         q = _rotate_oracle(q, torch.arange(3).expand(2, -1))
@@ -219,7 +219,7 @@ def test_longllama_attention_memory_eviction_independent_oracle(positionals, sdp
     values = torch.cat((v, mem_v), dim=-2)
     total_mask = torch.cat((mask[..., 6:], mem_mask.expand(-1, -1, 3, -1)), dim=-1)
     probs = torch.softmax(((q @ keys.transpose(-1, -2)) / 8**0.5 + total_mask).float(), dim=-1).to(x.dtype)
-    expected = F.linear((probs @ values).transpose(1, 2).reshape(2, 3, 32), attention.o_proj.weight)
+    expected = F.linear((probs @ values).transpose(1, 2).reshape(2, 3, 32), attention.out.weight)
     incoming = LongLlamaCacheLayer((old_k, old_v, old_pos), memory)
     with torch.inference_mode():
         actual, _, successor = attention(
@@ -302,15 +302,15 @@ def test_epoch_native_mapping_matches_independent_sequential_equations(kv_heads,
         layer.input_layernorm.weight.copy_(torch.linspace(0.6, 1.4, 32))
         layer.input_layernorm.bias.copy_(torch.linspace(-0.3, 0.4, 32))
         # StableLM-2 Epoch sources read use_qkv_bias; the bias must be applied.
-        for name in ("q_proj", "k_proj", "v_proj"):
+        for name in ("q", "k", "v"):
             getattr(layer.self_attn, name).bias.normal_(std=0.5)
     attn = layer.self_attn
     ids = torch.tensor([[3, 7, 5, 9]])
-    x = model.model.embed_tokens(ids)
+    x = model.model.token_embedding(ids)
     normed = F.layer_norm(x, (32,), layer.input_layernorm.weight, layer.input_layernorm.bias, 0.031)
-    q = F.linear(normed, attn.q_proj.weight, attn.q_proj.bias).view(1, 4, 4, 8).transpose(1, 2)
-    k = F.linear(normed, attn.k_proj.weight, attn.k_proj.bias).view(1, 4, kv_heads, 8).transpose(1, 2)
-    v = F.linear(normed, attn.v_proj.weight, attn.v_proj.bias).view(1, 4, kv_heads, 8).transpose(1, 2)
+    q = F.linear(normed, attn.q.weight, attn.q.bias).view(1, 4, 4, 8).transpose(1, 2)
+    k = F.linear(normed, attn.k.weight, attn.k.bias).view(1, 4, kv_heads, 8).transpose(1, 2)
+    v = F.linear(normed, attn.v.weight, attn.v.bias).view(1, 4, kv_heads, 8).transpose(1, 2)
     rotary = int(8 * rope_pct)
     positions = torch.arange(4).view(1, -1)
     q = torch.cat((_rotate_oracle(q[..., :rotary], positions), q[..., rotary:]), dim=-1)
@@ -318,11 +318,11 @@ def test_epoch_native_mapping_matches_independent_sequential_equations(kv_heads,
     k, v = (t.repeat_interleave(4 // kv_heads, dim=1) for t in (k, v))
     causal = torch.full((4, 4), -65504.0).triu(1)
     probs = ((q @ k.transpose(-1, -2)) / 8**0.5 + causal).float().softmax(-1)
-    x = x + F.linear((probs @ v).transpose(1, 2).reshape(1, 4, 32), layer.self_attn.o_proj.weight)
+    x = x + F.linear((probs @ v).transpose(1, 2).reshape(1, 4, 32), layer.self_attn.out.weight)
     normed = F.layer_norm(x, (32,), layer.post_attention_layernorm.weight, layer.post_attention_layernorm.bias, 0.031)
     x = x + F.linear(
-        F.silu(F.linear(normed, layer.mlp.gate_proj.weight)) * F.linear(normed, layer.mlp.up_proj.weight),
-        layer.mlp.down_proj.weight,
+        F.silu(F.linear(normed, layer.mlp.gate.weight)) * F.linear(normed, layer.mlp.up.weight),
+        layer.mlp.down.weight,
     )
     x = F.layer_norm(x, (32,), model.model.norm.weight, model.model.norm.bias, 0.031)
     expected = F.linear(x, model.lm_head.weight)
@@ -531,13 +531,13 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
     )
     packed = {name: module for name, module in layer.named_modules() if isinstance(module, AwqTorchLinear)}
     assert set(packed) == {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     }
     for key, value in before.items():
         expected_dtype = torch.float32 if key.endswith("inv_freq") else torch.float16
@@ -620,4 +620,4 @@ def test_longllama_gradient_checkpointing_uses_transformers_checkpoint_func():
         warnings.simplefilter("error", UserWarning)  # torch: use_reentrant must be passed explicitly
         loss = model(ids, labels=ids, use_cache=False).loss
     loss.backward()
-    assert model.model.layers[0].self_attn.q_proj.weight.grad is not None
+    assert model.model.layers[0].self_attn.q.weight.grad is not None
