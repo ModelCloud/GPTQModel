@@ -64,6 +64,28 @@ def _positive_int(value: int, name: str) -> int:
     return value
 
 
+def _dtype_name(dtype: torch.dtype) -> str:
+    if dtype is torch.float32:
+        return "FP32"
+    if dtype is torch.bfloat16:
+        return "BF16"
+    if dtype is torch.float16:
+        return "FP16"
+    return str(dtype).removeprefix("torch.")
+
+
+def _aten_int4pack_compute_dtype(
+    activation_dtype: torch.dtype,
+    metadata_dtype: torch.dtype,
+) -> torch.dtype:
+    """Mirror ``_cpu_int4pack_mm``'s dtype dispatch for benchmark labels."""
+    if activation_dtype is metadata_dtype:
+        return activation_dtype
+    if activation_dtype in (torch.float32, torch.bfloat16):
+        return torch.float32
+    return metadata_dtype
+
+
 def _parse_ints(raw: str, name: str) -> tuple[int, ...]:
     values = tuple(_positive_int(int(item.strip()), name) for item in raw.split(",") if item.strip())
     if not values:
@@ -564,6 +586,7 @@ def main() -> int:
         for tokens in token_counts:
             x = torch.randn(tokens, in_features, dtype=torch.bfloat16)
             reference = x.float() @ dense_weight
+            aten_key = None
             runners = {
                 "AVX512 port": partial(
                     TorchCpuAvx512Linear.gemm_int4_qzero_group_scaled_cpu_kernel,
@@ -573,16 +596,14 @@ def main() -> int:
                     avx_layer.scales,
                     group_size,
                 ),
-                "dense BF16": partial(torch.matmul, x, dense_weight_kn),
             }
             if aten_layer is not None:
-                runners["ATen int4pack"] = partial(
-                    torch.ops.aten._weight_int4pack_mm_for_cpu,
-                    x,
-                    aten_layer.qweight,
-                    group_size,
-                    aten_layer.scales_and_zeros,
+                aten_dtype = _aten_int4pack_compute_dtype(
+                    x.dtype, aten_layer.scales_and_zeros.dtype
                 )
+                aten_key = f"ATen int4pack ({_dtype_name(aten_dtype)})"
+                runners[aten_key] = partial(aten_layer, x)
+            runners["dense BF16"] = partial(torch.matmul, x, dense_weight_kn)
             if torchao_model is not None:
                 runners["torchao W4A16"] = partial(F.linear, x, torchao_model)
             if hasattr(torch.ops.onednn, "qlinear_prepack") and hasattr(
@@ -598,7 +619,7 @@ def main() -> int:
                 outputs[name] = output
                 timings[name] = _bench(runner, warmup=warmup, iters=iters)
 
-            aten_median = timings["ATen int4pack"][0] if "ATen int4pack" in timings else None
+            aten_median = timings[aten_key][0] if aten_key is not None else None
             for name, (median_ms, mean_ms) in timings.items():
                 relative, max_abs, _ = _metrics(outputs[name], reference)
                 inference_rows.append(
@@ -765,7 +786,9 @@ def main() -> int:
         "\nAccuracy compares each output with an FP32 Torch matmul of the same "
         "dequantized weight. GPTQ and AWQ share the same AVX512 compute kernel. "
         "torchao uses a different affine quantizer and oneDNN uses W8A8, so "
-        "their error columns are not GPTQ kernel error."
+        "their error columns are not GPTQ kernel error. ATen int4pack runs "
+        "TorchAtenLinear's dtype-aware dispatch and is labeled with its selected "
+        "compute dtype."
     )
     if torchao_error is not None:
         print(f"torchao quantization was unavailable: {torchao_error}")
