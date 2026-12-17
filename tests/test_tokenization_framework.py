@@ -156,3 +156,27 @@ def test_native_asset_provider_skips_non_backend_tokenizers():
     wrapped = _hf_assets._native_provider(_framework.TokenizersBackend)
     assert wrapped is not _framework.TokenizersBackend
     assert wrapped._convert_from_sentencepiece.__func__ is _hf_assets._sentencepiece
+
+
+def test_native_asset_provider_leaves_framework_backend_unwrapped(tmp_path):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from transformers import PreTrainedTokenizerFast
+    from transformers.tokenization_utils_tokenizers import (
+        TokenizersBackend as FrameworkTokenizersBackend,
+    )
+
+    from gptqmodel_torch.tokenization import _hf_assets
+
+    assert _hf_assets._native_provider(FrameworkTokenizersBackend) is FrameworkTokenizersBackend
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            WordLevel({"<pad>": 0, "<s>": 1, "</s>": 2, "hello": 3}, unk_token="<pad>")
+        ),
+        pad_token="<pad>",
+        bos_token="<s>",
+        eos_token="</s>",
+    )
+    tokenizer.save_pretrained(tmp_path)
+    loaded = _hf_assets.load_provider(PreTrainedTokenizerFast, str(tmp_path))
+    assert loaded("hello", add_special_tokens=False)["input_ids"] == [3]
