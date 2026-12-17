@@ -122,7 +122,7 @@ def _oracle(model, ids, mode=0, padding=None, positions=None, embeddings=None):
     cache = []
     for i in range(config.num_hidden_layers):
         root = f"model.layers.{i}."
-        packed = linear(norm(x, root + "input_layernorm"), root + "self_attn.qkv")
+        packed = linear(norm(x, root + "input_layernorm"), root + "self_attn.fused_qkv")
         q, k, v = packed.split((heads * dim, kv * dim, kv * dim), -1)
         q = rotary(q.reshape(batch, length, heads, dim).transpose(1, 2))
         k = rotary(k.reshape(batch, length, kv, dim).transpose(1, 2))
@@ -227,7 +227,7 @@ def _vision_oracle(module, pixels):
         a = ((q @ k.transpose(-1, -2) / 2).softmax(-1) @ v).transpose(1, 2).reshape(z.shape)
         x = x + linear(a, prefix + "self_attn.out")
         z = norm(x, prefix + "post_attention_layernorm")
-        x = x + linear(F.gelu(linear(z, prefix + "mlp.fc1"), approximate="tanh"), prefix + "mlp.fc2")
+        x = x + linear(F.gelu(linear(z, prefix + "mlp.up"), approximate="tanh"), prefix + "mlp.down")
         states.append(x)
     x = states[config.feature_layer].reshape(-1, 4, 4, 8).permute(0, 3, 1, 2)
     x = F.avg_pool2d(x, 2).permute(0, 2, 3, 1).reshape(-1, 2, 2, 8)
@@ -617,7 +617,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     roots = {
         f"model.layers.{i}.{name}.base_layer"
         for i in range(2)
-        for name in ("self_attn.qkv", "self_attn.out", "mlp.gate_up_proj", "mlp.down")
+        for name in ("self_attn.fused_qkv", "self_attn.out", "mlp.gate_up_proj", "mlp.down")
     }
     dense = {
         name: value.half().clone()
@@ -660,7 +660,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     model.shell_module_materialize(model.model.lm_head, "cpu")
     # Both decoder layers searched and folded the two norm groups.
     assert applied == 2 * [
-        ("input_layernorm", ("self_attn.qkv.base_layer",)),
+        ("input_layernorm", ("self_attn.fused_qkv.base_layer",)),
         ("post_attention_layernorm", ("mlp.gate_up_proj.base_layer",)),
     ]
     # A norm fold divides the norm gain and multiplies the input columns of the
@@ -668,7 +668,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     # other dense tensor (output-side adapters, media towers) is untouched.
     folded = {}
     for i in range(2):
-        for norm, projection in (("input_layernorm", "self_attn.qkv"),
+        for norm, projection in (("input_layernorm", "self_attn.fused_qkv"),
                                  ("post_attention_layernorm", "mlp.gate_up_proj")):
             norm_name = f"model.layers.{i}.{norm}.weight"
             folded[norm_name] = norm_name
