@@ -14,6 +14,8 @@ Transformers, so this bridge uses only class metadata and ``sys.modules``:
   through ``__class__``, so package instances satisfy framework checks. It
   returns the real class when the framework module is not loaded or has no
   class with the runtime class's name, preserving model subclass identity.
+  Do not mix it into a base class of model instances: a ``__class__`` property
+  prevents ``instance.__class__ = alias`` (used by the defuser).
 """
 
 from __future__ import annotations

@@ -80,8 +80,9 @@ def test_generation_mixin_is_package_owned_and_framework_compatible():
     assert generation.GenerationMixin is not framework_mixin
     assert issubclass(framework_mixin, generation.GenerationMixin)
     assert isinstance(framework_mixin(), generation.GenerationMixin)
-    # Package instances satisfy framework checks without importing Transformers.
-    assert isinstance(generation.GenerationMixin(), framework_mixin)
+    # Model classes remain plain classes so instance `__class__` reassignment
+    # (for example the defuser class-path alias) keeps working.
+    assert "__class__" not in generation.GenerationMixin.__dict__
 
 
 def test_framework_compat_preserves_subclass_identity():

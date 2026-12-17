@@ -287,11 +287,13 @@ metaclass and a `__class__` adapter so framework cache instances satisfy
 package `isinstance`/`issubclass` checks and package cache instances satisfy
 framework checks. `runtime.framework_compat` provides the same contract for
 `PagedAttentionCache` and `GenerationMixin`: `FrameworkCompatMeta` recognizes
-the framework class by module and name, while `FrameworkCompat` returns the
-loaded framework counterpart from `__class__` without importing Transformers.
-Model subclasses keep their own class identity, so framework checks against a
-model instance's `GenerationMixin` base are not part of the contract; the
-framework never tests `isinstance(model, GenerationMixin)`. Copying a
+the framework class by module and name, while `FrameworkCompat` (used by
+`PagedAttentionCache` only) returns the loaded framework counterpart from
+`__class__` without importing Transformers. `GenerationMixin` intentionally
+does not install a `__class__` adapter because it is in every model's MRO and a
+`__class__` descriptor blocks class reassignment used by the defuser; framework
+checks against a model instance's `GenerationMixin` base are not part of the
+contract. Copying a
 framework class without such an adapter would split class identity and
 silently reject one side's object; any future shared-object copy needs an
 equivalent contract before it is made package-owned.
