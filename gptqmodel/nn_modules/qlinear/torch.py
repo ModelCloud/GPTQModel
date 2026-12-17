@@ -2337,7 +2337,7 @@ class TorchQuantEmbeddings(TorchLinear):
         """
         self._init_wf_unsqueeze_buffers()
         state = self._embedding_row_decode_state()
-        rows = input_ids.reshape(-1).to(device=self.qweight.device, dtype=torch.int32)
+        rows = input_ids.reshape(-1).to(device=self.qweight.device)
         chunk = (
             int(self.EMBEDDING_CPU_ROW_DECODE_CHUNK)
             if self.qweight.device.type == "cpu"
@@ -2400,6 +2400,23 @@ class TorchQuantEmbeddings(TorchLinear):
             >= self.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES
         )
 
+    def _validate_embedding_input_ids(self, input_ids: torch.Tensor) -> None:
+        """Reject token IDs outside ``[0, in_features)`` before indexing.
+
+        CUDA ``index_select`` narrows int64 indices to int32 in its small-index
+        path, so an ID such as ``2**32`` would otherwise alias a valid row.
+        Validate the original indices before either decode path reads them.
+        """
+        if input_ids.dtype not in (torch.int32, torch.int64):
+            return
+        invalid = (input_ids < 0) | (input_ids >= self.in_features)
+        if dynamo_is_compiling():
+            # `_check_tensor_all` reads a scalar and breaks the graph; the
+            # async assert stays in the compiled graph.
+            torch._assert_async(invalid.logical_not().all(), "index out of range in self")
+        elif bool(invalid.any()):
+            raise IndexError("index out of range in self")
+
     def forward(self, input_ids: torch.Tensor):
         output_dtype = self.embedding_output_dtype()
         if input_ids.numel() == 0:
@@ -2408,6 +2425,7 @@ class TorchQuantEmbeddings(TorchLinear):
                 dtype=output_dtype,
                 device=self.scales.device,
             )
+        self._validate_embedding_input_ids(input_ids)
         # Preserve the stored scale while allowing a single round to the
         # embedding's output dtype when storage and compute precision differ.
         decode_dtype = torch.promote_types(self._decode_dtype(), output_dtype)
