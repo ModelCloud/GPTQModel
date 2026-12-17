@@ -17,6 +17,7 @@ from gptqmodel.quantization.config import (
     SmoothMSE,
     SmoothRowCol,
 )
+from gptqmodel.quantization.fallback_smooth import affine_fallback_quantize
 from gptqmodel.quantization.qqq import QQQ, Quantizer, quantize
 
 
@@ -389,7 +390,6 @@ def test_qqq_find_params_keeps_finite_affine_scale_at_bf16_extreme_endpoints(
     assert dequant[0, 2] < 0
 
 
-@pytest.mark.parametrize("sym", [True, False])
 @pytest.mark.parametrize(
     "strategy",
     [FallbackStrategy.MIDPOINT, FallbackStrategy.MEAN, FallbackStrategy.MEDIAN],
@@ -401,7 +401,7 @@ def test_qqq_find_params_keeps_finite_affine_scale_at_bf16_extreme_endpoints(
     )),
 ])
 def test_qqq_fallback_affine_grid_keeps_finite_scale_at_bf16_extreme_endpoints(
-    sym, strategy, device
+    strategy, device
 ):
     group = 128
     weight = torch.zeros(4, group, dtype=torch.bfloat16, device=device)
@@ -415,7 +415,7 @@ def test_qqq_fallback_affine_grid_keeps_finite_scale_at_bf16_extreme_endpoints(
     qcfg = QQQConfig(
         bits=4,
         group_size=group,
-        sym=sym,
+        sym=True,
         fallback=Fallback(strategy=strategy, threshold=False),
     )
     task = QQQ(layer, qcfg)
@@ -505,24 +505,89 @@ def test_qqq_find_params_bounds_codes_to_finite_fp16_range(device, mse, sym):
     ],
     ids=lambda strategy: strategy.value,
 )
-@pytest.mark.parametrize("sym", [True, False])
-def test_qqq_fallback_bounds_codes_to_finite_fp16_range(device, strategy, sym):
+def test_qqq_fallback_bounds_codes_to_finite_fp16_range(device, strategy):
     layer = _extreme_fp16_layer(device)
     qcfg = QQQConfig(
         bits=4,
         group_size=128,
-        sym=sym,
+        sym=True,
         fallback=Fallback(strategy=strategy, threshold=False),
         offload_to_disk=False,
     )
     task = QQQ(layer, qcfg)
-    task.quantizer.configure(4, perchannel=True, sym=sym, groupsize=128)
+    task.quantizer.configure(4, perchannel=True, sym=True, groupsize=128)
 
     dequant, scale, zero, *_ = task._fallback_quantize(strategy)
 
     assert torch.isfinite(dequant).all()
     assert torch.isfinite(scale).all()
     assert torch.isfinite(zero).all()
+    assert dequant.min() >= -_FP16_MAX
+    assert dequant.max() <= _FP16_MAX
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        FallbackStrategy.MIDPOINT,
+        FallbackStrategy.MEAN,
+        FallbackStrategy.MEDIAN,
+        FallbackStrategy.STDCLIP,
+        FallbackStrategy.RTN,
+    ],
+    ids=lambda strategy: strategy.value,
+)
+def test_qqq_fallback_config_rejects_asymmetric_quantization(strategy):
+    with pytest.raises(ValueError, match="sym=False"):
+        QQQConfig(
+            bits=4,
+            group_size=128,
+            sym=False,
+            fallback=Fallback(strategy=strategy, threshold=False),
+            offload_to_disk=False,
+        )
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA unavailable",
+    )),
+])
+def test_qqq_affine_fallback_asymmetric_grid_stays_finite_at_dtype_limits(device):
+    group = 128
+    bf16 = torch.zeros(1, group, dtype=torch.bfloat16, device=device)
+    bf16[0, 0] = _BF16_EXTREME
+    bf16[0, 2] = -_BF16_EXTREME
+    dequant, scale, zero = affine_fallback_quantize(
+        bf16.float(),
+        bf16.min(dim=1, keepdim=True).values.float(),
+        bf16.max(dim=1, keepdim=True).values.float(),
+        sym=False,
+        maxq=15,
+        scale_min=1e-8,
+        value_limit=None,
+    )
+    assert torch.isfinite(scale).all()
+    assert torch.isfinite(zero).all()
+    assert torch.isfinite(dequant).all()
+    torch.testing.assert_close(scale[0, 0].cpu(), _BF16_EXTREME_STEP, rtol=0, atol=0)
+    assert dequant[0, 0] > 0
+    assert dequant[0, 2] < 0
+
+    weight = _extreme_fp16_layer(device).weight.float()
+    dequant, scale, zero = affine_fallback_quantize(
+        weight,
+        weight.min(dim=1, keepdim=True).values,
+        weight.max(dim=1, keepdim=True).values,
+        sym=False,
+        maxq=15,
+        scale_min=1e-8,
+        value_limit=_FP16_MAX,
+    )
+    assert torch.isfinite(scale).all()
+    assert torch.isfinite(zero).all()
+    assert torch.isfinite(dequant).all()
     assert dequant.min() >= -_FP16_MAX
     assert dequant.max() <= _FP16_MAX
 
