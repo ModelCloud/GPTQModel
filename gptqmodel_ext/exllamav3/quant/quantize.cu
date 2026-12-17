@@ -354,17 +354,15 @@ __device__ __forceinline__ half decode_3inst_rt(int cb, uint32_t state)
 // HIP lowers __syncthreads_or() through static LDS (256 B with the current
 // toolchain). The compact K=2 kernel uses the entire 64 KiB per-block LDS
 // budget for its two FP16 cost buffers, so any static LDS makes the launch
-// attribute invalid on 64 KiB devices. Use dynamic scratch (which aliases dead
-// cost/reduction storage) for the compact instantiation; other instantiations
-// keep the native intrinsic.
+// attribute invalid on 64 KiB devices. On HIP, use dynamic scratch (which
+// aliases dead cost/reduction storage) for the compact instantiation; CUDA's
+// intrinsic uses a hardware barrier reduction and stays unchanged.
 template <bool compact>
 __device__ __forceinline__ int syncthreads_or_compact(int pred, uint8_t* shbuf)
 {
-    if constexpr (!compact)
-    {
-        return __syncthreads_or(pred);
-    }
-    else
+    (void) shbuf;
+#if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
+    if constexpr (compact)
     {
         int* scratch = (int*) shbuf;
         __syncthreads();
@@ -386,6 +384,8 @@ __device__ __forceinline__ int syncthreads_or_compact(int pred, uint8_t* shbuf)
         __syncthreads();
         return result;
     }
+#endif
+    return __syncthreads_or(pred);
 }
 
 } // namespace
