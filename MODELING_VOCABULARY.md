@@ -167,7 +167,7 @@ Modeling code imports framework primitives from
 | `runtime.feature_extraction` | package-owned `BatchFeature`, `FeatureExtractionMixin`, `SequenceFeatureExtractor` and `PushToHubMixin` (Hub save/load for feature extractors) |
 | `runtime.image_processing` | package-owned processor bases (`ImageProcessingMixin`, `BaseImageProcessor`, `PilBackend`, `TorchvisionBackend`, `BaseVideoProcessor`, `VideoProcessorMixin` in `runtime.image_processing_base` / `runtime.image_processing_utils` / `runtime.image_processing_backends` / `runtime.video_processing_utils`), re-exported `FeatureExtractionMixin` / `SequenceFeatureExtractor`, and size helpers (`get_size_dict`, `convert_to_size_dict`, `is_valid_size_dict`, `select_best_resolution`, `get_patch_output_size`) |
 | `runtime.processing` | processor kwargs TypedDicts (`TextKwargs`, `ImagesKwargs`, `VideosKwargs`, `AudioKwargs`, `ProcessingKwargs`, `OmniModalProcessingKwargs`), `MultiModalData`, `_UNMARKED`, package-owned `BatchFeature`, and package-owned `ProcessorMixin` / `OmniModalProcessorMixin` (`runtime.processor_mixin`, with a compatibility metaclass accepting framework processor instances) |
-| `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`), package-owned `BatchEncoding`, `_get_prepend_scheme`, `PreTrainedTokenizerBase` (`runtime.tokenization_base`, with framework-tokenizer compatibility metaclass), `PythonBackend` / `PreTrainedTokenizer` (`runtime.tokenization_python`, with framework slow-tokenizer compatibility metaclass), `TokenizersBackend` / `PreTrainedTokenizerFast` (`runtime.tokenization_tokenizers`, framework-compatible public subclasses), package-owned chat-template helpers (`runtime.chat_template_utils`, `runtime.chat_parsing`), and the `AddedToken` seam |
+| `runtime.tokenization` | tokenizer input aliases (`TextInput`, `PreTokenizedInput`, `EncodedInput`, `TOKENIZER_CONFIG_FILE`), package-owned `BatchEncoding`, `_get_prepend_scheme`, `PreTrainedTokenizerBase` (`runtime.tokenization_base`, with framework-tokenizer compatibility metaclass), `PythonBackend` / `PreTrainedTokenizer` (`runtime.tokenization_python`, with framework slow-tokenizer compatibility metaclass), `TokenizersBackend` / `PreTrainedTokenizerFast` (package base in `runtime.tokenization_tokenizers`, exposed through the framework-compatible public subclass in `runtime.tokenization`), package-owned chat-template helpers (`runtime.chat_template_utils`, `runtime.chat_parsing`), and the `AddedToken` seam |
 | `runtime.tokenization_converters` | package-owned slow-to-fast tokenizer converters (`SLOW_TO_FAST_CONVERTERS`, `SentencePieceExtractor`, `SpmConverter`, `TikTokenConverter`, and the converter subclasses used by checkpoint tokenizer loading) |
 | `runtime.tokenization_integrations` | package-owned tokenizer conversion integrations: Mistral tekken conversion (`MistralConverter`, `resolve_mistral_format`, `convert_tekken_tokenizer`, `save_tekken_format`, `TEKKEN_VOCAB_FILE`, `is_tekken_vocab_filename`) and GGUF tokenizer conversion (`GGUF_TOKENIZER_MAPPING`, `get_gguf_tokenizer`, `convert_gguf_tokenizer`, `GGUF_PRE_TOKENIZER_SPLITS`); the GGUF unigram builder resolves the not-yet-ported T5 tokenizer lazily through the package tokenizer registry |
 | `runtime.configuration` | package-owned `PreTrainedConfig` / `PretrainedConfig`, `SubConfigSpec`, `classproperty`, `remap_legacy_layer_types`, and config serialization/loading helpers (`to_dict`, `to_diff_dict`, `from_dict`, `from_pretrained`, `save_pretrained`, `get_configuration_file`, `recursive_diff_dict`, `get_head_shapes`, `layer_type_validation`); package `PushToHubMixin`/`hf_api` live in `runtime.hub_mixin` |
@@ -183,7 +183,7 @@ Modeling code imports framework primitives from
 | `runtime.flash_attention` | package-owned FlashAttention bridge (`flash_attention_forward`) selecting optional `flash_attn`, `flash_attn_interface`, or hub kernels |
 | `runtime.pytorch_utils` | package-owned `Conv1D` (its `isinstance` check also recognizes the framework `Conv1D`), `is_conv1d`, and `id_tensor_storage` |
 | `runtime.checkpoint` | package-owned checkpoint conversion engine (`convert_and_load_state_dict_in_model`), transform classes (`WeightConverter`, `WeightRenaming`, `PrefixChange`, `GroupWeightRename`, `Inkling2IndexOffsetWeightRename`, `LayerPairCollapse`), tensor operations (`ConversionOps`, `Chunk`, `Concatenate`, `Interleave`, `MergeModulelist`, `Split`, `Transpose`, `PermuteForRope`, `ErnieFuseAndSplitTextVisionExperts`, `ErnieSplitAndDecoupleTextVisionExperts`, `Inkling2LoopDequantizeExperts`, `Inkling2LoopMergeMessageQueries`, `Inkling2UnpadVocab`), the conversion mapping table (`get_checkpoint_conversion_mapping`, `register_checkpoint_conversion_mapping`, `USER_REGISTERED_MAPPINGS`), and apply/sort helpers (`apply_converters`, `apply_renamings`, `build_glob_alternation`, `dot_natural_key` in `runtime.conversion_utils`) |
-| `runtime.gguf_quantizer` | package-owned dense GGUF loader (`GgufQuantizer`, `GgufConfig`, `get_gguf_quantizer`): reads GGUF tensors through `internal_gguf`, maps them onto canonical parameter names, and applies the architecture's tensor transforms (llama/mistral Q/K permutation, gemma2/gemma3 offset norms, gpt2 Conv1D weight transposition, bloom QKV de-interleaving); other architectures keep a lazy framework fallback |
+| `runtime.gguf_quantizer` | package-owned GGUF loader (`GgufQuantizer`, `GgufConfig`, `get_gguf_quantizer`): reads GGUF tensors through `internal_gguf`, maps them onto canonical parameter names, and applies each architecture's tensor transforms (llama/mistral/deci Q/K permutation, gemma2/gemma3 offset norms, gpt2 Conv1D weight transposition, bloom QKV de-interleaving, MoE gate/up merges, GPT-OSS interleaving, Qwen3.5 tiled-to-grouped permutations, Mamba/LFM2/Nemotron transforms); unsupported architectures raise `NotImplementedError` |
 | `runtime.type_validators` | `interval` and the processor kwarg validators (`padding_validator`, `image_size_validator`, `device_validator`, ...) |
 | `runtime.video_utils` | `VideoMetadata`, `VideoInput`, `make_batched_videos`, `make_batched_metadata`, `group_videos_by_shape`, `reorder_videos`, `load_video` and backend sampling helpers |
 | `runtime.audio_utils` | `AudioInput`, `load_audio`, `load_audio_as`, `make_list_of_audio`, `mel_filter_bank`, `window_function`, `spectrogram`, `power_to_db`, `amplitude_to_db` |
@@ -199,8 +199,8 @@ Modeling code imports framework primitives from
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
 | `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; its compatibility metaclass accepts framework `PagedAttentionCache` instances in package `isinstance` checks |
-| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
-| `runtime.generation_continuous` | lazy compatibility adapter that delegates `init_continuous_batching`, `generate_batch` and the continuous-batching context manager to the framework manager only when called |
+| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/watermarking configuration (`runtime.generation_config`), `ContinuousBatchingConfig` (package base in `runtime.generation_config`, with the framework-compatible subclass in `runtime.generation`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
+| `runtime.generation_continuous` | lazy compatibility adapter that delegates `init_continuous_batching`, `destroy_cached_continuous_batching_manager`, `generate_batch` and the continuous-batching context manager to the framework manager only when called |
 | `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
 | `runtime.continuous_batching` | package-owned continuous-batching runtime: request/future state containers, `FIFOScheduler`/`PrefillFirstScheduler`, continuous-batching logits processors, I/O buffers (`ContinuousBatchingIOs`, `HostDeviceIOPair`), config initialization/validation, offloading manager, model runner, and helpers; the `continuous_api` manager (`ContinuousBatchProcessor`, `ContinuousBatchingManager`, `ContinuousMixin`) remains a framework seam for a follow-up |
 
@@ -220,12 +220,13 @@ plans lives in `runtime/distributed_pipeline.py`,
 `runtime/distributed_parallel.py` and `runtime/distributed_fsdp.py`.
 No modeling file imports `transformers.modeling_*`.
 
-Dense GGUF loading lives in `runtime/gguf_quantizer.py`: architectures
-covered by the package tensor name map (`bloom`, `falcon`, `gemma2`,
-`gemma3`, `gpt2`, `llama`, `mistral`, `phi3`, `qwen2`, `qwen3`, `stablelm`,
+GGUF loading lives in `runtime/gguf_quantizer.py`: supported architectures
+(`bloom`, `deci`, `falcon`, `gemma2`, `gemma3`, `gpt2`, `gpt_oss`, `lfm2`,
+`llama`, `mamba`, `minimax_m2`, `mistral`, `nemotron`, `phi3`, `qwen2`,
+`qwen2_moe`, `qwen3`, `qwen3_5`, `qwen3_5_moe`, `qwen3_moe`, `stablelm`,
 `starcoder2`) read and dequantize through `internal_gguf` and apply the
-architecture's tensor processor, while other architectures delegate lazily to
-the framework quantizer.
+architecture's tensor processor; unsupported architectures raise
+`NotImplementedError` instead of falling back to the framework quantizer.
 
 A behavior switch is not a portability shim. `runtime/compiler.py` keeps the
 compile-safe check semantics but deliberately does not reproduce the
@@ -246,7 +247,24 @@ class identity and break `isinstance` against values the framework creates.
 | Module | Why it must stay the framework's class |
 | --- | --- |
 | `transformers.generation` | Remaining framework seams only. `runtime.generation.ContinuousBatchingConfig` subclasses the framework config so framework continuous-batching entry points accept it; `runtime.generation_continuous` imports the framework `ContinuousMixin` lazily only when a continuous-batching entry point is called; `gptqmodel._accelerate_isolation` still rebinds framework Accelerate hooks. The package owns the decode loop (`runtime.generation_mixin`), `GenerationConfig`, `CompileConfig`, the watermarking configuration/processors, the generation-mode enum, cache-implementation constants, logits processors, stopping criteria, candidate generators, generate output dataclasses and `PagedAttentionCache` (`runtime.paged_attention_cache`). Framework continuous batching still constructs the framework `PagedAttentionCache`; the package class accepts framework instances through its compatibility metaclass. Package `GenerationMixin` uses a compatibility metaclass so framework `GenerationMixin` classes satisfy package `isinstance`/`issubclass` checks. |
-| `transformers.tokenization_utils_base` | The package-owned `TokenizersBackend` / `PreTrainedTokenizerFast` in `runtime.tokenization_tokenizers` are exposed through public subclasses of the framework `PreTrainedTokenizerBase` so framework generation and tokenization APIs keep their `isinstance` checks; `runtime.PreTrainedTokenizerBase` accepts framework tokenizers through its compatibility metaclass. |
+| `transformers.tokenization_utils_base` | The package-owned `TokenizersBackend` / `PreTrainedTokenizerFast` base in `runtime.tokenization_tokenizers` is exposed through a public subclass in `runtime.tokenization` that also inherits the framework `PreTrainedTokenizerBase`, so framework generation and tokenization APIs keep their `isinstance` checks; `runtime.PreTrainedTokenizerBase` accepts framework tokenizers through its compatibility metaclass. |
+
+The remaining framework imports outside the runtime seam table are tracked by
+`tests/test_transformers_dependency_inventory.py`:
+
+- `gptqmodel/_accelerate_isolation.py` and `gptqmodel/utils/torch.py` guard or
+  rebind framework construction and Accelerate hooks.
+- `gptqmodel/utils/hf.py`, `gptqmodel/models/base.py` and
+  `gptqmodel/utils/model_dequant.py` use framework
+  `AutoConfig`/`AutoModel*`/`PreTrainedModel` probes and compatibility types
+  only at unsupported-model and checkpoint-compatibility boundaries.
+- `gptqmodel_torch/tokenization` keeps a lazy `transformers.AutoTokenizer`
+  fallback and framework tokenizer-class lookup for classes the package does
+  not own yet.
+
+When `transformers` is not installed, `import gptqmodel` succeeds and
+package-owned runtime classes work without the framework; framework-backed
+compatibility paths remain guarded and require the framework only when used.
 
 MTP-assisted decoding (`GenerationConfig.use_mtp`) raises `NotImplementedError`
 in `runtime.generation_candidate.MTPCandidateGenerator` until `MtpModel` and

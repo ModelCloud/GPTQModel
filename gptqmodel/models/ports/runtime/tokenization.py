@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Tokenizer input aliases and framework seams used by the tokenizer ports."""
+"""Tokenizer input aliases, package backends and compatibility seams."""
 
 from __future__ import annotations
 

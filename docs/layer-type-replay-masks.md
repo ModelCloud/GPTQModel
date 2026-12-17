@@ -67,10 +67,12 @@ flowchart TD
     style M fill:#f6ffed,stroke:#389e0d
 ```
 
-The mask builder is `LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING` from
-`transformers.masking_utils`, so sliding, chunked, causal, recurrent, and the
-Gemma bidirectional overlay all come from the same table the model uses. A type
-whose builder is missing or is a `hybrid` dict keeps the incoming kwargs.
+The mask builder is `LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING` from the
+package-owned `gptqmodel.models.ports.runtime.masking` module (re-exported by
+`runtime`), adapted from Transformers 5, so sliding, chunked, causal, recurrent,
+and the Gemma bidirectional overlay all come from the same table the model
+uses. A type whose builder is missing or is a `hybrid` dict keeps the incoming
+kwargs.
 
 ## Recurrent mixers take a planar mask, never the attention grid
 
