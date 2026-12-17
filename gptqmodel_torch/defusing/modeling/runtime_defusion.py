@@ -259,6 +259,7 @@ def patch_split_gate_up_mlp(module: nn.Module, variant: str = "standard") -> boo
     if not isinstance(gate_up_proj, nn.Linear):
         return False
 
+    _private_defusing_type(module)
     gate, up = _split_gate_up_linear(gate_up_proj)
     if variant == "phi4_audio":
         gate, up = up, gate
