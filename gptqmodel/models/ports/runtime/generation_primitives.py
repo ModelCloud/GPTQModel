@@ -3,11 +3,12 @@
 """Package-owned generation primitives.
 
 The package-owned decode loop lives in :mod:`runtime.generation_mixin`. This
-module owns the generation-mode enum, cache-implementation constants, the
-shared logits processors, stopping criteria and streamers; the remaining
-processors and criteria live in :mod:`runtime.generation_logits` and
-:mod:`runtime.generation_stopping`. ``GenerationConfig`` lives in
-:mod:`runtime.generation_config`.
+module owns the generation-mode enum, cache-implementation constants and the
+shared logits processors and stopping criteria; the remaining processors and
+criteria live in :mod:`runtime.generation_logits` and
+:mod:`runtime.generation_stopping`. Streamers live in
+:mod:`runtime.generation_streamers` and are re-exported here.
+``GenerationConfig`` lives in :mod:`runtime.generation_config`.
 """
 
 from __future__ import annotations
@@ -17,6 +18,13 @@ from abc import ABC
 
 import torch
 
+from .generation_streamers import (
+    AsyncTextIteratorStreamer,
+    BaseStreamer,
+    TextDiffusionStreamer,
+    TextIteratorStreamer,
+    TextStreamer,
+)
 from .generic import ExplicitEnum
 from .logging import get_logger
 
@@ -66,16 +74,6 @@ LOGITS_PROCESSOR_INPUTS_DOCSTRING = r"""
         `torch.Tensor` of shape `(batch_size, config.vocab_size)`: The processed prediction scores.
 
 """
-
-
-class BaseStreamer:
-    """Base class from which ``generate()`` streamers should inherit."""
-
-    def put(self, value):
-        raise NotImplementedError()
-
-    def end(self):
-        raise NotImplementedError()
 
 
 class LogitsProcessor:
@@ -521,6 +519,7 @@ class StoppingCriteriaList(list):
 __all__ = [
     "ALL_CACHE_IMPLEMENTATIONS",
     "ALL_STATIC_CACHE_IMPLEMENTATIONS",
+    "AsyncTextIteratorStreamer",
     "BaseStreamer",
     "ClassifierFreeGuidanceLogitsProcessor",
     "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
@@ -539,6 +538,9 @@ __all__ = [
     "SuppressTokensAtBeginLogitsProcessor",
     "SuppressTokensLogitsProcessor",
     "TemperatureLogitsWarper",
+    "TextDiffusionStreamer",
+    "TextIteratorStreamer",
+    "TextStreamer",
     "TopKLogitsWarper",
     "TopPLogitsWarper",
     "WhisperNoSpeechDetection",

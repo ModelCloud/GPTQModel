@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """The generation surface the ports build on.
 
-The generation-mode enum, cache-implementation constants, logits processors,
-stopping criteria and streamers are package-owned in
-:mod:`runtime.generation_primitives` (with the remaining logits processors and
-stopping criteria in :mod:`runtime.generation_logits` and
-:mod:`runtime.generation_stopping`); ``GenerationConfig``, the watermarking
-configuration objects and ``CompileConfig`` are package-owned in
-:mod:`runtime.generation_config`; the generate output dataclasses and union
+The generation-mode enum, cache-implementation constants, logits processors and
+stopping criteria are package-owned in :mod:`runtime.generation_primitives`
+(with the remaining logits processors and stopping criteria in
+:mod:`runtime.generation_logits` and :mod:`runtime.generation_stopping`).
+Streamers are package-owned in :mod:`runtime.generation_streamers` and
+re-exported through :mod:`runtime.generation_primitives`. ``GenerationConfig``,
+the watermarking configuration objects and ``CompileConfig`` are package-owned
+in :mod:`runtime.generation_config`; the generate output dataclasses and union
 are package-owned in :mod:`runtime.generation_outputs`; and the decode loop
 ``GenerationMixin`` is package-owned in :mod:`runtime.generation_mixin`. The
 continuous-batching configuration is package-owned in
@@ -64,6 +65,7 @@ from .generation_primitives import (
     DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
     LOGITS_PROCESSOR_INPUTS_DOCSTRING,
     STATIC_CACHE_IMPLEMENTATIONS,
+    AsyncTextIteratorStreamer,
     BaseStreamer,
     ClassifierFreeGuidanceLogitsProcessor,
     EosTokenCriteria,
@@ -79,6 +81,9 @@ from .generation_primitives import (
     SuppressTokensAtBeginLogitsProcessor,
     SuppressTokensLogitsProcessor,
     TemperatureLogitsWarper,
+    TextDiffusionStreamer,
+    TextIteratorStreamer,
+    TextStreamer,
     TopKLogitsWarper,
     TopPLogitsWarper,
     WhisperNoSpeechDetection,
@@ -100,6 +105,7 @@ class ContinuousBatchingConfig(_PackageContinuousBatchingConfig, _FrameworkConti
 __all__ = [
     "ALL_CACHE_IMPLEMENTATIONS",
     "ALL_STATIC_CACHE_IMPLEMENTATIONS",
+    "AsyncTextIteratorStreamer",
     "BaseStreamer",
     "ClassifierFreeGuidanceLogitsProcessor",
     "CompileConfig",
@@ -147,6 +153,9 @@ __all__ = [
     "SynthIDTextWatermarkingConfig",
     "SuppressTokensLogitsProcessor",
     "TemperatureLogitsWarper",
+    "TextDiffusionStreamer",
+    "TextIteratorStreamer",
+    "TextStreamer",
     "TopHLogitsWarper",
     "TopKLogitsWarper",
     "TopPLogitsWarper",
