@@ -14,11 +14,11 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CPTCConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import (
     CalibrationConfig,
@@ -37,7 +37,7 @@ _TEXTS = [
 ] * 2
 
 
-def _build_tiny_fixture(model_dir: Path) -> PreTrainedTokenizerFast:
+def _build_tiny_fixture(model_dir: Path) -> TokenizersBackend:
     config = Qwen3MoeConfig(
         num_hidden_layers=1,
         hidden_size=64,
@@ -60,7 +60,7 @@ def _build_tiny_fixture(model_dir: Path) -> PreTrainedTokenizerFast:
         _TEXTS,
         trainer=WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"]),
     )
-    fast_tokenizer = PreTrainedTokenizerFast(
+    fast_tokenizer = TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="[BOS]",
         eos_token="[EOS]",
@@ -71,7 +71,7 @@ def _build_tiny_fixture(model_dir: Path) -> PreTrainedTokenizerFast:
     return fast_tokenizer
 
 
-def _calibration(tokenizer: PreTrainedTokenizerFast):
+def _calibration(tokenizer: TokenizersBackend):
     return [
         {
             "input_ids": tokenizer(text, return_tensors="pt")["input_ids"],

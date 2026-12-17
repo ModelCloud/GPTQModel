@@ -12,10 +12,10 @@ import torch
 def _source(root):
     from safetensors.torch import save_file
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel.models.ports.fuyu import FuyuConfig, FuyuForCausalLM
     from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor, FuyuProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     config = FuyuConfig(
         hidden_size=32,
@@ -44,7 +44,7 @@ def _source(root):
     )
     (source / "config.json").write_text(json.dumps(raw))
     names = ["<unk>", "<s>", "dog", "|SPEAKER|", "|NEWLINE|", "<0x04>"] + [str(i) for i in range(6, 96)]
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({name: i for i, name in enumerate(names)}, unk_token="<unk>")),
         pad_token="<unk>",
         unk_token="<unk>",

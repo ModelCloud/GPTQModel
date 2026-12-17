@@ -340,17 +340,17 @@ def test_dense_router_output_and_loss_are_finite():
 def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path, monkeypatch, variant, trust, bypass):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import GPTQModel
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     model = K2HorizonForCausalLM(variant_config(variant)).bfloat16().eval()
     model.save_pretrained(tmp_path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]")
     tokenizer.save_pretrained(tmp_path)
     config_path = tmp_path / "config.json"
     config = json.loads(config_path.read_text())
@@ -378,10 +378,10 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
 def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -389,8 +389,8 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     model.save_pretrained(tmp_path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]",
-                           eos_token="[EOS]").save_pretrained(tmp_path)
+    TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]",
+                      eos_token="[EOS]").save_pretrained(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[1, 5, 8, 13, 20, 9, 25, 6]]),

@@ -13,10 +13,10 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 @pytest.fixture(scope="module", params=["convert", "calibrate_gptq_v2"], ids=["awq", "calibrated_gptq"])
 def packed(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel.models.ports.decoder_variants.configuration import YoutuConfig
     from gptqmodel.models.ports.decoder_variants.modeling import YoutuForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     root = tmp_path_factory.mktemp("youtu")
     config = YoutuConfig(
@@ -38,7 +38,7 @@ def packed(request, tmp_path_factory):
     torch.manual_seed(391)
     model = YoutuForCausalLM(config).half().eval()
     model.save_pretrained(root / "dense", max_shard_size="32KB")
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",
         pad_token="0",

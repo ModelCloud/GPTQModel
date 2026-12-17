@@ -6,10 +6,10 @@ import copy
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel, NormConfig, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.quantization.config import FORMAT, QuantizeEmbed
 from gptqmodel.utils.backend import BACKEND
@@ -28,7 +28,7 @@ def _packed_student(tmp_path):
         unk_token="[UNK]",
     ))
     tokenize.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenize, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save_pretrained(source)
     calibration = CalibrationConfig(

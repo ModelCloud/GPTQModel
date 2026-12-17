@@ -10,7 +10,6 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch import nn
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
@@ -24,6 +23,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
     Apertus1p5ForConditionalGeneration,
     Apertus1p5VisionTokenizerModel,
 )
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.offload import materialize_remaining_meta_modules
 from gptqmodel.weight_loader.hooks import AlignDevicesHook, add_hook_to_module
 from gptqmodel.weight_loader.translate import CheckpointTranslator
@@ -261,7 +261,7 @@ def tiny_apertus1p5_checkpoint(tmp_path, monkeypatch):
         },
         str(checkpoint),
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=Tokenizer(
             WordLevel({f"tok{i}": i for i in range(64)}, unk_token="tok0")
         ),
