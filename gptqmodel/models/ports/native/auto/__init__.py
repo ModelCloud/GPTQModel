@@ -544,6 +544,11 @@ def _tokenizer_by_name(name):
         found = _by_name(candidate)
         if not isinstance(found, type):
             found = legacy_tokenizer_class(candidate)
+            if isinstance(found, type):
+                # Package-owned legacy tokenizers include plain wrappers such
+                # as ``RagTokenizer`` that do not derive from the framework
+                # tokenizer base class.
+                return found
         if isinstance(found, type) and issubclass(found, PreTrainedTokenizerBase):
             if found.__name__ == "PythonBackend":
                 # Transformers 5.23 maps the resolved abstract Python backend to

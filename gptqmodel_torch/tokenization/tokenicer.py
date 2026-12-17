@@ -212,10 +212,9 @@ class Tokenicer():
                     model_config=model_config,
                     **kwargs,
                 )
-                if isinstance(tokenizer, PreTrainedTokenizerBase):
-                    path = pretrained_model_name_or_path
-                else:
+                if tokenizer is None:
                     raise ValueError("Tokenicer: Failed to initialize `tokenizer`: please ensure the `pretrained_model_name_or_path` is set correctly.")
+                path = pretrained_model_name_or_path
             else:
                 raise ValueError(f"Tokenicer: Unsupported `pretrained_model_name_or_path` type: Expected `str` or `PreTrainedTokenizerBase`, actual = `{type(pretrained_model_name_or_path)}`.")
 
@@ -251,7 +250,8 @@ class Tokenicer():
         t = tokenicer_cls_wrapper()
         t.tokenizer = tokenizer
         t.model_config = resolved_model_config
-        t.auto_fix_pad_token(strict=strict, pad_tokens=pad_tokens)
+        if isinstance(tokenizer, PreTrainedTokenizerBase):
+            t.auto_fix_pad_token(strict=strict, pad_tokens=pad_tokens)
         return t
 
     @staticmethod
