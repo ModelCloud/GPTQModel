@@ -886,6 +886,19 @@ class TorchLinear(PackableQuantLinear):
         # for ``nn.Linear``, so let it fall through to the matmul (#7902).
         if x.numel() == 0 and x.shape[-1] == self.in_features:
             out = empty_linear_output(x, self.out_features)
+            if torch.is_grad_enabled():
+                # A dense affine layer keeps its trainable weight-side operands
+                # connected even when the batch has no rows, so backward yields
+                # zero gradients instead of dropping them from the graph
+                # (#10267). A zero-length slice reduction adds the graph edge
+                # without reading or decoding any weight.
+                for operand in (self.scales, self.bias):
+                    if operand is None or not operand.requires_grad:
+                        continue
+                    zero = operand.reshape(-1)[:0].sum().to(
+                        device=out.device, dtype=out.dtype
+                    )
+                    out = out + zero
             if self.adapter:
                 # The adapter's operands are trainable even when the batch is
                 # empty (an expert that received no tokens). Applying it keeps
