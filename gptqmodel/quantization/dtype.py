@@ -171,11 +171,29 @@ def is_fp4_packed_dtype(dtype: torch.dtype) -> bool:
     return dtype in _FLOAT4_PACKED_DTYPES
 
 
+@lru_cache(maxsize=1)
+def _detect_cpu_count() -> Optional[int]:
+    count = os.cpu_count()
+    if count is None or count <= 0:
+        return None
+    return count
+
+
+def _cpu_floatx_host_limit() -> int:
+    """Resolve the host CPU limit once without caching a failed probe."""
+
+    count = _detect_cpu_count()
+    if count is None:
+        _detect_cpu_count.cache_clear()
+        return 1
+    return count
+
+
 def _cpu_floatx_threads(numel: Optional[int] = None, *, enable_large_threads: bool = False) -> int:
     default_value = 32 if enable_large_threads and numel is not None and numel >= 64 * 1024 * 1024 else 8
     configured = get_kernel_config().floatx_cpu_threads
     value = configured if configured is not None else default_value
-    return max(1, min(value, 32, os.cpu_count() or 1))
+    return max(1, min(value, 32, _cpu_floatx_host_limit()))
 
 
 def _can_use_fast_path(
