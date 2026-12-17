@@ -110,17 +110,14 @@ def test_normalize_model_id_or_path_for_hf_gguf_normalizes_local_file(tmp_path):
 
 
 def test_is_transformers_native_config_type_checks_registry_membership():
-    """The writer's export rule needs membership, not config construction.
-
-    ``nougat`` and ``gemma4_assistant`` are registered Transformers model types
-    that ``AutoConfig.for_model`` cannot construct with default kwargs, so a
-    constructor-based probe would wrongly preserve remote code for them.
-    """
+    """The writer's export rule uses the package-owned config registry."""
 
     assert is_transformers_native_config_type("llama") is True
-    assert is_transformers_native_config_type("nougat") is True
-    assert is_transformers_native_config_type("gemma4_assistant") is True
-    # Package-owned port types that installed Transformers does not register.
+    assert is_transformers_native_config_type("qwen2") is True
+    # Transformers-native types without a package config entry are not owned.
+    assert is_transformers_native_config_type("nougat") is False
+    assert is_transformers_native_config_type("gemma4_assistant") is False
+    # Package-owned port types outside the vendored config registry.
     assert is_transformers_native_config_type("minicpmv") is False
     assert is_transformers_native_config_type(None) is False
     assert is_transformers_native_config_type("") is False

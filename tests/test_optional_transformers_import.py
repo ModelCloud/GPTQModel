@@ -164,7 +164,7 @@ def test_native_transformers_probes_degrade_without_transformers(tmp_path):
         from gptqmodel.models.local import local_model_loader
         from gptqmodel.utils import hf
 
-        assert hf.is_transformers_native_config_type("llama") is False
+        assert hf.is_transformers_native_config_type("llama") is True
         assert hf.is_transformers_native_config_type("minicpmv") is False
         assert hf._detect_native_transformers_causallm_support({str(checkpoint)!r}) == (
             False,
@@ -565,7 +565,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
     )
 
 
-def test_unsupported_config_requires_transformers_with_clear_error(tmp_path):
+def test_unsupported_config_requires_package_port_with_clear_error(tmp_path):
     checkpoint = tmp_path / "unsupported"
     checkpoint.mkdir()
     (checkpoint / "config.json").write_text(json.dumps({"model_type": "unported_fixture"}))
@@ -588,10 +588,10 @@ def test_unsupported_config_requires_transformers_with_clear_error(tmp_path):
             load_model_config({str(checkpoint)!r})
         except ImportError as exc:
             message = str(exc)
-            assert "Hugging Face Transformers" in message, message
-            assert "AutoConfig" in message, message
+            assert "no package-owned model port" in message, message
+            assert "unported_fixture" in message, message
         else:
-            raise AssertionError("expected a missing-Transformers ImportError")
+            raise AssertionError("expected a missing-package-port ImportError")
         print("UNSUPPORTED_CONFIG_ERROR_OK")
         """
     )
