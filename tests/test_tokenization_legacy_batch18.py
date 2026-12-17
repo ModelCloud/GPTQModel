@@ -124,13 +124,13 @@ def test_batch18_class_resolution_prefers_package(class_name, module_name):
     assert tokenizer_class_from_name(class_name) is expected
 
 
-def test_fnet_remains_unported_framework_fallback():
+def test_unported_tokenizer_remains_unported_framework_fallback():
     from gptqmodel_torch.tokenization._tokenizer_classes import (
         package_tokenizer_class_from_name,
     )
 
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    assert legacy.legacy_tokenizer_class("FNetTokenizer") is None
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert legacy.legacy_tokenizer_class("UnportedTokenizer") is None
 
 
 @pytest.mark.parametrize(("model_type", "class_name"), _PROVIDERS)

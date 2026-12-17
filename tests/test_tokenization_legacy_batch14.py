@@ -181,9 +181,9 @@ def test_legacy_batch14_class_resolution(monkeypatch):
     assert tokenizer_class_from_name("LukeTokenizer") is legacy_tokenizer_class(
         "LukeTokenizer"
     )
-    # FNetTokenizer stays framework-owned (used as an unported fixture).
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    assert _tokenizer_by_name("FNetTokenizer") is None
+    # Unported tokenizer classes stay framework-owned.
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert _tokenizer_by_name("UnportedTokenizer") is None
 
 
 def test_luke_matches_framework(tmp_path):

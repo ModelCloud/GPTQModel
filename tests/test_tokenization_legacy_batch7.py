@@ -127,9 +127,9 @@ def test_legacy_provider_registry_maps_model_types(model_type, class_name, modul
     assert legacy._BY_CLASS[class_name][:2] == (module, class_name)
 
 
-def test_unported_fnet_tokenizer_stays_unported():
-    assert legacy_tokenizer_class("FNetTokenizer") is None
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
+def test_unported_tokenizer_stays_unported():
+    assert legacy_tokenizer_class("UnportedTokenizer") is None
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
 
 
 def _assert_parity(package, framework, texts=("ab", "a b", "hello world!")):

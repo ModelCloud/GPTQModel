@@ -195,8 +195,8 @@ def test_legacy_batch8_class_resolution(monkeypatch):
     assert tokenizer_class_from_name("FunnelTokenizer") is legacy_tokenizer_class(
         "FunnelTokenizer"
     )
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    assert _tokenizer_by_name("FNetTokenizer") is None
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert _tokenizer_by_name("UnportedTokenizer") is None
 
 
 def test_funnel_matches_framework(tmp_path):

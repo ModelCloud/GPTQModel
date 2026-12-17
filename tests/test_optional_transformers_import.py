@@ -474,9 +474,9 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         tokenizer_class=None,
     )
     unported_path = _write_tokenizer_checkpoint(
-        tmp_path / "fnet",
-        model_type="fnet",
-        tokenizer_class="FNetTokenizer",
+        tmp_path / "unported",
+        model_type="bert",
+        tokenizer_class="UnportedTokenizer",
     )
 
     result = _run(
@@ -505,7 +505,8 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
         assert tokenizer_class_from_name("Qwen2Tokenizer") is not None
-        assert tokenizer_class_from_name("FNetTokenizer") is None
+        assert tokenizer_class_from_name("FNetTokenizer") is not None
+        assert tokenizer_class_from_name("UnportedTokenizer") is None
         assert tokenizer_class_from_name("MissingTokenizer") is None
 
         for load in (

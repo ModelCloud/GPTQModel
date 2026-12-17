@@ -142,11 +142,17 @@ def test_legacy_provider_registry_maps_model_types(model_type, class_name, modul
     assert module_name in legacy._SERIALIZED_TOKENIZER_MODULES
 
 
-def test_fnet_tokenizer_remains_unported():
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    framework = tokenizer_class_from_name("FNetTokenizer")
-    assert framework is not None
-    assert framework.__module__.startswith("transformers.models.fnet.")
+def test_unported_tokenizer_keeps_framework_fallback(monkeypatch):
+    class FrameworkTokenizer:
+        pass
+
+    monkeypatch.setattr(
+        _tokenizer_classes,
+        "_framework_tokenizer_class",
+        lambda name: FrameworkTokenizer if name == "UnportedTokenizer" else None,
+    )
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert tokenizer_class_from_name("UnportedTokenizer") is FrameworkTokenizer
 
 
 def _write_checkpoint_base(path, *, model_type, class_name):
@@ -395,7 +401,7 @@ def test_batch10_tokenizers_load_without_transformers(tmp_path):
         ):
             assert legacy_tokenizer_class(name) is not None
             assert tokenizer_class_from_name(name) is legacy_tokenizer_class(name)
-        assert tokenizer_class_from_name("FNetTokenizer") is None
+        assert tokenizer_class_from_name("UnportedTokenizer") is None
 
         for path, expected in zip(sys.argv[1::2], sys.argv[2::2]):
             for tokenizer in (

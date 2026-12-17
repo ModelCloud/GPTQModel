@@ -79,12 +79,12 @@ def test_unported_tokenizer_class_keeps_framework_fallback(monkeypatch):
 
     def lookup(name):
         calls.append(name)
-        return FrameworkTokenizer if name == "FNetTokenizer" else None
+        return FrameworkTokenizer if name == "UnportedTokenizer" else None
 
     monkeypatch.setattr(_tokenizer_classes, "_framework_tokenizer_class", lookup)
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    assert tokenizer_class_from_name("FNetTokenizer") is FrameworkTokenizer
-    assert calls == ["FNetTokenizer"]
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert tokenizer_class_from_name("UnportedTokenizer") is FrameworkTokenizer
+    assert calls == ["UnportedTokenizer"]
 
 
 def _mvp_checkpoint(path):

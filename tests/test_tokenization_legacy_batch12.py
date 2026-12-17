@@ -226,11 +226,19 @@ def test_serialized_tokenizer_support():
     assert "legacy_fsmt" not in legacy._SERIALIZED_TOKENIZER_MODULES
 
 
-def test_fnet_tokenizer_remains_unported():
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    framework = tokenizer_class_from_name("FNetTokenizer")
-    assert framework is not None
-    assert framework.__module__.startswith("transformers.models.fnet.")
+def test_unported_tokenizer_keeps_framework_fallback(monkeypatch):
+    from gptqmodel_torch.tokenization import _tokenizer_classes
+
+    class FrameworkTokenizer:
+        pass
+
+    monkeypatch.setattr(
+        _tokenizer_classes,
+        "_framework_tokenizer_class",
+        lambda name: FrameworkTokenizer if name == "UnportedTokenizer" else None,
+    )
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert tokenizer_class_from_name("UnportedTokenizer") is FrameworkTokenizer
 
 
 def test_dpr_question_encoder_matches_framework_and_round_trips(tmp_path):
@@ -455,7 +463,7 @@ def test_batch12_tokenizers_load_without_transformers(tmp_path):
             assert package_tokenizer_class_from_name(name) is cls
             assert tokenizer_class_from_name(name) is cls
             assert _tokenizer_by_name(name) is cls
-        assert tokenizer_class_from_name("FNetTokenizer") is None
+        assert tokenizer_class_from_name("UnportedTokenizer") is None
 
         paths = json.loads(sys.argv[1])
         expected = {
