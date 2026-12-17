@@ -9,6 +9,7 @@ from test_llama_local_port import save_tokenizer
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.ports.beam import BeamConfig, BeamForCausalLM, beam_token_classifier_loader
 from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -35,7 +36,11 @@ def test_causal_logits_loss_and_cached_decode(dtype, softcap):
     cfg = tiny_config(final_logit_softcapping=softcap, attn_implementation="eager")
     reference = oracle.BeamForCausalLM(cfg).to(dtype).eval()
     port = BeamForCausalLM(BeamConfig.from_dict(cfg.to_dict(), attn_implementation="eager")).to(dtype).eval()
-    port.load_state_dict(reference.state_dict())
+    released = reference.state_dict()
+    mapping = runtime_checkpoint_key_map(port, released)
+    assert set(mapping) == set(released)
+    assert set(mapping.values()) == set(port.state_dict())
+    port.load_state_dict({mapping[name]: tensor for name, tensor in released.items()}, strict=True)
     ids = torch.tensor([[4, 7, 2, 10, 11, 3]])
     labels = ids.clone()
     labels[:, 2] = -100

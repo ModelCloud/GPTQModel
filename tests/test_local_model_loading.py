@@ -190,7 +190,6 @@ def test_public_load_preserves_native_max_seq_len(tmp_path):
     torch.manual_seed(31)
     config = MptConfig(
         vocab_size=32, d_model=16, n_heads=2, n_layers=1, max_seq_len=8192,
-        expansion_ratio=2,
     )
     model = MptForCausalLM(config).eval()
     model.save_pretrained(tmp_path)

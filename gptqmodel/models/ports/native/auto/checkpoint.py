@@ -89,7 +89,9 @@ def _literal_canonical_target(suffix, runtime, modules):
             if candidate == suffix:
                 continue
             if has_context:
-                if module_exists(candidate) or any(path.endswith(f".{candidate}") for path in runtime):
+                if module_exists(candidate) or any(path.endswith(f".{candidate}") for path in runtime) or any(
+                    module.endswith(f".{candidate}") for module in modules
+                ):
                     return candidate
                 continue
             prefix = f"{container}."

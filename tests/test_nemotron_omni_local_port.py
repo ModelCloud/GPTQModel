@@ -319,6 +319,12 @@ def legacy_state(model):
                          ("vision_model.embeddings.cls_register_token", "vision_model.radio_model.model.patch_generator.cls_token.token"),
                          ("vision_model.encoder.layer.", "vision_model.radio_model.model.blocks.")):
             name = name.replace(old, new)
+        # Released Nemotron-H checkpoints spell the MLP leaves up_proj/down_proj.
+        if name.startswith("language_model.") and any(
+            marker in name for marker in (".mixer.experts.", ".mixer.shared_experts.", ".mixer.up.", ".mixer.down.")
+        ):
+            for leaf in ("up", "down"):
+                name = name.replace(f".{leaf}.", f".{leaf}_proj.")
         if name.startswith("vision_model."):
             name = (
                 name.replace(".attention.o_proj.", ".attn.proj.")
