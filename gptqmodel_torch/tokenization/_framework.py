@@ -9,8 +9,7 @@ checkpoint-declared classes the package does not own yet and for callers that
 pass positional initializer arguments.
 
 The remaining ``_EXPORTS`` entries still name framework tokenizer primitives
-(SentencePiece/TikToken converters, Mistral/GGUF conversion helpers, and the
-framework tokenizer base class) while their package-owned replacements are
+(Mistral/GGUF conversion helpers) while their package-owned replacements are
 built out.
 """
 
@@ -25,17 +24,28 @@ from ._tokenizer_classes import (
 
 
 _EXPORTS = {
-    "FrameworkPreTrainedTokenizerBase": ("transformers", "PreTrainedTokenizerBase"),
     "MistralConverter": ("transformers.integrations.mistral.tokenizer", "MistralConverter"),
     "PreTrainedTokenizerBase": (
         "gptqmodel.models.ports.runtime.tokenization",
         "PreTrainedTokenizerBase",
     ),
     "PythonBackend": ("gptqmodel.models.ports.runtime.tokenization", "PythonBackend"),
-    "SLOW_TO_FAST_CONVERTERS": ("transformers.convert_slow_tokenizer", "SLOW_TO_FAST_CONVERTERS"),
-    "SentencePieceExtractor": ("transformers.convert_slow_tokenizer", "SentencePieceExtractor"),
-    "SpmConverter": ("transformers.convert_slow_tokenizer", "SpmConverter"),
-    "TikTokenConverter": ("transformers.convert_slow_tokenizer", "TikTokenConverter"),
+    "SLOW_TO_FAST_CONVERTERS": (
+        "gptqmodel.models.ports.runtime.tokenization_converters",
+        "SLOW_TO_FAST_CONVERTERS",
+    ),
+    "SentencePieceExtractor": (
+        "gptqmodel.models.ports.runtime.tokenization_converters",
+        "SentencePieceExtractor",
+    ),
+    "SpmConverter": (
+        "gptqmodel.models.ports.runtime.tokenization_converters",
+        "SpmConverter",
+    ),
+    "TikTokenConverter": (
+        "gptqmodel.models.ports.runtime.tokenization_converters",
+        "TikTokenConverter",
+    ),
     "TokenizersBackend": ("gptqmodel.models.ports.runtime.tokenization", "TokenizersBackend"),
     "convert_gguf_tokenizer": ("transformers.integrations.gguf", "convert_gguf_tokenizer"),
     "get_class_from_dynamic_module": ("gptqmodel.utils.remote_code", "get_class_from_dynamic_module"),
