@@ -43,7 +43,25 @@ VOCAB = 32
 GROUP = 32
 BITS = 4
 
-QPROJ = "model.layers.0.self_attn.q_proj"
+# The fixture model is a Transformers Llama checkpoint, which keeps the released
+# ``q_proj`` spelling. The GPT-QModel Llama port registers and exports the
+# canonical runtime spelling.
+QPROJ = "model.layers.0.self_attn.q"
+_LEGACY_TO_CANONICAL = {
+    "q_proj": "q",
+    "k_proj": "k",
+    "v_proj": "v",
+    "o_proj": "out",
+    "gate_proj": "gate",
+    "up_proj": "up",
+    "down_proj": "down",
+}
+
+
+def _canonical_export_key(name):
+    """Map a released fixture key to the port's canonical export spelling."""
+
+    return ".".join(_LEGACY_TO_CANONICAL.get(part, part) for part in name.split("."))
 
 
 def _save_tokenizer(directory):
@@ -123,6 +141,7 @@ def _write_checkpoint(path, fmt, sharded=False):
         # Split the quantized modules across two files so each shard omits
         # most of the model. With ``device_map=None`` accelerate refills the
         # omitted keys from the module's own buffers once per shard.
+        # The Transformers fixture keeps the released projection spellings.
         quantized = [
             name for name in state
             if any(part in name for part in (".q_proj.", ".k_proj.", ".v_proj."))
@@ -285,9 +304,13 @@ def test_load_then_save_preserves_qzeros_bytes(tmp_path, fmt, sharded):
     model.save(str(target))
 
     saved = _read_qzeros(str(target))
-    for name, expected in source_state.items():
-        if not name.endswith(".qzeros"):
-            continue
+    expected_qzeros = {
+        _canonical_export_key(name): value
+        for name, value in source_state.items()
+        if name.endswith(".qzeros")
+    }
+    assert {name for name in saved if name.endswith(".qzeros")} == set(expected_qzeros)
+    for name, expected in expected_qzeros.items():
         assert torch.equal(saved[name], expected), (
             f"{fmt.value}/{sharded}: `{name}` changed across load -> save"
         )
