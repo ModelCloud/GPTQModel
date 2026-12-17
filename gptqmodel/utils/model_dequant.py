@@ -445,34 +445,6 @@ def _get_compressed_tensors_dependencies() -> dict:
     }
 
 
-def _framework_auto_loaders() -> dict:
-    """Resolve Transformers' Auto* loaders only for genuinely unsupported models.
-
-    Supported model types are built from their package-owned ``LocalModelLoader``
-    and never import Transformers. Only a checkpoint whose ``model_type`` has no
-    package model port reaches this boundary.
-    """
-    try:
-        # Policy exception: Auto* build only unsupported (no MODEL_MAP definition)
-        # checkpoints for dequantization; supported ones use their LocalModelLoader.
-        from transformers import (
-            AutoModel,
-            AutoModelForCausalLM,
-            AutoModelForSeq2SeqLM,
-        )
-    except ImportError as exc:
-        raise RuntimeError(
-            "This compressed-tensors checkpoint has no package-owned model port, so "
-            "inspecting its modules requires Hugging Face Transformers (`transformers`)."
-        ) from exc
-
-    return {
-        "AutoModel": AutoModel,
-        "AutoModelForCausalLM": AutoModelForCausalLM,
-        "AutoModelForSeq2SeqLM": AutoModelForSeq2SeqLM,
-    }
-
-
 def _get_bitsandbytes_dependencies():
     try:
         import bitsandbytes as bnb
@@ -495,8 +467,24 @@ def _discover_compressed_tensors_module_schemes(
     init_empty_weights = deps["init_empty_weights"]
     apply_quantization_config = deps["apply_quantization_config"]
     map_module_to_scheme = deps["map_module_to_scheme"]
-    from ..models.local import local_model_loader
+    from ..models.local import local_model_loader, local_model_loader_for_config
     from .hf import load_model_config, resolve_trust_remote_code
+
+    # A compressed-tensors checkpoint needs a package-owned model port to build
+    # the module inventory. Reject unsupported model types before attempting a
+    # framework config fallback.
+    config_payload = load_json(Path(model_path) / "config.json")
+    local_loader = None
+    if config_payload.get("model_type") or config_payload.get("architectures"):
+        local_loader = local_model_loader_for_config(config_payload)
+        if local_loader is None:
+            model_type = config_payload.get("model_type")
+            label = f"model type `{model_type}`" if model_type else f"checkpoint `{model_path}`"
+            raise RuntimeError(
+                f"{label} has no package-owned model port (LocalModelLoader); "
+                "compressed-tensors dequantization does not fall back to Hugging Face "
+                "Transformers."
+            )
 
     try:
         trust_remote_code = resolve_trust_remote_code(model_path, trust_remote_code=trust_remote_code)
@@ -505,25 +493,27 @@ def _discover_compressed_tensors_module_schemes(
         )
     except ImportError as exc:
         raise RuntimeError(
-            "This compressed-tensors checkpoint has no package-owned model port, so "
-            "inspecting its modules requires Hugging Face Transformers (`transformers`)."
+            f"Compressed-tensors checkpoint `{model_path}` has no package-owned model port "
+            "(LocalModelLoader); loading its configuration would require a Hugging Face "
+            "Transformers fallback, which is not supported."
         ) from exc
+
+    if local_loader is None:
+        local_loader = local_model_loader(getattr(config, "model_type", None))
+    if local_loader is None:
+        model_type = getattr(config, "model_type", None)
+        raise RuntimeError(
+            f"Model type `{model_type}` has no package-owned model port (LocalModelLoader); "
+            "compressed-tensors dequantization does not fall back to Hugging Face "
+            "Transformers."
+        )
 
     # ``from_config`` mutates process-global torch state (default dtype,
     # init hooks); serialize it against loads/saves with the shared lock. Its
     # own ``local_torch_dtype`` window takes the global-state writer (#5304).
     from ..models.loader import model_load_lock
 
-    local_loader = local_model_loader(config.model_type)
-    if local_loader is not None:
-        loader_candidates = (local_loader,)
-    else:
-        auto_loaders = deps if "AutoModelForCausalLM" in deps else _framework_auto_loaders()
-        loader_candidates = (
-            auto_loaders["AutoModelForCausalLM"],
-            auto_loaders["AutoModelForSeq2SeqLM"],
-            auto_loaders["AutoModel"],
-        )
+    loader_candidates = (local_loader,)
 
     loader_errors: list[tuple[str, Exception]] = []
     model = None

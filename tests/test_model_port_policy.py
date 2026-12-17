@@ -251,8 +251,8 @@ def test_policy_detects_violations(tmp_path, monkeypatch):
 
 
 # Package code outside the ports that may still name a Transformers model-family
-# class, keyed by file relative to gptqmodel/ -> the exact imports allowed. Only
-# two kinds qualify; each site carries an inline comment.
+# class, keyed by file relative to gptqmodel/ -> the exact imports allowed. Each
+# site carries an inline comment.
 PACKAGE_MODEL_IMPORT_EXCEPTIONS = {
     # Unsupported models: config fallback and native-support probe.
     "utils/hf.py": {
@@ -265,13 +265,6 @@ PACKAGE_MODEL_IMPORT_EXCEPTIONS = {
         "transformers.CONFIG_MAPPING (transformers.models.auto.configuration_auto)",
         "transformers.AutoConfig (transformers.models.auto.configuration_auto)",
         "transformers.AutoModelForCausalLM (transformers.models.auto.modeling_auto)",
-    },
-    # Unsupported models: dequantizing a compressed-tensors checkpoint that has
-    # no definition; supported ones build through their LocalModelLoader.
-    "utils/model_dequant.py": {
-        "transformers.AutoModel (transformers.models.auto.modeling_auto)",
-        "transformers.AutoModelForCausalLM (transformers.models.auto.modeling_auto)",
-        "transformers.AutoModelForSeq2SeqLM (transformers.models.auto.modeling_auto)",
     },
 }
 
