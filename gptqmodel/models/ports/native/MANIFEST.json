@@ -1656,7 +1656,7 @@
   "status": "patched"
  },
  "voxtral/processing_voxtral.py": {
-  "sha256": "35b0facfd10ef9f89b6fe3f5e44120f9af7d3aaf96ffdd8c1ef2aba1608d8906",
+  "sha256": "0814aceabb61421c1e59106dcf58326f23a72d9f10f77afbd6c3b25fc666a4ea",
   "status": "patched"
  },
  "whisper/__init__.py": {
