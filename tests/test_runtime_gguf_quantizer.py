@@ -28,6 +28,7 @@ from gptqmodel.models.ports.runtime.gguf_quantizer import (
     GgufConfig,
     GgufQuantizer,
     get_gguf_quantizer,
+    load_gguf_state_dict,
 )
 
 
@@ -992,3 +993,396 @@ def test_get_gguf_quantizer_rejects_conflicting_quantization_config(tmp_path):
 
     with pytest.raises(ValueError, match="cannot combine Quantization"):
         get_gguf_quantizer(config, "tiny.gguf", str(path), weights_only=True)
+
+
+
+
+
+# --- Package-owned GGUF coverage for MoE, hybrid and state-space families ---
+
+
+def _write_gguf_state_file(path, architecture, tensors):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), architecture)
+    for name, tensor in tensors.items():
+        writer.add_tensor(name, tensor.detach().contiguous().numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+def _assert_gguf_state_matches(model, architecture, tensors, tmp_path):
+    path = _write_gguf_state_file(tmp_path / f"{architecture}.gguf", architecture, tensors)
+    loaded = load_gguf_state_dict(str(path), model, architecture)
+    expected = model.state_dict()
+    assert set(loaded) == set(expected)
+    for name, value in expected.items():
+        assert loaded[name].shape == value.shape, name
+        torch.testing.assert_close(loaded[name], value, rtol=0.0, atol=0.0)
+
+
+def _to_tiled(tensor, num_key_heads, heads_per_key, head_dim=1, *, dim=0, offset=0):
+    index = torch.arange(num_key_heads * heads_per_key * head_dim).reshape(
+        num_key_heads, heads_per_key, head_dim
+    ).transpose(0, 1).reshape(-1)
+    inverse = torch.argsort(index)
+    if dim == 0:
+        if offset:
+            return torch.cat((tensor[:offset], tensor[offset:].index_select(0, inverse)), dim=0)
+        return tensor.index_select(0, inverse)
+    return tensor.index_select(1, inverse)
+
+
+def test_gguf_quantizer_has_no_framework_quantizer_fallback():
+    import inspect
+
+    from gptqmodel.models.ports.runtime import gguf_quantizer
+
+    source = inspect.getsource(gguf_quantizer)
+    assert "transformers.quantizers" not in source
+    assert "_framework_gguf_quantizer" not in source
+
+
+def test_get_gguf_quantizer_rejects_unsupported_architecture(tmp_path):
+    from types import SimpleNamespace
+
+    path = _write_gguf_state_file(tmp_path / "t5.gguf", "t5", {"token_embd.weight": torch.zeros(4, 4)})
+    with pytest.raises(NotImplementedError, match="not supported by the package GGUF loader"):
+        get_gguf_quantizer(SimpleNamespace(quantization_config=None), "t5.gguf", str(path), True)
+
+
+def test_gguf_state_round_trips_qwen2_moe(tmp_path):
+    torch.manual_seed(0)
+    # --- qwen2_moe ---
+    from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
+    from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeForCausalLM
+    cfg = Qwen2MoeConfig(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2, head_dim=8, moe_intermediate_size=8,
+        shared_expert_intermediate_size=8, num_experts=2, num_experts_per_tok=1,
+        max_position_embeddings=64, rms_norm_eps=1e-5, tie_word_embeddings=False)
+    m = Qwen2MoeForCausalLM(cfg)
+    sd = m.state_dict()
+    L = "model.layers.0."
+    half = sd[L+"mlp.experts.gate_up_proj"].shape[1] // 2
+    t = {
+        "token_embd.weight": sd["model.token_embedding.weight"],
+        "output_norm.weight": sd["model.norm.weight"],
+        "output.weight": sd["lm_head.weight"],
+        "blk.0.attn_norm.weight": sd[L+"input_layernorm.weight"],
+        "blk.0.ffn_norm.weight": sd[L+"post_attention_layernorm.weight"],
+        "blk.0.attn_q.weight": sd[L+"self_attn.q.weight"], "blk.0.attn_q.bias": sd[L+"self_attn.q.bias"],
+        "blk.0.attn_k.weight": sd[L+"self_attn.k.weight"], "blk.0.attn_k.bias": sd[L+"self_attn.k.bias"],
+        "blk.0.attn_v.weight": sd[L+"self_attn.v.weight"], "blk.0.attn_v.bias": sd[L+"self_attn.v.bias"],
+        "blk.0.attns_output.weight": sd[L+"self_attn.out.weight"],
+    }
+    # fix name
+    t["blk.0.attn_output.weight"] = t.pop("blk.0.attns_output.weight")
+    t["blk.0.ffn_gate_inp.weight"] = sd[L+"mlp.router.weight"]
+    t["blk.0.ffn_gate_exps.weight"] = sd[L+"mlp.experts.gate_up_proj"][:, :half]
+    t["blk.0.ffn_up_exps.weight"] = sd[L+"mlp.experts.gate_up_proj"][:, half:]
+    t["blk.0.ffn_down_exps.weight"] = sd[L+"mlp.experts.down"]
+    t["blk.0.ffn_gate_shexp.weight"] = sd[L+"mlp.shared_expert.gate.weight"]
+    t["blk.0.ffn_up_shexp.weight"] = sd[L+"mlp.shared_expert.up.weight"]
+    t["blk.0.ffn_down_shexp.weight"] = sd[L+"mlp.shared_expert.down.weight"]
+    t["blk.0.ffn_gate_inp_shexp.weight"] = sd[L+"mlp.shared_expert_gate.weight"].squeeze(0)
+    _assert_gguf_state_matches(m, "qwen2moe", t, tmp_path)
+
+
+def test_gguf_state_round_trips_gpt_oss(tmp_path):
+    torch.manual_seed(0)
+    # --- gpt_oss ---
+    from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
+    from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
+    cfg = GptOssConfig(vocab_size=32, hidden_size=16, intermediate_size=8, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2, head_dim=8, num_local_experts=2,
+        num_experts_per_tok=1, max_position_embeddings=64, rms_norm_eps=1e-5, tie_word_embeddings=False)
+    m = GptOssForCausalLM(cfg)
+    sd = m.state_dict()
+    t = {
+        "token_embd.weight": sd["model.token_embedding.weight"],
+        "output_norm.weight": sd["model.norm.weight"],
+        "output.weight": sd["lm_head.weight"],
+    }
+    for k, v in sd.items():
+        if not k.startswith("model.layers."):
+            continue
+        idx, _, tail = k[len("model.layers."):].partition(".")
+        if tail in ("input_layernorm.weight",):
+            t[f"blk.{idx}.attn_norm.weight"] = v
+        elif tail == "post_attention_layernorm.weight":
+            t[f"blk.{idx}.post_attention_norm.weight"] = v
+        elif tail.startswith("self_attn."):
+            leaf = tail[len("self_attn."):]
+            if leaf == "sinks":
+                t[f"blk.{idx}.attn_sinks.weight"] = v
+            else:
+                leaf2 = leaf.replace("out.", "output.")
+                t[f"blk.{idx}.attn_{leaf2}"] = v
+        elif tail.startswith("mlp.router."):
+            t[f"blk.{idx}.ffn_gate_inp.{tail.split('.')[-1]}"] = v
+        elif tail == "mlp.experts.gate_up_proj":
+            t[f"blk.{idx}.ffn_gate_exps.weight"] = v[:, :, 0::2].transpose(-1, -2).contiguous()
+            t[f"blk.{idx}.ffn_up_exps.weight"] = v[:, :, 1::2].transpose(-1, -2).contiguous()
+        elif tail == "mlp.experts.gate_up_proj_bias":
+            t[f"blk.{idx}_bad"] = v  # placeholder to be overwritten
+            t[f"blk.{idx}_bad"] = v
+        elif tail == "mlp.experts.down":
+            t[f"blk.{0}.ffn_down_exps.weight"] = v.transpose(-1, -2).contiguous()
+        elif tail == "mlp.experts.down_proj_bias":
+            t[f"blk.{0}.ffn_down_exps.bias"] = v
+    t.pop("blk.0_bad", None)
+    # gate/up biases need separate GGUF tensors; fix explicitly from sd
+    t["blk.0.ffn_gate_exps.bias"] = sd["model.layers.0.mlp.experts.gate_up_proj_bias"][:, 0::2].contiguous()
+    t["blk.0.ffn_up_exps.bias"] = sd["model.layers.0.mlp.experts.gate_up_proj_bias"][:, 1::2].contiguous()
+    _assert_gguf_state_matches(m, "gpt-oss", t, tmp_path)
+
+
+def test_gguf_state_round_trips_lfm2(tmp_path):
+    torch.manual_seed(0)
+    # ---------------- LFM2 ----------------
+    from gptqmodel.models.ports.native.lfm2.configuration_lfm2 import Lfm2Config
+    from gptqmodel.models.ports.native.lfm2.modeling_lfm2 import Lfm2ForCausalLM
+    cfg = Lfm2Config(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, head_dim=8, layer_types=["conv", "full_attention"],
+        max_position_embeddings=64, norm_eps=1e-5, conv_L_cache=3, tie_word_embeddings=False)
+    m = Lfm2ForCausalLM(cfg)
+    sd = m.state_dict()
+    t = {"token_embd.weight": sd["model.token_embedding.weight"],
+         "token_embd_norm.weight": sd["model.embedding_norm.weight"],
+         "output.weight": sd["lm_head.weight"]}
+    for k, v in sd.items():
+        if not k.startswith("model.layers."): continue
+        idx, _, tail = k[len("model.layers."):].partition(".")
+        if tail == "operator_norm.weight": t[f"blk.{idx}.attn_norm.weight"] = v
+        elif tail == "ffn_norm.weight": t[f"blk.{idx}.ffn_norm.weight"] = v
+        elif tail.startswith("self_attn."):
+            leaf = tail[len("self_attn."):].replace("out.", "output.")
+            t[f"blk.{idx}.attn_{leaf}"] = v
+        elif tail.startswith("conv."):
+            leaf = tail[len("conv."):]
+            if leaf == "conv.weight":
+                t[f"blk.{idx}.shortconv.conv.weight"] = v.squeeze(1)
+            elif leaf in ("in_proj.weight", "out_proj.weight"):
+                t[f"blk.{idx}.shortconv.{leaf}"] = v
+        elif tail.startswith("mlp."):
+            t[f"blk.{idx}.{tail.replace('mlp.gate','ffn_gate').replace('mlp.up','ffn_up').replace('mlp.down','ffn_down')}"] = v
+    _assert_gguf_state_matches(m, "lfm2", t, tmp_path)
+
+
+def test_gguf_state_round_trips_mamba(tmp_path):
+    torch.manual_seed(0)
+    # ---------------- Mamba ----------------
+    from gptqmodel.models.ports.mamba_ssm import MambaConfig, MambaForCausalLM
+    cfg = MambaConfig(vocab_size=32, hidden_size=16, num_hidden_layers=1, state_size=4, expand=2,
+        conv_kernel=4, layer_norm_epsilon=1e-5, time_step_rank=2, intermediate_size=32,
+        max_position_embeddings=64, tie_word_embeddings=False)
+    m = MambaForCausalLM(cfg)
+    sd = m.state_dict()
+    t = {"token_embd.weight": sd["backbone.embeddings.weight"],
+         "output_norm.weight": sd["backbone.final_layernorm.weight"],
+         "output.weight": sd["lm_head.weight"]}
+    for k, v in sd.items():
+        if not k.startswith("backbone.layers."): continue
+        idx, _, tail = k[len("backbone.layers."):].partition(".")
+        if tail == "norm.weight": t[f"blk.{idx}.attn_norm.weight"] = v
+        elif tail == "mixer.D": t[f"blk.{idx}.ssm_d"] = v
+        elif tail == "mixer.A_log": t[f"blk.{idx}.ssm_a"] = -torch.exp(v)
+        elif tail == "mixer.in_proj.weight": t[f"blk.{idx}.ssm_in.weight"] = v
+        elif tail == "mixer.out_proj.weight": t[f"blk.{idx}.ssm_out.weight"] = v
+        elif tail == "mixer.x_proj.weight": t[f"blk.{idx}.ssm_x.weight"] = v
+        elif tail == "mixer.dt_proj.weight": t[f"blk.{idx}.ssm_dt.weight"] = v
+        elif tail == "mixer.dt_proj.bias": t[f"blk.{0}.ssm_dt.bias"] = v
+        elif tail == "mixer.conv1d.weight": t["blk.0.ssm_conv1d.weight"] = v.squeeze(1)
+        elif tail == "mixer.conv1d.bias": t["blk.0.ssm_conv1d.bias"] = v
+    _assert_gguf_state_matches(m, "mamba", t, tmp_path)
+
+
+def test_gguf_state_round_trips_nemotron(tmp_path):
+    torch.manual_seed(0)
+    # ---------------- Nemotron ----------------
+    from gptqmodel.models.ports.decoder_variants.configuration import NemotronConfig
+    from gptqmodel.models.ports.decoder_variants.modeling import NemotronForCausalLM
+    cfg = NemotronConfig(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2, head_dim=8, max_position_embeddings=64,
+        norm_eps=1e-5, tie_word_embeddings=False)
+    m = NemotronForCausalLM(cfg)
+    sd = m.state_dict()
+    t = {"token_embd.weight": sd["model.token_embedding.weight"],
+         "output_norm.weight": sd["model.norm.weight"] + 1,
+         "output_norm.bias": sd["model.norm.bias"],
+         "output.weight": sd["lm_head.weight"]}
+    for k, v in sd.items():
+        if not k.startswith("model.layers."): continue
+        idx, _, tail = k[len("model.layers."):].partition(".")
+        if tail == "input_layernorm.weight": t[f"blk.{0}.attn_norm.weight"] = v + 1
+        elif tail == "input_layernorm.bias": t[f"blk.{0}.attn_norm.bias"] = v
+        elif tail in ("post_attention_layernorm.weight",): t["blk.0.ffn_norm.weight"] = v + 1
+        elif tail == "post_attention_layernorm.bias": t["blk.0.ffn_norm.bias"] = v
+        elif tail.startswith("self_attn."):
+            leaf = tail[len("self_attn."):].replace("out.", "output.")
+            t[f"blk.0.attn_{leaf}"] = v
+        elif tail.startswith("mlp."):
+            t[f"blk.0.{tail.replace('mlp.up','ffn_up').replace('mlp.down','ffn_down')}"] = v
+    _assert_gguf_state_matches(m, "nemotron", t, tmp_path)
+
+
+def test_gguf_state_round_trips_deci(tmp_path):
+    torch.manual_seed(0)
+    # ---------------- Deci ----------------
+    from gptqmodel.models.ports.decilm.configuration_decilm import DeciLMConfig
+    from gptqmodel.models.ports.decilm.modeling_decilm import DeciLMForCausalLM
+    cfg = DeciLMConfig(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, num_key_value_heads_per_layer=[2, 1],
+        max_position_embeddings=64, rms_norm_eps=1e-5, tie_word_embeddings=False)
+    m = DeciLMForCausalLM(cfg)
+    sd = m.state_dict()
+    def qk_fwd(w, n_head):
+        dim = w.shape[0] // n_head // 2
+        return w.reshape(n_head, 2, dim, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape).contiguous()
+    t = {"token_embd.weight": sd["model.token_embedding.weight"],
+         "output_norm.weight": sd["model.norm.weight"],
+         "output.weight": sd["lm_head.weight"]}
+    for k, v in sd.items():
+        if not k.startswith("model.layers."): continue
+        idx, _, tail = k[len("model.layers."):].partition(".")
+        if tail == "input_layernorm.weight": t[f"blk.{0}.attn_norm.weight"] = v
+        elif tail in ("post_attention_layernorm.weight",): t["blk.0.ffn_norm.weight"] = v
+        elif tail.startswith("self_attn."):
+            leaf = tail[len("self_attn."):].replace("out.", "output.")
+            if leaf in ("q.weight", "q.bias"):
+                v = qk_fwd(v, 2)
+            elif leaf in ("k.weight", "k.bias"):
+                n_kv = [2, 1][int(idx)]
+                v = qk_fwd(v, n_kv)
+            t[f"blk.{idx}_attn_{leaf}"] = v
+        elif tail.startswith("mlp."):
+            t[f"blk.{idx}_{tail}"] = v
+    # rebuild with layer prefixes properly
+    t2 = {}
+    for k, v in sd.items():
+        if k == "model.token_embedding.weight": t2["token_embd.weight"] = v
+        elif k == "model.norm.weight": t2["output_norm.weight"] = v
+        elif k == "lm_head.weight": t2["output.weight"] = v
+        elif k.startswith("model.layers."):
+            idx, _, tail = k[len("model.layers."):].partition(".")
+            if tail == "input_layernorm.weight": t2[f"blk.{idx}.attn_norm.weight"] = v
+            elif tail == "post_attention_layernorm.weight": t2[f"blk.{idx}.ffn_norm.weight"] = v
+            elif tail.startswith("self_attn."):
+                leaf = tail[len("self_attn."):].replace("out.", "output.")
+                if leaf in ("q.weight", "q.bias"): v = qk_fwd(v, 2)
+                elif leaf in ("k.weight", "k.bias"): v = qk_fwd(v, [2, 1][int(idx)])
+                t2[f"blk.{idx}.attn_{leaf}"] = v
+            elif tail.startswith("mlp."):
+                t2[f"blk.{idx}.{tail.replace('mlp.gate','ffn_gate').replace('mlp.up','ffn_up').replace('mlp.down','ffn_down')}"] = v
+    _assert_gguf_state_matches(model=m, architecture="deci", tensors=t2, tmp_path=tmp_path)
+
+
+def test_gguf_state_round_trips_qwen3_5(tmp_path):
+    torch.manual_seed(0)
+    from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
+    from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
+    cfg = Qwen3_5TextConfig(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, head_dim=8, linear_conv_kernel_dim=4,
+        linear_key_head_dim=8, linear_value_head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4,
+        layer_types=["linear_attention", "full_attention"], max_position_embeddings=64,
+        rms_norm_eps=1e-5, tie_word_embeddings=False)
+    m = Qwen3_5ForCausalLM(cfg)
+    sd = m.state_dict()
+    K = cfg.linear_num_key_heads
+    V = cfg.linear_num_value_heads
+    H = V // K
+    KD = cfg.linear_key_head_dim
+    VD = cfg.linear_value_head_dim
+    qk_rows = 2 * KD * K
+    t = {"token_embd.weight": sd["model.token_embedding.weight"],
+         "output_norm.weight": sd["model.norm.weight"] + 1,
+         "output.weight": sd["lm_head.weight"]}
+    for k, v in sd.items():
+        if not k.startswith("model.layers."): continue
+        idx, _, tail = k[len("model.layers."):].partition(".")
+        p = f"blk.{idx}."
+        if tail == "input_layernorm.weight": t[p+"attn_norm.weight"] = v + 1
+        elif tail == "post_attention_layernorm.weight": t[p+"post_attention_norm.weight"] = v + 1
+        elif tail == "self_attn.q_norm.weight": t[p+"attn_q_norm.weight"] = v + 1
+        elif tail == "self_attn.k_norm.weight": t[p+"attn_k_norm.weight"] = v + 1
+        elif tail.startswith("self_attn."):
+            leaf = tail[len("self_attn."):].replace("out.", "output.")
+            t[p+f"attn_{leaf}"] = v
+        elif k.endswith("linear_attn.A_log"):
+            t[p+"ssm_a"] = _to_tiled(-torch.exp(v), K, H, 1)
+        elif k.endswith("linear_attn.dt_bias"):
+            t[p+"ssm_dt.bias"] = _to_tiled(v, K, H, 1)
+        elif k.endswith("linear_attn.in_proj_a.weight"):
+            t[p+"ssm_alpha.weight"] = _to_tiled(v, 2, H, 1)
+        elif k.endswith("linear_attn.in_proj_b.weight"):
+            t[p+"ssm_beta.weight"] = _to_tiled(v, 2, H, 1)
+        elif k.endswith("linear_attn.in_proj_z.weight"):
+            t[p+"attn_gate.weight"] = _to_tiled(v[:, :], K, H, VD)
+        elif k.endswith("linear_attn.in_proj_qkv.weight"):
+            t[p+"attn_qkv.weight"] = _to_tiled(v[:, :], K, H, VD, offset=qk_rows)
+        elif k.endswith("linear_attn.conv1d.weight"):
+            t[p+"ssm_conv1d.weight"] = _to_tiled(v.squeeze(1), K, H, VD, offset=qk_rows)
+        elif k.endswith(".norm.weight") and "linear_attn" in k:
+            t[p+"ssm_norm.weight"] = v
+        elif k.endswith(".out_proj.weight") and "linear_attn" in k:
+            t[p+"ssm_out.weight"] = _to_tiled(v[:, :], K, H, VD, dim=1)
+        elif tail.startswith("mlp."):
+            rest = tail[len("mlp."):]
+            t[p+f"ffn_{rest}"] = v
+    _assert_gguf_state_matches(model=m, architecture="qwen3_5", tensors=t, tmp_path=tmp_path)
+
+
+def test_gguf_state_round_trips_qwen3_5_moe(tmp_path):
+    torch.manual_seed(0)
+    from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeTextConfig
+    from gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForCausalLM
+    cfg = Qwen3_5MoeTextConfig(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, head_dim=8, linear_conv_kernel_dim=4,
+        linear_key_head_dim=8, linear_value_head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4,
+        moe_intermediate_size=8, shared_expert_intermediate_size=8, num_experts=2, num_experts_per_tok=1,
+        layer_types=["linear_attention", "full_attention"], max_position_embeddings=64,
+        rms_norm_eps=1e-5, tie_word_embeddings=False)
+    m = Qwen3_5MoeForCausalLM(cfg)
+    sd = m.state_dict()
+    K = cfg.linear_num_key_heads
+    V = cfg.linear_num_value_heads
+    H = V // K
+    KD = cfg.linear_key_head_dim
+    VD = cfg.linear_value_head_dim
+    qk_rows = 2 * KD * K
+    t = {"token_embd.weight": sd["model.token_embedding.weight"],
+         "output_norm.weight": sd["model.norm.weight"] + 1,
+         "output.weight": sd["lm_head.weight"]}
+    for k, v in sd.items():
+        if not k.startswith("model.layers."): continue
+        idx, _, tail = k[len("model.layers."):].partition(".")
+        p = f"blk.{idx}."
+        if tail == "input_layernorm.weight": t[p+"attn_norm.weight"] = v + 1
+        elif tail == "post_attention_layernorm.weight": t[p+"post_attention_norm.weight"] = v + 1
+        elif tail == "self_attn.q_norm.weight": t[p+"attn_q_norm.weight"] = v + 1
+        elif tail == "self_attn.k_norm.weight": t[p+"attn_k_norm.weight"] = v + 1
+        elif tail.startswith("self_attn."):
+            leaf = tail[len("self_attn."):].replace("out.", "output.")
+            t[p+f"attn_{leaf}"] = v
+        elif tail == "linear_attn.A_log": t[p+"ssm_a"] = _to_tiled(-torch.exp(v), K, H, 1)
+        elif tail == "linear_attn.dt_bias": t[p+"ssm_dt.bias"] = _to_tiled(v, K, H, 1)
+        elif tail == "linear_attn.in_proj_a.weight": t[p+"ssm_alpha.weight"] = _to_tiled(v, K, H, 1)
+        elif tail == "linear_attn.in_proj_b.weight": t[p+"ssm_beta.weight"] = _to_tiled(v, K, H, 1)
+        elif tail == "linear_attn.in_proj_z.weight": t[p+"attn_gate.weight"] = _to_tiled(v, K, H, VD)
+        elif tail == "linear_attn.in_proj_qkv.weight": t[p+"attn_qkv.weight"] = _to_tiled(v, K, H, VD, offset=qk_rows)
+        elif tail == "linear_attn.conv1d.weight": t[p+"ssm_conv1d.weight"] = _to_tiled(v.squeeze(1), K, H, VD, offset=qk_rows)
+        elif tail == "linear_attn.norm.weight": t[p+"ssm_norm.weight"] = v
+        elif tail == "linear_attn.out_proj.weight": t[p+"ssm_out.weight"] = _to_tiled(v, K, H, VD, dim=1)
+        elif tail == "mlp.router.weight": t[p+"ffn_gate_inp.weight"] = v
+        elif tail == "mlp.experts.gate_up_proj":
+            half = v.shape[1] // 2
+            t[p+"ffn_gate_exps.weight"] = v[:, :half]
+            t[p+"ffn_up_exps.weight"] = v[:, half:]
+        elif tail == "mlp.experts.down": t[p+"ffn_down_exps.weight"] = v
+        elif tail == "mlp.shared_expert.gate.weight": t[p+"ffn_gate_shexp.weight"] = v
+        elif tail == "mlp.shared_expert.up.weight": t[p+"ffn_up_shexp.weight"] = v
+        elif tail == "mlp.shared_expert.down.weight": t[p+"ffn_down_shexp.weight"] = v
+        elif tail == "mlp.shared_expert_gate.weight": t[p+"ffn_gate_inp_shexp.weight"] = v.squeeze(0)
+    _assert_gguf_state_matches(model=m, architecture="qwen3_5_moe", tensors=t, tmp_path=tmp_path)
