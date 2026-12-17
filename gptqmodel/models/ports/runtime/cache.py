@@ -2792,6 +2792,7 @@ __all__ = [
     "LinearAttentionAndFullAttentionLayer",
     "LinearAttentionCacheLayerMixin",
     "LinearAttentionLayer",
+    "MtpCache",
     "QuantizedCache",
     "StaticCache",
     "StaticLayer",

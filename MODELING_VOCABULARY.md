@@ -203,6 +203,7 @@ Modeling code imports framework primitives from
 | `runtime.generation_continuous` | compatibility re-export of the package-owned `ContinuousMixin` from `runtime.continuous_batching.continuous_api`; no framework import |
 | `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
 | `runtime.continuous_batching` | package-owned continuous-batching runtime: request/future state containers, `FIFOScheduler`/`PrefillFirstScheduler`, continuous-batching logits processors, I/O buffers (`ContinuousBatchingIOs`, `HostDeviceIOPair`), config initialization/validation, offloading manager, model runner, manager (`ContinuousBatchProcessor`, `ContinuousBatchingManager`), mixin (`ContinuousMixin`), output routing/background-thread control, and helpers |
+| `runtime.mtp_layers` | package-owned multi-token prediction layers and helper model (`MtpLayer`, `MtpLayerHC`, `MtpModel`) used by `MTPCandidateGenerator`; builds on the port's decoder layer, norm, rotary and cache classes, and loads MTP checkpoint tensors through the package checkpoint engine |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
 `PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
@@ -268,14 +269,16 @@ When `transformers` is not installed, `import gptqmodel` succeeds and
 package-owned runtime classes work without the framework; framework-backed
 compatibility paths remain guarded and require the framework only when used.
 
-MTP-assisted decoding (`GenerationConfig.use_mtp`) raises `NotImplementedError`
-in `runtime.generation_candidate.MTPCandidateGenerator` until `MtpModel` and
-`MtpLayerHC` are package-owned; the framework modeling layers cannot be
-imported from the runtime. The DFlash candidate generator uses the package
-`DFlashCache`. `BaseStreamer`, `TextStreamer`, `TextIteratorStreamer`,
-`AsyncTextIteratorStreamer` and `TextDiffusionStreamer` are package-owned in
-`runtime.generation_streamers` and re-exported through
-`runtime.generation_primitives`, `runtime.generation` and `runtime`.
+MTP-assisted decoding (`GenerationConfig.use_mtp`) is package-owned:
+`runtime.generation_candidate.MTPCandidateGenerator` constructs a
+`runtime.mtp_layers.MtpModel` from the main model and the MTP checkpoint
+weights, and uses the package `MtpCache` (`runtime.cache`). `MtpLayer`,
+`MtpLayerHC` and `MtpModel` are exported from `runtime`. The DFlash candidate
+generator uses the package `DFlashCache`. `BaseStreamer`, `TextStreamer`,
+`TextIteratorStreamer`, `AsyncTextIteratorStreamer` and
+`TextDiffusionStreamer` are package-owned in `runtime.generation_streamers` and
+re-exported through `runtime.generation_primitives`, `runtime.generation` and
+`runtime`.
 
 The package-owned KV-cache classes in `runtime.cache` use a compatibility
 metaclass and a `__class__` adapter so framework cache instances satisfy
