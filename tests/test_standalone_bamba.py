@@ -12,9 +12,9 @@ from tests.test_standalone_llama import convert_sharded
 ], ids=["hybrid_awq", "hybrid_gptq", "recurrent", "attention"])
 def packed(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel.models.ports.bamba import BambaConfig, BambaForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     mode, attention_layers = request.param
     root = tmp_path_factory.mktemp("bamba")
@@ -39,7 +39,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(315)
     BambaForCausalLM(cfg).half().save_pretrained(root / "dense", max_shard_size="32KB")
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",
         pad_token="0",

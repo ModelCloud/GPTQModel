@@ -5,8 +5,8 @@ from tokenicer.chat_template import Template
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
 
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.calibration import _message_template, _render_chat_row
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
@@ -19,7 +19,7 @@ def _tokenizer(source):
     words = {"[UNK]": 0, "user": 1, "assistant": 2, ":": 3, "ask": 4, "answer": 5}
     backend = Tokenizer(WordLevel(words, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    return PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]", chat_template=source)
+    return TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]", chat_template=source)
 
 
 def test_calibration_renderer_preserves_prompt_and_ids(monkeypatch):

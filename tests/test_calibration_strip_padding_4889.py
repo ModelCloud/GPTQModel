@@ -20,8 +20,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
-from transformers import PreTrainedTokenizerFast
 
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.calibration import prepare_calibration_dataset
 
 
@@ -34,7 +34,7 @@ TEXTS = [
 
 
 @pytest.fixture(scope="module")
-def tokenizer() -> PreTrainedTokenizerFast:
+def tokenizer() -> TokenizersBackend:
     specials = ["<s>", "</s>", "<unk>", "<pad>"]
     word_level = Tokenizer(models.WordLevel(unk_token="<unk>"))
     word_level.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -43,7 +43,7 @@ def tokenizer() -> PreTrainedTokenizerFast:
         TEXTS,
         trainer=trainers.WordLevelTrainer(special_tokens=specials, vocab_size=64),
     )
-    return PreTrainedTokenizerFast(tokenizer_object=word_level, pad_token="<pad>")
+    return TokenizersBackend(tokenizer_object=word_level, pad_token="<pad>")
 
 
 def _qmodel(tokenizer) -> SimpleNamespace:
