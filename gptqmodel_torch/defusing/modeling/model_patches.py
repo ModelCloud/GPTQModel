@@ -28,6 +28,31 @@ logger = LogBar(__name__)
 
 _MODEL_PATCH_REGISTRY: dict[str, Callable] = {}
 
+_NATIVE = "gptqmodel.models.ports.native."
+_LEGACY_MODEL_PREFIX = "transformers.models."
+
+_GLM_MLP = f"{_NATIVE}glm.modeling_glm.GlmMLP"
+_GLM4_MLP = f"{_NATIVE}glm4.modeling_glm4.Glm4MLP"
+_GLM4V_TEXT_MLP = f"{_NATIVE}glm4v.modeling_glm4v.Glm4vTextMLP"
+_PHI3_MLP = f"{_NATIVE}phi3.modeling_phi3.Phi3MLP"
+_PHI4_AUDIO_MLP = f"{_NATIVE}phi4_multimodal.audio_encoder.Phi4MultimodalAudioMLP"
+_ZAMBA2_MLP = f"{_NATIVE}zamba2.modeling_zamba2.Zamba2MLP"
+_DBRX_EXPERTS = f"{_NATIVE}dbrx.modeling_dbrx.DbrxExperts"
+_LONGCAT_FLASH_EXPERTS = f"{_NATIVE}longcat_flash.modeling_longcat_flash.LongcatFlashExperts"
+_JETMOE_EXPERTS = "gptqmodel.models.ports.jetmoe.JetMoeExpertLinear"
+
+_LEGACY_GLM_OCR_TEXT_MLP = "transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextMLP"
+_LEGACY_PHI4_MLP = "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalMLP"
+_LEGACY_PHI4_AUDIO_MLP = "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP"
+_LEGACY_JETMOE_PARALLEL_EXPERTS = "transformers.models.jetmoe.modeling_jetmoe.JetMoeParallelExperts"
+
+
+def _normalize_class_path(class_path: str) -> str:
+    """Map legacy Transformers class paths onto package-owned port paths."""
+    if class_path.startswith(_LEGACY_MODEL_PREFIX):
+        return _NATIVE + class_path[len(_LEGACY_MODEL_PREFIX):]
+    return class_path
+
 
 def register_model_patch(model_type: str):
     """Register a runtime patch that runs on an instantiated model object."""
@@ -37,11 +62,18 @@ def register_model_patch(model_type: str):
 
     return decorator
 
+
 @register_model_patch("qwen3_omni_moe")
 def patch_qwen3_omni_text_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     """Restore text-only ``forward`` and ``generate`` behavior after class swapping."""
     model_cls = type(model)
-    if not getattr(model_cls, "__module__", "").startswith("transformers.models.qwen3_omni_moe."):
+    module_name = model_cls.__module__
+    if not module_name.startswith(
+        (
+            f"{_NATIVE}qwen3_omni_moe.",
+            "transformers.models.qwen3_omni_moe.",
+        )
+    ):
         return []
 
     model_cls = _private_defusing_type(model)
@@ -77,14 +109,20 @@ def _patch_modules_by_class(
     filter_rules=None,
 ) -> list[str]:
     module_name_filter = compile_module_name_filter(filter_rules)
+    normalized_patchers = {
+        _normalize_class_path(class_path): patcher
+        for class_path, patcher in patchers.items()
+    }
     applied = []
     for name, module in list(model.named_modules()):
         if not is_within_max_layers(name, max_layers):
             continue
         if not matches_module_name_filter(name, module_name_filter):
             continue
-        class_path = f"{module.__class__.__module__}.{module.__class__.__name__}"
-        patcher = patchers.get(class_path)
+        class_path = _normalize_class_path(
+            f"{module.__class__.__module__}.{module.__class__.__name__}"
+        )
+        patcher = normalized_patchers.get(class_path)
         if patcher is None:
             continue
         if patcher(module):
@@ -111,15 +149,12 @@ def _patch_split_gate_up_mlps(
 
 
 _STANDARD_SPLIT_GATE_UP_CLASSES = {
-    "transformers.models.dia.modeling_dia.DiaMLP": "standard",
-    "transformers.models.glm.modeling_glm.GlmMLP": "standard",
-    "transformers.models.glm4.modeling_glm4.Glm4MLP": "standard",
-    "transformers.models.glm_image.modeling_glm_image.GlmImageTextMLP": "standard",
-    "transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextMLP": "standard",
-    "transformers.models.phi3.modeling_phi3.Phi3MLP": "standard",
-    "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalMLP": "standard",
-    "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP": "phi4_audio",
-    "transformers.models.zamba2.modeling_zamba2.Zamba2MLP": "zamba2",
+    _GLM_MLP: "standard",
+    _GLM4_MLP: "standard",
+    _GLM4V_TEXT_MLP: "standard",
+    _PHI3_MLP: "standard",
+    _PHI4_AUDIO_MLP: "phi4_audio",
+    _ZAMBA2_MLP: "zamba2",
 }
 
 
@@ -128,17 +163,7 @@ def patch_glm4v_runtime(model, max_layers: int | None = None, filter_rules=None)
     """Split the dense replacement on the receiving model without altering HF construction."""
     return _patch_split_gate_up_mlps(
         model,
-        {"transformers.models.glm4v.modeling_glm4v.Glm4vTextMLP": "standard"},
-        max_layers=max_layers,
-        filter_rules=filter_rules,
-    )
-
-
-@register_model_patch("dia")
-def patch_dia_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
-    return _patch_split_gate_up_mlps(
-        model,
-        {"transformers.models.dia.modeling_dia.DiaMLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.dia.modeling_dia.DiaMLP"]},
+        {_GLM4V_TEXT_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_GLM4V_TEXT_MLP]},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -148,7 +173,7 @@ def patch_dia_runtime(model, max_layers: int | None = None, filter_rules=None) -
 def patch_glm_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_split_gate_up_mlps(
         model,
-        {"transformers.models.glm.modeling_glm.GlmMLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.glm.modeling_glm.GlmMLP"]},
+        {_GLM_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_GLM_MLP]},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -158,17 +183,7 @@ def patch_glm_runtime(model, max_layers: int | None = None, filter_rules=None) -
 def patch_glm4_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_split_gate_up_mlps(
         model,
-        {"transformers.models.glm4.modeling_glm4.Glm4MLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.glm4.modeling_glm4.Glm4MLP"]},
-        max_layers=max_layers,
-        filter_rules=filter_rules,
-    )
-
-
-@register_model_patch("glm_image")
-def patch_glm_image_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
-    return _patch_split_gate_up_mlps(
-        model,
-        {"transformers.models.glm_image.modeling_glm_image.GlmImageTextMLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.glm_image.modeling_glm_image.GlmImageTextMLP"]},
+        {_GLM4_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_GLM4_MLP]},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -178,7 +193,7 @@ def patch_glm_image_runtime(model, max_layers: int | None = None, filter_rules=N
 def patch_glm_ocr_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_split_gate_up_mlps(
         model,
-        {"transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextMLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextMLP"]},
+        {_LEGACY_GLM_OCR_TEXT_MLP: "standard"},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -188,7 +203,7 @@ def patch_glm_ocr_runtime(model, max_layers: int | None = None, filter_rules=Non
 def patch_phi3_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_split_gate_up_mlps(
         model,
-        {"transformers.models.phi3.modeling_phi3.Phi3MLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.phi3.modeling_phi3.Phi3MLP"]},
+        {_PHI3_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_PHI3_MLP]},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -196,17 +211,14 @@ def patch_phi3_runtime(model, max_layers: int | None = None, filter_rules=None) 
 
 @register_model_patch("phi4_multimodal")
 def patch_phi4_multimodal_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
+    # The package text decoder keeps its fused Phi3MLP projection; only the
+    # audio encoder's MLP is split. Framework models still split their text MLP.
     return _patch_split_gate_up_mlps(
         model,
         {
-            "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalMLP":
-                _STANDARD_SPLIT_GATE_UP_CLASSES[
-                    "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalMLP"
-                ],
-            "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP":
-                _STANDARD_SPLIT_GATE_UP_CLASSES[
-                    "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP"
-                ],
+            _PHI4_AUDIO_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_PHI4_AUDIO_MLP],
+            _LEGACY_PHI4_AUDIO_MLP: "phi4_audio",
+            _LEGACY_PHI4_MLP: "standard",
         },
         max_layers=max_layers,
         filter_rules=filter_rules,
@@ -217,7 +229,7 @@ def patch_phi4_multimodal_runtime(model, max_layers: int | None = None, filter_r
 def patch_zamba2_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_split_gate_up_mlps(
         model,
-        {"transformers.models.zamba2.modeling_zamba2.Zamba2MLP": _STANDARD_SPLIT_GATE_UP_CLASSES["transformers.models.zamba2.modeling_zamba2.Zamba2MLP"]},
+        {_ZAMBA2_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_ZAMBA2_MLP]},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -227,46 +239,16 @@ def patch_zamba2_runtime(model, max_layers: int | None = None, filter_rules=None
 def patch_dbrx_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_modules_by_class(
         model,
-        {"transformers.models.dbrx.modeling_dbrx.DbrxExperts": patch_dbrx_experts},
+        {_DBRX_EXPERTS: patch_dbrx_experts},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
 
 
-def _patch_parallel_runtime(model, class_path: str, *, max_layers: int | None = None, filter_rules=None) -> list[str]:
+def _patch_parallel_runtime(model, class_paths, *, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_modules_by_class(
         model,
-        {class_path: patch_parallel_experts},
-        max_layers=max_layers,
-        filter_rules=filter_rules,
-    )
-
-
-@register_model_patch("granitemoe")
-def patch_granitemoe_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
-    return _patch_parallel_runtime(
-        model,
-        "transformers.models.granitemoe.modeling_granitemoe.GraniteMoeParallelExperts",
-        max_layers=max_layers,
-        filter_rules=filter_rules,
-    )
-
-
-@register_model_patch("granitemoehybrid")
-def patch_granitemoehybrid_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
-    return _patch_parallel_runtime(
-        model,
-        "transformers.models.granitemoehybrid.modeling_granitemoehybrid.GraniteMoeHybridParallelExperts",
-        max_layers=max_layers,
-        filter_rules=filter_rules,
-    )
-
-
-@register_model_patch("granitemoeshared")
-def patch_granitemoeshared_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
-    return _patch_parallel_runtime(
-        model,
-        "transformers.models.granitemoeshared.modeling_granitemoeshared.GraniteMoeSharedParallelExperts",
+        {class_path: patch_parallel_experts for class_path in class_paths},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -276,7 +258,7 @@ def patch_granitemoeshared_runtime(model, max_layers: int | None = None, filter_
 def patch_jetmoe_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_parallel_runtime(
         model,
-        "transformers.models.jetmoe.modeling_jetmoe.JetMoeParallelExperts",
+        (_JETMOE_EXPERTS, _LEGACY_JETMOE_PARALLEL_EXPERTS),
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
@@ -286,7 +268,7 @@ def patch_jetmoe_runtime(model, max_layers: int | None = None, filter_rules=None
 def patch_longcat_flash_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_modules_by_class(
         model,
-        {"transformers.models.longcat_flash.modeling_longcat_flash.LongcatFlashExperts": patch_longcat_flash_experts},
+        {_LONGCAT_FLASH_EXPERTS: patch_longcat_flash_experts},
         max_layers=max_layers,
         filter_rules=filter_rules,
     )
