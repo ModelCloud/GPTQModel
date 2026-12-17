@@ -4004,6 +4004,141 @@ def test_sinq_awq_capture_executes_requested_native_lm_head():
         assert not any("lm_head" in names for names in (result.scales, result.plain, result.skipped))
 
 
+def test_sinq_awq_target_linears_excludes_resolved_output_head():
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.Linear(32, 32)
+            self.output_projection = nn.Linear(32, 64)
+
+        def get_output_embeddings(self):
+            return self.output_projection
+
+    qcfg = SINQConfig(bits=4, group_size=32, awq=True, offload_to_disk=False)
+    model = Model()
+
+    assert "output_projection" in _target_linears(model, lm_head=True, qcfg=qcfg)
+    assert "output_projection" not in _target_linears(model, lm_head=False, qcfg=qcfg)
+    assert "output_projection" not in _target_linears(
+        model, lm_head=False, qcfg=qcfg, lm_head_name="output_projection"
+    )
+
+    class PropertyHeadModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.Linear(32, 32)
+            self.output_projection = nn.Linear(32, 64)
+
+        @property
+        def lm_head(self):
+            return self.output_projection
+
+    assert "output_projection" not in _target_linears(
+        PropertyHeadModel(), lm_head=False, qcfg=qcfg
+    )
+
+    class NestedHeadModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.language_model = nn.Module()
+            self.language_model.layers = nn.Linear(32, 32)
+            self.language_model.lm_head = nn.Linear(32, 64)
+
+    nested = NestedHeadModel()
+    assert "language_model.lm_head" not in _target_linears(
+        nested, lm_head=False, qcfg=qcfg, lm_head_name="language_model.lm_head"
+    )
+
+
+class _TinyHeadMLP(nn.Module):
+    def __init__(self, hidden_size: int):
+        super().__init__()
+        self.up_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+        self.down_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+
+    def forward(self, hidden):
+        return self.down_proj(self.up_proj(hidden))
+
+
+class _TinyHeadBlock(nn.Module):
+    def __init__(self, hidden_size: int):
+        super().__init__()
+        self.mlp = _TinyHeadMLP(hidden_size)
+
+    def forward(self, hidden):
+        return self.mlp(hidden)
+
+
+class _TinyHeadModel(nn.Module):
+    def __init__(self, hidden_size: int = 32):
+        super().__init__()
+        self.model = nn.Module()
+        self.model.embed = nn.Embedding(64, hidden_size)
+        self.model.layers = nn.ModuleList([_TinyHeadBlock(hidden_size)])
+        self.output_projection = nn.Linear(hidden_size, 64, bias=False)
+        self.config = SimpleNamespace(
+            use_cache=False,
+            tie_word_embeddings=False,
+            model_type="tiny_sinq_head_test",
+        )
+
+    def forward(self, input_ids, attention_mask=None, **kwargs):
+        hidden = self.model.embed(input_ids)
+        for layer in self.model.layers:
+            hidden = layer(hidden)
+        return self.output_projection(hidden)
+
+
+class _TinyHeadQModel(BaseQModel):
+    lm_head = "output_projection"
+    module_tree = [
+        "model",
+        "layers",
+        "#",
+        {
+            "mlp": ("up_proj:0", "down_proj:1"),
+        },
+    ]
+
+
+@pytest.mark.parametrize("lm_head", [False, True])
+def test_sinq_awq_wrapper_uses_definition_output_head_name(lm_head):
+    torch.manual_seed(0)
+    native = _TinyHeadModel().eval()
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=16,
+        awq=True,
+        awq_samples=1,
+        awq_grid=2,
+        offload_to_disk=False,
+        device="cpu",
+        lm_head=lm_head,
+    )
+    wrapper = _TinyHeadQModel(
+        model=native,
+        quantized=False,
+        quantize_config=qcfg,
+        tokenizer=None,
+    )
+    wrapper.quantize(
+        CalibrationConfig(dataset=[[1, 2, 3, 4]], batch_size=1, min_length=0),
+        backend=BACKEND.TORCH,
+    )
+
+    stats = wrapper.sinq_awq_stats
+    names = set(stats.scales) | set(stats.plain) | set(stats.skipped)
+    expected = {
+        "model.layers.0.mlp.up_proj",
+        "model.layers.0.mlp.down_proj",
+    }
+    if lm_head:
+        assert names == expected | {"output_projection"}
+        assert isinstance(wrapper.model.output_projection, SinqLinear)
+    else:
+        assert names == expected
+        assert isinstance(wrapper.model.output_projection, nn.Linear)
+
 
 def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
     class TinyModel(nn.Module):

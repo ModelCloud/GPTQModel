@@ -5051,6 +5051,11 @@ class BaseQModel(nn.Module):
                             return True
                 return False
 
+            try:
+                output_head_name = self.get_output_embeddings_name()
+            except NotImplementedError:
+                output_head_name = None
+            lm_head_name = output_head_name or self.lm_head
             stats = compute_sinq_awq_scales(
                 self.model,
                 prepared,
@@ -5060,6 +5065,7 @@ class BaseQModel(nn.Module):
                 grid=qcfg.awq_grid,
                 logger=log,
                 is_routed=is_routed,
+                lm_head_name=lm_head_name,
             )
         finally:
             if use_cache is not None:
