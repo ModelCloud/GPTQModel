@@ -9,7 +9,13 @@ import torch
 
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
-from gptqmodel.quantization.quantizer import Quantizer, _replace_zero_scale, quantize
+from gptqmodel.quantization.qqq import Quantizer as QQQQuantizer
+from gptqmodel.quantization.quantizer import (
+    FitLimits,
+    Quantizer,
+    _replace_zero_scale,
+    quantize,
+)
 
 
 BITS = (2, 3, 4, 8)
@@ -18,6 +24,20 @@ BITS = (2, 3, 4, 8)
 def _quantizer(bits: int) -> Quantizer:
     quantizer = Quantizer(QuantizeConfig(bits=bits, group_size=128))
     quantizer.configure(perchannel=True)
+    return quantizer
+
+
+def _state_transfer_quantizer(quantizer_cls):
+    if quantizer_cls is QQQQuantizer:
+        quantizer = quantizer_cls(
+            QuantizeConfig(bits=4, group_size=128, sym=True)
+        )
+        quantizer.configure(4, perchannel=True, sym=True, groupsize=128)
+    else:
+        quantizer = quantizer_cls(
+            QuantizeConfig(bits=4, group_size=128, sym=True)
+        )
+        quantizer.configure(perchannel=True)
     return quantizer
 
 
@@ -87,6 +107,70 @@ def test_state_dict_load_invalidates_the_prepared_grid():
     target.load_state_dict(source.state_dict())
 
     assert torch.equal(target.quantize(x), source.quantize(x))
+
+
+def _same_code_bounds(left, right) -> bool:
+    if left.code_lo is None or right.code_lo is None:
+        return (
+            left.code_lo is None
+            and left.code_hi is None
+            and right.code_lo is None
+            and right.code_hi is None
+        )
+    return torch.equal(left.code_lo, right.code_lo) and torch.equal(
+        left.code_hi, right.code_hi
+    )
+
+
+@pytest.mark.parametrize(
+    "quantizer_cls",
+    [Quantizer, QQQQuantizer],
+    ids=["gptq", "qqq"],
+)
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA unavailable"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "source_magnitude,target_magnitude",
+    [
+        pytest.param(-61440.0, -61408.0, id="tight-to-loose"),
+        pytest.param(-61408.0, -61440.0, id="loose-to-tight"),
+    ],
+)
+def test_state_dict_load_transfers_fitted_code_bounds(
+    quantizer_cls,
+    device,
+    source_magnitude,
+    target_magnitude,
+):
+    limits = FitLimits.for_dtype(torch.float16)
+    source_weight = torch.full((1, 128), source_magnitude, device=device)
+    target_weight = torch.full((1, 128), target_magnitude, device=device)
+    source = _state_transfer_quantizer(quantizer_cls)
+    source.fit_weight(source_weight, limits)
+    target = _state_transfer_quantizer(quantizer_cls)
+    target.fit_weight(target_weight, limits)
+
+    probe = torch.full((1, 128), -61440.0, device=device)
+    target.quantize(probe)  # populate any cached grid for the stale bounds
+
+    assert not _same_code_bounds(source, target)
+    assert "code_lo" not in source.state_dict()
+    assert "code_hi" not in source.state_dict()
+    target.load_state_dict(source.state_dict())
+
+    assert _same_code_bounds(source, target)
+    assert torch.equal(target.quantize(probe), source.quantize(probe))
+    assert torch.isfinite(target.quantize(probe).to(torch.float16)).all()
 
 
 @pytest.mark.parametrize("bits", BITS)

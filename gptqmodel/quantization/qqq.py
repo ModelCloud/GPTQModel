@@ -186,6 +186,9 @@ class Quantizer(nn.Module):
         # device moves without becoming checkpoint state.
         self.register_buffer("code_lo", None, persistent=False)
         self.register_buffer("code_hi", None, persistent=False)
+        # Last ``value_limit`` passed to ``find_params``. A state-dict load
+        # re-derives ``code_lo``/``code_hi`` from the loaded grid with it.
+        self._value_limit = None
         # Host mirror of ``ready()``. ``find_params`` writes the scale buffer
         # and a state-dict load re-derives this flag once, so callers in the
         # quantization loop can avoid a device-to-host reduction before every
@@ -229,6 +232,7 @@ class Quantizer(nn.Module):
         is the finite magnitude the reconstruction is narrowed to; the fitted
         ``code_lo``/``code_hi`` exclude the codes that would leave it.
         """
+        self._value_limit = value_limit
         dev = x.device
         if self.maxq.device != dev:
             self.maxq = self.maxq.to(dev)
@@ -428,13 +432,39 @@ class Quantizer(nn.Module):
     def ready(self):
         return self._params_ready
 
-    def _load_from_state_dict(self, *args, **kwargs):
-        result = super()._load_from_state_dict(*args, **kwargs)
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+        # The bounds mirror the loaded grid; re-derive them instead of keeping
+        # the destination's bounds from its previous weights.
+        self._maxq_value = int(self.maxq)
+        self.code_lo, self.code_hi = _finite_code_bounds(
+            self.scale,
+            self.zero,
+            self._maxq_value,
+            getattr(self, "groupsize", -1) == -1 and getattr(self, "sym", False),
+            self._value_limit,
+        )
         # A state transfer writes ``scale``/``zero`` directly without running
         # ``find_params``. Re-derive the host mirror once here so ``quantize``
         # uses the loaded grid without a device sync on every call.
         self._params_ready = bool(torch.all(self.scale != 0))
-        return result
 
 
 class QQQ:
