@@ -13,7 +13,6 @@ class _ModelWithoutLegacyModule:
 
 
 def test_checkpoint_dtype_restore_skips_removed_module(monkeypatch, tmp_path):
-    monkeypatch.setattr(model_utils, "_prepare_variable_quant_buffers", lambda *_args: None)
     monkeypatch.setattr(model_utils, "_load_with_weight_loader", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         model_utils,
