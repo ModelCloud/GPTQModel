@@ -111,13 +111,13 @@ def test_definition_emits_llama_layer_modules(model_type, prefix):
     assert simple, f"{model_type} produced no quantizable layer modules"
     flat = [name for block in simple for name in block]
     for required in (
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     ):
         assert required in flat, f"{model_type} would not quantize `{required}`"
     assert full, f"{model_type} produced no full layer modules"

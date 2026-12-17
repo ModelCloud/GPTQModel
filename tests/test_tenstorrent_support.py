@@ -4659,13 +4659,15 @@ def test_mixed_width_checkpoint_roundtrip(tmp_path):
     loaded, restored = bq.load_blockfloat_model(out)
     assert len(restored) == 2 * 7 + 1
 
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     # Each layer must come back at its own width, bit-exactly.
     for index, block in enumerate(model.model.layers):
         for name, module in block.named_modules():
             if getattr(module, "weight", None) is None or module.weight.dim() != 2:
                 continue
             prefix = f"model.layers.{index}.{name}"
-            quantized = loaded.get_submodule(prefix)
+            quantized = loaded.get_submodule(canonicalize_checkpoint_key(prefix))
             assert quantized.bits == bq._layer_bits(widths, prefix)
             got = quantized.dequantize()
             want = module.weight.detach().float()
@@ -4848,12 +4850,12 @@ def test_blockfloat_bias_keeps_source_precision(tmp_path):
     out = str(tmp_path / "bias")
     bq.save_blockfloat_model(model, out, bits=4, embed_bits=8)
     loaded, _, _ = bq.build_blockfloat_model(out, dtype=torch.float32)
-    bias = loaded.model.layers[0].self_attn.q_proj.bias
+    bias = loaded.model.layers[0].self_attn.q.bias
     assert bias.dtype == torch.float32
     assert torch.equal(bias[:3], values)
     with torch.no_grad():
         before = model.model.layers[0].self_attn.q_proj(torch.zeros(1, 32))
-        after = loaded.model.layers[0].self_attn.q_proj(torch.zeros(1, 32))
+        after = loaded.model.layers[0].self_attn.q(torch.zeros(1, 32))
     assert torch.equal(before, after)
     assert torch.isfinite(after).all()
 

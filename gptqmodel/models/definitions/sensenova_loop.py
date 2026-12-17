@@ -76,7 +76,7 @@ class SenseNovaLoopQModel(LoopedLayerCaptureMixin, Qwen3_5QModel):
                 "in_proj_z:1:in=x",
                 "in_proj_b:!:1",
                 "in_proj_a:!:1",
-                "out:2",
+                "out_proj:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),

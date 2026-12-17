@@ -154,9 +154,9 @@ def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
             name, _ = renaming.rename_source_key(name)
         return name
 
-    assert to_checkpoint("model.language_model.embed_tokens.weight") == "language_model.model.embed_tokens.weight"
-    assert to_checkpoint("model.language_model.layers.0.mlp.up_proj.weight") == (
-        "language_model.model.layers.0.mlp.up_proj.weight"
+    assert to_checkpoint("model.language_model.norm.weight") == "language_model.model.norm.weight"
+    assert to_checkpoint("model.language_model.layers.0.input_layernorm.weight") == (
+        "language_model.model.layers.0.input_layernorm.weight"
     )
     assert to_checkpoint("model.audio_tower.conv1.weight") == "audio_tower.conv1.weight"
     assert to_checkpoint("lm_head.weight") == "language_model.lm_head.weight"
@@ -188,17 +188,26 @@ def test_qwen2_audio_module_tree_covers_decoder_paths():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_modules = {name for block in Qwen2AudioGPTQ.full_layer_modules(config) for name in block}
     assert "input_layernorm:!" in full_modules
     assert "post_attention_layernorm:!" in full_modules
 
-    model = Qwen2AudioForConditionalGeneration(config)
+    from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import (
+        Qwen2AudioConfig as NativeQwen2AudioConfig,
+    )
+    from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
+        Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
+    )
+
+    model = NativeQwen2AudioForConditionalGeneration(
+        NativeQwen2AudioConfig(**config.to_diff_dict())
+    )
     decoder_layer = model.model.language_model.layers[0]
     for module_name in {name.split(":")[0] for name in full_modules}:
         module = decoder_layer
@@ -229,7 +238,7 @@ def _fake_qwen2_audio_qmodel():
     core_model.multi_modal_projector = nn.Linear(4, 4)
     core_model.language_model = nn.Module()
     language_model = core_model.language_model
-    language_model.embed_tokens = nn.Embedding(4, 4)
+    language_model.token_embedding = nn.Embedding(4, 4)
     language_model.rotary_emb = nn.Linear(4, 4)
 
     qmodel = object.__new__(Qwen2AudioGPTQ)
@@ -257,7 +266,7 @@ def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
     assert materialized == [
         (core_model.audio_tower, torch.device("cpu")),
         (core_model.multi_modal_projector, torch.device("cpu")),
-        (core_model.language_model.embed_tokens, torch.device("cpu")),
+        (core_model.language_model.token_embedding, torch.device("cpu")),
         (core_model.language_model.rotary_emb, torch.device("cpu")),
     ]
 
@@ -283,7 +292,7 @@ def test_qwen2_audio_pre_quantize_hook_end_offloads_audio_stack(monkeypatch):
     assert offloaded == [
         (core_model, core_model.audio_tower, "/tmp/qwen2-audio-offload"),
         (core_model, core_model.multi_modal_projector, "/tmp/qwen2-audio-offload"),
-        (language_model, language_model.embed_tokens, "/tmp/qwen2-audio-offload"),
+        (language_model, language_model.token_embedding, "/tmp/qwen2-audio-offload"),
         (language_model, language_model.rotary_emb, "/tmp/qwen2-audio-offload"),
     ]
 
@@ -295,6 +304,9 @@ def test_qwen2_audio_prepare_dataset_keeps_text_and_audio_inputs(tmp_path):
     qmodel = object.__new__(Qwen2AudioGPTQ)
     nn.Module.__init__(qmodel)
     qmodel.model_local_path = str(model_dir)
+    qmodel.model = nn.Module()
+    qmodel.model.config = Qwen2AudioConfig.from_pretrained(model_dir)
+    qmodel.tokenizer = SimpleNamespace(tokenizer=None)
 
     audio = _synthetic_audio()
     calibration = [
@@ -393,11 +405,11 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
     saved_template = (quantized_dir / "chat_template.jinja").read_text(encoding="utf-8")
     assert "AUDIO" in saved_template
 
-    assert isinstance(modules["model.language_model.layers.0.self_attn.q_proj"], TorchLinear)
-    assert isinstance(modules["model.language_model.layers.0.mlp.down_proj"], TorchLinear)
+    assert isinstance(modules["model.language_model.layers.0.self_attn.q"], TorchLinear)
+    assert isinstance(modules["model.language_model.layers.0.mlp.down"], TorchLinear)
     # The audio tower and projector stay dense so audio conditioning is preserved.
     assert isinstance(modules["model.multi_modal_projector.linear"], torch.nn.Linear)
-    assert not isinstance(modules["model.audio_tower.layers.0.self_attn.q_proj"], TorchLinear)
+    assert not isinstance(modules["model.audio_tower.layers.0.self_attn.q"], TorchLinear)
     assert not isinstance(modules["model.audio_tower.layers.0.up"], TorchLinear)
 
     processor = Qwen2AudioProcessor.from_pretrained(quantized_dir)

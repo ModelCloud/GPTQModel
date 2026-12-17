@@ -14,6 +14,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import GenerationConfig, PreTrainedTokenizerFast, Qwen3_5ForConditionalGeneration
+from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5Config as NativeQwen3_5Config
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
@@ -85,12 +86,26 @@ def tiny_config(layout="hybrid", kv_heads=2, bias=False):
 
 
 def native_reference(model, *, load_dtype=None):
-    config = copy.deepcopy(model.config.vlm_config)
+    config = NativeQwen3_5Config.from_dict(copy.deepcopy(model.config.vlm_config.to_dict()))
     if load_dtype is None:
         reference = Qwen3_5ForConditionalGeneration(config).to(model.dtype)
     else:
         reference = Qwen3_5ForConditionalGeneration._from_config(config, dtype=load_dtype)
-    reference.load_state_dict({key.removeprefix("vlm."): value for key, value in model.state_dict().items()}, strict=True)
+    def native_key(name):
+        name = name.replace(".token_embedding.", ".embed_tokens.")
+        for short, released in (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("out", "o_proj")):
+            name = name.replace(f".self_attn.{short}.", f".self_attn.{released}.")
+        for short, released in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj")):
+            name = name.replace(f".mlp.{short}.", f".mlp.{released}.")
+        if ".visual.blocks." in name:
+            name = name.replace(".input_layernorm.", ".norm1.").replace(".post_attention_layernorm.", ".norm2.")
+            name = name.replace(".self_attn.fused_qkv.", ".attn.qkv.").replace(".self_attn.proj.", ".attn.proj.")
+        return name
+
+    reference.load_state_dict(
+        {native_key(key).removeprefix("vlm."): value for key, value in model.state_dict().items()},
+        strict=True,
+    )
     return reference.eval()
 
 
@@ -117,6 +132,8 @@ def test_definition_owns_model_without_official_registration():
 
 
 def test_entire_released_header_matches_meta_and_only_tied_head_is_omitted():
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     data = read_port_asset(FIXTURES / "released_config.json")
     assert hashlib.sha256(data).hexdigest() == "91e765ca4a46e63b364b7e79f16bdb2b5d0e271684c566c03ae87d259c2d9ff8"
     header_data = read_port_asset(FIXTURES / "released_header.json")
@@ -132,7 +149,11 @@ def test_entire_released_header_matches_meta_and_only_tied_head_is_omitted():
     assert len(header) == 723
     lm_head_shape = actual.pop("vlm.lm_head.weight")
     assert lm_head_shape == header["vlm.model.language_model.embed_tokens.weight"]["shape"]
-    assert actual == {key: value["shape"] for key, value in header.items()}
+    released = {
+        canonicalize_checkpoint_key(key).replace(".linear_attn.out.", ".linear_attn.out_proj."): value["shape"]
+        for key, value in header.items()
+    }
+    assert actual == released
     assert model.get_output_embeddings().weight is model.get_input_embeddings().weight
     assert not hasattr(model, "planning_expert")
 
@@ -158,7 +179,12 @@ def test_native_exact_owner_and_forward_cache(layout, kv_heads, bias):
             output = model(ids[:, start:end], past_key_values=cache, use_cache=True)
             cache = output.past_key_values
             torch.testing.assert_close(output.logits, full[:, start:end], rtol=1e-4, atol=2e-6)
-    assert set(model.state_dict()) == {f"vlm.{key}" for key in reference.state_dict()}
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    assert set(model.state_dict()) == {
+        f"vlm.{canonicalize_checkpoint_key(key).replace('.linear_attn.out.', '.linear_attn.out_proj.')}"
+        for key in reference.state_dict()
+    }
 
 
 @pytest.mark.parametrize("dtype,attention,kind", [
@@ -346,10 +372,10 @@ def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatc
     expected = {
         f"vlm.model.language_model.layers.{index}.{projection}"
         for index, kind in enumerate(original.config.vlm_config.text_config.layer_types)
-        for projection in (["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"]
+        for projection in (["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"]
                            if kind == "full_attention" else
                            ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj"])
-        + ["mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
+        + ["mlp.gate", "mlp.up", "mlp.down"]
     }
     assert {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected
     state = {key: value.clone() for key, value in loaded.model.state_dict().items()}

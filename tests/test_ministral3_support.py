@@ -19,11 +19,11 @@ def test_ministral3_module_tree_matches_text_only_layout():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert Ministral3GPTQ.module_tree[:3] == ["model", "layers", "#"]
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
 

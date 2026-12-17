@@ -22,9 +22,9 @@ def test_gemma4_unified_module_tree_excludes_per_layer_input_paths():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert Gemma4UnifiedForConditionalGenerationGPTQ.layer_modules_strict is False
-    for proj in ("q_proj", "k_proj", "v_proj", "o_proj"):
+    for proj in ("q", "k", "v", "out"):
         assert f"self_attn.{proj}" in flat_modules
-    for proj in ("gate_proj", "up_proj", "down_proj"):
+    for proj in ("gate", "up", "down"):
         assert f"mlp.{proj}" in flat_modules
     # Unlike the per-layer-input Gemma 4 variants, gemma4_unified has no per-layer adapters.
     assert "per_layer_input_gate" not in flat_modules

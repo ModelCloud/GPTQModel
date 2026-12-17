@@ -64,7 +64,7 @@ def _conversation():
 
 def _fake_vl_model(offload_to_disk):
     language_model = nn.Module()
-    language_model.embed_tokens = nn.Embedding(4, 4)
+    language_model.token_embedding = nn.Embedding(4, 4)
     language_model.rotary_emb = nn.Identity()
     language_model.norm = nn.LayerNorm(4)
     language_model.layers = nn.ModuleList()
@@ -473,7 +473,7 @@ def test_gemma3_vl_hooks_materialize_multimodal_modules(monkeypatch):
     model.pre_quantize_generate_hook_start()
 
     assert [module for module, _ in materialized] == [
-        language_model.embed_tokens,
+        language_model.token_embedding,
         language_model.rotary_emb,
         language_model.norm,
         core_model.vision_tower,
@@ -496,7 +496,7 @@ def test_gemma3_vl_hooks_offload_multimodal_modules(monkeypatch):
     model.pre_quantize_generate_hook_end()
 
     assert offloaded == [
-        (language_model.embed_tokens, language_model, "/tmp/gemma3-offload"),
+        (language_model.token_embedding, language_model, "/tmp/gemma3-offload"),
         (language_model.rotary_emb, language_model, "/tmp/gemma3-offload"),
         (language_model.norm, language_model, "/tmp/gemma3-offload"),
         (core_model.vision_tower, core_model, "/tmp/gemma3-offload"),
@@ -518,7 +518,7 @@ def test_gemma3_vl_hooks_release_multimodal_modules_to_cpu(monkeypatch):
     model.pre_quantize_generate_hook_end()
 
     assert [module for module, _ in moved] == [
-        language_model.embed_tokens,
+        language_model.token_embedding,
         language_model.rotary_emb,
         language_model.norm,
         core_model.vision_tower,

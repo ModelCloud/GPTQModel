@@ -526,12 +526,10 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
     if architecture != "Qwen3MoeForCausalLM":
         assert set(saved) == set(model.state_dict())
     else:
-        # TF5 packs experts at runtime and saves the original checkpoint's
-        # per-expert projections; those checkpoint owners remain the contract.
+        # The runtime packs experts as one gate/up bank and one down bank.
         for i in range(2):
-            for expert in range(2):
-                for proj in ("gate_proj", "up_proj", "down_proj"):
-                    assert f"language_model.model.layers.{i}.mlp.experts.{expert}.{proj}.weight" in saved
+            for leaf in ("gate_up_proj", "down"):
+                assert f"language_model.model.layers.{i}.mlp.experts.{leaf}" in saved
     restored, info = InternVLChatQModel.loader.from_pretrained(tmp_path, output_loading_info=True, dtype=torch.float32)
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
     restored.eval().img_context_token_id = 3

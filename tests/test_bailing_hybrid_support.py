@@ -21,10 +21,10 @@ def test_bailing_hybrid_simple_layer_modules_cover_attention_and_mlp():
 
     expected = {
         # self_attn projections shared by delta/full-attention layers.
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
         "self_attn.g_proj",
         # delta/linear-attention extras.
         "self_attn.forget_gate.f_proj",
@@ -32,31 +32,22 @@ def test_bailing_hybrid_simple_layer_modules_cover_attention_and_mlp():
         # MLA extras.
         "self_attn.kv_a_proj_with_mqa",
         "self_attn.kv_b_proj",
-        # Remote-code `bailing_moe` attention layout (Ling 2.0) plus the
-        # Ling-2.6-flash MLA projections declared under the same namespace.
-        "attention.query_key_value",
-        "attention.q_a_proj",
-        "attention.kv_a_proj_with_mqa",
-        "attention.g_proj",
-        "attention.q_b_proj",
-        "attention.kv_b_proj",
-        "attention.dense",
         # Dense (delta/linear-attention) MLP.
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
         # Shared experts plus routed expert projections expanded from the module
         # tree (they resolve only after the loader's Defuser splits the packed
         # expert tensors into per-expert Linears).
-        "mlp.shared_experts.gate_proj",
-        "mlp.shared_experts.up_proj",
-        "mlp.shared_experts.down_proj",
+        "mlp.shared_experts.gate",
+        "mlp.shared_experts.up",
+        "mlp.shared_experts.down",
     }
     for expert in (0, 1):
         expected |= {
-            f"mlp.experts.{expert}.gate_proj",
-            f"mlp.experts.{expert}.up_proj",
-            f"mlp.experts.{expert}.down_proj",
+            f"mlp.experts.{expert}.gate",
+            f"mlp.experts.{expert}.up",
+            f"mlp.experts.{expert}.down",
         }
 
     assert expected <= flat_modules

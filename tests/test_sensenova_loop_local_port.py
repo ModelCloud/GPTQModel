@@ -122,6 +122,8 @@ def media_inputs(dtype=torch.float32):
 def unrolled_native(model):
     """Native Qwen3.5 whose layer *list* is the execution plan, with copied (not shared) weights."""
 
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     raw = raw_config(mhc=None, kv_heads=model.config.text_config.num_key_value_heads)
     plan = model.model.language_model.loop_plan
     raw["text_config"].update(num_hidden_layers=len(plan), layer_types=[LAYER_TYPES[i] for i in plan])
@@ -132,11 +134,12 @@ def unrolled_native(model):
     prefix = "model.language_model.layers."
     source = model.state_dict()
     for key in native.state_dict():
-        if key.startswith(prefix):
-            visit, rest = key[len(prefix):].split(".", 1)
+        local_key = canonicalize_checkpoint_key(key).replace(".linear_attn.out.", ".linear_attn.out_proj.")
+        if local_key.startswith(prefix):
+            visit, rest = local_key[len(prefix):].split(".", 1)
             state[key] = source[f"{prefix}{plan[int(visit)]}.{rest}"].clone()
         else:
-            state[key] = source[key].clone()
+            state[key] = source[local_key].clone()
     native.load_state_dict(state, strict=True)
     return native
 
@@ -319,13 +322,19 @@ def test_mhc_layer_matches_native_sublayers_with_float64_routing(physical):
 
 
 def test_loop_and_mhc_disabled_equals_native_exactly():
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     model = tiny_model(loop=(0, 8, 1), mhc=None)
     assert model.model.language_model.loop_plan == tuple(range(8))
     raw = raw_config(mhc=None)
     raw.pop("loop_settings")
     raw.pop("mhc")
     native = NativeQwen3_5ForConditionalGeneration(NativeQwen3_5Config(**raw)).eval()
-    native.load_state_dict(model.state_dict(), strict=True)
+    native_state = {
+        canonicalize_checkpoint_key(key).replace(".linear_attn.out.", ".linear_attn.out_proj."): value
+        for key, value in native.state_dict().items()
+    }
+    model.load_state_dict(native_state, strict=True)
     ids = torch.tensor([[1, 7, 11, 13, 8, 9]])
     with torch.inference_mode():
         for inputs in ({"input_ids": ids}, media_inputs()):
@@ -442,7 +451,19 @@ def test_full_size_meta_model_matches_released_key_inventory():
     with torch.device("meta"):
         model = SenseNovaLoopForConditionalGeneration(SenseNovaLoopConfig(**raw))
     keys = set(model.state_dict())
-    released = sorted(keys | RELEASED_IGNORED_KEYS)
+
+    def release_key(name):
+        name = name.replace(".token_embedding.", ".embed_tokens.")
+        for short, released in (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("out", "o_proj")):
+            name = name.replace(f".self_attn.{short}.", f".self_attn.{released}.")
+        for short, released in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj")):
+            name = name.replace(f".mlp.{short}.", f".mlp.{released}.")
+        if ".visual.blocks." in name:
+            name = name.replace(".input_layernorm.", ".norm1.").replace(".post_attention_layernorm.", ".norm2.")
+            name = name.replace(".self_attn.fused_qkv.", ".attn.qkv.").replace(".self_attn.proj.", ".attn.proj.")
+        return name
+
+    released = sorted({release_key(key) for key in keys} | RELEASED_IGNORED_KEYS)
     assert len(released) == RELEASED_INDEX_COUNT
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == RELEASED_INDEX_SHA256
     assert not keys & RELEASED_IGNORED_KEYS
@@ -549,10 +570,10 @@ def test_public_awq_quantizes_shared_linears_keeps_routers_and_aux_tensors(tmp_p
     expected = {
         f"model.language_model.layers.{index}.{projection}"
         for index, kind in enumerate(LAYER_TYPES)
-        for projection in (["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"]
+        for projection in (["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"]
                            if kind == "full_attention" else
                            ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj"])
-        + ["mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
+        + ["mlp.gate", "mlp.up", "mlp.down"]
     }
     assert {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected
     for name, parameter in loaded.model.named_parameters():
@@ -587,14 +608,14 @@ def test_awq_scale_folds_neutral_on_looped_and_plain_layers(kv_heads):
     def forward():
         return model(**inputs, use_cache=False).logits
 
-    mlp = {("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")), ("mlp.up_proj", ("mlp.down_proj",))}
+    mlp = {("post_attention_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))}
     # 0/1/6: plain linear, 7: plain full; 2/4/5: looped mHC linear, 3: looped mHC full.
     for index, layer in enumerate(model.model.language_model.layers):
         checked = assert_awq_folds_neutral(SenseNovaLoopQModel, model, layer, forward)
         groups = {(source, tuple(targets)) for source, targets, _ in checked}
         expected = set(mlp)
         if LAYER_TYPES[index] == "full_attention":
-            expected.add(("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")))
+            expected.add(("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")))
             if kv_heads == 4:
-                expected.add(("self_attn.v_proj", ("self_attn.o_proj",)))
+                expected.add(("self_attn.v", ("self_attn.out",)))
         assert groups == expected, index

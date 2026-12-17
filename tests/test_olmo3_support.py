@@ -52,10 +52,10 @@ def test_olmo3_quantization_groups_match_forward_boundaries():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     role_flags = {}
     for module_spec in Olmo3QModel.module_tree[-1]["self_attn"]:
@@ -64,9 +64,9 @@ def test_olmo3_quantization_groups_match_forward_boundaries():
             flag for flag in flags if not flag.isdigit() and flag not in {"!", "?"}
         )
 
-    assert role_flags["q_proj"] == frozenset({"q"})
-    assert role_flags["k_proj"] == frozenset({"k"})
-    assert role_flags["v_proj"] == frozenset({"v"})
+    assert role_flags["q"] == frozenset({"q"})
+    assert role_flags["k"] == frozenset({"k"})
+    assert role_flags["v"] == frozenset({"v"})
 
 
 def test_olmo3_transformers_runtime_matches_explicit_module_tree():

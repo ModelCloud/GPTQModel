@@ -144,7 +144,7 @@ def save_tiny_owned_checkpoint(path):
     # Upstream initializes routers to zero: a synthetic checkpoint needs
     # nonuniform routers to exercise every expert during calibration.
     for layer in model.model.language_model.layers:
-        torch.nn.init.normal_(layer.mlp.gate.weight, std=0.1)
+        torch.nn.init.normal_(layer.mlp.router.weight, std=0.1)
     model.save_pretrained(path)
     media = tiny_processor()
     InternS2PreviewProcessor(media.image_processor, tokenizer, media.video_processor).save_pretrained(path)
@@ -358,11 +358,11 @@ def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch
     assert counts == [15,16]
     # Scale search ran (fallback=None raises on any failed group) on both hybrid layer types.
     experts = tuple(f"mlp.{branch}.{proj}" for branch in ("shared_expert", "experts.0", "experts.1", "experts.2")
-                    for proj in ("gate_proj", "up_proj"))
+                    for proj in ("gate", "up"))
     assert ("input_layernorm", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z")) in applied
-    assert ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")) in applied
+    assert ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")) in applied
     assert applied.count(("post_attention_layernorm", experts)) == 2
-    assert ("mlp.shared_expert.up_proj", ("mlp.shared_expert.down_proj",)) in applied
+    assert ("mlp.shared_expert.up", ("mlp.shared_expert.down",)) in applied
     assert not any(prev.startswith("linear_attn.") for prev, _ in applied)
     ids = torch.tensor([[1,2,3,4]])
     expected = wrapped.model(ids, use_cache=False).logits

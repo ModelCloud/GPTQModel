@@ -43,13 +43,13 @@ def test_agnes_simple_and_full_layer_modules_cover_delta_global_and_parallel_ffn
     assert simple == [
         ["delta_attn.in_proj_qkv"],
         ["delta_attn.in_proj_z"],
-        ["delta_attn.out_proj"],
-        ["global_attn.q_proj", "global_attn.k_proj", "global_attn.v_proj"],
-        ["global_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
-        ["mlp.parallel_ffn.gate_proj", "mlp.parallel_ffn.up_proj"],
-        ["mlp.parallel_ffn.down_proj"],
+        ["delta_attn.out"],
+        ["global_attn.q", "global_attn.k", "global_attn.v"],
+        ["global_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.parallel_ffn.gate", "mlp.parallel_ffn.up"],
+        ["mlp.parallel_ffn.down"],
     ]
 
     full_names = {name for block in full for name in block}

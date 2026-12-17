@@ -159,7 +159,7 @@ def convert_streams(x, hidden, target):
 
 def reference_ngram(m, ids):
     c = m.config
-    words = F.embedding(ids, m.model.embed_tokens.weight)
+    words = F.embedding(ids, m.model.token_embedding.weight)
     ngram = m.model.ngram_embeddings
     context = ids if m.model.lookup_table is None else m.model.lookup_table[ids]
     base = c.vocab_size
@@ -203,7 +203,7 @@ def reference_ngram(m, ids):
 def reference_logits(m, ids, mask=None, trace=None):
     """Independent equations, without invoking model forward/attention/cache helpers."""
     c = m.config
-    x = F.embedding(ids, m.model.embed_tokens.weight)
+    x = F.embedding(ids, m.model.token_embedding.weight)
     features = None
     if m.model.ngram_embeddings is not None:
         x, features = reference_ngram(m, ids)
@@ -254,11 +254,11 @@ def reference_logits(m, ids, mask=None, trace=None):
             z = norm(attn_input, layer.input_layernorm)
             if trace is not None:
                 trace.setdefault(index, []).append(z.detach().clone())
-            q = linear(z, a.q_proj).view(batch, seq, c.num_attention_heads, c.head_dim).transpose(1, 2)
-            k = linear(z, a.k_proj).view(batch, seq, c.num_key_value_heads, c.head_dim).transpose(1, 2)
-            v = linear(z, a.v_proj).view(batch, seq, c.num_key_value_heads, c.head_dim).transpose(1, 2)
+            q = linear(z, a.q).view(batch, seq, c.num_attention_heads, c.head_dim).transpose(1, 2)
+            k = linear(z, a.k).view(batch, seq, c.num_key_value_heads, c.head_dim).transpose(1, 2)
+            v = linear(z, a.v).view(batch, seq, c.num_key_value_heads, c.head_dim).transpose(1, 2)
             if c.qk_layernorm:
-                q, k = norm(q, a.q_layernorm), norm(k, a.k_layernorm)
+                q, k = norm(q, a.q_norm), norm(k, a.k_norm)
             positions = torch.arange(seq, dtype=torch.float32)
             theta = c.rope_theta
             rope = c.rope_parameters
@@ -297,7 +297,7 @@ def reference_logits(m, ids, mask=None, trace=None):
                 forbidden = forbidden | ~mask[:, None, None, :].bool()
             scores = scores.masked_fill(forbidden, torch.finfo(x.dtype).min)
             values = scores.float().softmax(-1).to(x.dtype) @ v
-            y = linear(values.transpose(1, 2).reshape(batch, seq, -1), a.o_proj)
+            y = linear(values.transpose(1, 2).reshape(batch, seq, -1), a.out)
             if c.enable_hyper_connection:
                 x = (residual + post.unsqueeze(-1) * y.unsqueeze(-2)).flatten(-2)
                 mlp_input, residual, post = hc_input(x, mlp_hc)
@@ -305,7 +305,7 @@ def reference_logits(m, ids, mask=None, trace=None):
                 x = x + y
                 mlp_input = x
             z = norm(mlp_input, layer.post_attention_layernorm)
-            y = linear(F.silu(linear(z, layer.mlp.gate_proj)) * linear(z, layer.mlp.up_proj), layer.mlp.down_proj)
+            y = linear(F.silu(linear(z, layer.mlp.gate)) * linear(z, layer.mlp.up), layer.mlp.down)
             x = (residual + post.unsqueeze(-1) * y.unsqueeze(-2)).flatten(-2) if c.enable_hyper_connection else x + y
         if c.enable_hyper_connection:
             x = x.view(batch, seq, -1, c.hidden_size).mean(-2)
@@ -485,7 +485,7 @@ def test_cache_and_input_failures_are_transactional_and_retryable():
     with pytest.raises(ValueError, match="mask"):
         m(IDS[:, 3:4], past_key_values=cache, attention_mask=torch.ones(2, 99), use_cache=True)
     with pytest.raises(ValueError, match="hidden-state.*history"):
-        m(inputs_embeds=m.model.embed_tokens(IDS[:, 3:4]), past_key_values=cache, use_cache=True)
+        m(inputs_embeds=m.model.token_embedding(IDS[:, 3:4]), past_key_values=cache, use_cache=True)
     for i, pair in enumerate(before):
         torch.testing.assert_close(cache.layers[i].keys, pair[0], atol=0, rtol=0)
         torch.testing.assert_close(cache.layers[i].values, pair[1], atol=0, rtol=0)
@@ -599,7 +599,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
             if args[0].shape == (1, 6, 32):
                 captured[index].append(args[0].detach().clone())
 
-        handles.append(layer.self_attn.q_proj.register_forward_pre_hook(capture))
+        handles.append(layer.self_attn.q.register_forward_pre_hook(capture))
     trace = {}
     with torch.inference_mode():
         reference_logits(source, IDS[:1], trace=trace)
@@ -622,13 +622,13 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
         f"model.layers.{i}.{suffix}"
         for i in range(source.config.num_hidden_layers)
         for suffix in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
     observed = {name for name, module in wrapped.model.named_modules() if isinstance(module, AwqTorchLinear)}
@@ -751,8 +751,8 @@ def test_released_non_llama_query_width_contract_has_independent_logits_and_cach
     m = model(
         attn_implementation=attention, head_dim=16, num_key_value_heads=kv_heads, attention_bias=True, mlp_bias=True
     ).double()
-    assert m.model.layers[0].self_attn.q_proj.weight.shape == (64, 32)
-    assert m.model.layers[0].self_attn.o_proj.weight.shape == (32, 64)
+    assert m.model.layers[0].self_attn.q.weight.shape == (64, 32)
+    assert m.model.layers[0].self_attn.out.weight.shape == (32, 64)
     with torch.inference_mode():
         expected = reference_logits(m, IDS)
         torch.testing.assert_close(m(IDS, use_cache=False).logits, expected, atol=4e-7, rtol=4e-6)

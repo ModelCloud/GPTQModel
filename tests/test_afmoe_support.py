@@ -29,27 +29,27 @@ def test_afmoe_simple_layer_modules_cover_attention_and_mlp():
     flat_modules = {name for block in layer_modules for name in block}
 
     expected = {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "self_attn.gate_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "self_attn.gate",
         # Dense layer 0 MLP.
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
         # Shared experts plus routed expert projections expanded from the module
         # tree (they resolve only after the loader's Defuser splits the packed
         # expert tensors into per-expert Linears).
-        "mlp.shared_experts.gate_proj",
-        "mlp.shared_experts.up_proj",
-        "mlp.shared_experts.down_proj",
+        "mlp.shared_experts.gate",
+        "mlp.shared_experts.up",
+        "mlp.shared_experts.down",
     }
     for expert in (0, 1):
         expected |= {
-            f"mlp.experts.{expert}.gate_proj",
-            f"mlp.experts.{expert}.up_proj",
-            f"mlp.experts.{expert}.down_proj",
+            f"mlp.experts.{expert}.gate",
+            f"mlp.experts.{expert}.up",
+            f"mlp.experts.{expert}.down",
         }
 
     assert expected <= flat_modules

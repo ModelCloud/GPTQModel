@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import torch
 
 from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
+from gptqmodel.models.definitions.moshi import MoshiQModel
 from gptqmodel.models.ports.musicgen import (
     MusicgenDecoderConfig,
     MusicgenForCausalLM,
@@ -49,11 +50,16 @@ def extract(source: Path, destination: Path):
             raise ValueError("Unexpected shard filename in checkpoint index.")
         files = [source / name for name in shards]
     index = CheckpointIndex([str(file) for file in files])
-    refs = {
-        canonicalize_checkpoint_key(key.removeprefix("decoder.")): ref
-        for key, ref in index.refs.items()
-        if key.startswith("decoder.")
-    }
+    refs = {}
+    for key, ref in index.refs.items():
+        if not key.startswith("decoder."):
+            continue
+        name = key.removeprefix("decoder.")
+        if family == "moshi":
+            # Moshi publishes fused ``fc1``/``fc2`` projections, while the
+            # generic checkpoint leaf table spells ``fc1`` as ``up``.
+            name = MoshiQModel.checkpoint_key_for_load(name)
+        refs[canonicalize_checkpoint_key(name)] = ref
     # Historical MusicGen releases persisted this fixed sinusoidal table. The
     # independent decoder computes it exactly for each requested position.
     if family != "moshi":

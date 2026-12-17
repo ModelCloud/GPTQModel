@@ -46,10 +46,10 @@ def test_nanbeige_model_type_selects_owned_definition_and_constructor(tmp_path, 
 
 def test_nanbeige_owned_physical_projection_groups_remain_stable():
     assert NanbeigeQModel.simple_layer_modules(tiny_config(), SimpleNamespace(dynamic=None)) == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
 
@@ -109,11 +109,11 @@ def test_nanbeige_partial_checkpoint_init_keeps_loaded_sibling_tensors(tmp_path)
     model.save_pretrained(tmp_path)
     path = tmp_path / "model.safetensors"
     state = load_file(path)
-    del state["model.layers.0.self_attn.q_proj.bias"]
+    del state["model.layers.0.self_attn.q.bias"]
     save_file(state, path, metadata={"format": "pt"})
     loaded = NanbeigeForCausalLM.from_pretrained(tmp_path)
-    assert torch.equal(loaded.model.layers[0].self_attn.q_proj.weight, model.model.layers[0].self_attn.q_proj.weight)
-    assert torch.count_nonzero(loaded.model.layers[0].self_attn.q_proj.bias) == 0
+    assert torch.equal(loaded.model.layers[0].self_attn.q.weight, model.model.layers[0].self_attn.q.weight)
+    assert torch.count_nonzero(loaded.model.layers[0].self_attn.q.bias) == 0
 
 
 def test_nanbeige_attention_backend_switch_applies_to_built_layers(monkeypatch):

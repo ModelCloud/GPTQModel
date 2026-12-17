@@ -44,17 +44,19 @@ def test_minimax_m3_module_tree_covers_dense_sparse_and_indexer_paths():
     assert MiniMaxM3VLGPTQ.pre_lm_head_norm_module == "model.language_model.norm"
     assert MiniMaxM3VLGPTQ.rotary_embedding == "model.language_model.rotary_emb"
 
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.indexer.q_proj" in flat_modules
-    assert "self_attn.indexer.k_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.indexer.q" in flat_modules
+    assert "self_attn.indexer.k" in flat_modules
+    assert "self_attn.out" in flat_modules
     assert "mlp.gate_up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "mlp.down" in flat_modules
     assert "mlp.shared_experts.gate_up_proj" in flat_modules
-    assert "mlp.shared_experts.down_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.0.down_proj" in flat_modules
+    assert "mlp.shared_experts.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.0.down" in flat_modules
     assert not any("block_sparse_moe" in name for name in flat_modules)
 
 
@@ -108,9 +110,9 @@ def test_minimax_m3_defuser_splits_native_packed_experts():
     experts = model.model.language_model.layers[3].mlp.experts
     expert0 = getattr(experts, "0")
     assert not hasattr(experts, "gate_up_proj")
-    assert hasattr(expert0, "gate_proj")
-    assert hasattr(expert0, "up_proj")
-    assert hasattr(expert0, "down_proj")
+    assert hasattr(expert0, "gate")
+    assert hasattr(expert0, "up")
+    assert hasattr(expert0, "down")
 
 
 def _tiny_minimax_m3_config():

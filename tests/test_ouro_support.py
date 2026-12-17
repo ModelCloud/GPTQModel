@@ -40,10 +40,10 @@ def test_ouro_module_tree_matches_decoder_forward_boundaries():
     assert OuroQModel.pre_lm_head_norm_module == "model.norm"
     assert OuroQModel.rotary_embedding == "model.rotary_emb"
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_modules = {module for block in OuroQModel.full_layer_modules() for module in block}

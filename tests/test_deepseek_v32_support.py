@@ -64,13 +64,13 @@ def test_deepseek_v32_module_tree_covers_dsa_dense_and_moe_paths():
         "self_attn.kv_b_proj",
         "self_attn.indexer.wk",
         "self_attn.indexer.wq_b",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.shared_experts.down_proj",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.up",
+        "mlp.shared_experts.down",
     } <= flat_modules
     assert "self_attn.indexer.weights_proj" not in flat_modules
 
@@ -102,9 +102,9 @@ def test_deepseek_v32_defusion_preserves_forward_and_exposes_quantizable_experts
 
     modules = find_modules(model)
     assert "model.layers.0.self_attn.indexer.weights_proj" in modules
-    assert "model.layers.3.mlp.experts.0.gate_proj" in modules
-    assert "model.layers.3.mlp.experts.0.up_proj" in modules
-    assert "model.layers.3.mlp.experts.0.down_proj" in modules
+    assert "model.layers.3.mlp.experts.0.gate" in modules
+    assert "model.layers.3.mlp.experts.0.up" in modules
+    assert "model.layers.3.mlp.experts.0.down" in modules
     assert "model.layers.3.mlp.shared_experts.gate_proj" in modules
 
     layer_modules = DeepSeekV32QModel.simple_layer_modules(
@@ -116,5 +116,5 @@ def test_deepseek_v32_defusion_preserves_forward_and_exposes_quantizable_experts
         name for name in modules if any(name.endswith(suffix) for suffix in suffixes)
     }
     assert any(name.endswith("self_attn.indexer.wk") for name in matched)
-    assert any(name.endswith("mlp.experts.0.gate_proj") for name in matched)
+    assert any(name.endswith("mlp.experts.0.gate") for name in matched)
     assert not any(name.endswith("self_attn.indexer.weights_proj") for name in matched)

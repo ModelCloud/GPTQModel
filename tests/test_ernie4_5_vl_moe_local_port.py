@@ -6,7 +6,6 @@ import json
 import shutil
 from pathlib import Path
 
-import pcre
 import pytest
 import torch
 from transformers.models.ernie4_5_vl_moe import modeling_ernie4_5_vl_moe as transformers_ernie_vl  # numerical oracle
@@ -271,8 +270,6 @@ def test_invalid_legacy_layout_rejected_then_retried(tmp_path, bad):
 
 
 def test_pinned_checkpoint_key_inventory_and_real_meta_layout(public_bundle):
-    from transformers.core_model_loading import revert_weight_conversion
-
     config = load_model_config(str(public_bundle), trust_remote_code=False)
     assert config.text_config.num_hidden_layers == 28
     assert config.text_config.hidden_size == 2560
@@ -284,18 +281,58 @@ def test_pinned_checkpoint_key_inventory_and_real_meta_layout(public_bundle):
         full = Ernie4_5_VLMoeQModel.loader.from_config(config)
         tiny = Ernie4_5_VLMoeQModel.loader.from_config(tiny_config())
     assert len(full.model.language_model.layers) == 28
-    assert full.lm_head.weight is full.model.language_model.embed_tokens.weight
-    source = revert_weight_conversion(tiny, tiny.state_dict())
+    assert full.lm_head.weight is full.model.language_model.token_embedding.weight
     checkpoint = json.loads((public_bundle / "model.safetensors.index.json").read_text())["weight_map"]
-    def normalize(key):
-        return pcre.sub(r"(?<=experts\.)\d+", "#", key)
+
+    def runtime_keys(keys):
+        mapped = set()
+        for key in keys:
+            if not key.startswith("model.layers."):
+                continue
+            key = key.replace("model.layers.", "model.language_model.layers.", 1)
+            for leaf in ("q", "k", "v"):
+                key = key.replace(f".self_attn.{leaf}_proj.", f".self_attn.{leaf}.")
+            key = key.replace(".self_attn.o_proj.", ".self_attn.out.")
+            for leaf in ("gate", "up", "down"):
+                key = key.replace(f".mlp.shared_experts.{leaf}_proj.", f".mlp.shared_experts.{leaf}.")
+            if ".mlp.experts." in key:
+                prefix = key.rsplit(".experts.", 1)[0]
+                if key.endswith((".gate_proj.weight", ".up_proj.weight")):
+                    for branch in ("text_moe", "vision_moe"):
+                        mapped.add(f"{prefix}.{branch}.experts.gate_up_proj")
+                    continue
+                if key.endswith(".down_proj.weight"):
+                    for branch in ("text_moe", "vision_moe"):
+                        mapped.add(f"{prefix}.{branch}.experts.down")
+                    continue
+                raise AssertionError(f"unmapped expert key: {key}")
+            if key.endswith(".mlp.gate_proj.weight"):
+                key = key.replace(".mlp.gate_proj.", ".mlp.gate.")
+            elif key.endswith(".mlp.up_proj.weight"):
+                key = key.replace(".mlp.up_proj.", ".mlp.up.")
+            elif key.endswith(".mlp.down_proj.weight"):
+                key = key.replace(".mlp.down_proj.", ".mlp.down.")
+            elif key.endswith(".mlp.gate.weight_1"):
+                key = key.replace(".mlp.gate.weight_1", ".mlp.vision_moe.router.weight")
+            elif key.endswith(".mlp.gate.weight"):
+                key = key.replace(".mlp.gate.weight", ".mlp.text_moe.router.weight")
+            elif key.endswith(".mlp.moe_statics.e_score_correction_bias"):
+                prefix = key.rsplit(".mlp.", 1)[0]
+                for branch in ("text_moe", "vision_moe"):
+                    mapped.add(f"{prefix}.mlp.{branch}.router.moe_statics.e_score_correction_bias")
+                continue
+            mapped.add(key)
+        return mapped
+
+    runtime = set(tiny.state_dict())
+    source = runtime_keys(checkpoint)
     for index in (0, 1):
-        prefix = f"model.layers.{index}."
-        actual = {normalize(key) for key in source if key.startswith(prefix)}
-        expected = {normalize(key) for key in checkpoint if key.startswith(prefix)}
+        prefix = f"model.language_model.layers.{index}."
+        actual = {key for key in source if key.startswith(prefix)}
+        expected = {key for key in runtime if key.startswith(prefix)}
         assert actual == expected
-    assert "model.layers.1.mlp.gate.weight_1" in source
-    assert "model.layers.1.mlp.experts.3.gate_proj.weight" in source
+    assert "model.layers.1.mlp.gate.weight_1" in checkpoint
+    assert "model.layers.1.mlp.experts.3.gate_proj.weight" in checkpoint
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])
@@ -322,6 +359,8 @@ def test_native_real_media_forward_and_cache(kind):
 
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 def test_vendored_port_matches_transformers_numerics(attention):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     torch.manual_seed(7)
     config = tiny_config()
     config._attn_implementation = attention
@@ -330,7 +369,11 @@ def test_vendored_port_matches_transformers_numerics(attention):
     oracle_config = transformers_ernie_vl.Ernie4_5_VLMoeConfig.from_dict(config.to_dict())
     oracle_config._attn_implementation = attention
     oracle = transformers_ernie_vl.Ernie4_5_VLMoeForConditionalGeneration(oracle_config).eval()
-    oracle.load_state_dict(model.state_dict(), strict=True)
+    oracle_state = {}
+    for name, value in oracle.state_dict().items():
+        name = canonicalize_checkpoint_key(name).replace(".experts.fused_gate_up", ".experts.gate_up_proj")
+        oracle_state[name] = value
+    model.load_state_dict(oracle_state, strict=True)
     ids = torch.tensor([[3, 5, 8, 12, 7]])
     with torch.no_grad():
         torch.testing.assert_close(model(ids).logits, oracle(ids).logits, rtol=0, atol=0)

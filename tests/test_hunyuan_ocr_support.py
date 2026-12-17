@@ -28,15 +28,15 @@ def test_hunyuan_vl_module_tree_matches_dense_text_backbone():
     assert HunYuanVLQModel.modality == [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     assert HunYuanVLQModel.require_load_processor is True
     assert HunYuanVLQModel.extract_layers_node() == ["model.language_model.layers"]
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
     assert "self_attn.query_layernorm" not in flat_modules
     assert "self_attn.key_layernorm" not in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
 
 
 def test_hunyuan_vl_keeps_multimodal_and_embedding_modules_in_base_dtype():
