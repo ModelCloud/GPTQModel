@@ -6,6 +6,9 @@ import copy
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 from pathlib import Path
 
@@ -718,3 +721,34 @@ def test_native_tokenizer_rejects_foreign_global_registration(tmp_path, monkeypa
     with pytest.raises(ValueError, match="ForeignTokenizer.*not available natively"):
         load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path), trust_remote_code=True, local_files_only=True)
     assert not marker.exists()
+
+
+def test_vendored_tokenizer_class_resolves_backend_without_transformers():
+    script = """
+import importlib.abc
+import sys
+
+class BlockTransformers(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "transformers" or fullname.startswith("transformers."):
+            raise ImportError(f"blocked {fullname}")
+        return None
+
+sys.meta_path.insert(0, BlockTransformers())
+
+from gptqmodel.models.ports.deepseek_v3.tokenization_deepseek_v3 import _vendored_tokenizer_class
+from gptqmodel.models.ports.runtime import TokenizersBackend
+
+assert _vendored_tokenizer_class("TokenizersBackend") is TokenizersBackend
+assert "transformers" not in sys.modules
+print("TOKENIZER_BACKEND_WITHOUT_TRANSFORMERS_OK")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        cwd=Path(__file__).resolve().parents[1],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "TOKENIZER_BACKEND_WITHOUT_TRANSFORMERS_OK" in result.stdout

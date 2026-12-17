@@ -7,6 +7,7 @@ applied by the generator, so regenerating from Transformers 5.26 reproduces the 
 byte. native/MANIFEST.json pins every generated file (sha256, verbatim/patched/generated).
 """
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -126,6 +127,35 @@ def test_registry_uses_local_siglip_when_transformers_disables_its_tokenizer(mon
         "gptqmodel.models.ports.native.siglip.tokenization_siglip",
         "SiglipTokenizer",
     ]
+
+
+def test_generated_registry_has_no_framework_module_paths_and_owns_tokenizers():
+    from importlib import import_module
+
+    from gptqmodel.models.ports.native.auto import _registry
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    tree = ast.parse((NATIVE / "auto" / "_registry.py").read_text())
+    framework_modules = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("transformers.")
+    ]
+    assert framework_modules == []
+
+    backend_entries = {
+        model_type: entry
+        for model_type, entry in _registry.TOKENIZER.items()
+        if entry[1] == "TokenizersBackend"
+    }
+    assert backend_entries
+    assert {entry[0] for entry in backend_entries.values()} == {
+        "gptqmodel.models.ports.runtime.tokenization"
+    }
+    for module_name, class_name in backend_entries.values():
+        assert getattr(import_module(module_name), class_name) is TokenizersBackend
 
 
 def test_patches_apply_strictly():
