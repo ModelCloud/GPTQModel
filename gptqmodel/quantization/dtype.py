@@ -172,10 +172,21 @@ def is_fp4_packed_dtype(dtype: torch.dtype) -> bool:
 
 
 @lru_cache(maxsize=1)
-def _cpu_floatx_host_limit() -> int:
-    """Resolve the host CPU limit once for the CPU floatx decode hot path."""
+def _detect_cpu_count() -> Optional[int]:
+    count = os.cpu_count()
+    if count is None or count <= 0:
+        return None
+    return count
 
-    return os.cpu_count() or 1
+
+def _cpu_floatx_host_limit() -> int:
+    """Resolve the host CPU limit once without caching a failed probe."""
+
+    count = _detect_cpu_count()
+    if count is None:
+        _detect_cpu_count.cache_clear()
+        return 1
+    return count
 
 
 def _cpu_floatx_threads(numel: Optional[int] = None, *, enable_large_threads: bool = False) -> int:

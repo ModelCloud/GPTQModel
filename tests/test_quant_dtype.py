@@ -74,13 +74,17 @@ def _available_fp8_formats() -> list[str]:
     return list(available_float8_dtype_names())
 
 
+def _clear_cpu_floatx_host_cache(dtype_module) -> None:
+    detect_cpu_count = getattr(dtype_module, "_detect_cpu_count", None)
+    if detect_cpu_count is not None:
+        detect_cpu_count.cache_clear()
+
+
 def test_cpu_floatx_threads_reuses_host_limit(monkeypatch):
     import gptqmodel.quantization.dtype as dtype_module
     from gptqmodel.utils.kernel import KernelConfig
 
-    host_limit = getattr(dtype_module, "_cpu_floatx_host_limit", None)
-    if host_limit is not None:
-        host_limit.cache_clear()
+    _clear_cpu_floatx_host_cache(dtype_module)
 
     calls = 0
 
@@ -108,8 +112,37 @@ def test_cpu_floatx_threads_reuses_host_limit(monkeypatch):
         assert dtype_module._cpu_floatx_threads(64 * 1024 * 1024, enable_large_threads=True) == 4
         assert calls == 1
     finally:
-        if host_limit is not None:
-            host_limit.cache_clear()
+        _clear_cpu_floatx_host_cache(dtype_module)
+
+
+def test_cpu_floatx_threads_retries_unavailable_host_count(monkeypatch):
+    import gptqmodel.quantization.dtype as dtype_module
+    from gptqmodel.utils.kernel import KernelConfig
+
+    _clear_cpu_floatx_host_cache(dtype_module)
+    calls = 0
+
+    def cpu_count():
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else 12
+
+    monkeypatch.setattr(os, "cpu_count", cpu_count)
+    monkeypatch.setattr(
+        dtype_module,
+        "get_kernel_config",
+        lambda: KernelConfig(floatx_cpu_threads=None),
+    )
+
+    try:
+        assert dtype_module._cpu_floatx_threads(1024) == 1
+        assert calls == 1
+        assert dtype_module._cpu_floatx_threads(1024) == 8
+        assert calls == 2
+        assert dtype_module._cpu_floatx_threads(1024) == 8
+        assert calls == 2
+    finally:
+        _clear_cpu_floatx_host_cache(dtype_module)
 
 
 def _rss_bytes() -> int:
