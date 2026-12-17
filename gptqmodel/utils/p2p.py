@@ -1539,6 +1539,47 @@ def _stage_through_host(
     return host.to(device=device, dtype=dtype, non_blocking=False)
 
 
+def _move_without_autograd(
+    tensor: torch.Tensor,
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None = None,
+    status: PeerStatus | None = None,
+) -> torch.Tensor:
+    """Move a tensor without recording autograd edges."""
+    with torch.no_grad():
+        if can_transfer_directly(tensor.device, device, status):
+            return tensor.to(device=device, dtype=dtype)
+        return _stage_through_host(tensor, device, dtype=dtype)
+
+
+class _HostStagedMove(torch.autograd.Function):
+    """Route gradients back across a peer link that must stage through host."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        tensor: torch.Tensor,
+        device: torch.device,
+        dtype: torch.dtype,
+        status: PeerStatus | None,
+    ) -> torch.Tensor:
+        ctx.input_device = tensor.device
+        ctx.input_dtype = tensor.dtype
+        ctx.status = status
+        return _stage_through_host(tensor.detach(), device, dtype=dtype)
+
+    @staticmethod
+    def backward(ctx: Any, grad_output: torch.Tensor):
+        grad = _move_without_autograd(
+            grad_output,
+            ctx.input_device,
+            dtype=ctx.input_dtype,
+            status=ctx.status,
+        )
+        return grad, None, None, None
+
+
 def safe_move_to(
     tensor: torch.Tensor,
     device: torch.device | str,
@@ -1576,6 +1617,8 @@ def safe_move_to(
         return tensor.to(device=device, dtype=dtype, non_blocking=non_blocking, copy=copy)
 
     # The staged result is always a fresh tensor, so ``copy=True`` is satisfied.
+    if tensor.requires_grad and torch.is_grad_enabled():
+        return _HostStagedMove.apply(tensor, device, target_dtype, status)
     return _stage_through_host(tensor, device, dtype=dtype)
 
 
