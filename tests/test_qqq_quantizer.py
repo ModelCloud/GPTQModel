@@ -278,6 +278,54 @@ def test_qqq_ready_flag_survives_deepcopy():
     assert clone.ready() is True
 
 
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA unavailable",
+    )),
+])
+@pytest.mark.parametrize("assign", [False, True])
+def test_qqq_state_dict_load_synchronizes_readiness(device, assign):
+    x = torch.tensor([[1.0, 0.27]], device=device)
+    source = Quantizer(shape=(1, 1))
+    target = Quantizer(shape=(1, 1))
+    for quantizer in (source, target):
+        quantizer.configure(bits=4, perchannel=True, groupsize=128, mse=False)
+        quantizer.to(device)
+
+    source.find_params(x, weight=True)
+    # Symmetric INT4 affine grid fitted on ``[-1, 1]``: scale 2/15, zero 8.
+    expected = torch.tensor([[7.0, 2.0]], device=device) * (2.0 / 15.0)
+
+    target.load_state_dict(source.state_dict(), assign=assign)
+
+    assert target.ready() is True
+    torch.testing.assert_close(target.quantize(x), expected, rtol=0, atol=1e-6)
+    assert torch.equal(target.quantize(x), source.quantize(x))
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA unavailable",
+    )),
+])
+def test_qqq_state_dict_load_of_unfitted_quantizer_clears_readiness(device):
+    x = torch.tensor([[1.0, 0.27]], device=device)
+    unfitted = Quantizer(shape=(1, 1))
+    target = Quantizer(shape=(1, 1))
+    for quantizer in (unfitted, target):
+        quantizer.configure(bits=4, perchannel=True, groupsize=128, mse=False)
+        quantizer.to(device)
+    target.find_params(x, weight=True)
+    assert target.ready() is True
+
+    target.load_state_dict(unfitted.state_dict())
+
+    assert target.ready() is False
+    assert target.quantize(x) is x
+
+
 def test_qqq_hessian_reduction_uses_the_direction_aware_move(monkeypatch):
     """The per-device partial merge must not issue a raw cross-device copy.
 

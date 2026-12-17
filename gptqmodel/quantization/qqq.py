@@ -186,9 +186,10 @@ class Quantizer(nn.Module):
         # device moves without becoming checkpoint state.
         self.register_buffer("code_lo", None, persistent=False)
         self.register_buffer("code_hi", None, persistent=False)
-        # Host mirror of ``ready()``. ``find_params`` is the only writer of the
-        # scale buffer, so callers in the quantization loop can avoid a
-        # device-to-host reduction before every quantize call.
+        # Host mirror of ``ready()``. ``find_params`` writes the scale buffer
+        # and a state-dict load re-derives this flag once, so callers in the
+        # quantization loop can avoid a device-to-host reduction before every
+        # quantize call.
         self._params_ready = False
 
     def configure(
@@ -426,6 +427,14 @@ class Quantizer(nn.Module):
 
     def ready(self):
         return self._params_ready
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        result = super()._load_from_state_dict(*args, **kwargs)
+        # A state transfer writes ``scale``/``zero`` directly without running
+        # ``find_params``. Re-derive the host mirror once here so ``quantize``
+        # uses the loaded grid without a device sync on every call.
+        self._params_ready = bool(torch.all(self.scale != 0))
+        return result
 
 
 class QQQ:
