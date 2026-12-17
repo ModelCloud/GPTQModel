@@ -36,7 +36,10 @@ INTERMEDIATE = 64
 VOCAB = 32
 GROUP = 32
 BITS = 4
-QPROJ = "model.layers.0.self_attn.q_proj"
+# Released checkpoint spelling on the Transformers fixture model.
+FIXTURE_QPROJ = "model.layers.0.self_attn.q_proj"
+# Canonical runtime spelling on the GPT-QModel Llama port.
+QPROJ = "model.layers.0.self_attn.q"
 
 
 class _Container(nn.Module):
@@ -51,9 +54,16 @@ def _torchlinear(in_features, out_features, seed, sym=False):
     with torch.no_grad():
         linear.weight.normal_(0.0, 0.1)
     scales = torch.rand(out_features, in_features // GROUP) * 0.05 + 1e-3
-    zeros = torch.randint(
-        0, 1 << BITS, (out_features, in_features // GROUP), dtype=torch.int32,
-    )
+    if sym:
+        # ``sym=True`` fixes every zero point at the midpoint. A data-dependent
+        # table is not a valid symmetric checkpoint; the loader normalizes it.
+        zeros = torch.full(
+            (out_features, in_features // GROUP), 1 << (BITS - 1), dtype=torch.int32,
+        )
+    else:
+        zeros = torch.randint(
+            0, 1 << BITS, (out_features, in_features // GROUP), dtype=torch.int32,
+        )
     module = TorchLinear(
         bits=BITS,
         group_size=GROUP,
@@ -210,7 +220,7 @@ def test_offload_bundle_round_trips_through_gptqmodel_load(tmp_path):
         model.set_submodule(name, quant)
         live_qzeros[name] = quant.qzeros.clone()
 
-    module = model.get_submodule(QPROJ)
+    module = model.get_submodule(FIXTURE_QPROJ)
     before_offload = {name: value.clone() for name, value in model.state_dict().items()}
 
     offload_to_disk(
@@ -219,7 +229,7 @@ def test_offload_bundle_round_trips_through_gptqmodel_load(tmp_path):
         disk_path=str(tmp_path / "offload"),
         force=True,
     )
-    _assert_file_backed(module, tmp_path / "offload" / QPROJ / FILE_BACKED_NAME)
+    _assert_file_backed(module, tmp_path / "offload" / FIXTURE_QPROJ / FILE_BACKED_NAME)
     # The save path reads state_dict() of the file-backed model: it must be
     # the same checkpoint-layout payload as before the offload.
     after_offload = model.state_dict()
@@ -256,7 +266,7 @@ def test_offload_bundle_round_trips_through_gptqmodel_load(tmp_path):
     )
     reloaded_module = reloaded.model.get_submodule(QPROJ)
     assert reloaded_module.qzero_format() == 2
-    assert torch.equal(reloaded_module.qzeros, live_qzeros[QPROJ]), (
+    assert torch.equal(reloaded_module.qzeros, live_qzeros[FIXTURE_QPROJ]), (
         "the checkpoint saved from the file-backed model did not decode to the live zeros"
     )
 
