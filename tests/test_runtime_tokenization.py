@@ -195,6 +195,16 @@ def test_tokenization_tokenizers_does_not_import_transformers():
                 assert not alias.name.startswith("transformers"), alias.name
 
 
+def test_tokenization_module_does_not_import_transformers():
+    tree = ast.parse(Path("gptqmodel/models/ports/runtime/tokenization.py").read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("transformers"):
+            raise AssertionError(f"runtime.tokenization imports {node.module}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("transformers"), alias.name
+
+
 def test_package_fast_backend_passes_framework_tokenizer_checks():
     backend = Tokenizer(models.WordLevel({"hello": 1, "world": 2, "[UNK]": 0}, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -205,6 +215,7 @@ def test_package_fast_backend_passes_framework_tokenizer_checks():
         pass
 
     assert isinstance(ours, tokenization_utils_base.PreTrainedTokenizerBase)
+    assert ours.__class__ is type(ours)
     assert isinstance(ours, runtime.TokenizersBackend)
     assert isinstance(ours, runtime.PreTrainedTokenizerBase)
     assert isinstance(theirs, runtime.TokenizersBackend)

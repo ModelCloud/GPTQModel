@@ -747,3 +747,68 @@ def test_base_framework_fallbacks_require_transformers_only_for_unsupported_mode
     assert result.returncode == 0 and "BASE_FALLBACKS_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_package_tokenizers_accept_late_framework_base():
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        blocker = BlockTransformers()
+        sys.meta_path.insert(0, blocker)
+
+        from tokenizers import Tokenizer, models
+
+        from gptqmodel.models.ports import runtime
+
+        class SlowTokenizer(runtime.PythonBackend):
+            def __init__(self):
+                self._vocab = {"a": 0, "b": 1, "<unk>": 2, "<s>": 3, "</s>": 4}
+                super().__init__(unk_token="<unk>", bos_token="<s>", eos_token="</s>")
+
+            @property
+            def vocab_size(self):
+                return len(self._vocab)
+
+            def get_vocab(self):
+                return dict(self._vocab)
+
+            def _tokenize(self, text):
+                return list(text)
+
+            def _convert_token_to_id(self, token):
+                return self._vocab.get(token, 2)
+
+            def _convert_id_to_token(self, index):
+                return {value: key for key, value in self._vocab.items()}.get(index, "<unk>")
+
+        fast = runtime.TokenizersBackend(
+            tokenizer_object=Tokenizer(models.WordLevel({"a": 0}, unk_token="a")),
+            unk_token="a",
+        )
+        slow = SlowTokenizer()
+        assert "transformers" not in sys.modules
+
+        sys.meta_path.remove(blocker)
+        from transformers import PreTrainedTokenizerBase
+
+        assert isinstance(fast, PreTrainedTokenizerBase)
+        assert isinstance(slow, PreTrainedTokenizerBase)
+        assert issubclass(runtime.TokenizersBackend, PreTrainedTokenizerBase)
+        assert issubclass(runtime.PythonBackend, PreTrainedTokenizerBase)
+        assert fast.__class__ is type(fast)
+        assert slow.__class__ is type(slow)
+        assert runtime.PreTrainedTokenizerBase.__getattribute__ is object.__getattribute__
+        print("LATE_FRAMEWORK_BASE_OK")
+        """
+    )
+    assert result.returncode == 0 and "LATE_FRAMEWORK_BASE_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )

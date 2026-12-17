@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import warnings
 from collections import OrderedDict, UserDict
 from collections.abc import Callable, Collection, Mapping, Sequence, Sized
@@ -916,34 +917,110 @@ INIT_TOKENIZER_DOCSTRING = r"""
 """
 
 
-_COMPATIBLE_TOKENIZER_BASES: tuple[type, ...] = ()
+_FRAMEWORK_TOKENIZERS_MODULE = "transformers.tokenization_utils_base"
+_FRAMEWORK_TOKENIZERS_CLASS = "PreTrainedTokenizerBase"
+_FRAMEWORK_TOKENIZERS_COMPAT_INSTALLED = False
 
 
-def register_tokenizer_base_compat(*bases: type) -> None:
-    """Register framework tokenizer bases that package checks must also accept."""
-    global _COMPATIBLE_TOKENIZER_BASES
-    _COMPATIBLE_TOKENIZER_BASES = (*_COMPATIBLE_TOKENIZER_BASES, *bases)
+def _framework_tokenizer_base_class():
+    """Return the framework tokenizer base when Transformers is already loaded."""
+    module = sys.modules.get(_FRAMEWORK_TOKENIZERS_MODULE)
+    if module is None:
+        return None
+    candidate = getattr(module, _FRAMEWORK_TOKENIZERS_CLASS, None)
+    return candidate if isinstance(candidate, type) else None
+
+
+def _is_framework_tokenizer_class(candidate) -> bool:
+    return any(
+        base.__module__ == _FRAMEWORK_TOKENIZERS_MODULE and base.__name__ == _FRAMEWORK_TOKENIZERS_CLASS
+        for base in getattr(candidate, "__mro__", ())
+    )
+
+
+def _is_framework_tokenizer_instance(instance) -> bool:
+    return _is_framework_tokenizer_class(type(instance))
+
+
+def _tokenizer_compat_getattribute(self, name):
+    """Intercept ``__class__`` only until the framework base is installed."""
+    if name == "__class__":
+        cls = type(self)
+        if not _FRAMEWORK_TOKENIZERS_COMPAT_INSTALLED:
+            if ensure_framework_tokenizer_base():
+                return _transient_tokenizer_compat_class(cls)
+            framework_base = _framework_tokenizer_base_class()
+            if framework_base is not None:
+                return framework_base
+        return cls
+    return object.__getattribute__(self, name)
+
+
+_tokenizer_compat_getattribute._tokenizer_compat_only = True
+
+
+def ensure_framework_tokenizer_base() -> bool:
+    """Let framework ``isinstance``/``issubclass`` checks accept package tokenizers.
+
+    Framework code checks ``PreTrainedTokenizerBase`` with plain ``type``
+    semantics, which cannot be hooked from the package side. Once Transformers
+    is loaded, extend the package base with the framework base so package
+    tokenizers are real subclasses. This never imports Transformers itself.
+    """
+    global _FRAMEWORK_TOKENIZERS_COMPAT_INSTALLED
+    if _FRAMEWORK_TOKENIZERS_COMPAT_INSTALLED:
+        return True
+    framework_base = _framework_tokenizer_base_class()
+    if framework_base is None:
+        return False
+    package_base = globals().get("PreTrainedTokenizerBase")
+    if package_base is None:
+        return False
+    if not issubclass(package_base, framework_base):
+        try:
+            package_base.__bases__ = (*package_base.__bases__, framework_base)
+        except TypeError:
+            return False
+    _FRAMEWORK_TOKENIZERS_COMPAT_INSTALLED = True
+    if package_base.__dict__.get("__getattribute__") is _tokenizer_compat_getattribute:
+        delattr(package_base, "__getattribute__")
+    return True
+
+
+def _transient_tokenizer_compat_class(cls: type) -> type:
+    """Return a distinct subclass so an in-flight ``isinstance`` sees a new base."""
+    return type(cls)(
+        cls.__name__,
+        (cls,),
+        {
+            "__module__": cls.__module__,
+            "__qualname__": cls.__qualname__,
+            "__doc__": cls.__doc__,
+        },
+    )
 
 
 class _PreTrainedTokenizerBaseMeta(type):
     def __instancecheck__(cls, instance):
+        ensure_framework_tokenizer_base()
         if super().__instancecheck__(instance):
             return True
         checker = cls.__dict__.get("__compat_instance_check__")
         if checker is not None:
             return bool(checker(instance))
         if cls.__dict__.get("__compat_framework_base__"):
-            return bool(_COMPATIBLE_TOKENIZER_BASES) and isinstance(instance, _COMPATIBLE_TOKENIZER_BASES)
+            return _is_framework_tokenizer_instance(instance)
         return False
 
     def __subclasscheck__(cls, subclass):
+        ensure_framework_tokenizer_base()
         if super().__subclasscheck__(subclass):
             return True
         checker = cls.__dict__.get("__compat_subclass_check__")
         if checker is not None:
             return bool(checker(subclass))
         if cls.__dict__.get("__compat_framework_base__"):
-            return bool(_COMPATIBLE_TOKENIZER_BASES) and issubclass(subclass, _COMPATIBLE_TOKENIZER_BASES)
+            return _is_framework_tokenizer_class(subclass)
         return False
 
 
@@ -979,6 +1056,7 @@ class PreTrainedTokenizerBase(PushToHubMixin, metaclass=_PreTrainedTokenizerBase
     ]
 
     def __init__(self, **kwargs):
+        ensure_framework_tokenizer_base()
         self.init_inputs = ()
         for key in kwargs:
             if hasattr(self, key) and callable(getattr(self, key)):
@@ -3799,3 +3877,7 @@ def generate_merges(vocab, vocab_scores: dict[str, float] | None = None, skip_to
     merges = sorted(merges, key=lambda val: (val[2], len(val[0]), len(val[1])), reverse=reverse)
     merges = [(val[0], val[1]) for val in merges]
     return merges
+
+
+if not ensure_framework_tokenizer_base():
+    setattr(PreTrainedTokenizerBase, "__getattribute__", _tokenizer_compat_getattribute)
