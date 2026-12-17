@@ -13,13 +13,13 @@ import pytest
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
-from transformers import DynamicCache, StaticCache
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.internvl_chat import InternVLChatQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
 from gptqmodel.models.ports.internvl_chat.modeling_internvl_chat import InternVLChatModel, decoder_model_class
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 ARCHITECTURES = ["LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "Qwen3MoeForCausalLM", "Phi3ForCausalLM", "InternLM2ForCausalLM"]

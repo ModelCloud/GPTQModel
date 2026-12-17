@@ -11,11 +11,11 @@ import json
 
 import pytest
 import torch
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.instella import InstellaQModel
 from gptqmodel.models.ports.instella import InstellaConfig, InstellaForCausalLM, InstellaModel
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 def tiny_config(**overrides):

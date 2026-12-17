@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import save_file
-from transformers import LlamaConfig, PreTrainedModel
 
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import PreTrainedModel
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
     PROCESS_LOG_MODULE,

@@ -13,6 +13,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.moss import MossQModel
 from gptqmodel.models.ports.moss.configuration_moss import MossConfig
 from gptqmodel.models.ports.moss.modeling_moss import MossCache, MossForCausalLM
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.utils.hf import load_model_config
 
 
@@ -425,8 +426,6 @@ def test_moss_public_safetensors_failure_repair_retry(tmp_path, dtype):
 
 @torch.inference_mode()
 def test_moss_standard_aliases_full_rotary_context_boundary_and_cache_types():
-    from transformers.cache_utils import DynamicCache, StaticCache
-
     config = MossConfig(hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
                         max_position_embeddings=32, rotary_dim=None,
                         vocab_size=320, bos_token_id=256, eos_token_id=257)

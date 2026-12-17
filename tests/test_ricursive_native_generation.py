@@ -6,7 +6,8 @@
 import pytest
 import torch
 from ricursive_test_utils import make_model
-from transformers.cache_utils import DynamicCache, StaticCache
+
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 @pytest.fixture(scope="module")
