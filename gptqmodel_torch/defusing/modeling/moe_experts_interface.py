@@ -17,7 +17,11 @@ from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
 from gptqmodel_torch.defusing import DEBUG_ON
-from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG, PATCH
+from gptqmodel_torch.defusing.model_registry import (
+    MODEL_CONFIG,
+    PATCH,
+    normalize_module_class_path,
+)
 from gptqmodel_torch.defusing.modeling.runtime_defusion import _ExpertContainer, _install_compact_expert_repr
 from gptqmodel_torch.defusing.utils.common import (
     compile_module_name_filter,
@@ -240,7 +244,9 @@ def _model_experts_defuse_specs(model: nn.Module) -> list[dict]:
 
 def _module_class_path(module: nn.Module) -> str:
     """Return a stable import-style class path for matching model specs."""
-    return f"{module.__class__.__module__}.{module.__class__.__name__}"
+    return normalize_module_class_path(
+        f"{module.__class__.__module__}.{module.__class__.__name__}"
+    )
 
 
 def _matching_experts_defuse_spec(module: nn.Module, specs: list[dict]) -> dict | None:
@@ -249,7 +255,7 @@ def _matching_experts_defuse_spec(module: nn.Module, specs: list[dict]) -> dict 
     module_name = module.__class__.__name__
 
     for spec in specs:
-        target = spec.get("module_class")
+        target = normalize_module_class_path(spec.get("module_class"))
         if target in {module_path, module_name}:
             return spec
     return None
