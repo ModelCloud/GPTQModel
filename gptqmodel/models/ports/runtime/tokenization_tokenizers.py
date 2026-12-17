@@ -41,6 +41,13 @@ from .tokenization_base import (
     TextInput,
     generate_merges,
 )
+from .tokenization_integrations import (
+    MistralConverter,
+    convert_gguf_tokenizer,
+    get_gguf_tokenizer,
+    is_tekken_vocab_filename,
+    save_tekken_format,
+)
 
 
 logger = logging.get_logger(__name__)
@@ -56,12 +63,6 @@ ADDED_TOKENS_FILE = "added_tokens.json"
 
 # Some repos use a tiktoken-style tokenizer with an obvious name
 TIKTOKEN_LEGACY_NAME = "tiktoken.model"
-
-
-def _is_tekken_vocab_filename(path: str | os.PathLike) -> bool:
-    """Return whether the basename identifies a Mistral tekken vocabulary file."""
-    basename = os.path.basename(path)
-    return "tekken" in basename and basename.endswith(".json")
 
 
 INIT_TOKENIZER_DOCSTRING += """
@@ -204,9 +205,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
         merges = local_kwargs.get("merges")
 
         # Tekken converter (Mistral)
-        if isinstance(vocab_file, str) and os.path.isfile(vocab_file) and _is_tekken_vocab_filename(vocab_file):
-            from gptqmodel_torch.tokenization._framework import MistralConverter
-
+        if isinstance(vocab_file, str) and os.path.isfile(vocab_file) and is_tekken_vocab_filename(vocab_file):
             converter = MistralConverter(vocab_file)
             local_kwargs["tokenizer_object"] = converter.converted()
             return local_kwargs
@@ -405,8 +404,6 @@ class TokenizersBackend(PreTrainedTokenizerBase):
             # We have a serialization from tokenizers which let us directly build the backend
             fast_tokenizer = TokenizerFast.from_file(fast_tokenizer_file)
         elif gguf_file is not None:
-            from gptqmodel_torch.tokenization._framework import convert_gguf_tokenizer, get_gguf_tokenizer
-
             gguf_path = cached_file(kwargs.get("name_or_path", ""), gguf_file, **kwargs)
             architecture, tokenizer_dict, tokenizer_config = get_gguf_tokenizer(gguf_path)
             fast_tokenizer, additional_kwargs = convert_gguf_tokenizer(architecture, tokenizer_dict)
@@ -604,8 +601,6 @@ class TokenizersBackend(PreTrainedTokenizerBase):
             raise ValueError(f"Unknown save_format={save_format!r}. Supported values: 'hf', 'mistral'.")
 
         if save_format == "mistral":
-            from gptqmodel_torch.tokenization._framework import save_tekken_format
-
             # Snapshot timestamps before writing anything, so the freshly written tekken.json is
             # correctly detected as modified by `_upload_modified_files` below. `save_directory` may
             # not exist yet at this point (`save_tekken_format` creates it), hence the empty fallback.
