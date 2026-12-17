@@ -1283,7 +1283,7 @@ def _build_layerwise_assignment(
     tied_head_weight = None
     head_name = mod2name.get(head)
     if head_name is not None:
-        resolved_tie = lm_head_is_tied(model)
+        resolved_tie = lm_head_is_tied(model, head_name)
         if resolved_tie is None:
             resolved_tie = word_embeddings_tied(getattr(model, "config", None))
         tie_cfg = bool(resolved_tie)
