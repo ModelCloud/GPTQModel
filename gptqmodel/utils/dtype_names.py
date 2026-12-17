@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Canonical short names for torch dtypes."""
+"""Compatibility shim for the leaf implementation."""
 
-from __future__ import annotations
-
-import torch
+from gptqmodel_torch import dtype_names as _impl
 
 
-def dtype_name(dtype: torch.dtype) -> str:
-    return str(dtype).removeprefix("torch.")
+globals().update({name: value for name, value in vars(_impl).items() if not name.startswith("__") or name == "__all__"})
+
+
+def __getattr__(name):
+    return getattr(_impl, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))

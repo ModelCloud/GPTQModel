@@ -7,16 +7,14 @@
 from tokenizers import Tokenizer, decoders, pre_tokenizers, processors
 from tokenizers.models import BPE
 
-from gptqmodel.models.ports.runtime import (
+from ..runtime.generic import PaddingStrategy, TensorType, TruncationStrategy
+from ..runtime.tokenization import (
     AddedToken,
     BatchEncoding,
     EncodedInput,
-    PaddingStrategy,
     PreTokenizedInput,
-    TensorType,
     TextInput,
     TextInputPair,
-    TruncationStrategy,
 )
 
 from ._framework import TokenizersBackend

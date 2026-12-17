@@ -7,13 +7,9 @@
 from tokenizers import Regex, Tokenizer, decoders, normalizers, pre_tokenizers, processors
 from tokenizers.models import BPE
 
-from gptqmodel.models.ports.runtime import (
-    BatchEncoding,
-    PaddingStrategy,
-    PreTokenizedInput,
-    TextInput,
-)
-from gptqmodel.models.ports.runtime.logging import get_logger
+from ..runtime.generic import PaddingStrategy
+from ..runtime.logging import get_logger
+from ..runtime.tokenization import BatchEncoding, PreTokenizedInput, TextInput
 
 from ._framework import TokenizersBackend
 

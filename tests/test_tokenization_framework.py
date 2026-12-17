@@ -40,6 +40,20 @@ def test_framework_seam_routes_auto_classes_through_package():
     assert _framework.AutoConfig is PackageAutoConfig
 
 
+def test_tokenizer_register_for_auto_class_validates_package_auto_classes():
+    from gptqmodel_torch.runtime.tokenization import PreTrainedTokenizerBase
+
+    class Registered(PreTrainedTokenizerBase):
+        pass
+
+    Registered.register_for_auto_class()
+    assert Registered._auto_class == "AutoTokenizer"
+    Registered.register_for_auto_class("AutoConfig")
+    assert Registered._auto_class == "AutoConfig"
+    with pytest.raises(ValueError, match="not a valid auto class"):
+        Registered.register_for_auto_class("NotAnAutoClass")
+
+
 def test_framework_seam_routes_converters_through_package():
     from gptqmodel.models.ports.runtime import tokenization_converters
 

@@ -1,9 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Response parsing: convert model-emitted text into the assistant-message
-dict used by chat templates, driven by a declarative `response_template` spec."""
+"""Compatibility shim for the leaf implementation."""
 
-from .response_parser import ResponseParser, parse_response
+import gptqmodel_torch.runtime.chat_parsing as _impl
 
 
-__all__ = ["ResponseParser", "parse_response"]
+globals().update({name: value for name, value in vars(_impl).items() if not name.startswith("__") or name == "__all__"})
+
+
+def __getattr__(name):
+    return getattr(_impl, name)
+
+
+def __dir__():
+    return sorted(set(globals()) | set(dir(_impl)))

@@ -17,7 +17,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 def build_wheel(destination):
     destination = Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=True)
-    version = runpy.run_path(str(_ROOT / "gptqmodel" / "version.py"))["__version__"]
+    version = runpy.run_path(str(_ROOT / "gptqmodel_torch" / "version.py"))["__version__"]
     with TemporaryDirectory() as temp:
         stage = Path(temp)
         package = _ROOT / "gptqmodel_torch"

@@ -14,7 +14,7 @@ from tokenizers import AddedToken
 
 
 def _configure_sentencepiece_backend(extractor, options):
-    from gptqmodel.models.ports.runtime.tokenization_converters import SpmConverter
+    from gptqmodel_torch.runtime.tokenization_converters import SpmConverter
 
     vocab = options.pop("vocab", None)
     options.pop("merges", None)
@@ -46,7 +46,7 @@ def _configure_sentencepiece_backend(extractor, options):
 
 
 def _sentencepiece(cls, filename, options):
-    from gptqmodel.models.ports.runtime.tokenization_converters import (
+    from gptqmodel_torch.runtime.tokenization_converters import (
         SLOW_TO_FAST_CONVERTERS,
         SentencePieceExtractor,
     )
@@ -70,7 +70,7 @@ def _sentencepiece(cls, filename, options):
 
 
 def _rank_file(cls, filename, options):
-    from gptqmodel.models.ports.runtime.tokenization_converters import TikTokenConverter
+    from gptqmodel_torch.runtime.tokenization_converters import TikTokenConverter
 
     from .engines.tiktoken import load_tiktoken_bpe
 
@@ -137,17 +137,42 @@ def load_provider(provider, path, *inputs, **kwargs):
     return _adopt_owned_provider(provider.from_pretrained(path, *inputs, **kwargs))
 
 
+_OWNED_PROVIDERS = {}
+
+
+def register_owned_providers(providers):
+    """Register vendored provider -> owned saved-graph subclass mappings."""
+
+    _OWNED_PROVIDERS.update(providers)
+
+
 def _adopt_owned_provider(tokenizer):
     """Swap a vendored Rust provider for its saved-graph-enabled subclass."""
 
-    try:
-        from gptqmodel.models.ports.owned_serialized_providers import OWNED_PROVIDERS
-    except ImportError:
-        return tokenizer
-    owned = OWNED_PROVIDERS.get(type(tokenizer))
+    owned = _OWNED_PROVIDERS.get(type(tokenizer))
     if owned is None:
         return tokenizer
     # The subclass only adds an ``encode`` override, so replacing the class
     # keeps the initialized Rust backend and every provider attribute.
     object.__setattr__(tokenizer, "__class__", owned)
     return tokenizer
+
+
+def get_tokenizer_config(model_id_or_path, **kwargs):
+    """Return the checkpoint's ``tokenizer_config.json`` (``{}`` when absent)."""
+
+    import json
+
+    from .util import _tokenizer_file
+
+    selection = {
+        key: kwargs[key]
+        for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only")
+        if key in kwargs
+    }
+    path = _tokenizer_file(model_id_or_path, "tokenizer_config.json", **selection)
+    if path is None:
+        return {}
+    with open(path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+    return payload if isinstance(payload, dict) else {}
