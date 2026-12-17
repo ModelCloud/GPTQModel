@@ -272,6 +272,8 @@ from transformers.cache_utils import Cache  # noqa: E402
 from transformers.configuration_utils import PreTrainedConfig  # noqa: E402
 from transformers.utils import ModelOutput  # noqa: E402
 
+from gptqmodel.models.ports.runtime import Cache as RuntimeCache  # noqa: E402
+
 
 FORWARD_VARIANTS = {
     "default": {},
@@ -302,7 +304,7 @@ RECURRENT_TOLERANCE = {
     "longcat_flash": 5e-6, "nemotron_h": 5e-6, "nemotron_h_omni": 5e-6,
     "nemotron_h_puzzle": 5e-6, "zamba": 5e-6, "zamba2": 5e-6,
     # Grouped-expert and diffusion reductions also reorder partial sums.
-    "ernie4_5_vl_moe": 2e-6, "diffusion_gemma": 1e-5,
+    "ernie4_5_vl_moe": 2e-6, "mixtral": 2e-6, "diffusion_gemma": 1e-5,
 }
 
 CLASSIFICATION_SUFFIXES = ("ForSequenceClassification", "ForImageClassification", "ForAudioClassification", "ForMultipleChoice")
@@ -325,7 +327,9 @@ def _assert_same(want, got, where, depth=0, atol=None):
     if want is None or isinstance(want, (bool, int, float, str, torch.dtype, torch.device)):
         assert type(got) is type(want) and got == want, f"{where}: {got!r} != {want!r}"
         return
-    if type(got).__name__ != type(want).__name__ and not (isinstance(want, Cache) and isinstance(got, Cache)):
+    if type(got).__name__ != type(want).__name__ and not (
+        isinstance(want, (Cache, RuntimeCache)) and isinstance(got, (Cache, RuntimeCache))
+    ):
         raise AssertionError(f"{where}: {type(got).__name__} != {type(want).__name__}")
     if isinstance(want, ModelOutput):
         assert list(got.keys()) == list(want.keys()), f"{where}: keys {list(got.keys())} != {list(want.keys())}"
@@ -339,7 +343,7 @@ def _assert_same(want, got, where, depth=0, atol=None):
         assert list(got) == list(want), f"{where}: keys differ"
         for key in want:
             _assert_same(want[key], got[key], f"{where}[{key!r}]", depth + 1, atol)
-    elif isinstance(want, Cache) or hasattr(want, "__dict__"):
+    elif isinstance(want, (Cache, RuntimeCache)) or hasattr(want, "__dict__"):
         # Caches (framework or family-vendored hybrid caches) and their layers: compare state.
         want_vars = {k: v for k, v in vars(want).items() if not isinstance(v, (PreTrainedConfig, torch.nn.Module)) and not callable(v)}
         got_vars = {k: v for k, v in vars(got).items() if not isinstance(v, (PreTrainedConfig, torch.nn.Module)) and not callable(v)}
@@ -662,7 +666,19 @@ def assert_variants_match(native, vendored, name, inputs, *, atol=None):
             keep_mask = True
             if "attention_mask" in inputs and not getattr(config, "is_encoder_decoder", False):
                 probe = _next_steps(inputs, prefill(native), config, cache_key)
-                keep_mask = probe is None or _run(native, "forward", probe)[1] is None
+                probe_output, probe_error = _run(native, "forward", probe) if probe is not None else (None, None)
+                keep_mask = probe_error is None
+                if keep_mask and isinstance(probe_output, ModelOutput):
+                    # FalconMamba 5.26 multiplies a singleton step by the full
+                    # mask instead of its active positions, returning
+                    # mask-length hidden states or logits. Compare the
+                    # mask-free cached step in that case.
+                    step_length = probe["input_ids"].shape[1]
+                    for key in ("last_hidden_state", "logits"):
+                        value = probe_output.get(key)
+                        if isinstance(value, torch.Tensor) and value.dim() == 3 and value.shape[1] != step_length:
+                            keep_mask = False
+                            break
             native_step = _next_steps(inputs, prefill(native), config, cache_key, keep_mask)
             if native_step is None:
                 check.unsupported[f"{name}/cached_step"] = "no text input to continue"
