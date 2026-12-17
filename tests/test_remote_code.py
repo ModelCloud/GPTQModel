@@ -84,6 +84,12 @@ def test_parse_class_reference_handles_repo_and_revision():
     assert reference.code_revision is None
 
 
+def test_dynamic_module_namespace_stays_compatible_with_transformers():
+    # The directory and import prefix are part of Transformers' dynamic-module
+    # cache ABI; changing them splits sys.modules identity and orphans caches.
+    assert remote_code._DYNAMIC_MODULE_NAME == "transformers_modules"
+
+
 @pytest.mark.parametrize(
     "class_reference",
     ["", "NoDot", "modeling.", ".FixtureModel", "a--b--modeling.FixtureModel", "../modeling.FixtureModel"],
@@ -115,6 +121,7 @@ def test_local_module_loads_relative_imports_and_reuses_cache(
 
     assert first is second
     assert first.value == 42
+    assert first.__module__.startswith("transformers_modules.")
     assert marker.read_text(encoding="utf-8") == "x"
     assert list(
         (isolated_dynamic_modules / "transformers_modules").rglob("modeling_fixture.py")
