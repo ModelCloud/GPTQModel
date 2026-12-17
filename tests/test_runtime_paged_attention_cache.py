@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Focused tests for the package-owned paged-attention cache."""
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -176,6 +178,27 @@ def test_isinstance_compatibility_with_framework_paged_cache():
     assert isinstance(package_cache, PagedAttentionCache)
     assert issubclass(FrameworkPagedAttentionCache, PagedAttentionCache)
     assert isinstance(framework_cache, PagedAttentionCache)
+    # Package instances satisfy framework checks through the __class__ adapter.
+    assert isinstance(package_cache, FrameworkPagedAttentionCache)
+
+
+def test_paged_attention_cache_module_does_not_import_transformers():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "gptqmodel"
+        / "models"
+        / "ports"
+        / "runtime"
+        / "paged_attention_cache.py"
+    )
+    tree = ast.parse(path.read_text())
+    imports = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.append(node.module)
+    assert not [name for name in imports if name == "transformers" or name.startswith("transformers.")]
 
 
 @pytest.mark.parametrize("framework_instance", [False, True])

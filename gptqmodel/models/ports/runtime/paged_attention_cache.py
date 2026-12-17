@@ -8,8 +8,8 @@ Copyright The HuggingFace Team).
 
 The package owns :class:`PagedAttentionCache` and its allocators. Framework
 continuous-batching entry points still construct the framework class, so
-``PagedAttentionCache`` uses a compatibility metaclass that recognizes the
-framework class by name/module in ``isinstance`` and ``issubclass`` checks.
+``PagedAttentionCache`` uses :mod:`runtime.framework_compat` to interoperate
+with the framework class in both directions without importing Transformers.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ import pcre
 import torch
 
 from .configuration import PreTrainedConfig
+from .framework_compat import FrameworkCompat, FrameworkCompatMeta
 from .generation_config import ContinuousBatchingConfig
 from .generic import is_flash_attention_requested
 from .import_utils import is_torch_distributed_available, is_torch_xpu_available
@@ -47,26 +48,6 @@ else:
 
 
 logger = get_logger(__name__)
-
-_FRAMEWORK_PAGED_CACHE_MODULE = "transformers.generation.continuous_batching.cache"
-
-
-def _is_framework_paged_cache_class(candidate, package_cls) -> bool:
-    for base in getattr(candidate, "__mro__", ()):
-        if base.__name__ == package_cls.__name__ and base.__module__ == _FRAMEWORK_PAGED_CACHE_MODULE:
-            return True
-    return False
-
-
-class _PagedAttentionCacheCompatMeta(type):
-    """Accept framework paged-cache instances where the package class is expected."""
-
-    def __instancecheck__(cls, instance):
-        return super().__instancecheck__(instance) or _is_framework_paged_cache_class(type(instance), cls)
-
-    def __subclasscheck__(cls, subclass):
-        return super().__subclasscheck__(subclass) or _is_framework_paged_cache_class(subclass, cls)
-
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -1226,8 +1207,10 @@ def group_layers_by_attn_type(config: PreTrainedConfig) -> dict[str, list[int]]:
     return layer_counts
 
 
-class PagedAttentionCache(metaclass=_PagedAttentionCacheCompatMeta):
+class PagedAttentionCache(FrameworkCompat, metaclass=FrameworkCompatMeta):
     """High-level manager for the cache used by continuous batching."""
+
+    __framework_module__ = "transformers.generation.continuous_batching.cache"
 
     def __init__(
         self,

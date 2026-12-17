@@ -4,9 +4,10 @@
 
 The cache classes are package-owned in ``runtime.cache`` with a compatibility
 metaclass and ``__class__`` adapter so both directions satisfy ``isinstance``.
-The decode loop is package-owned in ``runtime.generation_mixin``, with a
-compatibility metaclass that recognizes framework ``GenerationMixin`` classes.
-``PagedAttentionCache`` is package-owned in ``runtime.paged_attention_cache``.
+The decode loop is package-owned in ``runtime.generation_mixin``, with the
+shared ``runtime.framework_compat`` metaclass and ``__class__`` adapter that
+interoperate with framework ``GenerationMixin`` classes. ``PagedAttentionCache``
+is package-owned in ``runtime.paged_attention_cache`` with the same contract.
 The generation-mode enum, cache-implementation constants, logits processors,
 stopping criteria and streamers are package-owned in
 ``runtime.generation_primitives``, and the generate output dataclasses in
@@ -104,6 +105,7 @@ def test_paged_attention_cache_is_package_owned_and_framework_compatible():
     assert generation.PagedAttentionCache is not FrameworkPagedAttentionCache
     assert issubclass(FrameworkPagedAttentionCache, generation.PagedAttentionCache)
     assert isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttentionCache)
+    assert isinstance(object.__new__(generation.PagedAttentionCache), FrameworkPagedAttentionCache)
 
 
 def test_generation_mixin_is_package_owned_and_framework_compatible():
@@ -113,6 +115,7 @@ def test_generation_mixin_is_package_owned_and_framework_compatible():
     assert generation.GenerationMixin is not FrameworkGenerationMixin
     assert issubclass(FrameworkGenerationMixin, generation.GenerationMixin)
     assert isinstance(FrameworkGenerationMixin(), generation.GenerationMixin)
+    assert isinstance(generation.GenerationMixin(), FrameworkGenerationMixin)
     # The mixin's cache factory must produce an instance our seam's Cache accepts.
     assert issubclass(cache.DynamicCache, cache.Cache)
     assert isinstance(transformers.cache_utils.DynamicCache(), cache.DynamicCache)
