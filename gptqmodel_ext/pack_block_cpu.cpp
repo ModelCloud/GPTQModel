@@ -40,13 +40,15 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
     at::Tensor weight_f = weight.contiguous().to(at::kFloat);
     at::Tensor scales_f = scales.contiguous().to(at::kFloat);
     at::Tensor zeros_i32 = zeros.contiguous().to(at::kInt);
-    at::Tensor g_idx_i32 = g_idx.contiguous().to(at::kInt);
+    // Keep group indices wide until after bounds validation. Narrowing int64
+    // values first wraps large or negative indices into valid groups.
+    at::Tensor g_idx_i64 = g_idx.contiguous().to(at::kLong);
 
     at::Tensor scale_zeros = zeros_i32.to(at::kFloat) * scales_f;
 
     const int64_t out_features = weight_f.size(0);
     const int64_t in_features = weight_f.size(1);
-    TORCH_CHECK(g_idx_i32.size(0) == in_features, "g_idx length mismatch");
+    TORCH_CHECK(g_idx_i64.size(0) == in_features, "g_idx length mismatch");
     TORCH_CHECK(in_features % word_bits == 0, "in_features must be divisible by word_bits");
     TORCH_CHECK(
         out_features % word_bits == 0,
@@ -82,7 +84,7 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
     const float* weight_ptr = weight_f.const_data_ptr<float>();
     const float* scales_ptr = scales_f.const_data_ptr<float>();
     const float* scale_zeros_ptr = scale_zeros.const_data_ptr<float>();
-    const int32_t* gidx_ptr = g_idx_i32.const_data_ptr<int32_t>();
+    const int64_t* gidx_ptr = g_idx_i64.const_data_ptr<int64_t>();
     int32_t* qweight_ptr = qweight.data_ptr<int32_t>();
 
     const int64_t out_stride = in_features;
@@ -111,10 +113,10 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
             for (int out = 0; out < out_features; ++out) {
                 for (int lane = 0; lane < word_bits; ++lane) {
                     const int64_t input_idx = base_input + lane;
-                    const int32_t raw_group = gidx_ptr[input_idx];
-                    int32_t group = raw_group;
+                    const int64_t raw_group = gidx_ptr[input_idx];
+                    int64_t group = raw_group;
                     if (group < 0) {
-                        group += static_cast<int32_t>(groups);
+                        group += groups;
                     }
                     TORCH_CHECK(
                         group >= 0 && group < groups,
