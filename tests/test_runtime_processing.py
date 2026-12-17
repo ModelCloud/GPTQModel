@@ -322,3 +322,46 @@ def test_processor_call_handles_multimodal_inputs():
     assert result["pixel_values"] == images
     assert len(result["input_ids"]) == 1
     assert result["attention_mask"] == [[1] * len(result["input_ids"][0])]
+
+
+def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.native.auto import NativeProcessor
+
+    class TinyImageProcessor(ImageProcessingMixin):
+        model_input_names = ["pixel_values"]
+        valid_kwargs = ImagesKwargs
+
+    class TinyProcessor(ProcessorMixin):
+        def __init__(self, image_processor=None, chat_template=None):
+            super().__init__(image_processor, chat_template=chat_template)
+
+    class TinyConfig:
+        model_type = "tiny"
+
+    TinyImageProcessor().save_pretrained(tmp_path)
+    config = TinyConfig()
+    captured = {}
+
+    def fake_sub_processor_class(
+        native_cls, processor_cls, attribute, path, *, model_type, config=None, backend=None, **kwargs
+    ):
+        captured.update(
+            processor_cls=processor_cls,
+            attribute=attribute,
+            model_type=model_type,
+            config=config,
+            backend=backend,
+            kwargs=kwargs,
+        )
+        return TinyImageProcessor
+
+    monkeypatch.setattr(NativeProcessor, "sub_processor_class", classmethod(fake_sub_processor_class))
+    processor = TinyProcessor.from_pretrained(tmp_path, config=config, backend="pil", model_type="tiny")
+
+    assert isinstance(processor.image_processor, TinyImageProcessor)
+    assert captured["processor_cls"] is TinyProcessor
+    assert captured["attribute"] == "image_processor"
+    assert captured["model_type"] == "tiny"
+    assert captured["config"] is config
+    assert captured["backend"] == "pil"
+    assert not {"config", "backend", "model_type"}.intersection(captured["kwargs"])
