@@ -9,11 +9,10 @@ from pathlib import Path
 import pytest
 import torch
 import torch.nn.functional as F
-from transformers import GenerationConfig
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.definitions.xverse import XverseQModel
+from gptqmodel.models.ports.runtime import DynamicCache, GenerationConfig, StaticCache
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM, XverseTokenizer
 from gptqmodel.models.ports.xverse.modeling_xverse import XverseRMSNorm
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear

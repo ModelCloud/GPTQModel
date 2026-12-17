@@ -6,8 +6,8 @@
 import os
 
 import pytest
-from transformers import GenerationConfig
 
+from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.models.writer import _remove_weight_files, _save_live_generation_config
 
 

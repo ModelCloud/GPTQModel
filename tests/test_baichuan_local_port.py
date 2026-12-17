@@ -8,7 +8,6 @@ import math
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import StaticCache
 
 from gptqmodel.models.definitions.baichuan import BaiChuanQModel
 from gptqmodel.models.local import LocalModelLoader, local_model_loader
@@ -18,6 +17,7 @@ from gptqmodel.models.ports.baichuan.modeling_baichuan import (
     BaichuanForCausalLM,
     NormHead,
 )
+from gptqmodel.models.ports.runtime import StaticCache
 from gptqmodel.utils.hf import load_model_config
 
 

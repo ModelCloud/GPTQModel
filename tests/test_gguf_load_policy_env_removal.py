@@ -23,6 +23,7 @@ import torch
 
 import gptqmodel
 from gptqmodel.models import loader
+from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.utils import internal_gguf
 from gptqmodel.utils.kernel import KernelConfig, get_kernel_config, reset_kernel_config
 
@@ -213,8 +214,6 @@ def test_retired_gguf_env_vars_warn_and_have_no_effect(monkeypatch):
 
 def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, monkeypatch):
     """Same call, same checkpoint: the option, not the environment, decides."""
-
-    from transformers import GenerationConfig
 
     from gptqmodel.utils.hf import INTERNAL_HF_GGUF_FILE_KWARG
 

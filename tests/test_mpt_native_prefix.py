@@ -3,10 +3,10 @@
 
 import pytest
 import torch
-from transformers.cache_utils import StaticCache
 
 from gptqmodel.models.ports.native.mpt.configuration_mpt import MptConfig
 from gptqmodel.models.ports.native.mpt.modeling_mpt import MptForCausalLM
+from gptqmodel.models.ports.runtime import StaticCache
 
 
 @pytest.mark.parametrize("static", [False, True])
