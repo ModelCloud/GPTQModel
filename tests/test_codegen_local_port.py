@@ -32,8 +32,8 @@ CONFIGS = json.loads((Path(__file__).parent / "fixtures/ports/codegen/upstream_c
 def published_key(name):
     """Map a canonical runtime key to the published CodeGen checkpoint key."""
     return (
-        name.replace(".attn.qkv.", ".attn.qkv_proj.")
-        .replace(".attn.out.", ".attn.out_proj.")
+        name.replace(".self_attn.fused_qkv.", ".attn.qkv_proj.")
+        .replace(".self_attn.out.", ".attn.out_proj.")
         .replace(".mlp.up.", ".mlp.fc_in.")
         .replace(".mlp.down.", ".mlp.fc_out.")
         .replace(".input_layernorm.", ".ln_1.")
@@ -71,7 +71,7 @@ def oracle_logits(model, ids, partitions, attention_mask=None):
 
     for block in model.transformer.h:
         norm = block.input_layernorm(hidden)
-        fused = torch.nn.functional.linear(norm, block.attn.qkv.weight)
+        fused = torch.nn.functional.linear(norm, block.self_attn.fused_qkv.weight)
         q, v, k = [], [], []
         heads_per_partition = cfg.n_head // partitions
         for head in range(cfg.n_head):
@@ -92,7 +92,7 @@ def oracle_logits(model, ids, partitions, attention_mask=None):
             else:
                 scores = scores.masked_fill(~attention_mask[:, None, None, :].bool(), torch.finfo(scores.dtype).min)
         values = scores.softmax(-1).to(v.dtype) @ v
-        attention = torch.nn.functional.linear(values.transpose(1, 2).reshape(hidden.shape), block.attn.out.weight)
+        attention = torch.nn.functional.linear(values.transpose(1, 2).reshape(hidden.shape), block.self_attn.out.weight)
         mlp = torch.nn.functional.linear(norm, block.mlp.up.weight, block.mlp.up.bias)
         mlp = .5 * mlp * (1 + torch.tanh(math.sqrt(2 / math.pi) * (mlp + .044715 * mlp.pow(3))))
         mlp = torch.nn.functional.linear(mlp, block.mlp.down.weight, block.mlp.down.bias)

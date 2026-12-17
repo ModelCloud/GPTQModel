@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 from huggingface_hub import hf_hub_download
+from native_parity_naming import align_state
 from safetensors.torch import save_file
 from transformers import AutoConfig, AutoTokenizer
 from transformers.models.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config as NativeDeepseekV3Config
@@ -137,9 +138,10 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
     model.eval()
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
-    assert set(model.state_dict()) == set(reference.state_dict())
-    for key, tensor in model.state_dict().items():
-        torch.testing.assert_close(tensor, reference.state_dict()[key], rtol=0, atol=0)
+    pairs, missing, unexpected = align_state(reference.state_dict(), model.state_dict())
+    assert not missing and not unexpected
+    for source, target in pairs.items():
+        torch.testing.assert_close(model.state_dict()[target], reference.state_dict()[source], rtol=0, atol=0)
     ids = torch.tensor([[1, 4, 5, 7, 3], [1, 8, 4, 6, 9]])
     with torch.inference_mode():
         expected = reference(ids, use_cache=False).logits
@@ -158,7 +160,8 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
         torch.testing.assert_close(model(altered).logits[:, :-1], expected[:, :-1], rtol=1e-5, atol=1e-6)
     # Normal production conversion must expose all original checkpoint expert owners for both aliases.
     assert _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
-    assert set(model.state_dict()) == set(checkpoint_state_dict(reference))
+    pairs, missing, unexpected = align_state(checkpoint_state_dict(reference), model.state_dict())
+    assert not missing and not unexpected
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     saved = tmp_path / "saved"
@@ -299,7 +302,7 @@ def test_kimi_full_group_routing_matches_published_score_rule(tmp_path, n_group)
     poison_checkpoint(tmp_path, tiny_payload("kimi_k2", n_group=n_group, topk_group=n_group))
     config = load_model_config(tmp_path)
     model = DeepSeekV3QModel.loader.from_config(config).eval()
-    gate = model.model.layers[1].mlp.gate
+    gate = model.model.layers[1].mlp.router
     x = torch.linspace(-1.2, 2.4, 3 * config.hidden_size).reshape(1, 3, -1)
     with torch.no_grad():
         gate.weight.copy_(torch.linspace(-2, 1, gate.weight.numel()).reshape_as(gate.weight))

@@ -376,7 +376,7 @@ def _tensor_source(name: str, tensor: torch.Tensor) -> TensorSource:
 
 def _build_writer_with_out_of_model_file(model_local_path, out_of_model_tensor_files=None):
     class _Base:
-        pass
+        lm_head = "lm_head"
 
     _Base.out_of_model_tensors = out_of_model_tensor_files or []
 

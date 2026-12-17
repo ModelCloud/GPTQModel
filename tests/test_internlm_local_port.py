@@ -58,7 +58,7 @@ def _upstream_computation(weights, config, tokens, positions, padding=None, past
     modeling_internlm.py, Apache-2.0, InternLM/HuggingFace teams.
     """
     batch, length = tokens.shape
-    hidden = F.embedding(tokens, weights["model.embed_tokens.weight"])
+    hidden = F.embedding(tokens, weights["model.token_embedding.weight"])
     heads, dim = config.num_attention_heads, config.hidden_size // config.num_attention_heads
     cache = []
 
@@ -82,7 +82,7 @@ def _upstream_computation(weights, config, tokens, positions, padding=None, past
         prefix = f"model.layers.{index}."
         normalized = norm(hidden, prefix + "input_layernorm.weight")
         q, k, v = [linear(normalized, prefix + "self_attn." + name).reshape(batch, length, heads, dim).transpose(1, 2)
-                   for name in ("q_proj", "k_proj", "v_proj")]
+                   for name in ("q", "k", "v")]
         full_positions = positions.expand(batch, -1)
         if past is not None:
             old_k, old_v, old_positions = past[index]
@@ -104,10 +104,10 @@ def _upstream_computation(weights, config, tokens, positions, padding=None, past
             allowed = allowed & padding[:, None, None, :].bool()
         scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
         attended = torch.matmul(scores.float().softmax(-1).to(q.dtype), v)
-        hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.o_proj")
+        hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.out")
         normalized = norm(hidden, prefix + "post_attention_layernorm.weight")
-        activated = F.silu(linear(normalized, prefix + "mlp.gate_proj")) * linear(normalized, prefix + "mlp.up_proj")
-        hidden = hidden + linear(activated, prefix + "mlp.down_proj")
+        activated = F.silu(linear(normalized, prefix + "mlp.gate")) * linear(normalized, prefix + "mlp.up")
+        hidden = hidden + linear(activated, prefix + "mlp.down")
     return linear(norm(hidden, "model.norm.weight"), "lm_head").float(), cache
 
 
@@ -289,10 +289,10 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 14
     # Every decoder layer searched and folded all four Llama-style scale groups.
     assert applied == 2 * [
-        ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-        ("self_attn.v_proj", ("self_attn.o_proj",)),
-        ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-        ("mlp.up_proj", ("mlp.down_proj",)),
+        ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+        ("self_attn.v", ("self_attn.out",)),
+        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("mlp.up", ("mlp.down",)),
     ]
     with torch.inference_mode():
         expected = wrapper.model(**calibration[0], use_cache=False).logits
