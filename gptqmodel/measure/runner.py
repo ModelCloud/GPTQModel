@@ -185,7 +185,9 @@ def _drop_padding(input_ids: torch.Tensor, attention_mask: Any) -> torch.Tensor:
     if torch.is_tensor(attention_mask):
         mask = attention_mask.reshape(-1)
     elif isinstance(attention_mask, (list, tuple)):
-        mask = torch.tensor([int(value) for value in attention_mask], dtype=torch.bool)
+        mask = torch.as_tensor(
+            attention_mask, dtype=torch.bool, device=input_ids.device
+        ).reshape(-1)
     else:
         raise ValueError(
             "measurement dataset mapping row `attention_mask` must be a tensor or "
