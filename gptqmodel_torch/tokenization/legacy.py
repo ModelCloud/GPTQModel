@@ -17,6 +17,10 @@ _PROVIDERS = {
     "deberta": ("legacy_deberta", "DebertaTokenizer", "vocab.json"),
     "deberta-v2": ("legacy_deberta", "DebertaV2Tokenizer", "spm.model"),
     "mpnet": ("legacy_mpnet", "MPNetTokenizer", "vocab.txt"),
+    "mobilebert": ("legacy_mobilebert", "MobileBertTokenizer", "vocab.txt"),
+    "markuplm": ("legacy_markuplm", "MarkupLMTokenizer", "vocab.json"),
+    "splinter": ("legacy_splinter", "SplinterTokenizer", "vocab.txt"),
+    "tipsv2": ("legacy_tipsv2", "Tipsv2Tokenizer", "tokenizer.model"),
     "bert-generation": ("legacy_bert", "BertGenerationTokenizer", "spiece.model"),
     "big_bird": ("legacy_bert", "BigBirdTokenizer", "spiece.model"),
     "ctrl": ("legacy_bpe", "CTRLTokenizer", "merges.txt"),
@@ -89,6 +93,10 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_deberta",
     "legacy_bert",
     "legacy_mpnet",
+    "legacy_markuplm",
+    "legacy_mobilebert",
+    "legacy_splinter",
+    "legacy_tipsv2",
     "legacy_xlm_roberta",
     "legacy_camembert",
     "legacy_mbart",
@@ -155,7 +163,7 @@ def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
             entry
             and entry[1] == "BertTokenizer"
             and model_type is not None
-            and model_type not in {"bert", "electra", "ernie"}
+            and model_type not in {"bert", "electra", "ernie", "mobilebert"}
         ):
             return None
     else:
