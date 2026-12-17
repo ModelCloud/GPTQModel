@@ -479,8 +479,8 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
     assert len(features) == len(linears) == 6
     groups = wrapper.awq_get_modules_for_scaling(layer, features, {})
     assert [(n["prev_op"], n["layers"]) for n in groups] == [
-        (layer.attention_layernorm, [layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj]),
-        (layer.feedforward_layernorm, [layer.mlp.up_proj]),
+        (layer.attention_layernorm, [layer.self_attn.q, layer.self_attn.k, layer.self_attn.v]),
+        (layer.feedforward_layernorm, [layer.mlp.up]),
     ]
     processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=8),
                              calibration=CalibrationConfig(), gptq_model=wrapper, model=model,
