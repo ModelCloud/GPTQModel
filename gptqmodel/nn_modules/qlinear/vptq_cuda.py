@@ -30,14 +30,29 @@ def _vptq_cuda_fused_max_rows(module: VPTQLinear) -> int:
     if module.in_features != 4096 or module.enable_outlier:
         return _VPTQ_CUDA_FUSED_MAX_ROWS
     centroids = module.centroids.weight
-    if centroids.dtype != torch.float16 or cuda_capability(centroids.device) not in ((8, 9), (12, 0)):
+    if centroids.dtype != torch.float16:
         return _VPTQ_CUDA_FUSED_MAX_ROWS
-    if module.vector_len == 4 and 1024 <= module.out_features <= 4096:
-        # The vec4 kernel reconstructs each code once for four output rows.
-        return 8
-    if module.vector_len == 8 and module.out_features == 4096:
-        # The generic kernel reconstructs codes separately for each output row.
-        return 3
+    capability = cuda_capability(centroids.device)
+    out_features = module.out_features
+    if capability == (8, 9) and 1024 <= out_features <= 4096:
+        # The vec4 kernel reconstructs each code once for four output rows;
+        # the generic kernel repeats the reconstruction for every output row.
+        if module.vector_len == 4:
+            if out_features <= 1024:
+                return 8
+            if out_features <= 2304:
+                return 6
+            return 5
+        if out_features <= 1280:
+            return 2
+        return 1
+    if capability == (12, 0):
+        # Prior SM 12.0 measurements; not re-measured after the dense path
+        # stopped waiting on host validation.
+        if module.vector_len == 4 and 1024 <= out_features <= 4096:
+            return 8
+        if module.vector_len == 8 and out_features == 4096:
+            return 3
     return _VPTQ_CUDA_FUSED_MAX_ROWS
 
 
