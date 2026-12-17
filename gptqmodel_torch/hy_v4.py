@@ -179,6 +179,8 @@ class _HyV4Layer(_IndexedLayer):
 
 
 def _checkpoint_name(name):
+    if name.startswith("model.embed_tokens."):
+        name = "model.token_embedding." + name.removeprefix("model.embed_tokens.")
     for released, local in (("hc_attn_layer", "attn_hc"), ("hc_mlp_layer", "ffn_hc")):
         for branch in (f"{released}.hc_pre", f"hc_pre.{released}"):
             name = name.replace(f".{branch}.hc_", f".{local}.")

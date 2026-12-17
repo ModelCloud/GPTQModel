@@ -26,7 +26,9 @@ _MEDIA_DELTA = "hy_v4_vl_rope_delta"
 def _checkpoint_name(name):
     for prefix in ("vit.", "model.vit.", _VISION_PREFIX):
         if name.startswith(prefix):
-            return _VISION_PREFIX + _vision_checkpoint_key(name.removeprefix(prefix))
+            key = name.removeprefix(prefix)
+            key = key.replace(".mlp.dense_h_to_4h.", ".mlp.fc1.").replace(".mlp.dense_4h_to_h.", ".mlp.fc2.")
+            return _VISION_PREFIX + _vision_checkpoint_key(key)
     return _TEXT_PREFIX + name.removeprefix("model.") if name.startswith(
         ("model.layers.", "model.token_embedding.", "model.norm.", "model.hc_head.")
     ) else name

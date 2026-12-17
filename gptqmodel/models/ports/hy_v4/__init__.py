@@ -6,6 +6,7 @@ from torch import nn
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
 from ..hy_v4_vl.configuration import HYV4VLTextConfig
 from ..hy_v4_vl.modeling import HYV4VLTextModel, language_head_output
+from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32ForCausalLM,
     DeepseekV32PreTrainedModel,
@@ -59,8 +60,11 @@ class HYV4ForCausalLM(DeepseekV32ForCausalLM):
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
         rules = checkpoint_mapping(multimodal=False) + list(load_config.weight_mapping or ())
+        load_config = canonical_checkpoint_load_config(
+            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules)
+        )
         return load_pretrained_model(
-            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules), expected_keys
+            model, state_dict, checkpoint_files, load_config, expected_keys
         )
 
     @can_return_tuple
