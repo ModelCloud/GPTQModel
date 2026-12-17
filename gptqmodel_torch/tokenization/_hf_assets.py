@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Feed native vocabulary readers into optional Transformers tokenizer providers."""
+"""Feed native vocabulary readers into package-owned tokenizer providers.
+
+Framework provider classes are left unchanged so their checkpoints keep the
+framework behavior. This module never imports Transformers.
+"""
 
 import logging
 from functools import lru_cache
@@ -99,7 +103,8 @@ def _native_provider(provider):
     # package class accepts framework instances/classes). Never rewrite the
     # framework class's converters: loading one of its checkpoints must keep
     # the framework behavior.
-    if getattr(provider, "__module__", "").startswith("transformers"):
+    module = getattr(provider, "__module__", "") or ""
+    if module == "transformers" or module.startswith("transformers."):
         return provider
     # Compatibility checks can match a framework tokenizer that is not a
     # backend; only TokenizersBackend implementations have these converters.

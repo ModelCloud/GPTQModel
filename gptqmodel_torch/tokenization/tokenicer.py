@@ -180,7 +180,7 @@ class Tokenicer():
             prefer_serialized_tokenizer (`bool`, *optional*, defaults to `True`):
                 Keep the tokenization of the checkpoint's own `tokenizer.json` when a
                 `*TokenizerFast` class resolves to a legacy class that tokenizes differently.
-                Set to `False` to keep the class `Transformers` resolves.
+                Set to `False` to keep the class the package tokenizer registry resolves.
             normalize_sentencepiece (`bool`, *optional*, defaults to `False`):
                 Opt into historical source-fast identity-SentencePiece BPE conversion on the
                 exact native Llama provider. Use only for qualified historical converters;
@@ -286,8 +286,8 @@ class Tokenicer():
                     "Pass an already loaded tokenizer instance or explicitly set `trust_remote_code=True` "
                     "to allow checkpoint Python; tokenizer.json alone cannot preserve custom behavior."
                 )
-        # Old config.json files can omit model_type and fool Transformers' file
-        # detector. Prefer the caller-selected text config without rereading it.
+        # Old config.json files can omit model_type and fool tokenizer file
+        # detection. Prefer the caller-selected text config without rereading it.
         config = load_kwargs.get("config")
         if config is None:
             config = model_config
@@ -307,7 +307,7 @@ class Tokenicer():
             if native_provider is not None:
                 return Tokenicer.load_provider(native_provider, pretrained_model_name_or_path, **load_kwargs)
         try:
-            # Keep the normal Transformers path first so standard checkpoints behave unchanged.
+            # Keep the package AutoTokenizer path first so standard checkpoints behave unchanged.
             return Tokenicer._resolve_serialized_tokenizer(
                 pretrained_model_name_or_path,
                 AutoTokenizer.from_pretrained(pretrained_model_name_or_path, **load_kwargs),
@@ -426,8 +426,8 @@ class Tokenicer():
         prefer_serialized_tokenizer: bool = True,
     ):
         # A checkpoint that declares a `*TokenizerFast` class in `tokenizer_config.json` asks
-        # for the tokenization stored in its own `tokenizer.json`. Transformers aliases some of
-        # those names to legacy classes that rebuild the backend instead of loading that file
+        # for the tokenization stored in its own `tokenizer.json`. The package registry aliases
+        # some of those names to legacy classes that rebuild the backend instead of loading that file
         # (`LlamaTokenizer` hardcodes a sentencepiece `Metaspace` pre-tokenizer, which drops the
         # leading whitespace of every word for Llama-3-style checkpoints). Such a tokenizer
         # still reports `is_fast=True` and silently inflates metrics such as perplexity, so
@@ -439,7 +439,7 @@ class Tokenicer():
 
         tokenizer_cls = type(tokenizer)
         # Remote/custom tokenizer code owns its behavior. Registered verbatim copies of
-        # Transformers classes behave exactly like the library class.
+        # the Transformers 5.26 classes behave exactly like the library class.
         library_name = transformers_class_name(tokenizer_cls)
         if library_name is None:
             return tokenizer
@@ -449,7 +449,7 @@ class Tokenicer():
             return tokenizer
 
         # Only checkpoints that ask for a `*TokenizerFast` class are affected; checkpoints that
-        # declare a legacy class keep the class Transformers resolves.
+        # declare a legacy class keep the class the package resolver selected.
         declared_cls_name = cls._declared_tokenizer_class(pretrained_model_name_or_path, load_kwargs)
         if declared_cls_name is None or not declared_cls_name.endswith("Fast"):
             return tokenizer

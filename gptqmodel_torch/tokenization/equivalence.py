@@ -1,13 +1,14 @@
 # Copyright 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit equivalence between vendored tokenizer classes and Transformers' own.
+"""Explicit equivalence between package-owned tokenizers and the library classes they copy.
 
 Tokenicer applies class-specific repairs (SentencePiece pipeline restoration, the
-serialized ``tokenizer.json`` preference) only to Transformers' library classes:
-remote/custom tokenizer code owns its own behavior. A library that vendors an exact
-copy of a Transformers tokenizer class (for example to pin a Transformers ABI)
-registers that copy here so it receives the same repairs. Registration is opt-in and
-keyed by the class object; a class name alone never grants equivalence.
+serialized ``tokenizer.json`` preference) only to recognized library classes:
+remote/custom tokenizer code owns its own behavior. Package-owned tokenizer classes
+that implement the Transformers 5.26 ABI register here so they receive the same
+repairs, and framework tokenizer classes are recognized by their module name.
+Registration is opt-in and keyed by the class object; a class name alone never
+grants equivalence. This module never imports Transformers.
 """
 
 from threading import Lock
