@@ -2024,7 +2024,11 @@ def _apply_vendored_construction_replacements(model) -> list:
     their converted experts can keep that loop's token order.
     """
 
-    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG, PATCH
+    from gptqmodel_torch.defusing.model_registry import (
+        MODEL_CONFIG,
+        PATCH,
+        normalize_module_class_path,
+    )
     from gptqmodel_torch.defusing.modeling.runtime_defusion import patch_split_gate_up_mlp
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)
@@ -2040,7 +2044,10 @@ def _apply_vendored_construction_replacements(model) -> list:
         return routed_blocks
     for module in list(model.modules()):
         module_class = type(module)
-        replacement = replaced.get(f"{module_class.__module__}.{module_class.__name__}")
+        class_path = normalize_module_class_path(
+            f"{module_class.__module__}.{module_class.__name__}"
+        )
+        replacement = replaced.get(class_path)
         if replacement is None:
             continue
         if replacement in _ROUTED_EXPERTS_REPLACEMENTS:
