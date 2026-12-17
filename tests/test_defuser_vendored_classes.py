@@ -3,9 +3,9 @@
 """Compare defused vendored classes with the Transformers oracle.
 
 Defuser keys its runtime patches, expert specs and construction-time block
-replacements by ``transformers.models.*`` class path. GPT-QModel builds every
-supported model from ``gptqmodel.models.ports.native.*`` copies, so the loader
-presents those classes to Defuser under the Transformers path. The oracle
+replacements by package-owned class path, while still normalizing legacy
+``transformers.models.*`` paths during the transition. GPT-QModel builds every
+supported model from ``gptqmodel.models.ports.native.*`` copies. The oracle
 checks module trees, parameter layouts, forward bindings and logits, including
 the specific fused/weightless layout differences in GLM-OCR and GLM5-Next.
 """

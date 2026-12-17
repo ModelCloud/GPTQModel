@@ -11,6 +11,32 @@ class PATCH(str, Enum):
     EXPERTS_DEFUSE = "experts_defuse"
 
 
+_PACKAGE_NATIVE_PREFIX = "gptqmodel.models.ports.native."
+_LEGACY_FRAMEWORK_PREFIX = "transformers.models."
+
+# Legacy spellings whose package implementation lives under a different module
+# or class name. Keys are normalized package-style paths.
+_LEGACY_CLASS_ALIASES = {
+    "gptqmodel.models.ports.native.diffusion_gemma.modeling_diffusion_gemma.DiffusionGemmaTextExperts":
+        "gptqmodel.models.ports.native.gemma4.modeling_gemma4.Gemma4TextExperts",
+    "gptqmodel.models.ports.native.inkling2_loop.modeling_inkling2_loop.Inkling2LoopExperts":
+        "gptqmodel.models.ports.inkling2_loop.experts.Inkling2LoopExperts",
+    "gptqmodel.models.ports.native.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeThinkerTextSparseMoeBlock":
+        "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeSparseMoeBlock",
+    "gptqmodel.models.ports.native.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeTalkerTextSparseMoeBlock":
+        "gptqmodel.models.ports.native._qwen_hybrid.HybridMoE",
+}
+
+
+def normalize_module_class_path(class_path):
+    """Return the package-owned class path for a runtime or legacy class path."""
+    if not isinstance(class_path, str):
+        return class_path
+    if class_path.startswith(_LEGACY_FRAMEWORK_PREFIX):
+        class_path = _PACKAGE_NATIVE_PREFIX + class_path[len(_LEGACY_FRAMEWORK_PREFIX):]
+    return _LEGACY_CLASS_ALIASES.get(class_path, class_path)
+
+
 MODEL_CONFIG = {
     "aria_text": {},
     "axk1": {},
@@ -19,7 +45,7 @@ MODEL_CONFIG = {
     "afmoe": {
         PATCH.EXPERTS_DEFUSE: [
             {
-                "module_class": "transformers.models.afmoe.modeling_afmoe.AfmoeExperts",
+                "module_class": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeExperts",
                 "forward_impl": "linear_loop",
             }
         ],
@@ -28,7 +54,7 @@ MODEL_CONFIG = {
     "bailing_hybrid": {
         PATCH.EXPERTS_DEFUSE: [
             {
-                "module_class": "transformers.models.bailing_hybrid.modeling_bailing_hybrid.BailingHybridExperts",
+                "module_class": "gptqmodel.models.ports.native.bailing_hybrid.modeling_bailing_hybrid.BailingHybridExperts",
                 "forward_impl": "linear_loop",
             }
         ],
@@ -44,7 +70,7 @@ MODEL_CONFIG = {
                 # Inkling 2 Mini keeps routed experts as 3-D gate_up_proj /
                 # down parameters. Expand them into per-expert Linear
                 # modules so quantizers can discover and quantize each expert.
-                "module_class": "transformers.models.inkling2_loop.modeling_inkling2_loop.Inkling2LoopExperts",
+                "module_class": "gptqmodel.models.ports.inkling2_loop.experts.Inkling2LoopExperts",
                 "forward_impl": "linear_loop",
             }
         ],
@@ -60,8 +86,8 @@ MODEL_CONFIG = {
                 # implementation after defusion so their per-expert Linear
                 # leaves remain compatible with the upstream routing call.
                 "module_class": (
-                    "transformers.models.diffusion_gemma.modeling_diffusion_gemma."
-                    "DiffusionGemmaTextExperts"
+                    "gptqmodel.models.ports.native.gemma4.modeling_gemma4."
+                    "Gemma4TextExperts"
                 ),
                 "forward_impl": "linear_loop",
             }
@@ -78,7 +104,7 @@ MODEL_CONFIG = {
                 # Flint keeps gate/up and down projections as 3-D expert
                 # parameters. Expand them into per-expert Linear modules so
                 # GPTQModel can discover and quantize every routed expert.
-                "module_class": "transformers.models.flint.modeling_flint.FlintExperts",
+                "module_class": "gptqmodel.models.ports.native.flint.modeling_flint.FlintExperts",
                 "forward_impl": "linear_loop",
             }
         ],
@@ -88,7 +114,7 @@ MODEL_CONFIG = {
     "mixtral": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.mixtral.modeling_mixtral.MixtralSparseMoeBlock",
+                "gptqmodel.models.ports.native.mixtral.modeling_mixtral.MixtralSparseMoeBlock",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.mixtral.LinearMixtralSparseMoeBlock",
             )
         ],
@@ -96,7 +122,7 @@ MODEL_CONFIG = {
     "qwen2_moe": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.qwen2_moe.modeling_qwen2_moe.Qwen2MoeSparseMoeBlock",
+                "gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe.Qwen2MoeSparseMoeBlock",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.qwen2_moe.LinearQwen2MoeSparseMoeBlock",
             )
         ],
@@ -105,7 +131,7 @@ MODEL_CONFIG = {
         # structure path only replaces modeling structure
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.qwen3_moe.modeling_qwen3_moe.Qwen3MoeSparseMoeBlock",
+                "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeSparseMoeBlock",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.qwen3_moe.LinearQwen3MoeSparseMoeBlock",
             )
         ],
@@ -115,7 +141,7 @@ MODEL_CONFIG = {
     "qwen3_next": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.qwen3_next.modeling_qwen3_next.Qwen3NextSparseMoeBlock",
+                "gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next.Qwen3NextSparseMoeBlock",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.qwen3_next.LinearQwen3NextSparseMoeBlock",
             )
         ],
@@ -123,11 +149,11 @@ MODEL_CONFIG = {
     "qwen3_omni_moe": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeThinkerTextSparseMoeBlock",
+                "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeSparseMoeBlock",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.qwen3_omni_moe.LinearQwen3OmniMoeThinkerTextSparseMoeBlock",
             ),
             (
-                "transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeTalkerTextSparseMoeBlock",
+                "gptqmodel.models.ports.native._qwen_hybrid.HybridMoE",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.qwen3_omni_moe.LinearQwen3OmniMoeTalkerTextSparseMoeBlock",
             ),
         ],
@@ -137,7 +163,7 @@ MODEL_CONFIG = {
     "glm4_moe": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.glm4_moe.modeling_glm4_moe.Glm4MoeMoE",
+                "gptqmodel.models.ports.native.glm4_moe.modeling_glm4_moe.Glm4MoeMoE",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.glm4_moe.LinearGlm4MoeMoE",
             )
         ],
@@ -145,7 +171,7 @@ MODEL_CONFIG = {
     "glm4_moe_lite": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.glm4_moe_lite.modeling_glm4_moe_lite.Glm4MoeLiteMoE",
+                "gptqmodel.models.ports.native.glm4_moe_lite.modeling_glm4_moe_lite.Glm4MoeLiteMoE",
                 "gptqmodel_torch.defusing.modeling.unfused_moe.glm4_moe_lite.LinearGlm4MoeLiteMoE",
             )
         ],
@@ -153,7 +179,7 @@ MODEL_CONFIG = {
     "glm4v": {
         PATCH.REPLACE_MODULE: [
             (
-                "transformers.models.glm4v.modeling_glm4v.Glm4vTextMLP",
+                "gptqmodel.models.ports.native.glm4v.modeling_glm4v.Glm4vTextMLP",
                 "gptqmodel_torch.defusing.modeling.glm4v.LinearGlm4vTextMLP",
             )
         ],
@@ -164,7 +190,7 @@ MODEL_CONFIG = {
     "glm5_next": {
         PATCH.EXPERTS_DEFUSE: [
             {
-                "module_class": "transformers.models.glm5_next.modeling_glm5_next.Glm5NextTextExperts",
+                "module_class": "gptqmodel.models.ports.native.glm5_next.modeling_glm5_next.Glm5NextTextExperts",
                 "forward_impl": "linear_loop",
             }
         ],
@@ -190,7 +216,7 @@ MODEL_CONFIG = {
     "llama4": {
         PATCH.EXPERTS_DEFUSE: [
             {
-                "module_class": "transformers.models.llama4.modeling_llama4.Llama4TextExperts",
+                "module_class": "gptqmodel.models.ports.native.llama4.modeling_llama4.Llama4TextExperts",
                 "forward_impl": "batched_input",
             }
         ],
@@ -198,7 +224,7 @@ MODEL_CONFIG = {
     "llama4_text": {
         PATCH.EXPERTS_DEFUSE: [
             {
-                "module_class": "transformers.models.llama4.modeling_llama4.Llama4TextExperts",
+                "module_class": "gptqmodel.models.ports.native.llama4.modeling_llama4.Llama4TextExperts",
                 "forward_impl": "batched_input",
             }
         ],
