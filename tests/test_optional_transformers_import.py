@@ -180,3 +180,250 @@ def test_package_owned_config_loads_without_transformers(tmp_path):
     assert result.returncode == 0 and "PACKAGE_CONFIG_LOADED_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_model_dequant_imports_and_uses_local_loader_without_transformers():
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+        import types
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        def module(name, **attrs):
+            mod = types.ModuleType(name)
+            for key, value in attrs.items():
+                setattr(mod, key, value)
+            sys.modules[name] = mod
+            return mod
+
+        class BaseCompressor:
+            pass
+
+        class QuantizationConfig:
+            pass
+
+        class QuantizationScheme:
+            pass
+
+        module("compressed_tensors")
+        module("compressed_tensors.compressors")
+        module("compressed_tensors.compressors.base", BaseCompressor=BaseCompressor)
+        module("compressed_tensors.compressors.model_compressors")
+        module(
+            "compressed_tensors.compressors.model_compressors.model_compressor",
+            map_module_to_scheme=lambda model: {},
+        )
+        module(
+            "compressed_tensors.quantization",
+            QuantizationConfig=QuantizationConfig,
+            QuantizationScheme=QuantizationScheme,
+        )
+        module("compressed_tensors.quantization.quant_scheme", QuantizationScheme=QuantizationScheme)
+        module("compressed_tensors.quantization.lifecycle")
+        module(
+            "compressed_tensors.quantization.lifecycle.apply",
+            apply_quantization_config=lambda *a, **k: None,
+        )
+
+        from gptqmodel.utils import model_dequant
+        from gptqmodel.models import local as local_module
+        from gptqmodel.utils import hf as hf_module
+
+        deps = model_dequant._get_compressed_tensors_dependencies()
+        assert "AutoModelForCausalLM" not in deps
+        assert "AutoModel" not in deps
+        assert "transformers" not in sys.modules
+
+        import torch
+
+        seen = []
+
+        class FakeLocalLoader:
+            def from_config(self, config, **kwargs):
+                seen.append("local")
+                return torch.nn.Linear(2, 2)
+
+        local_module.local_model_loader = lambda model_type: (
+            FakeLocalLoader() if model_type == "supported_model" else None
+        )
+        hf_module.load_model_config = lambda path, **kwargs: SimpleNamespace(
+            model_type="supported_model",
+            to_dict=lambda: {"model_type": "supported_model"},
+        )
+        hf_module.resolve_trust_remote_code = lambda path, **kwargs: False
+
+        runtime_deps = {
+            "init_empty_weights": lambda **kwargs: nullcontext(),
+            "apply_quantization_config": lambda *a, **k: None,
+            "map_module_to_scheme": lambda model: {"m": 1},
+        }
+        schemes = model_dequant._discover_compressed_tensors_module_schemes(
+            "fake", SimpleNamespace(), deps=runtime_deps
+        )
+        assert schemes == {"m": 1}
+        assert seen == ["local"]
+
+        # Unsupported model types need Transformers and fail with a clear message.
+        local_module.local_model_loader = lambda model_type: None
+        try:
+            model_dequant._discover_compressed_tensors_module_schemes(
+                "fake", SimpleNamespace(), deps=runtime_deps
+            )
+        except RuntimeError as exc:
+            assert "no package-owned model port" in str(exc), str(exc)
+        else:
+            raise AssertionError("expected a RuntimeError for an unsupported model type")
+
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print("MODEL_DEQUANT_WITHOUT_TRANSFORMERS_OK")
+        """
+    )
+    assert result.returncode == 0 and "MODEL_DEQUANT_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
+def _write_tiny_package_checkpoint(root, *, model_type="llama"):
+    import json
+
+    import torch
+    from safetensors.torch import save_file
+
+    if model_type == "llama":
+        from gptqmodel.models.ports.native.llama import configuration_llama, modeling_llama
+
+        torch.manual_seed(0)
+        config = configuration_llama.LlamaConfig(
+            vocab_size=32,
+            hidden_size=16,
+            intermediate_size=32,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            head_dim=8,
+            max_position_embeddings=64,
+            rms_norm_eps=1e-5,
+            tie_word_embeddings=False,
+        )
+        model = modeling_llama.LlamaForCausalLM(config)
+        payload = config.to_dict()
+        payload["architectures"] = ["LlamaForCausalLM"]
+    else:
+        model = None
+        payload = {
+            "model_type": model_type,
+            "hidden_size": 16,
+            "vocab_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+        }
+
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+    if model is not None:
+        save_file(
+            {name: value.contiguous() for name, value in model.state_dict().items()},
+            str(root / "model.safetensors"),
+        )
+    return root
+
+
+def test_base_model_teacher_and_reference_load_without_transformers(tmp_path):
+    checkpoint = _write_tiny_package_checkpoint(tmp_path / "tiny-llama")
+    result = _run(
+        f"""
+        import importlib.abc
+        import sys
+        from types import SimpleNamespace
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {{fullname}}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import torch
+        from gptqmodel.models.base import BaseQModel, _load_norm_teacher
+
+        teacher = _load_norm_teacher(
+            {str(checkpoint)!r}, dtype=torch.float32, trust_remote_code=False
+        )
+        assert type(teacher).__module__.startswith("gptqmodel.")
+        assert sum(parameter.numel() for parameter in teacher.parameters()) > 0
+
+        owner = SimpleNamespace(model=torch.nn.Linear(2, 2))
+        reference = BaseQModel._measurement_reference(
+            owner, SimpleNamespace(reference={str(checkpoint)!r}, device="cpu")
+        )
+        assert type(reference).__module__.startswith("gptqmodel.")
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print("BASE_MODEL_WITHOUT_TRANSFORMERS_OK")
+        """
+    )
+    assert result.returncode == 0 and "BASE_MODEL_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
+def test_base_model_teacher_and_reference_report_missing_transformers(tmp_path):
+    checkpoint = _write_tiny_package_checkpoint(tmp_path / "unknown", model_type="unknown_model_xyz")
+    result = _run(
+        f"""
+        import importlib.abc
+        import sys
+        from types import SimpleNamespace
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {{fullname}}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import torch
+        from gptqmodel.models.base import BaseQModel, _load_norm_teacher
+
+        for label, call in (
+            (
+                "teacher",
+                lambda: _load_norm_teacher(
+                    {str(checkpoint)!r}, dtype=torch.float32, trust_remote_code=False
+                ),
+            ),
+            (
+                "reference",
+                lambda: BaseQModel._measurement_reference(
+                    SimpleNamespace(model=torch.nn.Linear(2, 2)),
+                    SimpleNamespace(reference={str(checkpoint)!r}, device="cpu"),
+                ),
+            ),
+        ):
+            try:
+                call()
+            except ImportError as exc:
+                assert "no package-owned model port" in str(exc), (label, str(exc))
+            else:
+                raise AssertionError(f"{{label}} should require Transformers")
+        print("BASE_MODEL_UNSUPPORTED_WITHOUT_TRANSFORMERS_OK")
+        """
+    )
+    assert result.returncode == 0 and "BASE_MODEL_UNSUPPORTED_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )

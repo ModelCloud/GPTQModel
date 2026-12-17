@@ -275,7 +275,6 @@ PACKAGE_MODEL_IMPORT_EXCEPTIONS = {
     # Unsupported models: dequantizing a compressed-tensors checkpoint that has
     # no definition; supported ones build through their LocalModelLoader.
     "utils/model_dequant.py": {
-        "transformers.AutoConfig (transformers.models.auto.configuration_auto)",
         "transformers.AutoModel (transformers.models.auto.modeling_auto)",
         "transformers.AutoModelForCausalLM (transformers.models.auto.modeling_auto)",
         "transformers.AutoModelForSeq2SeqLM (transformers.models.auto.modeling_auto)",

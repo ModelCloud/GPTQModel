@@ -37,7 +37,7 @@ from .generation_primitives import (
     GenerationMode,
 )
 from .hub_mixin import PushToHubMixin, hf_api
-from .import_utils import transformers_version
+from .import_utils import config_format_version
 from .logging import get_logger
 
 
@@ -1201,7 +1201,7 @@ class GenerationConfig(PushToHubMixin):
             del output["_mask_length"]
 
         # Transformers version when serializing this file
-        output["transformers_version"] = transformers_version()
+        output["transformers_version"] = config_format_version()
 
         self.dict_dtype_to_str(output)
         return output

@@ -436,28 +436,37 @@ def _get_compressed_tensors_dependencies() -> dict:
 
     from ..weight_loader import init_empty_weights
 
-    try:
-        # Policy exception: Auto* build only unsupported (no MODEL_MAP definition)
-        # checkpoints for dequantization; supported ones use their LocalModelLoader.
-        from transformers import (
-            AutoConfig,
-            AutoModel,
-            AutoModelForCausalLM,
-            AutoModelForSeq2SeqLM,
-        )
-    except ImportError as exc:  # pragma: no cover - exercised when dependency missing
-        raise RuntimeError(
-            "Support for compressed-tensors quantized models requires the "
-            "'transformers' package."
-        ) from exc
-
     return {
         "QuantizationConfig": QuantizationConfig,
         "apply_quantization_config": apply_quantization_config,
         "BaseCompressor": BaseCompressor,
         "map_module_to_scheme": map_module_to_scheme,
         "init_empty_weights": init_empty_weights,
-        "AutoConfig": AutoConfig,
+    }
+
+
+def _framework_auto_loaders() -> dict:
+    """Resolve Transformers' Auto* loaders only for genuinely unsupported models.
+
+    Supported model types are built from their package-owned ``LocalModelLoader``
+    and never import Transformers. Only a checkpoint whose ``model_type`` has no
+    package model port reaches this boundary.
+    """
+    try:
+        # Policy exception: Auto* build only unsupported (no MODEL_MAP definition)
+        # checkpoints for dequantization; supported ones use their LocalModelLoader.
+        from transformers import (
+            AutoModel,
+            AutoModelForCausalLM,
+            AutoModelForSeq2SeqLM,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "This compressed-tensors checkpoint has no package-owned model port, so "
+            "inspecting its modules requires Hugging Face Transformers (`transformers`)."
+        ) from exc
+
+    return {
         "AutoModel": AutoModel,
         "AutoModelForCausalLM": AutoModelForCausalLM,
         "AutoModelForSeq2SeqLM": AutoModelForSeq2SeqLM,
@@ -489,10 +498,16 @@ def _discover_compressed_tensors_module_schemes(
     from ..models.local import local_model_loader
     from .hf import load_model_config, resolve_trust_remote_code
 
-    trust_remote_code = resolve_trust_remote_code(model_path, trust_remote_code=trust_remote_code)
-    config = load_model_config(
-        model_path, trust_remote_code=trust_remote_code
-    )
+    try:
+        trust_remote_code = resolve_trust_remote_code(model_path, trust_remote_code=trust_remote_code)
+        config = load_model_config(
+            model_path, trust_remote_code=trust_remote_code
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "This compressed-tensors checkpoint has no package-owned model port, so "
+            "inspecting its modules requires Hugging Face Transformers (`transformers`)."
+        ) from exc
 
     # ``from_config`` mutates process-global torch state (default dtype,
     # init hooks); serialize it against loads/saves with the shared lock. Its
@@ -500,11 +515,15 @@ def _discover_compressed_tensors_module_schemes(
     from ..models.loader import model_load_lock
 
     local_loader = local_model_loader(config.model_type)
-    loader_candidates = (local_loader,) if local_loader is not None else (
-        deps["AutoModelForCausalLM"],
-        deps["AutoModelForSeq2SeqLM"],
-        deps["AutoModel"],
-    )
+    if local_loader is not None:
+        loader_candidates = (local_loader,)
+    else:
+        auto_loaders = deps if "AutoModelForCausalLM" in deps else _framework_auto_loaders()
+        loader_candidates = (
+            auto_loaders["AutoModelForCausalLM"],
+            auto_loaders["AutoModelForSeq2SeqLM"],
+            auto_loaders["AutoModel"],
+        )
 
     loader_errors: list[tuple[str, Exception]] = []
     model = None

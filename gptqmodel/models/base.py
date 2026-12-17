@@ -1842,8 +1842,14 @@ def _direct_scale(checkpoint_tensors):
 
 def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> nn.Module:
     """Load the teacher on CPU. Its caller owns device placement."""
-    teacher_trust = resolve_trust_remote_code(path, trust_remote_code=trust_remote_code)
-    config = load_model_config(path, trust_remote_code=teacher_trust)
+    try:
+        teacher_trust = resolve_trust_remote_code(path, trust_remote_code=trust_remote_code)
+        config = load_model_config(path, trust_remote_code=teacher_trust)
+    except ImportError as exc:
+        raise ImportError(
+            "Loading a norm teacher requires Hugging Face Transformers because this checkpoint "
+            "has no package-owned model port."
+        ) from exc
     loader = local_model_loader_for_config(config.to_dict()) or AutoModelForCausalLM
     # GPT-QModel-owned construction shares the load lock with model loading.
     # Weight I/O remains outside the process-wide framework construction window.
@@ -3492,10 +3498,34 @@ class BaseQModel(nn.Module):
         if not isinstance(reference, str):
             return reference
 
-        from transformers import AutoModelForCausalLM
-
         target = config.device or getattr(self.model, "device", None) or "cpu"
-        model = AutoModelForCausalLM.from_pretrained(reference, torch_dtype=torch.bfloat16)
+        try:
+            from transformers import AutoModelForCausalLM
+        except ImportError:
+            AutoModelForCausalLM = None
+
+        if AutoModelForCausalLM is not None:
+            model = AutoModelForCausalLM.from_pretrained(reference, torch_dtype=torch.bfloat16)
+            return model.to(target)
+
+        # No Transformers: only a checkpoint with a package-owned model port can load.
+        from ..utils.hf import load_model_config, resolve_trust_remote_code
+
+        trust_remote_code = resolve_trust_remote_code(reference, trust_remote_code=False)
+        try:
+            model_config = load_model_config(reference, trust_remote_code=trust_remote_code)
+        except ImportError as exc:
+            raise ImportError(
+                "Loading a reference checkpoint requires Hugging Face Transformers because this "
+                "checkpoint has no package-owned model port."
+            ) from exc
+        loader = local_model_loader_for_config(model_config.to_dict())
+        if loader is None:
+            raise ImportError(
+                "Loading a reference checkpoint requires Hugging Face Transformers unless the "
+                f"model type {getattr(model_config, 'model_type', None)!r} has a package-owned model port."
+            )
+        model = loader.from_pretrained(reference, config=model_config, dtype=torch.bfloat16)
         return model.to(target)
 
     @torch.compiler.disable
@@ -6203,7 +6233,13 @@ class BaseQModel(nn.Module):
                 tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
                 **self._processor_load_kwargs,
             )
-        from transformers import AutoProcessor
+        try:
+            from transformers import AutoProcessor
+        except ImportError as exc:
+            raise ImportError(
+                "Loading this checkpoint's processor requires Hugging Face Transformers, because "
+                "the model definition does not declare a package-owned processor class."
+            ) from exc
 
         return AutoProcessor.from_pretrained(
             model_local_path, trust_remote_code=self.trust_remote_code,
