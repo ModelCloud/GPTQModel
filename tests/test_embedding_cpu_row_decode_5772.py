@@ -6,7 +6,8 @@
 ``TorchQuantEmbeddings`` applied the GPU-measured 64 MiB table minimum and
 1024-token maximum to CPU, so a small table or one token above the cutoff
 decoded the whole vocabulary before gathering. CPU now decodes only the
-requested rows, in bounded chunks, while the accelerator cutoffs stay intact.
+requested rows, in bounded chunks, while the accelerator table-size and
+vocabulary-relative gates stay intact.
 """
 
 from __future__ import annotations
@@ -82,11 +83,12 @@ def test_cpu_above_token_cutoff_uses_row_decode():
     module = _module()
     reference = module.dequantize_weight()
     calls = _track_dequant(module)
-    input_ids = torch.randint(0, VOCAB, (1, module.EMBEDDING_ROW_DECODE_LIMIT + 1))
+    # 1025 tokens was the old accelerator cutoff; CPU still uses row decode.
+    input_ids = torch.randint(0, VOCAB, (1, 1025))
 
     result = module(input_ids)
 
-    assert calls == [], "one token above the GPU cutoff must still use row decode on CPU"
+    assert calls == [], "one token above the old accelerator cutoff must still use row decode on CPU"
     torch.testing.assert_close(result, F.embedding(input_ids, reference), rtol=0, atol=0)
 
 

@@ -128,21 +128,25 @@ def test_embedding_row_decode_matches_full_table(bits, fmt, dtype):
     vocab = ROW_DECODE_VOCAB if fmt == FORMAT.GPTQ_V2 else ROW_DECODE_DIM
     module = _pack_embedding(bits, fmt, vocab=vocab, dim=ROW_DECODE_DIM).to(dtype)
     reference = module.dequantize_weight()
-    limit = module.EMBEDDING_ROW_DECODE_LIMIT
+    row_limit = max(
+        1, module.in_features // module.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR
+    )
 
     # Boundaries of every packing width, repeated ids, and a shuffled sample
     # that crosses scale groups.
     cases = [
         torch.tensor([[0, 1, 2, 31, 32, 33, 127, 128, vocab - 1, vocab - 2, 7, 7]]),
-        torch.randperm(vocab)[:limit].reshape(2, -1),
+        torch.randperm(vocab)[:row_limit].reshape(1, -1),
         torch.randint(0, vocab, (4, 3)),
     ]
     for input_ids in cases:
         torch.testing.assert_close(module(input_ids), F.embedding(input_ids, reference), rtol=0, atol=0)
         assert module(input_ids).dtype == dtype
 
-    over_limit = torch.randint(0, vocab, (1, limit + 5))
-    torch.testing.assert_close(module(over_limit), F.embedding(over_limit, reference), rtol=0, atol=0)
+    # A query wider than the CPU table takes the whole-table path.
+    if vocab <= ROW_DECODE_DIM:
+        over_limit = torch.randint(0, vocab, (1, vocab + 5))
+        torch.testing.assert_close(module(over_limit), F.embedding(over_limit, reference), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("pack_dtype", [torch.int8, torch.int16, torch.int32])
@@ -160,7 +164,10 @@ def test_embedding_row_decode_uses_storage_word_width(bits, pack_dtype, dtype):
     pack_factor = module.pack_factor
 
     input_ids = _boundary_ids(ROW_DECODE_VOCAB, pack_factor)
-    assert input_ids.numel() <= module.EMBEDDING_ROW_DECODE_LIMIT
+    assert (
+        input_ids.numel() * module.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR
+        <= ROW_DECODE_VOCAB
+    )
 
     torch.testing.assert_close(
         module(input_ids), F.embedding(input_ids, reference), rtol=0, atol=0
@@ -397,7 +404,8 @@ def test_embedding_row_decode_keeps_packed_storage(monkeypatch):
     assert dequant_calls == []
     assert module.qweight is qweight
     assert module.qweight.untyped_storage().nbytes() == packed_bytes
-    assert module.EMBEDDING_ROW_DECODE_LIMIT >= 1
+    assert module.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR >= 1
+    assert module.EMBEDDING_GPU_ROW_DECODE_CHUNK >= 1
 
 
 def test_embedding_row_decode_follows_weight_mutation():

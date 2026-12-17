@@ -632,6 +632,7 @@ def _pack_embedding(*, force_row_decode: bool) -> TorchQuantEmbeddings:
         # The default threshold is 64 MiB; force the row-decode branch so a
         # small test module exercises it without a huge vocabulary.
         module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0
+        module.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR = 1
     return module.eval()
 
 
@@ -641,6 +642,8 @@ def _pack_embedding(*, force_row_decode: bool) -> TorchQuantEmbeddings:
 def test_torch_quant_embeddings_reaches_declared_cpu_level(force_row_decode):
     module = _pack_embedding(force_row_decode=force_row_decode)
     ids = torch.randint(0, IN_FEATURES, (2, 8), dtype=torch.int64)
+    if force_row_decode:
+        assert module._embedding_row_decode_eligible(ids)
     result = probe(module, (ids,), check_cuda_graph=False)
     declared = compile_level(TorchQuantEmbeddings, device_type="cpu")
 

@@ -120,6 +120,8 @@ def test_torch_quant_embeddings_eval_decode_matches_both_lookup_routes():
 
     # Force the large-table row gather, which multiplies the gathered scales.
     module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0
+    module.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR = 1
+    assert module._embedding_row_decode_eligible(input_ids)
     row_gather = module(input_ids)
     assert torch.isfinite(row_gather).all(), f"row lookup returned {row_gather.flatten()[:4]}"
     torch.testing.assert_close(row_gather, oracle, rtol=0, atol=0)

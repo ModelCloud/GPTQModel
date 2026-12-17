@@ -21,12 +21,15 @@ flowchart TD
     B -->|"None: g_idx length or bounds invalid"| F["F.embedding(input_ids, dequantize_weight())"]
     B -->|"metadata"| C{"row path eligible"}
     C -->|"training mode"| F
-    C -->|"numel above EMBEDDING_ROW_DECODE_LIMIT"| F
+    C -->|"numel * EMBEDDING_ROW_DECODE_VOCAB_DIVISOR above in_features"| F
     C -->|"token table below EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES"| F
     C -->|"index dtype not int32/int64"| F
     C -->|"ids on a different device than qweight"| F
     C -->|"yes"| D["_dequantize_embedding_rows(input_ids)"]
-    D --> D1["_embedding_row_codes: qweight.index_select on packed words"]
+    D --> D0{"query wider than the row-decode chunk?"}
+    D0 -->|"no"| D1["_embedding_row_codes: qweight.index_select on packed words"]
+    D0 -->|"yes"| D4["loop over bounded row chunks into the result"]
+    D4 --> D1
     D1 --> D2["Derive CPU shifts or gather accelerator shifts, then select groups"]
     D2 --> D3["scales * (codes - zeros) for the requested rows only"]
     D3 --> E["Cast to output dtype and reshape"]
@@ -70,22 +73,43 @@ single-token decode, independent NVIDIA and AMD ROCm hosts:
 (`in_features * out_features * scales.element_size()`); below it the module
 keeps whole-table decode, which is never slower there.
 
-**Token count.** Each extra token adds gather and scratch traffic proportional
-to its rows, while whole-table decode is constant. The crossover sits near 1K
-tokens for realistic vocabularies:
+**Query width.** Each extra token adds gather and scratch traffic proportional
+to its rows, while whole-table decode is constant. The crossover is therefore
+relative to the vocabulary, not an absolute token count. Measured on NVIDIA and
+AMD ROCm hosts for 64 MiB to 1 GiB tables with hidden sizes 512-4096, row
+decode wins while the query is at most about 1/8 to 1/16 of the vocabulary;
+`EMBEDDING_ROW_DECODE_VOCAB_DIVISOR = 12` sits between the measured
+crossovers.
 
-| Tokens | Row decode | Whole-table decode |
-| --- | --- | --- |
-| 1 | 72 us | 1495 us |
-| 64 | 73 us | 1490 us |
-| 1024 | 83 us | 1615 us |
-| 1025 | 1514 us | 1510 us |
+The earlier absolute 1024-token cutoff came from a 1025-token comparison where
+both timings took the post-dispatch whole-table path, so it did not measure row
+decode at that size. On a 65536 x 1024 FP16 table, row decode uses 14.03 MiB
+at 1025 tokens and 28.02 MiB at 2048 tokens, versus 132 and 136 MiB for
+whole-table decode; it is also faster at both sizes (NVIDIA: 0.087 vs 0.226 ms
+at 1025 and 0.071 vs 0.203 ms at 2048; ROCm: 0.118 vs 0.494 ms at 1025 and
+0.162 vs 0.322 ms at 2048). At the vocabulary-relative crossover:
+
+| Table | Tokens | Row decode | Whole-table decode |
+| --- | --- | --- | --- |
+| 65536 x 1024 (128 MiB) | 1025 | 14.03 MiB | 132 MiB |
+| 65536 x 1024 (128 MiB) | 2048 | 28.02 MiB | 136 MiB |
+| 151936 x 3584 (1039 MiB) | 8192 | 392 MiB, 1.26 ms | 1151 MiB, 1.66 ms |
+| 151936 x 3584 (1039 MiB) | 16384 | 784 MiB, 2.52 ms | 1263 MiB, 1.80 ms |
 
 Row decode and whole-table decode apply
 `scales[g_idx] * (codes - zeros[g_idx])` with the same working dtype, then cast
 to the embedding output dtype. When scales are FP16 and output is BF16, both
 lookups form that product in FP32. This preserves the stored scale values and
 rounds the reconstructed weight once to BF16.
+
+## Bounded accelerator chunks
+
+`EMBEDDING_GPU_ROW_DECODE_CHUNK = 8192` decodes accelerator row queries in
+bounded chunks when the query exceeds the chunk. Queries at or below 8192 rows
+stay in a single launch, so ordinary prefills pay no chunking overhead; larger
+queries on very large vocabularies keep transient code and scale scratch
+bounded by the chunk instead of growing with the query. CPU uses
+`EMBEDDING_CPU_ROW_DECODE_CHUNK = 8192` with the deduplication path below.
 
 ## Repeated CPU prefill tokens
 
@@ -139,7 +163,7 @@ repeated forwards, and confirms a `qweight.zero_()` mutation changes the output.
 
 - `tests/test_quantized_embeddings.py` — exact equality against
   `F.embedding(ids, dequantize_weight())` for every supported bits/format pair in
-  FP16 and BF16, boundary/repeated/shuffled ids, at and above the token limit,
+  FP16 and BF16, boundary/repeated/shuffled ids, at and above the query ratio,
   packed-storage retention, and mutation invalidation. The 2/4/8-bit continuous
   layout is covered for `int8`, `int16`, and `int32` storage words across
   `gptq`, `gptq_v2`, and `gptq_p`, with ids at every word boundary and the
@@ -147,6 +171,11 @@ repeated forwards, and confirms a `qweight.zero_()` mutation changes the output.
   An accelerator test repeats the 2/4/8-bit x `int8`/`int16`/`int32` x FP16/BF16
   matrix when a device is available, and invalid 3-bit/planar storage-width
   combinations are asserted to fail closed.
+- `tests/test_embedding_gpu_row_decode_10248.py` — the accelerator policy is
+  vocabulary-relative (1025 and 2048 tokens use row decode; one token above
+  `in_features / 12` uses whole-table), GPU peak allocation stays below half
+  the 128 MiB table at 1025 and 2048 tokens, bounded chunks match whole-table
+  decode, and a CPU-only meta-device gate test runs without a device.
 - `tests/test_planar_bits_567.py` — `planar_decode_rows` equals
   `planar_unpack_rows(...).index_select(0, rows)` for all rows, shuffled and
   repeated subsets, and an empty selection.
