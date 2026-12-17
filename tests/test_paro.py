@@ -5335,6 +5335,19 @@ def test_paro_processor_caches_full_group_forward_kwargs(monkeypatch):
     assert torch.allclose(kwargs_a["position_embeddings"], kwargs_b["position_embeddings"])
 
 
+def test_paro_processor_only_caches_package_owned_rotary_embeddings():
+    """Stock framework rotary modules are outside the package-owned model ports."""
+
+    class _FrameworkRotaryEmbedding(torch.nn.Module):
+        __module__ = "transformers.models.llama.modeling_llama"
+
+    class _NativeRotaryEmbedding(torch.nn.Module):
+        __module__ = "gptqmodel.models.ports.native.llama.modeling_llama"
+
+    assert ParoProcessor._can_cache_rotary_position_embeddings(_NativeRotaryEmbedding())
+    assert not ParoProcessor._can_cache_rotary_position_embeddings(_FrameworkRotaryEmbedding())
+
+
 def test_paro_processor_caches_rotary_position_embeddings_across_distinct_inputs(monkeypatch):
     """Guard streamed grouped replay against recomputing HF rotary embeddings for identical ids/device/dtype."""
 
@@ -5348,7 +5361,7 @@ def test_paro_processor_caches_rotary_position_embeddings_across_distinct_inputs
             return self.linear(x)
 
     class _FakeLlamaRotaryEmbedding(torch.nn.Module):
-        __module__ = "transformers.models.llama.modeling_llama"
+        __module__ = "gptqmodel.models.ports.native.llama.modeling_llama"
 
         def __init__(self):
             super().__init__()
@@ -5542,7 +5555,7 @@ def test_paro_processor_prepare_group_forward_kwargs_normalizes_inference_positi
             return self.linear(x)
 
     class _FakeLlamaRotaryEmbedding(torch.nn.Module):
-        __module__ = "transformers.models.llama.modeling_llama"
+        __module__ = "gptqmodel.models.ports.native.llama.modeling_llama"
 
         def forward(self, x, position_ids):
             del x, position_ids
