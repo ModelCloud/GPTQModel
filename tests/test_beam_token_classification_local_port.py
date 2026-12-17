@@ -9,6 +9,7 @@ import transformers as oracle
 from safetensors.torch import save_file
 
 from gptqmodel.models.ports.beam import BeamConfig, BeamForTokenClassification, beam_token_classifier_loader
+from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
 
 def tiny_config(**kwargs):
@@ -20,17 +21,37 @@ def tiny_config(**kwargs):
     return oracle.BeamConfig(**(spec | kwargs))
 
 
+def _released_name(name):
+    """Translate the port's canonical module names to the released checkpoint layout."""
+    if name.startswith("model.token_embedding."):
+        name = "model.embed_tokens." + name[len("model.token_embedding."):]
+    for canonical, released in (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"),
+                                ("out", "o_proj"), ("gate", "gate_proj")):
+        name = name.replace(f".self_attn.{canonical}.", f".self_attn.{released}.")
+    if ".mlp.router." in name:
+        name = name.replace(".mlp.router.", ".mlp.gate.")
+    else:
+        for canonical, released in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj")):
+            name = name.replace(f".mlp.{canonical}.", f".mlp.{released}.")
+    if name.endswith(".experts.fused_gate_up"):
+        name = name[:-len("fused_gate_up")] + "gate_up_proj"
+    elif name.endswith(".experts.down"):
+        name = name[:-len("down")] + "down_proj"
+    return name
+
+
 def released_layout(model):
     # The Iris release stores three linears per expert; the module stacks gate and up rows.
-    # Accept both the port's canonical fused name and the Transformers oracle's
-    # published one so this helper serves both callers.
-    fused = ("fused_gate_up", "gate_up_proj")
+    state = model.state_dict()
+    canonical = any(name.startswith("model.token_embedding.") for name in state)
     result = {}
-    for name, value in model.state_dict().items():
-        if name.endswith(tuple(f".experts.{projection}" for projection in (*fused, "down_proj"))):
+    for name, value in state.items():
+        if canonical:
+            name = _released_name(name)
+        if name.endswith((".experts.gate_up_proj", ".experts.down_proj")):
             base, projection = name.rsplit(".", 1)
             for index, expert in enumerate(value.unbind(0)):
-                if projection in fused:
+                if projection == "gate_up_proj":
                     gate, up = expert.chunk(2, 0)
                     result[f"{base}.{index}.up_proj.weight"] = up
                     result[f"{base}.{index}.gate_proj.weight"] = gate
@@ -86,8 +107,13 @@ def test_real_layout_load_router_logits_token_labels_cache_and_reload(tmp_path, 
     expected = src(ids, attention_mask=mask, position_ids=positions, labels=labels, output_hidden_states=True)
     model = beam_token_classifier_loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=attention,
                                                          trust_remote_code=True).eval()
-    for k, v in model.state_dict().items():
-        torch.testing.assert_close(v, src.state_dict()[k], atol=0, rtol=0)
+    released = src.state_dict()
+    state = model.state_dict()
+    mapping = runtime_checkpoint_key_map(model, released)
+    assert set(mapping) == set(released)
+    assert set(mapping.values()) == set(state)
+    for released_key, runtime_key in mapping.items():
+        torch.testing.assert_close(state[runtime_key], released[released_key], atol=0, rtol=0)
     for cycle in range(2):
         result = model(ids, attention_mask=mask, position_ids=positions, labels=labels, output_hidden_states=True)
         torch.testing.assert_close(result.logits, expected.logits)

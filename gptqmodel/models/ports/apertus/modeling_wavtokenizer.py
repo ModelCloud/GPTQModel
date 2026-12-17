@@ -129,6 +129,7 @@ class WavTokenizerPreTrainedModel(PreTrainedAudioTokenizerBase):
     """
 )
 class WavTokenizerEncoderModel(WavTokenizerPreTrainedModel):
+    config_class = WavTokenizerEncoderConfig
     config: WavTokenizerEncoderConfig
     _keys_to_ignore_on_load_unexpected = [
         r"^backbone\.",

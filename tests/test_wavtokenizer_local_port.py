@@ -6,6 +6,7 @@ from transformers import WavTokenizerConfig as ReferenceConfig
 from transformers import WavTokenizerModel as ReferenceCodec
 
 from gptqmodel.models.ports.wavtokenizer import WavTokenizerEncoderModel, WavTokenizerModel
+from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
 
 @pytest.mark.parametrize("ratios", [[4, 2], [3, 3]])
@@ -24,7 +25,11 @@ def test_codec_checkpoint_matches_reference(tmp_path, ratios):
 
     codec = WavTokenizerModel.from_pretrained(tmp_path).eval()
     encoder = WavTokenizerEncoderModel.from_pretrained(tmp_path).eval()
-    assert set(source.state_dict()) == set(codec.state_dict())
+    released = source.state_dict()
+    state = codec.state_dict()
+    mapping = runtime_checkpoint_key_map(codec, released)
+    assert set(mapping) == set(released)
+    assert set(mapping.values()) == set(state)
     mask = torch.ones(2, 103, dtype=torch.bool)
     mask[0, 66:] = False
     with torch.inference_mode():
