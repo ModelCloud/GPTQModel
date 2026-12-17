@@ -3026,23 +3026,17 @@ def test_sinq_benchmark_dense_load_does_not_require_accelerate(monkeypatch):
             observed["eval"] = True
             return self
 
-        def to(self, target):
-            observed["device"] = target
-            return self
-
-    class FakeAutoModel:
+    class FakeGPTQModel:
         @staticmethod
-        def from_pretrained(model_id, **kwargs):
+        def load(model_id, **kwargs):
             observed["load"] = (model_id, kwargs)
-            return DenseModel()
+            return SimpleNamespace(model=DenseModel())
 
-    monkeypatch.setattr(benchmark_sinq_ppl, "AutoModelForCausalLM", FakeAutoModel)
+    monkeypatch.setattr(benchmark_sinq_ppl, "GPTQModel", FakeGPTQModel)
     model = benchmark_sinq_ppl.load_dense("tiny/model", device)
     assert isinstance(model, DenseModel)
-    assert observed["load"] == ("tiny/model", {"dtype": torch.float16})
-    assert "device_map" not in observed["load"][1]
+    assert observed["load"] == ("tiny/model", {"device": device, "dtype": torch.float16})
     assert observed["eval"] is True
-    assert observed["device"] == device
 
 
 @pytest.mark.parametrize("tiling_mode", ["1d", "2d"])

@@ -26,12 +26,14 @@ and shuffle buffer so a rebuild is reproducible.
 
 import argparse
 import json
-from pathlib import Path
 from itertools import islice
+from pathlib import Path
 
 import numpy as np
 from datashoal.hf_compat import load_dataset
-from transformers import AutoTokenizer
+
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
+
 
 SEQUENCE_LENGTH = 4096
 TRAIN_SEQUENCES = 4096

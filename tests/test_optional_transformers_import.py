@@ -952,3 +952,78 @@ def test_package_tokenizers_accept_late_framework_base():
     assert result.returncode == 0 and "LATE_FRAMEWORK_BASE_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_scripts_import_without_transformers():
+    result = _run(
+        """
+        import importlib.abc
+        import importlib.util
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+        sys.path.insert(0, "scripts")
+
+        scripts = [
+            "scripts/ab_schur_replay_nvfp4.py",
+            "scripts/bench_thread_parallel_pack.py",
+            "scripts/bench_thread_utilization.py",
+            "scripts/benchmark_admmq_ppl.py",
+            "scripts/benchmark_g2ptq_ppl.py",
+            "scripts/benchmark_llama3_2_paged_attention.py",
+            "scripts/benchmark_llama_cpp_vs_gptqmodel_gguf.py",
+            "scripts/benchmark_nvfp4_arc_easy.py",
+            "scripts/benchmark_nvfp4_ppl.py",
+            "scripts/benchmark_quantization_quality_gate.py",
+            "scripts/benchmark_qwen35_moe_ab.py",
+            "scripts/benchmark_rdna4_quant.py",
+            "scripts/benchmark_sealkv_attention.py",
+            "scripts/benchmark_sealkv_codec.py",
+            "scripts/benchmark_sealkv_long_context.py",
+            "scripts/benchmark_sinq_decode.py",
+            "scripts/benchmark_sinq_ppl.py",
+            "scripts/benchmark_tetra_ppl.py",
+            "scripts/benchmark_turboquant_kv.py",
+            "scripts/benchmark_twla_ppl.py",
+            "scripts/benchmark_vptq.py",
+            "scripts/check_kv_cache_models.py",
+            "scripts/evaluate_qwen35_moe_multimodal_calibration.py",
+            "scripts/gil0_api_probe.py",
+            "scripts/gsm8k_eval.py",
+            "scripts/gsq_paper/build_corpus.py",
+            "scripts/tt_llama_decode.py",
+            "scripts/tt_quantization_perplexity.py",
+            "scripts/tt_quantize_blockfloat.py",
+        ]
+
+        skipped = []
+        for rel in scripts:
+            name = "_script_probe_" + rel.replace("/", "_").replace(".", "_")
+            spec = importlib.util.spec_from_file_location(name, rel)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except ModuleNotFoundError as exc:
+                missing = exc.name or ""
+                if missing.startswith("gptqmodel") or missing.startswith("transformers"):
+                    raise
+                skipped.append((rel, missing))
+            finally:
+                sys.modules.pop(name, None)
+
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print(f"SCRIPTS_WITHOUT_TRANSFORMERS_OK skipped={len(skipped)}")
+        """
+    )
+    assert result.returncode == 0 and "SCRIPTS_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )

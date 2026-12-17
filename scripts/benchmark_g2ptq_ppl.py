@@ -22,10 +22,10 @@ import time
 
 import torch
 from datashoal.hf_compat import load_dataset
-from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 def token_chunks(tokenizer, split, seqlen, limit):

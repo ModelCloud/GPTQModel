@@ -9,7 +9,8 @@ that requirement is checked before any worker or model is started.  A worker
 is run in a fresh process per cell so an OOM or a broken model cannot
 contaminate another cell.  This file deliberately does not import or patch a
 Qwen model definition; it uses the public GPT-QModel load/quantize API and
-the model's native processor.
+the model's native processor. The dense reference cell loads its model and
+processor through Transformers.
 """
 
 from __future__ import annotations
@@ -743,9 +744,9 @@ def _run_model_cell(
             **config["quant"].get("params", {}),
         )
     if qcfg is not None and config["debug"].get("max_quant_layers") is not None:
-        from transformers import AutoConfig
+        from gptqmodel.utils.hf import load_model_config
 
-        native_config = AutoConfig.from_pretrained(
+        native_config = load_model_config(
             config["model_path"],
             revision=config.get("revision"),
             trust_remote_code=bool(config.get("trust_remote_code")),

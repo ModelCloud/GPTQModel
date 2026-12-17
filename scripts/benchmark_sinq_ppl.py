@@ -33,10 +33,10 @@ from pathlib import Path
 
 import torch
 from datashoal.hf_compat import load_dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, RTNConfig, SINQConfig
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 def token_chunks(tokenizer, split, seqlen, limit):
@@ -173,9 +173,7 @@ def evaluate(checkpoint, args, eval_chunks):
 
 
 def load_dense(model_id, device):
-    # GPT-QModel no longer depends on accelerate, so load on CPU and move the
-    # dense reference explicitly instead of passing `device_map`.
-    return AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float16).eval().to(device)
+    return GPTQModel.load(model_id, device=device, dtype=torch.float16).model.eval()
 
 
 def main():

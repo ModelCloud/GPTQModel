@@ -8,9 +8,9 @@ from itertools import product
 
 import torch
 import torch.nn.functional as F
-from transformers import LlamaConfig
 
 from gptqmodel import KVBitsConfig, SealKVConfig
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.utils.sealkv_cuda import _packed_attention
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 

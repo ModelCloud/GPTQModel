@@ -15,9 +15,9 @@ from typing import Callable
 import torch
 from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
-from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, GGUFConfig, GPTQModel
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
@@ -190,17 +190,17 @@ def _load_gptqmodel(model_dir: Path, *, device: str):
 
 
 def _load_llama_cpp(model_path: Path, *, device: str, n_ctx: int, n_batch: int, threads: int) -> Llama:
-    kwargs = dict(
-        model_path=str(model_path),
-        n_ctx=n_ctx,
-        n_batch=n_batch,
-        n_ubatch=n_batch,
-        n_threads=threads,
-        n_threads_batch=threads,
-        verbose=False,
-        no_perf=True,
-        use_mmap=True,
-    )
+    kwargs = {
+        "model_path": str(model_path),
+        "n_ctx": n_ctx,
+        "n_batch": n_batch,
+        "n_ubatch": n_batch,
+        "n_threads": threads,
+        "n_threads_batch": threads,
+        "verbose": False,
+        "no_perf": True,
+        "use_mmap": True,
+    }
     if device == "cuda":
         kwargs.update(
             {

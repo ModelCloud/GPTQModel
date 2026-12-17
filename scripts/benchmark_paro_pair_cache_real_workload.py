@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# Requires Transformers: this benchmark loads the reference Llama model and
+# resolves its Hugging Face module paths through Transformers.
 
 from __future__ import annotations
 
@@ -14,10 +16,10 @@ from tabulate import tabulate
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel.quantization.paro.optimization import (
-    optimize_paro_linear,
     _build_random_rotation_buffers_cached_cpu,
     _clear_random_rotation_buffers_cache,
     _warm_random_rotation_buffers_cache,
+    optimize_paro_linear,
 )
 from gptqmodel.utils.paro_benchmark import (
     _normalize_model_dtype,
@@ -153,7 +155,7 @@ def _capture_module_inputs(
 ) -> dict[str, torch.Tensor]:
     module_names_set = set(module_names)
     captured: dict[str, list[torch.Tensor]] = {name: [] for name in module_names}
-    captured_rows = {name: 0 for name in module_names}
+    captured_rows = dict.fromkeys(module_names, 0)
     hooks = []
 
     def make_hook(name: str):
@@ -454,15 +456,11 @@ def main() -> int:
             cold = [float(r["wall_s"]) for r in rel_pairs if r["cache_hit"] is False]
             warm = [float(r["wall_s"]) for r in rel_pairs if r["cache_hit"] is True]
             total = [r["cache_hit"] for r in rel_pairs if r["cache_hit"] is not None]
-            if total:
-                hit_rate = 100.0 * sum(1 for v in total if v) / len(total)
-            else:
-                hit_rate = None
             details.append(
                 [
                     rel,
                     cache_mode,
-                    f"{sum(1 for v in total if v == True)}/{len(total)}" if total else "N/A",
+                    f"{sum(1 for v in total if v)}/{len(total)}" if total else "N/A",
                     f"{(sum(1 for v in total if v is False) / max(1, len(total)) * 100.0):.1f}%" if total else "N/A",
                     f"{statistics.mean(cold):.3f}" if cold else "N/A",
                     f"{statistics.mean(warm):.3f}" if warm else "N/A",

@@ -24,21 +24,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, VPTQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.dataset_loader import load_dataset
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
 WIKITEXT_CONFIG = "wikitext-2-raw-v1"
 VPTQ_CONFIGS = {
     # (main index bits + residual index bits) / vector length = nominal bpw.
-    "vptq2": dict(vector_lens=[-1, 8], num_centroids=[-1, 4096], num_res_centroids=[-1, 16]),
-    "vptq4": dict(vector_lens=[-1, 2], num_centroids=[-1, 256], num_res_centroids=[-1, -1]),
-    "vptq8": dict(vector_lens=[-1, 1], num_centroids=[-1, 256], num_res_centroids=[-1, -1]),
+    "vptq2": {"vector_lens": [-1, 8], "num_centroids": [-1, 4096], "num_res_centroids": [-1, 16]},
+    "vptq4": {"vector_lens": [-1, 2], "num_centroids": [-1, 256], "num_res_centroids": [-1, -1]},
+    "vptq8": {"vector_lens": [-1, 1], "num_centroids": [-1, 256], "num_res_centroids": [-1, -1]},
 }
 
 
@@ -105,11 +105,7 @@ def _build_quant_config(name: str):
 
 def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, calibration):
     if name == "dense":
-        model = AutoModelForCausalLM.from_pretrained(
-            model_path,
-            torch_dtype=torch.float16,
-            device_map={"": args.device},
-        )
+        model = GPTQModel.load(model_path, device=args.device, dtype=torch.float16).model
         return model.eval(), tokenizer, None
 
     quant_config, backend = _build_quant_config(name)
@@ -118,7 +114,7 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
             model_path,
             quantize_config=quant_config,
             dtype=torch.float16,
-            device_map={"": str(args.device)},
+            device=args.device,
         )
         model.quantize(
             CalibrationConfig(
@@ -138,7 +134,7 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
         str(output_path),
         backend=backend,
         dtype=torch.float16,
-        device_map={"": str(args.device)},
+        device=args.device,
     )
     return model.eval(), tokenizer, backend
 

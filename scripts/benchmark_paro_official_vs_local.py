@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# Requires Transformers: this benchmark loads the reference Llama model and
+# resolves its Hugging Face module paths through Transformers.
 
 from __future__ import annotations
 
@@ -15,7 +17,6 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
-from gptqmodel.utils.safe import safetensors_load_file as load_file, safetensors_save_file as save_file
 from tabulate import tabulate
 from torch import nn
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -23,6 +24,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from gptqmodel.quantization.paro import optimization as local_opt
 from gptqmodel.utils.paro import apply_paro_rotation, build_identity_rotation_buffers
 from gptqmodel.utils.paro_benchmark import _normalize_model_dtype, load_nm_calibration
+from gptqmodel.utils.safe import safetensors_load_file as load_file
+from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 
 DEFAULT_MODEL = "/monster/data/model/Llama-3.2-1B-Instruct"
@@ -173,7 +176,7 @@ def _capture_module_inputs(
     max_rows: int,
 ) -> dict[str, torch.Tensor]:
     captured: dict[str, list[torch.Tensor]] = {name: [] for name in module_names}
-    captured_rows = {name: 0 for name in module_names}
+    captured_rows = dict.fromkeys(module_names, 0)
     hooks = []
 
     def make_hook(name: str):

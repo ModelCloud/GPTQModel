@@ -36,8 +36,9 @@ def corpus_documents(corpus_ref, text_file):
 
 @torch.inference_mode()
 def capture_first_layer(length, revision, local_only, head, corpus_ref, text_file=None):
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
-    from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
+    from gptqmodel.models.ports.native.auto import AutoConfig, NativeForCausalLM
+    from gptqmodel_torch.nn import apply_rotary_pos_emb
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=revision, local_files_only=local_only)
     config = AutoConfig.from_pretrained(MODEL, revision=revision, local_files_only=local_only)
@@ -48,7 +49,7 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
         "factor": 4.0,
         "original_max_position_embeddings": 32768,
     }
-    model = AutoModelForCausalLM.from_pretrained(
+    model = NativeForCausalLM.from_pretrained(
         MODEL, config=config, revision=revision, local_files_only=local_only, dtype=torch.bfloat16,
     ).eval().model
     first = model.layers[0]
@@ -75,10 +76,10 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
 
     for start in range(0, length, 4096):
         chunk = tokens[:, start:start + 4096]
-        hidden = first.input_layernorm(model.embed_tokens(chunk))
-        q = attention.q_norm(project(hidden, attention.q_proj, head * group, group)).transpose(1, 2)
-        k = attention.k_norm(project(hidden, attention.k_proj, head, 1)).transpose(1, 2)
-        v = project(hidden, attention.v_proj, head, 1)
+        hidden = first.input_layernorm(model.token_embedding(chunk))
+        q = attention.q_norm(project(hidden, attention.q, head * group, group)).transpose(1, 2)
+        k = attention.k_norm(project(hidden, attention.k, head, 1)).transpose(1, 2)
+        v = project(hidden, attention.v, head, 1)
         positions = torch.arange(start, start + chunk.shape[1])[None, :]
         q, k = apply_rotary_pos_emb(q, k, *model.rotary_emb(hidden, positions))
         queries.append(q[0])

@@ -54,10 +54,12 @@ def main(argv: list) -> int:
     os.environ.setdefault("USE_TORCH_XLA", "0")
 
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    from gptqmodel import GPTQModel
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32)
+    model = GPTQModel.load(args.model, device="cpu", dtype=torch.float32).model
     restored = 0
     if args.native:
         from gptqmodel.utils.tt_blockfloat_quant import (

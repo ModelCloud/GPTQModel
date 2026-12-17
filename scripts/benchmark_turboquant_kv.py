@@ -34,12 +34,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 import torch.nn.functional as F
-from gptqmodel.utils.dataset_loader import load_dataset
-from transformers import AutoTokenizer, DynamicCache
 
 from gptqmodel import GPTQModel, TurboQuantConfig
+from gptqmodel.models.ports.runtime import DynamicCache
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_sync
 from gptqmodel.utils.turboquant import make_turboquant_cache
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"

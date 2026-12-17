@@ -65,11 +65,10 @@ def _pack_job(job):
 
 
 def capture(model_dir: str, jobs_file: str) -> list:
-    from transformers import AutoTokenizer
-
     import gptqmodel.quantization.cptc_yaqa as yaqa
     from gptqmodel import BACKEND, CPTCConfig, GPTQModel
     from gptqmodel.quantization.config import CalibrationConfig
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     jobs: list = []
     original = yaqa.quantize_calibrated_weight

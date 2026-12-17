@@ -41,7 +41,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 from datashoal.hf_compat import load_dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import (
@@ -51,6 +50,7 @@ from gptqmodel.quantization.config import (
     TetraConfig,
 )
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -232,14 +232,14 @@ def main() -> None:
     rows = []
     for name in [item.strip() for item in args.configs.split(",") if item.strip()]:
         if name == "dense":
-            model = AutoModelForCausalLM.from_pretrained(
+            dense = GPTQModel.load(
                 args.model,
-                torch_dtype=torch.float16,
-                device_map={"": args.device},
+                device=args.device,
+                dtype=torch.float16,
                 local_files_only=args.local_files_only,
-            ).eval()
-            ppl = _perplexity(model, eval_tokens, args.device, args.eval_seq_len)
-            del model
+            )
+            ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)
+            del dense
             gc.collect()
             torch.cuda.empty_cache()
             row = {"config": name, "ppl": ppl}
