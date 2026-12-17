@@ -134,9 +134,13 @@ torch::Tensor rotate_launcher_16bit_float_workspace(at::Tensor x, at::Tensor idx
   TORCH_CHECK(h % GROUP_SIZE == 0, "h must be divisible by GROUP_SIZE");
   int groups_per_row = h / GROUP_SIZE;
   constexpr int pn = GROUP_SIZE / 2;
-  int64_t seq_len = x.numel() / x.size(-1);
   auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
   at::Tensor out = torch::empty(x.sizes(), options);
+  if (x.numel() == 0) {
+    // Zero rows (or an empty hidden axis) must not launch a zero-block grid.
+    return out;
+  }
+  int64_t seq_len = x.numel() / x.size(-1);
   bool has_scale = scales.defined() && scales.numel() > 0;
 
   const auto target_dtype = x.scalar_type();
@@ -173,9 +177,13 @@ torch::Tensor rotate_launcher(at::Tensor x, at::Tensor idx_ij, at::Tensor theta,
   TORCH_CHECK(h % GROUP_SIZE == 0, "h must be divisible by GROUP_SIZE");
   int groups_per_row = h / GROUP_SIZE;
   constexpr int pn = GROUP_SIZE / 2;
-  int64_t seq_len = x.numel() / x.size(-1);
   auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
   at::Tensor out = torch::empty(x.sizes(), options);
+  if (x.numel() == 0) {
+    // Zero rows (or an empty hidden axis) must not launch a zero-block grid.
+    return out;
+  }
+  int64_t seq_len = x.numel() / x.size(-1);
   bool has_scale = scales.defined() && scales.numel() > 0;
 
   auto dtype = x.scalar_type();
@@ -304,10 +312,13 @@ std::tuple<at::Tensor, at::Tensor> rotate_pair_launcher(at::Tensor x, at::Tensor
   TORCH_CHECK(h % GROUP_SIZE == 0, "h must be divisible by GROUP_SIZE");
   const int groups_per_row = h / GROUP_SIZE;
   constexpr int pn = GROUP_SIZE / 2;
-  const int64_t seq_len = static_cast<int64_t>(x.numel() / x.size(-1));
   auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
   at::Tensor out = torch::empty(x.sizes(), options);
   at::Tensor out2 = torch::empty(x.sizes(), options);
+  if (x.numel() == 0) {
+    return {out, out2};
+  }
+  const int64_t seq_len = static_cast<int64_t>(x.numel() / x.size(-1));
 
   const at::ScalarType dtype = x.scalar_type();
   auto theta_cast = theta.scalar_type() == dtype ? theta : theta.to(dtype);
@@ -566,13 +577,16 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
   TORCH_CHECK(h % GROUP_SIZE == 0, "h must be divisible by GROUP_SIZE");
   const int groups_per_row = h / GROUP_SIZE;
   constexpr int pn = GROUP_SIZE / 2;
+  auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
+  at::Tensor out_x = torch::empty(x.sizes(), options);
+  at::Tensor out_g = torch::empty(x.sizes(), options);
+  if (x.numel() == 0) {
+    return {out_x, out_g, at::zeros({KROT, h / 2}, x.options().dtype(at::kFloat))};
+  }
   const int64_t seq_len = static_cast<int64_t>(x.numel() / x.size(-1));
   const int row_tiles = static_cast<int>(std::max<int64_t>(1, (seq_len + CTA_M - 1) / CTA_M));
   constexpr int GRANULE = kRotatePairGradRowGranule;
   const int granules = static_cast<int>(std::max<int64_t>(1, (seq_len + GRANULE - 1) / GRANULE));
-  auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
-  at::Tensor out_x = torch::empty(x.sizes(), options);
-  at::Tensor out_g = torch::empty(x.sizes(), options);
   at::Tensor partials = at::empty({KROT, granules, static_cast<int64_t>(h) / 2},
                                   x.options().dtype(at::kFloat));
   at::Tensor grad = at::empty({KROT, h / 2}, x.options().dtype(at::kFloat));
@@ -1003,6 +1017,9 @@ LaunchConfig resolve_runtime_launch_config(const at::Tensor &x, const at::Tensor
                                            const at::Tensor &theta, const at::Tensor &scales,
                                            int64_t group_size, int64_t krot, int requested_cta_m,
                                            int requested_row_pad, bool has_scale) {
+  if (x.numel() == 0) {
+    return resolve_legacy_launch_config(x.scalar_type(), requested_cta_m, requested_row_pad);
+  }
   if (!requests_autotune(requested_cta_m, requested_row_pad)) {
     return resolve_legacy_launch_config(x.scalar_type(), requested_cta_m, requested_row_pad);
   }
@@ -1013,6 +1030,9 @@ LaunchConfig resolve_runtime_launch_config(const at::Tensor &x, const at::Tensor
 LaunchConfig resolve_query_launch_config(const at::Tensor &x, int64_t krot, bool has_scale,
                                          int64_t group_size, int requested_cta_m,
                                          int requested_row_pad) {
+  if (x.numel() == 0) {
+    return resolve_legacy_launch_config(x.scalar_type(), requested_cta_m, requested_row_pad);
+  }
   if (!requests_autotune(requested_cta_m, requested_row_pad)) {
     return resolve_legacy_launch_config(x.scalar_type(), requested_cta_m, requested_row_pad);
   }
@@ -1097,6 +1117,9 @@ torch::Tensor rotate_dynamic(at::Tensor x, at::Tensor idx, at::Tensor theta,
   TORCH_CHECK(krot == idx.size(0), "theta.size(0) must equal idx_ij.size(0)");
   at::Tensor scales = scales_opt.value_or(at::Tensor());
   validate_rotation_inputs(x, idx, theta, scales, group_size);
+  if (x.numel() == 0) {
+    return at::empty(x.sizes(), x.options());
+  }
   const bool has_scale = scales.defined() && scales.numel() > 0;
   const LaunchConfig config = resolve_runtime_launch_config(
       x, idx, theta, scales, group_size, krot, static_cast<int>(requested_cta_m),
@@ -1132,6 +1155,9 @@ std::tuple<at::Tensor, at::Tensor> rotate_pair(at::Tensor x, at::Tensor x2, at::
   const at::Tensor no_scales;
   validate_rotation_inputs(x, idx, theta, no_scales, group_size);
   validate_rotation_inputs(x2, idx, theta, no_scales, group_size);
+  if (x.numel() == 0) {
+    return {at::empty(x.sizes(), x.options()), at::empty(x2.sizes(), x2.options())};
+  }
   const int64_t krot = theta.size(0);
   const LaunchConfig config = resolve_runtime_launch_config(
       x, idx, theta, no_scales, group_size, krot, static_cast<int>(requested_cta_m),
@@ -1153,6 +1179,11 @@ rotate_pair_grad(at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta,
   const at::Tensor no_scales;
   validate_rotation_inputs(x, idx, theta, no_scales, group_size);
   validate_rotation_inputs(g, idx, theta, no_scales, group_size);
+  if (x.numel() == 0) {
+    const int64_t krot = theta.size(0);
+    return {at::empty(x.sizes(), x.options()), at::empty(g.sizes(), g.options()),
+            at::zeros({krot, x.size(-1) / 2}, x.options().dtype(at::kFloat))};
+  }
   const int64_t krot = theta.size(0);
   const LaunchConfig config = resolve_runtime_launch_config(
       x, idx, theta, no_scales, group_size, krot, static_cast<int>(requested_cta_m),

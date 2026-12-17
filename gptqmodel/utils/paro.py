@@ -911,6 +911,10 @@ def _resolve_rotation_launch(
     """Resolve one fused launch config and memoize autotuned shape choices."""
     if requested_cta_m != -2 and requested_row_pad != -2:
         return int(requested_cta_m), int(requested_row_pad)
+    if x.numel() == 0:
+        # Nothing is dispatched for a zero-row activation, so do not benchmark
+        # or cache a launch plan for it (#10237).
+        return -1, -1
 
     cache_key = _rotation_launch_cache_key(
         x,
@@ -1083,6 +1087,10 @@ def apply_paro_rotation(
     group_size: int = 128,
 ) -> torch.Tensor:
     """Apply the fused rotation when available, else fall back to the reference path."""
+    if x.numel() == 0:
+        # A zero-row activation has no work to do and would otherwise reach a
+        # kernel launch with a zero-block grid (#10237).
+        return torch.empty_like(x)
     if _rotation_kernel_ready(x, pairs, theta, scales, group_size) and _rotation_extension_ready_for_call():
         return _apply_fused_rotation(x, pairs, theta, scales, int(group_size))
     return apply_paro_rotation_reference(x, pairs, theta, scales=scales, group_size=group_size)
