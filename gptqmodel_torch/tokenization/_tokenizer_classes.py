@@ -44,7 +44,10 @@ def package_tokenizer_class_from_name(name: str):
 
 def _framework_tokenizer_class(name: str):
     """Resolve a tokenizer class exported by the framework package, if any."""
-    transformers = import_module("transformers")
+    try:
+        transformers = import_module("transformers")
+    except ImportError:
+        return None
     value = getattr(transformers, name, None)
     return value if isinstance(value, type) else None
 

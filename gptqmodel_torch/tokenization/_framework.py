@@ -10,7 +10,8 @@ pass positional initializer arguments.
 
 All ``_EXPORTS`` entries route to package-owned runtime modules. The only
 remaining framework lookup is the lazy ``transformers.AutoTokenizer`` fallback
-for tokenizer classes the package does not own yet.
+for tokenizer classes the package does not own yet, which requires
+``transformers`` to be installed.
 """
 
 import os
@@ -134,7 +135,14 @@ class _PackageAutoTokenizer:
             return NativeTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
         # The package registry does not own this checkpoint's declared tokenizer
         # class (or the caller supplied positional init arguments).
-        framework_auto_tokenizer = getattr(import_module("transformers"), "AutoTokenizer")
+        try:
+            transformers = import_module("transformers")
+        except ImportError as exc:
+            raise ImportError(
+                f"Cannot load tokenizer `{pretrained_model_name_or_path}` without the `transformers` package: "
+                "its tokenizer class is not package-owned or the call uses framework-only options."
+            ) from exc
+        framework_auto_tokenizer = getattr(transformers, "AutoTokenizer")
         return framework_auto_tokenizer.from_pretrained(pretrained_model_name_or_path, *inputs, **kwargs)
 
 
