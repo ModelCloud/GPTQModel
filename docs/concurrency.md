@@ -364,11 +364,10 @@ quantized load of a tied checkpoint (the checkpoint stores only
 `model.embed_tokens.weight`) then failed with
 `does not provide tensors for 1 non-quantized parameter(s): lm_head.weight`.
 
-The tie that matters for a quantized load is the post-load one: the shell is
-built with weight init suspended (`suspend_hf_weight_init`), so `post_init`
-does not tie anything and `_tie_weights_after_checkpoint_load` is the only
-call that binds `lm_head`. It ran outside the writer too, which is why guarding
-only the construction window did not close the failure.
+The tie that matters for a quantized load is the post-load one:
+`_tie_weights_after_checkpoint_load` is the call that binds `lm_head` on a
+quantized shell. It ran outside the writer, which is why guarding only the
+construction window did not close the failure.
 
 The writer now belongs to the construction and to every consumer of those
 patches, not only to the dtype window:
@@ -482,15 +481,15 @@ declared still counts, so a genuinely mixed model (the #4140 corruption) still
 raises; so does a declared module left in a dtype other than float32, or a
 declared parameter stranded on the meta device.
 
-### Init suspension is reference-counted
+### Init suspension is a compatibility no-op
 
-`suspend_hf_weight_init` (`gptqmodel/utils/hf.py`) patches process-wide torch
-initializers and `PreTrainedModel.init_weights`. It keeps
-`_HF_INIT_LOCK`/`_HF_INIT_DEPTH`/`_HF_INIT_SUSPENSION`: the first entry installs
-the patches, overlapping entries only increment the depth, and the last exit
-restores the originals. The old per-entry restore let the first caller to leave
-re-enable init for a thread still building a model, and the second exit then
-restored the no-op stubs for the rest of the process.
+`suspend_hf_weight_init` (`gptqmodel/utils/hf.py`) is a re-entrant no-op
+compatibility scope. It does not patch `torch.nn.init` or Transformers'
+`PreTrainedModel.init_weights`, and it leaves process-wide torch/Transformers
+state untouched. Package-owned construction uses meta devices or per-parameter
+`_is_hf_initialized` guards, and framework loaders apply their own construction
+context. Model-global-state changes remain governed by
+`model_global_state_lock`.
 
 ### No cross-run AWQ scratch size
 
@@ -523,7 +522,6 @@ and defaults to 1.
 | A load leaves a mixed dtype, a meta tied weight, or a changed default dtype | `RuntimeError`; the corrupted model is never returned |
 | A float32 parameter is declared by `_keep_in_fp32_modules` / `_keep_in_fp32_modules_strict` | exempt from the dtype checks; still must be materialized |
 | A float32 parameter is *not* declared, or a declared module is left in a half dtype | `RuntimeError`; the corrupted model is never returned |
-| Overlapping `suspend_hf_weight_init` scopes | patches stay installed until the last exit |
 
 ## Validation
 

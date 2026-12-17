@@ -18,7 +18,7 @@ storage with `to_empty` and lets the loader fill the packed weights.
 
 ```mermaid
 flowchart TD
-    A[GPTQModel.load quantized checkpoint] --> B[from_config CPU shell under suspend_hf_weight_init]
+    A[GPTQModel.load quantized checkpoint] --> B[Package-owned from_config CPU shell]
     B --> C{quantized-load path?}
     C -- no --> D[Defusing materializes real bf16 experts<br/>quantization needs the fused values]
     C -- yes --> E[_meta_fused_expert_params<br/>3-D gate_up_proj/gate_proj/up_proj/down_proj + bias -> meta]

@@ -254,22 +254,26 @@ compatibility metaclass, and when Transformers is loaded,
 package tokenizers. `gptqmodel._accelerate_isolation` still rebinds framework
 Accelerate hooks and is tracked by the dependency inventory.
 
-The remaining framework imports are tracked by
+The only framework imports left are tracked by
 `tests/test_transformers_dependency_inventory.py`:
 
-- `gptqmodel/_accelerate_isolation.py` and `gptqmodel/utils/torch.py` guard or
-  rebind framework construction and Accelerate hooks.
-- `gptqmodel/utils/hf.py`, `gptqmodel/models/base.py` and
-  `gptqmodel/utils/model_dequant.py` use framework
-  `AutoConfig`/`AutoModel*`/`PreTrainedModel` probes and compatibility types
-  only at unsupported-model and checkpoint-compatibility boundaries.
-- `gptqmodel_torch/tokenization` keeps a lazy `transformers.AutoTokenizer`
-  fallback and framework tokenizer-class lookup for classes the package does
-  not own yet.
+- `gptqmodel/_accelerate_isolation.py` rebinds framework Accelerate hooks
+  within its documented scope.
+- `gptqmodel/utils/torch.py` installs the model-global-state construction guard
+  when Transformers is loaded.
+
+Model configs, loaders, processors and tokenizers resolve through package-owned
+ports and registries. `gptqmodel_torch/tokenization` has no lazy
+`transformers.AutoTokenizer` fallback or framework tokenizer-class lookup: a
+checkpoint whose tokenizer class is not package-owned raises a clear error
+instead of importing Transformers. Unsupported model types and processors fail
+with a clear error rather than falling back to framework auto classes.
 
 When `transformers` is not installed, `import gptqmodel` succeeds and
-package-owned runtime classes work without the framework; framework-backed
-compatibility paths remain guarded and require the framework only when used.
+package-owned runtime classes work without the framework. The documented
+Accelerate isolation and construction-guard seams activate only when
+Transformers is present; unsupported model types and processors fail with a
+clear error.
 
 MTP-assisted decoding (`GenerationConfig.use_mtp`) is package-owned:
 `runtime.generation_candidate.MTPCandidateGenerator` constructs a
