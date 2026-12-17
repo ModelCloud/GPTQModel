@@ -9,13 +9,12 @@ import pytest
 from gptqmodel_torch.defusing.modeling import model_patches
 from gptqmodel_torch.defusing.modeling.model_patches import (
     _LEGACY_GLM_OCR_TEXT_MLP,
-    _LEGACY_JETMOE_PARALLEL_EXPERTS,
-    _LEGACY_PHI4_AUDIO_MLP,
     _LEGACY_PHI4_MLP,
     _STANDARD_SPLIT_GATE_UP_CLASSES,
     _normalize_class_path,
     _patch_modules_by_class,
     patch_glm_ocr_runtime,
+    patch_jetmoe_runtime,
     patch_phi4_multimodal_runtime,
     patch_qwen3_omni_text_runtime,
 )
@@ -27,6 +26,7 @@ PHI3 = NATIVE + "native.phi3.modeling_phi3"
 PHI4_AUDIO = NATIVE + "native.phi4_multimodal.audio_encoder"
 LEGACY_PHI4 = "transformers.models.phi4_multimodal.modeling_phi4_multimodal"
 LEGACY_GLM_OCR = "transformers.models.glm_ocr.modeling_glm_ocr"
+LEGACY_JETMOE = "transformers.models.jetmoe.modeling_jetmoe"
 
 
 def _resolve(class_path: str):
@@ -85,12 +85,12 @@ def test_normalize_class_path_maps_framework_paths_to_package():
             NATIVE + "native.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalMLP",
         ),
         (
-            _LEGACY_PHI4_AUDIO_MLP,
-            NATIVE + "native.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP",
+            LEGACY_PHI4 + ".Phi4MultimodalAudioMLP",
+            PHI4_AUDIO + ".Phi4MultimodalAudioMLP",
         ),
         (
-            _LEGACY_JETMOE_PARALLEL_EXPERTS,
-            NATIVE + "native.jetmoe.modeling_jetmoe.JetMoeParallelExperts",
+            LEGACY_JETMOE + ".JetMoeParallelExperts",
+            NATIVE + "jetmoe.JetMoeExpertLinear",
         ),
     ],
 )
@@ -170,6 +170,25 @@ def test_phi4_patch_splits_audio_but_keeps_package_text_mlp_fused(monkeypatch):
         (PHI4_AUDIO, "Phi4MultimodalAudioMLP", "phi4_audio"),
         (LEGACY_PHI4, "Phi4MultimodalMLP", "standard"),
         (LEGACY_PHI4, "Phi4MultimodalAudioMLP", "phi4_audio"),
+    ]
+
+
+def test_jetmoe_patch_accepts_package_and_legacy_expert_paths(monkeypatch):
+    calls = []
+
+    def fake_patch(module):
+        calls.append((type(module).__module__, type(module).__name__))
+        return True
+
+    monkeypatch.setattr(model_patches, "patch_parallel_experts", fake_patch)
+    package = _module_class(NATIVE + "jetmoe", "JetMoeExpertLinear")
+    legacy = _module_class(LEGACY_JETMOE, "JetMoeParallelExperts")
+    model = _Model([("package", package()), ("legacy", legacy())])
+
+    assert patch_jetmoe_runtime(model) == ["package", "legacy"]
+    assert calls == [
+        (NATIVE + "jetmoe", "JetMoeExpertLinear"),
+        (LEGACY_JETMOE, "JetMoeParallelExperts"),
     ]
 
 
