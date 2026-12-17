@@ -178,11 +178,9 @@ class TritonV2Linear(TorchLinear):
             return super().forward(x)
 
         if x.numel() == 0 and x.shape[-1] == self.in_features:
-            out = super().forward(x)
-            if torch.is_grad_enabled() and self.bias is not None and self.bias.requires_grad:
-                # The Triton autograd function also returns a zero bias gradient.
-                out = out + self.bias.to(dtype=out.dtype)
-            return out
+            # The Torch empty-batch path keeps the input, scales, bias and
+            # adapter connected to autograd without decoding the weight.
+            return super().forward(x)
 
         if torch.is_grad_enabled() and self.scales is not None and self.scales.requires_grad:
             # QuantLinearFunction differentiates only the input and bias. Keep
