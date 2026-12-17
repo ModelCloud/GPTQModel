@@ -1128,6 +1128,55 @@ def _fit_layerwise_auxiliaries(model, assignment, budget_entries, reserved, tied
         available[preferred] -= size
 
 
+_LAYERWISE_OUTPUT_HEAD_CANDIDATES = (
+    "lm_head.decoder",
+    "cls.predictions.decoder",
+    "pred_layer.proj",
+    "transformer.output_layer",
+    "language_model.lm_head",
+    "thinker.lm_head",
+    "llm.lm_head",
+    "vlm.lm_head",
+    "generator_lm_head",
+    "proj_out",
+    "lm_head",
+    "embed_out",
+    "output_projection",
+    "output_head",
+    "output",
+    "head",
+    "proj",
+    "decoder",
+    "lm_loss",
+    "diffusion_head",
+    "lm_heads",
+)
+
+
+def _resolve_layerwise_output_head(model, modules, mod2name, output_head_name=None):
+    """Resolve the output head that layer-wise placement must reserve."""
+
+    if output_head_name:
+        head = modules.get(output_head_name)
+        if head is not None:
+            return head
+
+    getter = getattr(model, "get_output_embeddings", None)
+    if callable(getter):
+        try:
+            head = getter()
+        except NotImplementedError:
+            head = None
+        if head is not None and head in mod2name:
+            return head
+
+    for name in _LAYERWISE_OUTPUT_HEAD_CANDIDATES:
+        head = modules.get(name)
+        if head is not None:
+            return head
+    return None
+
+
 def _build_layerwise_assignment(
     model,
     device,
@@ -1136,6 +1185,7 @@ def _build_layerwise_assignment(
     backend: BACKEND,
     num_gpus: Optional[int] = None,
     budget=None,
+    output_head_name: Optional[str] = None,
 ) -> Dict[str, str]:
     """
     Build a deterministic alternating module -> device assignment for multi-GPU loading.
@@ -1144,9 +1194,9 @@ def _build_layerwise_assignment(
     Rules:
       • Input embedding(s) → GPU 0
       • Each repeating layer → alternate across GPUs (round-robin)
-      • Output head (lm_head / embed_out):
+      • Output head (declared definition head or get_output_embeddings()):
           – If weight-tied with input embedding → GPU 0
-          – Else → last GPU
+          – Else → greedy budget path, or last GPU without a budget
       • Ignore modules (e.g., norms, projections) → co-located with last layer’s GPU
     """
 
@@ -1173,7 +1223,8 @@ def _build_layerwise_assignment(
     device_ids = list(range(num_gpus))
     assignment: Dict[str, str] = {}
     layers = list(dict.fromkeys(layers))
-    mod2name = {m: n for n, m in model.named_modules()}
+    modules = dict(model.named_modules())
+    mod2name = {m: n for n, m in modules.items()}
 
     def assign(mod, device_id, *, override=False):
         if mod is None:
@@ -1270,19 +1321,13 @@ def _build_layerwise_assignment(
         # Assign the current module to the determined device
         assign(mod, dev_id)
     # -------------------------------------------------------------
-    # 4. Handle lm_head / output projection explicitly
+    # 4. Handle the output head explicitly
     # -------------------------------------------------------------
-    # Look for lm_head or similar projection
-    head = getattr(model, "lm_head", None)
-    if head is None:
-        for cand in ("embed_out", "output_projection", "output_head"):
-            if hasattr(model, cand):
-                head = getattr(model, cand)
-                break
+    head = _resolve_layerwise_output_head(model, modules, mod2name, output_head_name)
 
     tied_head_weight = None
     head_name = mod2name.get(head)
-    if head_name is not None:
+    if head_name is not None and head is not in_emb:
         resolved_tie = lm_head_is_tied(model, head_name)
         if resolved_tie is None:
             resolved_tie = word_embeddings_tied(getattr(model, "config", None))
@@ -4459,6 +4504,7 @@ def ModelLoader(cls):
                 layerwise = _build_layerwise_assignment(
                     model, device, layers, ignore_modules, backend, num_gpus,
                     budget=budget,
+                    output_head_name=cls.lm_head,
                 )
                 # The builder's "cpu" budget slots are CPU offload executing on
                 # the first accelerator it placed layers on.
