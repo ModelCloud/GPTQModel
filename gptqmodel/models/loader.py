@@ -17,7 +17,7 @@ import threading
 import time
 import weakref
 from contextlib import nullcontext
-from functools import lru_cache, partial, wraps
+from functools import partial, wraps
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from itertools import chain
@@ -1776,45 +1776,7 @@ def _maybe_print_module_tree(model) -> None:
         print_module_tree(model=model)
 
 
-# Vendored Transformers families live at
-# ``gptqmodel.models.ports.native.<family>.<module>.<Class>``; Defuser keys its
-# runtime patches, expert specs and construction-time replacements by the
-# matching ``transformers.models.<family>.<module>.<Class>`` path.
-_VENDORED_CLASS_PREFIX = "gptqmodel.models.ports.native."
-_DEFUSER_CLASS_PREFIX = "transformers.models."
 _DEFUSING_MODULE_PREFIX = f"{defuser.__name__}."
-
-
-def _defuser_module_path(module_class) -> Optional[str]:
-    """Return Defuser's ``transformers.models`` module for a vendored class, else None."""
-
-    module_path = getattr(module_class, "__module__", "") or ""
-    if not module_path.startswith(_VENDORED_CLASS_PREFIX):
-        return None
-    return _DEFUSER_CLASS_PREFIX + module_path[len(_VENDORED_CLASS_PREFIX):]
-
-
-def _new_defuser_alias(original):
-    alias = type(original.__name__, (original,), {
-        "__module__": _defuser_module_path(original),
-        "__qualname__": original.__qualname__,
-        "_gptqmodel_defusing_alias": True,
-    })
-    # GradientCheckpointingLayer wraps forward on every subclass. Inherit the
-    # vendored forward until Defuser decides whether to replace it.
-    if "forward" in vars(alias):
-        delattr(alias, "forward")
-    return alias
-
-
-def _defuser_bound_forwards(module, state):
-    return {
-        name: method.__func__
-        for name in ("forward", "_old_forward")
-        if isinstance(method := state.get(name), MethodType)
-        and method.__self__ is module
-        and (method.__func__.__module__.startswith(_DEFUSING_MODULE_PREFIX) or method.__func__ is _routed_experts_forward)
-    }
 
 
 # Defuser's construction-time replacement blocks whose expert loop is
@@ -1888,117 +1850,10 @@ def _bind_converted_experts_forwards(routed_blocks) -> None:
             experts.forward = MethodType(_routed_experts_forward, experts)
 
 
-def _reduce_defused_module(module, protocol):
-    alias = type(module)
-    original = alias.__bases__[0]
-    state = module.__getstate__().copy()
-    forwards = _defuser_bound_forwards(module, state)
-    for name in forwards:
-        del state[name]
-    # Pickle resolves a bound method by attribute name on its owner. Defuser
-    # binds its functions as "forward", so persist the importable functions
-    # and bind them again after the module's state has been loaded.
-    compact_experts = "_compact_expert_repr_installed" in vars(alias)
-    omni = getattr(getattr(alias, "generate", None), "_defuser_qwen3_omni_text_runtime", False)
-    return _new_defused_module, (original, compact_experts, omni), (state, forwards)
-
-
-def _new_defused_module(original, compact_experts, omni):
-    return object.__new__(_restored_defuser_alias(original, compact_experts, omni))
-
-
-@lru_cache(maxsize=128)
-def _restored_defuser_alias(original, compact_experts, omni):
-    # Rebuild the private subclass in a fresh process without inserting it
-    # into a vendored or Transformers module under a synthetic global name.
-    alias = _new_defuser_alias(original)
-    module = object.__new__(alias)
-    if compact_experts:
-        from gptqmodel_torch.defusing.modeling.moe_experts_interface import _install_compact_expert_repr
-
-        _install_compact_expert_repr(module)
-    if omni:
-        from gptqmodel_torch.defusing.modeling.model_patches import patch_qwen3_omni_text_runtime
-
-        patch_qwen3_omni_text_runtime(module)
-    alias.__module__ = original.__module__
-    alias.__reduce_ex__ = _reduce_defused_module
-    alias.__setstate__ = _set_defused_module_state
-    return alias
-
-
-def _set_defused_module_state(module, state_and_forwards):
-    state, forwards = state_and_forwards
-    type(module).__bases__[0].__setstate__(module, state)
-    for name, forward in forwards.items():
-        setattr(module, name, MethodType(forward, module))
-
-
-class _DefuserClassPathAliases:
-    """Present vendored module classes to Defuser under their Transformers class path.
-
-    Each vendored instance temporarily gets a per-class subclass whose only
-    difference is ``__module__`` (``transformers.models.<family>.<module>``),
-    so every Defuser lookup by class path or class name matches exactly as it
-    does for the Transformers class. On exit an instance whose alias Defuser
-    left untouched gets its vendored class back. Instances with Defuser
-    behavior retain a subclass with a pickle reconstruction recipe.
-    """
-
-    def __init__(self, model):
-        self.model = model
-        self.aliases = {}
-        self.alias_names = {}
-
-    def _modules(self):
-        modules = getattr(self.model, "modules", None)
-        return list(modules()) if callable(modules) else []
-
-    def _alias(self, module_class):
-        alias = self.aliases.get(module_class)
-        if alias is None:
-            alias = _new_defuser_alias(module_class)
-            self.aliases[module_class] = alias
-            self.alias_names[alias] = (module_class, set(vars(alias)))
-        return alias
-
-    def __enter__(self):
-        for module in self._modules():
-            module_class = type(module)
-            if (
-                _defuser_module_path(module_class) is None
-                or module_class.__reduce_ex__ is _reduce_defused_module
-            ):
-                continue
-            module.__class__ = self._alias(module_class)
-        return self
-
-    def __exit__(self, *exc):
-        extended = {
-            alias for alias, (_, names) in self.alias_names.items() if set(vars(alias)) - names
-        }
-        retained = set()
-        for module in self._modules():
-            alias = type(module)
-            entry = self.alias_names.get(alias)
-            if entry is None:
-                continue
-            if alias in extended or _defuser_bound_forwards(module, vars(module)):
-                retained.add(alias)
-            else:
-                module.__class__ = entry[0]
-        for alias in retained:
-            alias.__module__ = self.alias_names[alias][0].__module__
-            alias.__reduce_ex__ = _reduce_defused_module
-            alias.__setstate__ = _set_defused_module_state
-        return False
-
-
 def _convert_model_with_defuser(cls, model, cleanup_original: bool) -> bool:
-    with _DefuserClassPathAliases(model):
-        converted = _run_defuser_conversion(cls, model, cleanup_original)
-        routed_blocks = _apply_vendored_construction_replacements(model)
-        _bind_converted_experts_forwards(routed_blocks)
+    converted = _run_defuser_conversion(cls, model, cleanup_original)
+    routed_blocks = _apply_vendored_construction_replacements(model)
+    _bind_converted_experts_forwards(routed_blocks)
 
     after_conversion = getattr(cls, "after_defuser_conversion", None)
     # Model-specific finalizers may also normalize metadata that Defuser does
@@ -2014,7 +1869,7 @@ def _apply_vendored_construction_replacements(model) -> list:
     """Give vendored classes Defuser's construction-time block replacements.
 
     Apply the registry's class-keyed replacements to vendored instances after
-    construction, inside ``_DefuserClassPathAliases``. The generic expert pass
+    construction. The generic expert pass
     already splits fused MoE blocks per expert
     with the replacement block's parameter names; a dense replacement (for
     example ``Glm4vTextMLP`` -> ``LinearGlm4vTextMLP``) splits ``gate_up_proj``
