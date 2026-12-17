@@ -538,8 +538,12 @@ def _tokenizer_by_name(name):
         # Tokenicer's explicit ``fix_mistral_regex``) MistralCommonBackend both
         # resolve to the fast backend in AutoTokenizer.
         return TokenizersBackend
+    from gptqmodel_torch.tokenization.legacy import legacy_tokenizer_class
+
     for candidate in dict.fromkeys((name, name.removesuffix("Fast"), name + "Fast")):
         found = _by_name(candidate)
+        if not isinstance(found, type):
+            found = legacy_tokenizer_class(candidate)
         if isinstance(found, type) and issubclass(found, PreTrainedTokenizerBase):
             if found.__name__ == "PythonBackend":
                 # Transformers 5.23 maps the resolved abstract Python backend to

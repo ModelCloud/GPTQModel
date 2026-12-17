@@ -38,6 +38,9 @@ _PROVIDERS = {
     "xglm": ("legacy_xglm", "XGLMTokenizer", "tokenizer.json"),
     "openai-gpt": ("legacy_openai", "OpenAIGPTTokenizer", "vocab.json"),
     "blenderbot": ("legacy_blenderbot", "BlenderbotTokenizer", "vocab.json"),
+    "mvp": ("legacy_mvp", "MvpTokenizer", "vocab.json"),
+    "gpt-sw3": ("legacy_gpt_sw3", "GPTSw3Tokenizer", "spiece.model"),
+    "cpmant": ("legacy_cpmant", "CpmAntTokenizer", "vocab.txt"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -53,6 +56,17 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_openai",
     "legacy_blenderbot",
 })
+
+
+def legacy_tokenizer_class(name):
+    """Return the package legacy tokenizer class declared as ``name``, if any."""
+    if not isinstance(name, str) or not name:
+        return None
+    entry = _BY_CLASS.get(name.removesuffix("Fast"))
+    if entry is None:
+        return None
+    module, class_name, _ = entry
+    return getattr(import_module("." + module, __package__), class_name)
 
 
 def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
