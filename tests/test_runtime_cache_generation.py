@@ -81,11 +81,7 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
         assert generation.ContinuousMixin is generation_continuous.ContinuousMixin
         return
     if name == "ContinuousBatchingConfig":
-        assert generation.ContinuousBatchingConfig is not generation_config.ContinuousBatchingConfig
-        assert issubclass(
-            generation.ContinuousBatchingConfig,
-            generation_config.ContinuousBatchingConfig,
-        )
+        assert generation.ContinuousBatchingConfig is generation_config.ContinuousBatchingConfig
         return
     if name in _PACKAGE_GENERATION_CONFIG_NAMES:
         assert getattr(generation, name) is getattr(generation_config, name)
@@ -160,11 +156,7 @@ def test_no_port_imports_the_framework_cache_or_generation_directly():
         capture_output=True,
         text=True,
     )
-    allowed = {
-        "gptqmodel/models/ports/runtime/cache.py",
-        "gptqmodel/models/ports/runtime/generation.py",
-        "gptqmodel/models/ports/runtime/generation_continuous.py",
-    }
+    allowed: set[str] = set()
     offenders = [
         line
         for line in result.stdout.splitlines()

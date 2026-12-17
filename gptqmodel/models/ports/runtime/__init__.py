@@ -273,6 +273,7 @@ from .image_utils import (
 from .import_utils import (
     config_format_version,
     is_flash_attn_2_available,
+    is_flash_attn_3_available,
     is_mistral_common_available,
     is_num2words_available,
     is_rocm_platform,
@@ -623,6 +624,7 @@ __all__ = [
     "reorder_videos",
     "force_module_hooks",
     "is_flash_attn_2_available",
+    "is_flash_attn_3_available",
     "is_mistral_common_available",
     "is_num2words_available",
     "is_numpy_array",

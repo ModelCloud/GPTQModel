@@ -174,14 +174,12 @@ def test_generation_runtime_does_not_import_framework_configuration_module():
                     assert alias.name != "transformers.generation.configuration_utils"
 
 
-def test_continuous_batching_config_is_package_owned_with_framework_compatibility():
+def test_continuous_batching_config_is_package_owned_and_matches_framework():
     assert ContinuousBatchingConfig is not FrameworkContinuousBatchingConfig
-    assert issubclass(ContinuousBatchingConfig, FrameworkContinuousBatchingConfig)
 
     ours = ContinuousBatchingConfig()
     theirs = FrameworkContinuousBatchingConfig()
     assert {field: getattr(ours, field) for field in vars(theirs)} == vars(theirs)
-    assert isinstance(ours, FrameworkContinuousBatchingConfig)
 
     assert ours.cuda_graph_booleans == (False, False)
     assert ContinuousBatchingConfig(use_cuda_graph=True).cuda_graph_booleans == (True, True)

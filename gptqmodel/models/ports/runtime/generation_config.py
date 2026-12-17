@@ -1680,10 +1680,8 @@ class ContinuousBatchingConfig:
     """Package-owned configuration for continuous batching.
 
     The fields and behavior mirror Transformers 5.26's
-    ``ContinuousBatchingConfig``; the compatibility adapter in
-    :mod:`runtime.generation` inherits the framework class so existing
-    framework continuous-batching entry points accept instances during the
-    transition.
+    ``ContinuousBatchingConfig`` and are consumed by the package-owned
+    continuous-batching runtime in :mod:`runtime.continuous_batching`.
     """
 
     page_size: int = 256

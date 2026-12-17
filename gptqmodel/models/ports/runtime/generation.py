@@ -12,27 +12,17 @@ the watermarking configuration objects and ``CompileConfig`` are package-owned
 in :mod:`runtime.generation_config`; the generate output dataclasses and union
 are package-owned in :mod:`runtime.generation_outputs`; and the decode loop
 ``GenerationMixin`` is package-owned in :mod:`runtime.generation_mixin`. The
-continuous-batching configuration is package-owned in
-:mod:`runtime.generation_config` with a compatibility subclass here so
-framework continuous batching still accepts it. The paged-attention cache is
-package-owned in :mod:`runtime.paged_attention_cache`.
+continuous-batching configuration and manager are package-owned in
+:mod:`runtime.generation_config` and :mod:`runtime.continuous_batching`. The
+paged-attention cache is package-owned in :mod:`runtime.paged_attention_cache`.
 """
-
-try:
-    from transformers.generation import (
-        ContinuousBatchingConfig as _FrameworkContinuousBatchingConfig,
-    )
-except ImportError:
-    _FrameworkContinuousBatchingConfig = None
 
 from .generation_config import (
     CompileConfig,
+    ContinuousBatchingConfig,
     GenerationConfig,
     SynthIDTextWatermarkingConfig,
     WatermarkingConfig,
-)
-from .generation_config import (
-    ContinuousBatchingConfig as _PackageContinuousBatchingConfig,
 )
 from .generation_continuous import ContinuousMixin
 from .generation_logits import (
@@ -99,17 +89,6 @@ from .generation_stopping import (
     validate_stopping_criteria,
 )
 from .paged_attention_cache import PagedAttentionCache
-
-
-if _FrameworkContinuousBatchingConfig is not None:
-
-    class ContinuousBatchingConfig(_PackageContinuousBatchingConfig, _FrameworkContinuousBatchingConfig):
-        """Package-owned continuous-batching config with framework isinstance compatibility."""
-
-else:
-
-    class ContinuousBatchingConfig(_PackageContinuousBatchingConfig):
-        """Package-owned continuous-batching config (framework not installed)."""
 
 
 __all__ = [

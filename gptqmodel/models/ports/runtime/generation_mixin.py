@@ -20,7 +20,6 @@ HuggingFace Team). The decode loop uses package-owned cache, generation config,
 logits processors, stopping criteria, outputs and candidate generators.
 
 Compatibility seams:
-- ``ContinuousMixin`` delegates to framework continuous batching lazily.
 - ``load_custom_generate`` resolves remote generation code through the
   package's dynamic-module loader after an explicit ``trust_remote_code=True``.
 - Accelerate device hooks and DeepSpeed ZeRO-3 detection are intentionally
