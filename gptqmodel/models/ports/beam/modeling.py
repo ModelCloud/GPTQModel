@@ -33,7 +33,6 @@ from ..runtime import (
     PreTrainedModel,
     TokenClassifierOutput,
     WeightConverter,
-    WeightRenaming,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
@@ -212,17 +211,13 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
         # Iris stores separate expert projections. Pack experts in checkpoint index order.
         mappings = list(load_config.weight_mapping or [])
         mappings.extend([
-            WeightRenaming(
-                source_patterns=r"(\.mlp\.experts\.\d+\.(?:gate|up|down))_proj\.weight$",
-                target_patterns=r"\1.weight",
-            ),
             WeightConverter(
-                source_patterns=["mlp.experts.*.gate.weight", "mlp.experts.*.up.weight"],
+                source_patterns=["mlp.experts.*.gate_proj.weight", "mlp.experts.*.up_proj.weight"],
                 target_patterns="mlp.experts.fused_gate_up",
                 operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
             ),
             WeightConverter(
-                source_patterns="mlp.experts.*.down.weight",
+                source_patterns="mlp.experts.*.down_proj.weight",
                 target_patterns="mlp.experts.down",
                 operations=[MergeModulelist(dim=0)],
             ),

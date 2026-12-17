@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Waveform reconstruction from a single WavTokenizer codebook."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from torch import nn
@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ..apertus.configuration_wavtokenizer import WavTokenizerConfig
 from ..apertus.modeling_wavtokenizer import WavTokenizerEncoderModel, WavTokenizerPreTrainedModel
-from ..runtime import ModelOutput, can_return_tuple
+from ..runtime import ModelOutput, PreTrainedModel, WeightRenaming, can_return_tuple
 from ..runtime import initialization as init
 
 
@@ -138,6 +138,22 @@ class WavTokenizerModel(WavTokenizerPreTrainedModel):
     """Encode mono waveforms and reconstruct them from discrete audio codes."""
 
     config_class = WavTokenizerConfig
+
+    @staticmethod
+    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+        renames = [
+            WeightRenaming(rf"backbone\.pos_net\.{index}\.norm1\.", f"backbone.pos_net.{index}.input_layernorm.")
+            for index in (0, 1, 3, 4)
+        ]
+        renames.extend(
+            WeightRenaming(rf"backbone\.pos_net\.{index}\.norm2\.", f"backbone.pos_net.{index}.post_attention_layernorm.")
+            for index in (0, 1, 3, 4)
+        )
+        renames.append(WeightRenaming(r"backbone\.final_layer_norm\.", "backbone.final_layernorm."))
+        mappings = [*renames, *(load_config.weight_mapping or ())]
+        return PreTrainedModel._load_pretrained_model(
+            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=mappings), expected_keys,
+        )
 
     def __init__(self, config):
         super().__init__(config)
