@@ -14,8 +14,8 @@
 """Package-owned candidate generators for assisted decoding.
 
 Adapted from ``transformers.generation.candidate_generator`` (Apache-2.0,
-Copyright 2023 The HuggingFace Team). ``MTPCandidateGenerator`` raises until
-the ``MtpModel``/``MtpLayerHC`` layers are package-owned.
+Copyright 2023 The HuggingFace Team). ``MTPCandidateGenerator`` uses the
+package-owned MTP layers in :mod:`runtime.mtp_layers`.
 """
 
 import copy
@@ -1407,10 +1407,40 @@ class MTPCandidateGenerator(CandidateGenerator):
         model_kwargs: dict[str, Any],
         logits_processor: Optional["LogitsProcessorList"] = None,
     ):
-        raise NotImplementedError(
-            "MTP-assisted decoding requires the framework `MtpModel` / `MtpLayerHC` layers, "
-            "which are not yet package-owned in `runtime.layers`."
-        )
+        from .cache import MtpCache
+        from .mtp_layers import MtpLayerHC, MtpModel
+
+        self.num_mtp_layers = getattr(main_model.config.get_text_config(), "num_mtp_layers", None)
+        if self.num_mtp_layers is None:
+            raise ValueError(
+                "Could not find `num_mtp_layers` in the model config. This model probably has no associated "
+                "mtp weights."
+            )
+
+        # Override to capture only the last main model's layer to save memory
+        self.model_kwargs_overrides = {"output_hidden_states": -1}
+
+        # Heuristic: use the device of the last layer of the main model for the MTP layers
+        base_model = main_model.get_decoder()
+        self.device = next(x.device for x in base_model.layers[-1].parameters())  # type: ignore
+        # Offloaded layers have parameters on the meta device go the other way around as fallback
+        if self.device.type == "meta":
+            self.device = main_model.device
+        self.mtp_model = MtpModel.from_pretrained(main_model, device_map={"": self.device})
+
+        # HC-based mtp layers require the hidden states before the final hyper-connection
+        if isinstance(self.mtp_model.layers[0], MtpLayerHC):
+            self.model_kwargs_overrides["tie_last_hidden_states"] = False
+
+        # Create the mtp cache and allow it to keep its past before we crop it
+        self.mtp_cache = MtpCache(config=main_model.config.get_mtp_config())
+        self.mtp_cache.activate_past_recording(recurrent_states_to_keep=self.num_drafting_tokens)
+
+        # Save those to know how to decode mtp tokens
+        self.do_sample = generation_config.do_sample
+        self.logits_processor = logits_processor
+
+        self.is_main_model_prefill = True
 
     def get_candidates(
         self,

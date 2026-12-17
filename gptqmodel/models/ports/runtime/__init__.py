@@ -44,6 +44,7 @@ from .cache import (
     LinearAttentionAndFullAttentionLayer,
     LinearAttentionCacheLayerMixin,
     LinearAttentionLayer,
+    MtpCache,
     QuantizedCache,
     StaticCache,
     StaticLayer,
@@ -320,6 +321,7 @@ from .masking import (
     sliding_window_bidirectional_overlay,
 )
 from .moe import ALL_EXPERTS_FUNCTIONS, ExpertsInterface, use_experts_implementation
+from .mtp_layers import MtpLayer, MtpLayerHC, MtpModel
 from .output_capturing import (
     OutputRecorder,
     capture_outputs,
@@ -716,6 +718,10 @@ __all__ = [
     "MinLengthLogitsProcessor",
     "MinNewTokensLengthLogitsProcessor",
     "MinPLogitsWarper",
+    "MtpCache",
+    "MtpLayer",
+    "MtpLayerHC",
+    "MtpModel",
     "NoBadWordsLogitsProcessor",
     "NoRepeatNGramLogitsProcessor",
     "PagedAttentionCache",
