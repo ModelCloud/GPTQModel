@@ -124,7 +124,7 @@ jobs:
           uv pip install build pytest pyyaml
           python .github/scripts/ci_deps.py install "${{ matrix.test_script }}"
           python .github/scripts/ci_deps.py uninstall "${{ matrix.test_script }}"
-          uv pip install --torch-backend cu132 -r requirements.txt --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
+          uv pip install --torch-backend cu132 -r requirements.txt -r requirements/test.txt --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
           python -m build --sdist
           uv pip install --torch-backend cu132 dist/*.tar.gz --index https://pypi.org/simple --default-index "http://$RUNNER/simple/" --allow-insecure-host "$RUNNER"
           bash .github/scripts/ci_install_modelcloud_git_deps.sh

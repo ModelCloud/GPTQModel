@@ -38,6 +38,8 @@ torch==2.11.0+cpu
 torchao==0.18.0
 torch-xla==2.9.0+gited8a445
 tqdm==4.70.1
+# Parity oracle for the Tenstorrent validation test suite; the package runtime
+# no longer requires Transformers.
 transformers==5.26.0
 tt-flash==4.2.0
 tt-lang==1.1.5.dev20260704+light

@@ -4,10 +4,12 @@
 """Resolve every advertised engine extra on every supported interpreter.
 
 An engine extra shares one environment with the core package, so it is only
-installable when the engine release's published Torch/Transformers pins
-intersect ``requirements.txt`` on that interpreter (see docs/engine-extras.md).
-When they do not, the resolver fails before installing anything and the extra
-must not advertise that engine on that lane.
+installable when the engine release's published Torch pin intersects
+``requirements.txt`` on that interpreter (see docs/engine-extras.md).
+Transformers is an optional test/parity dependency, so an engine's published
+Transformers pin does not constrain the core install. When the Torch pins do
+not intersect, the resolver fails before installing anything and the extra must
+not advertise that engine on that lane.
 
 This script runs the same compilation the resolver would, reports the selected
 engine, Torch, and Transformers versions per lane, and fails when an advertised

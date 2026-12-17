@@ -96,8 +96,9 @@ quality = [
     "ruff==0.14.2",
     # "isort==6.0.1",
 ]
-# Publish engine extras when a release's Torch and Transformers pins
-# intersect the core requirements on a supported Python. See docs/engine-extras.md.
+# Publish engine extras when a release's Torch pin intersects the core
+# requirements on a supported Python. Transformers is an optional test/parity
+# dependency. See docs/engine-extras.md.
 #
 # There is no `bitblas` extra (issue #6380). No BitBLAS release supports the
 # CUDA 13 runtime that `torch>=2.15.0` ships: the newest release, 0.1.0.post1,
