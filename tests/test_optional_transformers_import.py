@@ -124,6 +124,52 @@ def test_gptqmodel_imports_without_transformers():
     )
 
 
+def test_package_runtime_modules_import_without_transformers():
+    result = _run(
+        """
+        import importlib.abc
+        import importlib
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import gptqmodel
+        from gptqmodel import GPTQModel
+
+        modules = (
+            "gptqmodel.models.ports.runtime.configuration",
+            "gptqmodel.models.ports.runtime.generation",
+            "gptqmodel.models.ports.runtime.tokenization",
+            "gptqmodel.models.ports.runtime.cache",
+            "gptqmodel_torch.defusing",
+            "gptqmodel_torch.tokenization",
+        )
+        for name in modules:
+            module = importlib.import_module(name)
+            assert module.__name__ == name
+
+        assert gptqmodel is not None
+        assert GPTQModel is not None
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print("RUNTIME_MODULES_WITHOUT_TRANSFORMERS_OK")
+        """
+    )
+    assert (
+        result.returncode == 0
+        and "RUNTIME_MODULES_WITHOUT_TRANSFORMERS_OK" in result.stdout
+    ), (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
 def test_accelerate_isolation_installs_when_transformers_is_available():
     result = _run(
         """

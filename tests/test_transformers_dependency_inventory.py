@@ -122,6 +122,37 @@ def test_transformers_imports_match_the_removal_inventory():
     assert not stale, f"Stale inventory entries; remove them from _REMAINING_IMPORTS: {stale}"
 
 
+def test_only_the_two_runtime_seams_import_transformers():
+    expected = {
+        "gptqmodel/_accelerate_isolation.py",
+        "gptqmodel/utils/torch.py",
+    }
+    assert set(_REMAINING_IMPORTS) == expected
+    found = _transformers_imports()
+    assert set(found) == expected
+    for path, modules in found.items():
+        assert not any(
+            module == "transformers.models" or module.startswith("transformers.models.")
+            for module in modules
+        ), (path, sorted(modules))
+
+
+def test_no_model_family_transformer_imports_outside_vendored_ports():
+    offenders = []
+    for root in ("gptqmodel", "gptqmodel_torch"):
+        for path in sorted(Path(root).rglob("*.py")):
+            relative = path.as_posix()
+            if relative.startswith(_NATIVE_PREFIX) or relative.startswith(
+                "gptqmodel_torch/defusing/"
+            ):
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith(("import transformers.models", "from transformers.models")):
+                    offenders.append(f"{relative}:{number}")
+    assert not offenders, f"Transformers model-family imports found: {offenders}"
+
+
 def test_transformers_import_detector_catches_static_and_dynamic_forms():
     cases = {
         "import transformers": {"transformers"},
