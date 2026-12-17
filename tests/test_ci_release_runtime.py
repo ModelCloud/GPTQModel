@@ -93,6 +93,36 @@ def test_unit_planning_and_setuptools_jobs_use_the_pinned_free_threaded_interpre
         assert steps[setup]["with"]["python-version"] == "3.14.10t"
 
 
+def test_ci_scripts_that_import_pypcre_install_it_before_use():
+    scripts = ("ci_workflow.py", "ci_deps.py", "ci_tests.py")
+    workflow_files = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
+    for path in workflow_files:
+        workflow = _yaml(path)
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            pypcre_installed = False
+            for step in job.get("steps") or []:
+                run = "\n".join(
+                    line
+                    for line in str(step.get("run", "")).splitlines()
+                    if not line.lstrip().startswith("#")
+                )
+                pypcre_at = run.find("pypcre")
+                for script in scripts:
+                    script_at = run.find(script)
+                    if script_at == -1:
+                        continue
+                    assert pypcre_installed or (0 <= pypcre_at < script_at), (
+                        f"{path.name}:{job_name}:{step.get('name')} runs {script} "
+                        "without installing pypcre first"
+                    )
+                if pypcre_at != -1:
+                    pypcre_installed = True
+
+    helper = (CI / "scripts/ci_unit_activate_uv_env.sh").read_text(encoding="utf-8")
+    assert "pypcre" in helper
+    assert helper.index("pypcre") < helper.index("ci_workflow.py")
+
+
 def test_validation_is_a_read_only_workflow_without_publish_credentials():
     validation = WORKFLOWS / "ci_runtime.yml"
     assert validation.is_file(), "the CUDA sdist smoke needs a standalone non-publishing workflow"

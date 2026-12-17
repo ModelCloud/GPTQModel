@@ -153,7 +153,7 @@ jobs:
       - name: List files
         id: files
         run: |
-          uv pip install pyyaml
+          uv pip install pyyaml pypcre
           plan_file="$RUNNER_TEMP/unit-test-plan.json"
           python .github/scripts/ci_workflow.py list-tests \
             --ignored-test-files "$IGNORED_TEST_FILES" \
@@ -202,7 +202,7 @@ jobs:
       # allocated, instead of at the install step of every affected job (#5420).
       - name: Check resolved wheel tags
         run: |
-          uv pip install pyyaml packaging
+          uv pip install pyyaml packaging pypcre
           python .github/scripts/ci_deps.py check-tags \
             --plan "$RUNNER_TEMP/unit-test-plan.json" \
             --python-version '3.14.10t'
