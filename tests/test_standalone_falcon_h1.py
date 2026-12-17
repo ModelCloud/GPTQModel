@@ -70,8 +70,9 @@ def test_hybrid_packed_state_and_interleaved_generation(packed, device, tmp_path
 
 
 def compare_hybrid_checkpoint(packed, device, tmp_path, *, atol=1e-3, state_atol=None):
+    request_atol = state_atol if state_atol is not None else atol
     for mode in ("reference", "standalone"):
-        _worker(mode, packed, device, tmp_path / f"{mode}.json")
+        _worker(mode, packed, device, tmp_path / f"{mode}.json", state_atol=request_atol)
     reference = load_file(tmp_path / "reference.safetensors")
     actual = load_file(tmp_path / "standalone.safetensors")
     assert actual.keys() == reference.keys()

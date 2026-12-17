@@ -37,8 +37,8 @@ def packed(request, tmp_path_factory):
     out = convert_sharded(root / "dense", root / "packed", request.param)
     keys = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]
     assert sum(k.endswith(".qweight") for k in keys) == 10
-    assert [k for k in keys if k.endswith("self_attn.q_proj.weight")] == [
-        "model.layers.1.shared_transf.self_attn.q_proj.weight"
+    assert [k for k in keys if k.endswith("self_attn.q.weight")] == [
+        "model.layers.1.shared_transf.self_attn.q.weight"
     ]
     return out
 
@@ -61,9 +61,9 @@ def test_published_zamba_7b_headers():
     with torch.device("meta"):
         model = StandaloneZamba(cfg)
         shapes, packed = _source_shapes(model)
-    assert model.model.embed_tokens.weight is model.lm_head.weight
+    assert model.model.token_embedding.weight is model.lm_head.weight
     shapes.pop("lm_head.weight")
     assert len(packed) == 2 * 76 + 13
     assert len(shapes) == 784
     encoded = json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(encoded).hexdigest() == "00dd238e25dc30e7f730c5a9e3e31e15737efbb99c92e8aff12073d80c285119"
+    assert hashlib.sha256(encoded).hexdigest() == "0ebb93a6159381362daa4c19668326bfef522c50f28a99d1c2648aa2db879736"
