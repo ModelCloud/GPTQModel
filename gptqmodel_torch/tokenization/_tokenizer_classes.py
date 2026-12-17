@@ -28,8 +28,18 @@ def package_tokenizer_class_from_name(name: str):
     # which must not be pulled in while this registry module is being defined.
     from gptqmodel.models.ports.native.auto import _by_name
 
-    value = _by_name(name)
-    return value if isinstance(value, type) else None
+    from gptqmodel_torch.tokenization.legacy import legacy_tokenizer_class
+
+    for candidate in dict.fromkeys(
+        (name, name.removesuffix("Fast"), name + "Fast")
+    ):
+        value = _by_name(candidate)
+        if isinstance(value, type):
+            return value
+        value = legacy_tokenizer_class(candidate)
+        if isinstance(value, type):
+            return value
+    return None
 
 
 def _framework_tokenizer_class(name: str):

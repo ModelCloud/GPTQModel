@@ -766,14 +766,14 @@ def test_owned_qwen_skip_uses_rust_token_history():
 
 
 def test_checkpoint_cannot_select_a_transformers_model_family_tokenizer(tmp_path):
-    """Transformers would build BertTokenizer; the package falls back to the backend."""
+    """Transformers would build FNetTokenizer; the package falls back to the backend."""
 
     from transformers import AutoTokenizer
 
     from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 
-    path = _write(tmp_path / "ckpt", "llama", {"tokenizer_class": "BertTokenizer", "pad_token": "<pad>"})
-    assert type(AutoTokenizer.from_pretrained(path)).__module__.startswith("transformers.models.bert.")
+    path = _write(tmp_path / "ckpt", "llama", {"tokenizer_class": "FNetTokenizer", "pad_token": "<pad>"})
+    assert type(AutoTokenizer.from_pretrained(path)).__module__.startswith("transformers.models.fnet.")
     tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
     assert type(tokenizer).__name__ == "TokenizersBackend"
     assert tokenizer("a b")["input_ids"] == [4, 5]

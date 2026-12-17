@@ -119,10 +119,10 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
 
 
 def test_package_auto_tokenizer_falls_back_for_framework_only_class(tmp_path):
-    path = _write_tokenizer_checkpoint(tmp_path / "bert", "bert", "BertTokenizer", vocab_file=True)
+    path = _write_tokenizer_checkpoint(tmp_path / "fnet", "bert", "FNetTokenizer")
     tokenizer = _framework.AutoTokenizer.from_pretrained(str(path))
-    assert type(tokenizer).__module__.startswith("transformers.models.bert.")
-    assert tokenizer("hello world")["input_ids"]
+    assert type(tokenizer).__module__.startswith("transformers.models.fnet.")
+    assert tokenizer("a b")["input_ids"]
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():
