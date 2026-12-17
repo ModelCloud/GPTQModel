@@ -1045,8 +1045,9 @@ removed). The override must be set in every shell that imports GPT-QModel from
 this environment. See [PyTorch runtime safety gate](torch-runtime-safety-gate.md)
 for the affected ranges and the override contract.
 
-The validated Python pins are listed below. This records installed package
-versions; it is not permission to replace GPT-QModel's global requirements.
+The Python pins from the earlier hardware validation are listed below. This
+records installed package versions; it is not permission to replace GPT-QModel's
+global requirements.
 
 | Package | Validated pin |
 | --- | --- |

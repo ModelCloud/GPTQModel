@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 GPT-QModel is removing hard dependencies on packages outside the ModelCloud
 organization. NumPy is the first target because the engine stack
-(`torch`, `transformers`) installs it anyway, so a direct pin buys nothing while
-forcing every downstream consumer to keep it.
+(`torch`, plus the test-only `transformers` dependency) installs it anyway, so
+a direct pin buys nothing while forcing every downstream consumer to keep it.
 
 NumPy is no longer a base dependency: it was removed from `requirements.txt`
 and is declared only by the `gguf` and `mlx` extras. (The `bitblas` extra is
@@ -14,10 +14,11 @@ withdrawn for CUDA 13; see [support matrix](support-matrix.md#bitblas-availabili
 The core quantization path never imports it, and the GGUF modules are loaded
 lazily so `gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
 
-`import gptqmodel` no longer imports Transformers eagerly; Transformers is an
-optional test/parity dependency. The core therefore does not pull NumPy in
-through Transformers. What this change guarantees is that GPT-QModel's own code
-contributes no NumPy import and no NumPy-accelerated fallback.
+`import gptqmodel` no longer imports Transformers eagerly; Transformers is a
+test-only dependency (`requirements/test.txt`), not a runtime requirement. The
+core therefore does not pull NumPy in through Transformers. What this change
+guarantees is that GPT-QModel's own code contributes no NumPy import and no
+NumPy-accelerated fallback.
 
 The byte-extraction and packing paths are fully NumPy-free. The one remaining
 optional integration is the checkpoint RNG snapshot, which can only exist when

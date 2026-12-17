@@ -5,9 +5,9 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 An inference engine installed as a GPT-QModel extra shares the same Torch
 version as the core package. An extra is installable when the engine release's
-published Torch pin intersects `requirements.txt`. Transformers is an optional
-test/parity dependency (`requirements/test.txt`), so an engine's published
-Transformers pin does not constrain the core install.
+published Torch pin intersects `requirements.txt`. Transformers is a test-only
+dependency (`requirements/test.txt`), not a runtime dependency, so an engine's
+published Transformers pin does not constrain the core install.
 
 ## Core floors
 

@@ -35,7 +35,7 @@
 **7.15.0**
 
 - **Standalone PyTorch** supports checkpoint conversion, packed inference, calibrated GPTQ, and continuous decoding without installing Transformers. Coverage varies by model. New ports include DeepSeek V4.1, Kimi Linear, LongCat Flash, MiMo V2 and V2.5, and MiniMax M3. [Coverage matrix](docs/standalone-transformers-coverage.md)
-- **Model support** adds Qwen4 dense and MoE, including 35B-A3B, and Molmo3. `EngramConfig` quantizes Qwen4 MoE’s tagged n-gram embedding tables separately. The integrated package targets the Transformers 5.26 ABI; Transformers is an optional test/parity dependency. [Qwen4](docs/qwen4.md) · [Engram usage](https://github.com/ModelCloud/GPTQModel/pull/6849) · [Model ports](docs/transformers5-model-ports.md)
+- **Model support** adds Qwen4 dense and MoE, including 35B-A3B, and Molmo3. `EngramConfig` quantizes Qwen4 MoE’s tagged n-gram embedding tables separately. The integrated package targets the Transformers 5.26 ABI when Transformers is installed; Transformers is a test-only dependency (`requirements/test.txt`), not a runtime requirement. [Qwen4](docs/qwen4.md) · [Engram usage](https://github.com/ModelCloud/GPTQModel/pull/6849) · [Model ports](docs/transformers5-model-ports.md)
 - **Generation** adds continuous batching and paged KV prefix sharing for supported native decoders. SealKV compresses keys and values independently to 2, 3, or 4 bits per coordinate, with fused CUDA replay and an MLX cache for Apple silicon. [Continuous decoding](#continuous-decoding-with-a-native-kv-cache) · [SealKV](docs/turboquant.md#sealkv)
 - **NF28 and NF57** losslessly compress FP32 and FP64 weights at nominal rates of 28 and 57 bits per weight before escapes and metadata. Packed linear inference runs on CPU, CUDA, ROCm, and MLX/Metal. [Formats and kernels](gptqmodel_ext/nfx/README.md) · [Peak memory measurements](gptqmodel_ext/nfx/README.md#peak-memory-per-projection)
 - **LLVQ** adds 2-bit Leech-lattice shape–gain quantization with CUDA and ROCm acceleration. On NVIDIA GB10, balanced quantization of Llama 3.2 1B took 9m30s, down from 42m07s, with identical checkpoint tensors. [LLVQ](docs/llvq.md) · [GB10 benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
@@ -439,7 +439,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | RecursiveSI Flint | `flint` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
 | Reformer | `reformer` |
-| [Ricursive Ripple](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) ([cached generation](ricursive-cached-generation.md)) | `ricursive` |
+| [Ricursive Ripple](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) ([cached generation](docs/ricursive-cached-generation.md)) | `ricursive` |
 | RoBERTa / PreLayerNorm | `roberta`, `roberta-prelayernorm` |
 | RoFormer | `roformer` |
 | RWKV | `rwkv` |
@@ -538,10 +538,10 @@ print(model.tokenizer.decode(tokens))
 [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference)
 covers backend selection, generation, and adapters. GPT-QModel requires Python
 3.11+ and targets the Transformers 5.26 ABI when Transformers is installed.
-Transformers is an optional test/parity dependency (`requirements/test.txt`), not a runtime requirement. Model definitions use native Transformers
-implementations or model ports shipped with GPT-QModel; ports ignore checkpoint
-`auto_map`. Running unsupported checkpoint Python requires both
-`trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
+Transformers is a test-only dependency (`requirements/test.txt`), not a runtime
+requirement. Model definitions use package-owned ports shipped with GPT-QModel;
+ports ignore checkpoint `auto_map`. Running unsupported checkpoint Python
+requires both `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
 [model loading policy](docs/trust-remote-code-isolation.md) and the
 [model port inventory](docs/transformers5-model-ports.md).
 Generation settings preserved during quantized checkpoint re-save are described
