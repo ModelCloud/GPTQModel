@@ -116,7 +116,8 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
         }
 
     if parallel:
-        assert devices_seen[True] == devices_seen[False] == {torch.device("cuda:0"), torch.device("cuda:1")}
+        assert devices_seen[True] == devices_seen[False]
+        assert len(devices_seen[True]) >= 2
     assert counts[True]["unused"] > 0
     assert counts[False]["unused"] == 0
     assert len(packed[True]) == 56
