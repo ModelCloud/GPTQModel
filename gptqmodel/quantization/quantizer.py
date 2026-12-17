@@ -14,6 +14,8 @@ from typing import Optional, Union
 import torch
 import torch.nn as nn
 
+from gptqmodel_torch.scale_storage import scale_storage_floor
+
 from ..utils.logger import setup_logger
 from .config import BaseQuantizeConfig, MSEConfig, _normalize_quant_bits, resolve_quant_format
 
@@ -25,7 +27,7 @@ HF_OPTIMUM = "hf_optimum"
 # GPTQ checkpoints store group scales as FP16. Bound scales before computing
 # codes so near-dead groups survive packing. This bounds the scale, not the
 # weight range: a low-bit group can span several of these steps.
-SCALE_STORAGE_FLOOR = 2.0**-24
+SCALE_STORAGE_FLOOR = scale_storage_floor(torch.float16)
 
 # Defaults of ``Quantizer.configure``.  The OSTQuant training fake quantizer
 # imports these so its shrink-grid candidates match the GPTQ solve exactly.

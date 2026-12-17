@@ -35,6 +35,7 @@ from gptqmodel_torch.awq_search import (
     weight_mean,
     wide_float64,
 )
+from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from .._alloc_conf import clamp_budget_below_allocator_split
 from ..looper.loop_processor import (
@@ -642,7 +643,7 @@ def _awq_scaled_offset_replay(
 def _awq_symmetric_decode_dtype(
     dtype: torch.dtype, fmt: Optional[FORMAT]
 ) -> torch.dtype:
-    """Dtype in which a symmetric group's checkpoint scale is decoded.
+    """Dtype in which a group's checkpoint scale is decoded.
 
     AWQ GEMM and Marlin keep an FP16/BF16 source scale and otherwise store
     FP16; GEMV, GEMV-fast and LLM-AWQ always store FP16. BitBLAS keeps the
@@ -763,17 +764,20 @@ def _awq_symmetric_grid(
     and the code the packer recovers must all name the same grid point, in the
     dtype the kernel decodes.
 
-    The scale is repaired only when the group's amplitude is representable but
-    ``max_code * stored_scale`` is not: that is the FP16
-    ``65504 / 7 -> 9360`` rounding artefact, and lowering the scale to 9352
-    keeps code 7 usable instead of losing it. A group whose amplitude is itself
-    outside the decode dtype has already given up its top codes, so its scale
-    stays as the strategy selected and only the codes that cannot be exported
-    are capped. Ordinary ranges do neither and keep their exact previous grid.
+    The scale is floored at the smallest positive value of the decode dtype so
+    a dead or tiny group stays storable, then repaired only when the group's
+    amplitude is representable but ``max_code * stored_scale`` is not: that is
+    the FP16 ``65504 / 7 -> 9360`` rounding artefact, and lowering the scale to
+    9352 keeps code 7 usable instead of losing it. A group whose amplitude is
+    itself outside the decode dtype has already given up its top codes, so its
+    scale stays as the strategy selected and only the codes that cannot be
+    exported are capped. Ordinary ranges keep their exact previous grid.
     """
 
+    scales = (amplitude / max_code).to(w.dtype)
+    scales = scales.clamp_(min=scale_storage_floor(decode_dtype))
     scales = _awq_repair_symmetric_scale(
-        (amplitude / max_code).to(w.dtype), amplitude, max_code, decode_dtype
+        scales, amplitude, max_code, decode_dtype
     )
     codes = _awq_round_quotient(w, scales).to(w.dtype)
     codes = _awq_bound_symmetric_codes(
@@ -5747,7 +5751,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             minimum, maximum = _awq_strategy_bounds(w, strategy)
             if sym:
                 minimum, maximum = symmetric_range_from_bounds(minimum, maximum)
-                maximum = maximum.clamp(min=1e-5)
                 max_int = 2 ** (bits - 1) - 1
                 min_int = -(2 ** (bits - 1))
                 # Divide the wide amplitude before narrowing; the scale always
@@ -5765,17 +5768,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     scaled_zero_offset=scaled_offset,
                     minimum=minimum,
                     maximum=maximum,
+                    storage_dtype=decode_dtype,
                 )
                 codes = _awq_round_affine_codes(w, scales, zeros, max_int)
                 if repair:
                     codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
         elif not sym:
             codes, scales, zeros = _quantize_affine_groups(
-                w, bits, scaled_zero_offset=scaled_offset
+                w, bits, scaled_zero_offset=scaled_offset, storage_dtype=decode_dtype
             )
         else:
             max_val = w.abs().amax(dim=1, keepdim=True)
-            max_val = max_val.clamp(min=1e-5)
             max_int = 2 ** (bits - 1) - 1
             # `amax / max_int` rounds to the nearest representable scale, so a
             # finite maximum weight can still land on a top code whose product
@@ -5868,15 +5871,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             src_view = src.reshape(org_shape[0], -1)
             dst_view = dst.reshape_as(src_view)
 
+        effective_format = self.qcfg.format if format is None else format
+        decode_dtype = _awq_symmetric_decode_dtype(dst_view.dtype, effective_format)
         if not sym:
             max_int = 2 ** bits - 1
-            effective_format = self.qcfg.format if format is None else format
             scaled_offset = effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
             scales, zeros, repair = _awq_affine_qparams(
                 src_view,
                 bits,
                 scaled_zero_offset=scaled_offset,
                 range_is_safe=range_is_safe,
+                storage_dtype=decode_dtype,
             )
 
             codes = _awq_round_affine_codes(src_view, scales, zeros, max_int)
@@ -5896,19 +5901,16 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 # the symmetric magnitude it needs is `min(|w|.amax(), bound)`. That
                 # skips the `abs()` plus reduction pair on every grid step.
                 max_val = abs_max.reshape(src_view.shape[0], 1)
-            max_val = max_val.clamp(min=1e-5)
             max_int = 2 ** (bits - 1) - 1
-            scales = max_val / max_int
+            scales = (max_val / max_int).clamp_(
+                min=scale_storage_floor(decode_dtype)
+            )
             if not skip_symmetric_bounds:
                 # Score the candidate on the same grid the packer writes. A scale
                 # whose top code decodes to `inf` in the checkpoint dtype would make
                 # the candidate look worse for a reason unrelated to the clipping
                 # decision, so apply the same per-group repair the staged weights
                 # get.
-                effective_format = self.qcfg.format if format is None else format
-                decode_dtype = _awq_symmetric_decode_dtype(
-                    dst_view.dtype, effective_format
-                )
                 scales = _awq_repair_symmetric_scale(
                     scales, max_val, max_int, decode_dtype
                 )
