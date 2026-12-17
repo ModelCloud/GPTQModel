@@ -216,13 +216,25 @@ def _kl_per_position(
 
     reference = F.log_softmax(reference_logits.float() / temperature, dim=-1)
     candidate = F.log_softmax(candidate_logits.float() / temperature, dim=-1)
-    reference_mass = reference.exp()
-    # A token the reference suppresses has zero mass, so its term is zero by
-    # definition. Computing it anyway evaluates ``0 * (-inf - -inf)``, which is
-    # NaN; drop those terms instead. A token with positive reference mass but
-    # zero candidate mass still yields ``+inf``, which is the correct divergence.
-    terms = reference_mass * (reference - candidate)
-    terms = torch.where(reference_mass > 0, terms, torch.zeros_like(terms))
+
+    # A reference entry has strictly positive probability iff its log
+    # probability is finite. ``exp(reference) > 0`` is not a valid test: it
+    # underflows to zero for finite log probabilities (e.g. -110 in FP32) and
+    # is false for NaN, which silently dropped invalid distributions.
+    reference_positive = torch.isfinite(reference)
+    candidate_zero = candidate == -torch.inf
+    terms = reference.exp() * (reference - candidate)
+    # A positive reference mass against zero candidate mass diverges to +inf
+    # even when the reference mass underflowed to zero in FP32.
+    terms = torch.where(
+        reference_positive & candidate_zero,
+        torch.full_like(terms, math.inf),
+        terms,
+    )
+    # An exact-zero reference entry (log probability -inf) contributes zero
+    # even when the candidate is also -inf; leave NaN entries in place so an
+    # invalid distribution does not disappear.
+    terms = torch.where(reference == -torch.inf, torch.zeros_like(terms), terms)
     return terms.sum(dim=-1)
 
 
