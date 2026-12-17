@@ -7,6 +7,7 @@ from typing import Optional
 import torch
 
 from .awq import _awq_round_quotient, pack_awq
+from .scale_storage import scale_storage_floor
 
 
 def _awq_affine_qparams(
@@ -17,9 +18,19 @@ def _awq_affine_qparams(
     minimum: Optional[torch.Tensor] = None,
     maximum: Optional[torch.Tensor] = None,
     range_is_safe: bool = False,
+    storage_dtype: Optional[torch.dtype] = None,
 ):
-    """Choose affine metadata whose used codes can be decoded in the input dtype."""
+    """Choose affine metadata whose used codes can be decoded in the input dtype.
 
+    ``storage_dtype`` is the dtype the checkpoint stores the scale in. The
+    fitted scale is floored at its smallest positive subnormal, so a tiny but
+    nonzero group stays representable instead of being lifted to a fixed
+    absolute floor. It defaults to the input weight dtype.
+    """
+
+    if storage_dtype is None:
+        storage_dtype = w.dtype
+    scale_floor = scale_storage_floor(storage_dtype)
     zero = torch.zeros_like(w[:, :1])
     if maximum is None:
         maximum = w.amax(dim=1, keepdim=True)
@@ -39,7 +50,9 @@ def _awq_affine_qparams(
     span = maximum.to(range_device).to(wide) - minimum.to(range_device).to(wide)
     # A tensor divisor uses division on CUDA. A rounded scalar reciprocal
     # can push an exact checkpoint midpoint to the adjacent scale.
-    scales = span.clamp_(min=1e-5).div_(span.new_tensor(max_code)).to(device=w.device, dtype=w.dtype)
+    scales = span.div_(span.new_tensor(max_code)).clamp_(min=scale_floor).to(
+        device=w.device, dtype=w.dtype
+    )
 
     # A finite input range can overflow its low-precision subtraction. The
     # maximum code can also decode outside the dtype even when the scale itself
@@ -57,7 +70,9 @@ def _awq_affine_qparams(
             # the two endpoints separately before subtracting them.
             wide_device = w.device if w.device.type in ("cpu", "cuda") else "cpu"
             wide_span = maximum.to(wide_device).double() - minimum.to(wide_device).double()
-            wide_scales = wide_span.clamp_(min=1e-5).div_(wide_span.new_tensor(max_code))
+            wide_scales = wide_span.div_(wide_span.new_tensor(max_code)).clamp_(
+                min=scale_floor
+            )
             scales = torch.where(scales.isinf(), wide_scales.to(w.dtype).to(w.device), scales)
 
         # Round the safe scale bound once in checkpoint precision. Its nearest
@@ -118,10 +133,23 @@ def _awq_round_affine_codes(weight, scales, zeros, max_code):
     return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
 
 
-def _quantize_affine_groups(weight, bits, *, scaled_zero_offset=False, minimum=None, maximum=None):
+def _quantize_affine_groups(
+    weight,
+    bits,
+    *,
+    scaled_zero_offset=False,
+    minimum=None,
+    maximum=None,
+    storage_dtype=None,
+):
     max_code = (1 << bits) - 1
     scales, zeros, repair = _awq_affine_qparams(
-        weight, bits, scaled_zero_offset=scaled_zero_offset, minimum=minimum, maximum=maximum,
+        weight,
+        bits,
+        scaled_zero_offset=scaled_zero_offset,
+        minimum=minimum,
+        maximum=maximum,
+        storage_dtype=storage_dtype,
     )
     codes = _awq_round_affine_codes(weight, scales, zeros, max_code)
     if repair:
