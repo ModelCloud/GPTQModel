@@ -95,6 +95,12 @@ def _native_provider(provider):
 
     if not issubclass(provider, TokenizersBackend):
         return provider
+    # Compatibility checks also match the framework TokenizersBackend (the
+    # package class accepts framework instances/classes). Never rewrite the
+    # framework class's converters: loading one of its checkpoints must keep
+    # the framework behavior.
+    if getattr(provider, "__module__", "").startswith("transformers"):
+        return provider
     # Compatibility checks can match a framework tokenizer that is not a
     # backend; only TokenizersBackend implementations have these converters.
     if not hasattr(provider, "_convert_from_sentencepiece") or not hasattr(provider, "_convert_from_tiktoken"):
