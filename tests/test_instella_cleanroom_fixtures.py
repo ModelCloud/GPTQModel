@@ -14,10 +14,10 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import load_file
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.instella import InstellaConfig
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cleanroom" / "instella"

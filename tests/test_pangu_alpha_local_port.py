@@ -15,13 +15,13 @@ from awq_neutrality import (
     assert_awq_folds_neutral,
 )
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.pangu_alpha import GPTPanguConfig, GPTPanguForCausalLM
 from gptqmodel.models.ports.pangu_alpha.tokenization_pangu import GPTPanguTokenizer
+from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from tests.port_assets import read_port_asset

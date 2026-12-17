@@ -7,9 +7,10 @@ import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
-from transformers import LlamaConfig, PreTrainedModel
 
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import PreTrainedModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig, dynamic_get
 from gptqmodel.weight_loader.session import CheckpointSession

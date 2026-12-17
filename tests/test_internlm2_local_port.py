@@ -8,11 +8,11 @@ import pytest
 import torch
 import torch.nn.functional as F
 from safetensors import safe_open
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.internlm2 import InternLM2QModel
 from gptqmodel.models.ports.internlm2 import InternLM2Config, InternLM2ForCausalLM
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.utils.hf import load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
 
