@@ -1,0 +1,3 @@
+# Test and parity dependencies. Transformers is the reference implementation
+# for package-owned runtime tests; it is not a runtime dependency.
+transformers[chat-template]>=5.26.0

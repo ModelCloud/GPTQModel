@@ -1016,8 +1016,9 @@ compatible base GPT-QModel dependencies plus the TT tools. After installing
 that complete set, the script installs the local GPT-QModel checkout with
 `--no-deps` so pip does not re-resolve and replace the validated Torch ABI.
 
-The manifest pins Transformers 5.26.0 and includes the dependencies used by the
-in-tree tokenizer implementation. Dependency compatibility is checked by
+The manifest keeps Transformers 5.26.0 for the Tenstorrent validation test
+suite, which imports it as a parity oracle. The installed GPT-QModel runtime no
+longer requires Transformers. Dependency compatibility is checked by
 `tests/test_require_pkgs.py`; this update has not been requalified on TT hardware.
 
 ```bash

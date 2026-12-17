@@ -56,11 +56,12 @@ def test_exit_code_follows_the_worst_status():
 
 
 def test_a_missing_required_dependency_is_a_failure(monkeypatch):
+    optional = ("triton", "transformers")
     monkeypatch.setattr(
-        doctor, "_module_version", lambda name: None if name in ("numpy", "triton") else "1.0"
+        doctor, "_module_version", lambda name: None if name in ("numpy", *optional) else "1.0"
     )
     monkeypatch.setattr(
-        doctor, "_module_installed", lambda name: name not in ("numpy", "triton")
+        doctor, "_module_installed", lambda name: name not in ("numpy", *optional)
     )
 
     checks = doctor._dependency_checks()
@@ -69,6 +70,8 @@ def test_a_missing_required_dependency_is_a_failure(monkeypatch):
     assert numpy.status == doctor.FAIL
     triton = next(check for check in checks if check.name == "triton")
     assert triton.status == doctor.INFO  # optional, absent is fine
+    transformers = next(check for check in checks if check.name == "transformers")
+    assert transformers.status == doctor.INFO  # test/parity dependency, absent is fine
 
 
 def test_cli_writes_a_clean_json_file(tmp_path, capsys):

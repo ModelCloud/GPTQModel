@@ -14,12 +14,10 @@ withdrawn for CUDA 13; see [support matrix](support-matrix.md#bitblas-availabili
 The core quantization path never imports it, and the GGUF modules are loaded
 lazily so `gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
 
-This does not yet make `import gptqmodel` succeed in a NumPy-free environment.
-`transformers` hard-imports NumPy at module scope (`transformers/utils/generic.py`)
-and `gptqmodel.models` imports `transformers` eagerly, so NumPy still arrives
-transitively. Removing that edge is the larger transformers-decoupling effort,
-not part of this change; what this change guarantees is that GPT-QModel's own
-code contributes no NumPy import and no NumPy-accelerated fallback.
+`import gptqmodel` no longer imports Transformers eagerly; Transformers is an
+optional test/parity dependency. The core therefore does not pull NumPy in
+through Transformers. What this change guarantees is that GPT-QModel's own code
+contributes no NumPy import and no NumPy-accelerated fallback.
 
 The byte-extraction and packing paths are fully NumPy-free. The one remaining
 optional integration is the checkpoint RNG snapshot, which can only exist when

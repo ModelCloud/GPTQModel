@@ -30,7 +30,7 @@ Answers the questions a support thread otherwise asks for one at a time:
 | `runtime` | Python version, implementation, platform, WSL, whether the GIL is disabled |
 | `torch` | torch build, CUDA/ROCm version, safety advisories and whether checks are bypassed |
 | `gpu` | per-device name, architecture (`sm_120` on CUDA, `gfx1201` on ROCm, labelled `hip:N`), free/total VRAM |
-| `deps` | required packages and their version bounds, derived from `requirements.txt` (or installed metadata); a missing required package is `FAIL`, an out-of-range version is `WARN`, and optional backends are `INFO` when absent |
+| `deps` | required packages and their version bounds, derived from `requirements.txt` (or installed metadata); a missing required package is `FAIL`, an out-of-range version is `WARN`, and optional integrations and backends are `INFO` when absent |
 | `extension` | compiled kernels: ones shipped next to the package, installed under `gptqmodel_ext`, built into the package JIT cache (`GPTQMODEL_TORCH_EXTENSIONS_DIR` or `~/.cache/gptqmodel/torch_extensions`), registered extensions in the generic torch cache, or present in the NF12 source-keyed cache |
 | `env` | flags that change behaviour: allocator, device order, offline mode, safety bypass |
 

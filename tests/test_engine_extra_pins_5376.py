@@ -6,16 +6,17 @@
 
 `pyproject.toml` advertised `vllm>=0.31.0` / `sglang[srt]>=0.5.21` on 3.10 and
 `vllm>=0.32.0` / `sglang[srt]>=0.5.22` on 3.11+. Every one of those ranges
-resolves to releases whose published Torch/Transformers pins fall outside
+resolves to releases whose published Torch pins fall outside
 `requirements.txt`, so `pip install gptqmodel[vllm]` and
 `pip install gptqmodel[sglang]` ended in "No solution found" before installing
 anything (issue #5376).
 
 This guard replays the resolver's decision offline against a snapshot of the
 published engine metadata: for each supported interpreter, an advertised engine
-must have at least one candidate release whose Torch and Transformers pins
-intersect the core floors. `scripts/check_engine_extras.py` runs the same check
-against live PyPI metadata.
+must have at least one candidate release whose Torch pin intersects the core
+floor. Transformers is optional and test-only, so it is checked only when a
+caller supplies an explicit floor for it. `scripts/check_engine_extras.py` runs
+the same check against live PyPI metadata.
 """
 
 import tomllib
@@ -30,7 +31,7 @@ from packaging.version import Version
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 REPRESENTATIVE_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
-CORE_PACKAGES = ("torch", "transformers")
+CORE_PACKAGES = ("torch",)
 
 # Snapshot of the PyPI metadata that decides these lanes (2026-11-19):
 # `requires_python`, the exact Torch pin, and the Transformers range of the
@@ -86,7 +87,7 @@ def _environment(python_version):
 
 
 def core_floors():
-    """`requirements.txt` Torch/Transformers specifier per interpreter."""
+    """`requirements.txt` core Torch specifier per interpreter."""
 
     floors = {version: {} for version in REPRESENTATIVE_PYTHONS}
     text = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
@@ -193,7 +194,10 @@ def unsatisfied(extras, python_version, *, floors=None):
                 version
                 for version, (_, torch_pin, transformers_spec) in releases.items()
                 if intersects(SpecifierSet(torch_pin), floors["torch"])
-                and intersects(SpecifierSet(transformers_spec), floors["transformers"])
+                and (
+                    "transformers" not in floors
+                    or intersects(SpecifierSet(transformers_spec), floors["transformers"])
+                )
             ]
             if not compatible:
                 problems.append(

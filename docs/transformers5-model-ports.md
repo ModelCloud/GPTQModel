@@ -1,6 +1,6 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components. The only remaining Transformers imports are the scoped Accelerate isolation shim and the construction guard described in [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts).
+GPT-QModel requires Python 3.11+ and targets the Transformers 5.26 ABI when Transformers is installed. Transformers is an optional test/parity dependency (`requirements/test.txt`), not a runtime requirement. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components. The only remaining Transformers imports are the scoped Accelerate isolation shim and the construction guard described in [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts).
 When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.

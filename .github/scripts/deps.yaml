@@ -1,5 +1,4 @@
 common:
-  - transformers
   - swig # for models/tests
 
 tests:

@@ -26,9 +26,9 @@ FAIL = "FAIL"
 INFO = "INFO"
 
 #: Dependencies the package cannot run without.
-_REQUIRED = ("transformers", "numpy", "safetensors")
-#: Backends that are optional by design; absence is information, not a problem.
-_OPTIONAL = ("triton", "bitsandbytes", "bitblas", "torchao", "accelerate", "humming")
+_REQUIRED = ("numpy", "safetensors")
+#: Optional integrations and backends; absence is information, not a problem.
+_OPTIONAL = ("transformers", "triton", "bitsandbytes", "bitblas", "torchao", "accelerate", "humming")
 _ENV_FLAGS = (
     "CUDA_VISIBLE_DEVICES",
     "CUDA_DEVICE_ORDER",
