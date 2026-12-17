@@ -5,6 +5,9 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
+
 from ...runtime import DynamicCache
 from ...runtime import use_experts_implementation
 from ...runtime import create_causal_mask, create_sliding_window_causal_mask
@@ -26,7 +29,10 @@ load_balancing_loss_func = mixtral.load_balancing_loss_func
 
 
 class GptOssRMSNorm(mixtral.MixtralRMSNorm):
-    pass
+    def forward(self, hidden_states):
+        # GPT-OSS keeps norm weights in fp32 while activations may be fp16;
+        # restore the activation dtype like the framework RMSNorm does.
+        return rms_norm_with_float32_gain(hidden_states, self.weight, self.variance_epsilon)
 
 
 @use_experts_implementation(is_transposed=True, is_concatenated=False, has_bias=True)
