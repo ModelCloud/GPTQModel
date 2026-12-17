@@ -110,3 +110,24 @@ oracle test.
 | Saturation still applies and the caller's weight is never mutated | `test_pack_block_saturates_and_keeps_caller_weight` |
 | Threaded blocks equal single-thread blocks | `test_pack_block_threaded_matches_single_thread` |
 | Planar `gptq_p` packing still matches `planar_pack_rows` | `test_pack_block_gptq_p_planar_rows`, `test_pack_block_planar_batched_rows` |
+
+## Native `pack_block_cpu` extension contract
+
+`gptqmodel_ext/pack_block_cpu.cpp` exposes an optional direct-call JIT op at
+`gptqmodel.nn_modules.qlinear.pack_block_ext.pack_block_cpu`. It is not selected
+by the default model packing path, which uses
+`PackableQuantLinear.pack_block`; callers opt in by importing the extension
+wrapper directly.
+
+| Field | Contract |
+| --- | --- |
+| Operation | Recover unsigned codes with `nearbyint((weight + zero * scale) / scale)`, clamp to `[0, (1 << bits) - 1]`, and pack 2/3/4/8-bit codes and zero points into 32-bit words. |
+| Regimes | Direct packer calls only; no decode or prefill dispatch. `weight` is `[out, in]`, `scales` and `zeros` are `[groups, out]`, and `g_idx` is `[in]`; `in` and `out` are divisible by `word_bits=32`. |
+| Dispatch domain | CPU only, through `torch.ops.gptqmodel.pack_block_cpu`. `bits` must be 2, 3, 4 or 8; `word_bits` must be 32. No AUTO or model-load path selects this extension. |
+| Layouts | `qweight` is `[(in / 32) * rows_per_group, out]` `int32` with `rows_per_group=bits` (3 for 3-bit); `qzeros` is `[groups, (out / 32) * bits]` `int32`. Bit layouts match `PackableQuantLinear.pack_block`. |
+| Numerics | Normal-range arithmetic is FP32 `nearbyint` (round-to-nearest-even). If `weight + zero * scale` overflows FP32 while the grid endpoints are finite, the same sum and quotient are evaluated in FP64 before clamping, preserving exact representable codes and the normal tie rule. |
+| Determinism | Every output element is independent of block scheduling; `threads` only partitions work. Results are bit-identical across thread counts. |
+| Arch coverage | CPU scalar implementation; no architecture-specific dispatch. Validated on x86-64 CPU. |
+| Resources | No persistent cache or device workspace. Temporary FP32/INT32 tensors are sized to the input and released after the call. |
+| Runtime contract | Direct synchronous packer call; no graph capture, stream, or autograd claim. Outputs are newly allocated. |
+| Selectability | No AUTO path. Callers explicitly use `pack_block_ext.pack_block_cpu`; the default packer remains `PackableQuantLinear.pack_block`. |

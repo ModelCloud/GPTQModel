@@ -475,6 +475,55 @@ def test_native_pack_block_rejects_partial_output_words():
         pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
 
 
+@pytest.mark.parametrize(
+    ("bits", "zero", "overflow_scale"),
+    (
+        (2, 1, 3.0 * 2.0**125),
+        (3, 3, 3.0 * 2.0**124),
+        (4, 7, 3.0 * 2.0**123),
+        (8, 127, 2.0**121 - 2.0**98),
+    ),
+)
+def test_native_pack_block_keeps_exact_codes_when_affine_sum_overflows(bits, zero, overflow_scale):
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    max_q = (1 << bits) - 1
+    if max_q + 1 <= 32:
+        codes = torch.arange(32, dtype=torch.int32) % (max_q + 1)
+    else:
+        selected = torch.tensor([0, 127, 128, 129, 130, 254, 255], dtype=torch.int32)
+        codes = selected[torch.arange(32) % len(selected)]
+    zeros = torch.full((1, 32), zero, dtype=torch.int32)
+    g_idx = torch.zeros(32, dtype=torch.int32)
+
+    for scale in (1.0, overflow_scale):
+        weight = ((codes - zero).to(torch.float32) * scale).unsqueeze(1).expand(32, 32).contiguous()
+        scales = torch.full((1, 32), scale, dtype=torch.float32)
+        qweight, _ = pack_block_cpu(weight, scales, zeros, g_idx, bits, 32, 32, 1)
+        assert torch.equal(qweight[0] & max_q, codes)
+
+
+def test_native_pack_block_preserves_affine_tie_rounding():
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    ties = torch.tensor([0.5, 1.5, 2.5, 3.5, 4.5], dtype=torch.float32)
+    expected = torch.tensor([8, 10, 10, 12, 12], dtype=torch.int32)
+    rows = torch.arange(32) % len(ties)
+    weight = ties[rows].unsqueeze(1).expand(32, 32).contiguous()
+    scales = torch.ones((1, 32), dtype=torch.float32)
+    zeros = torch.full((1, 32), 8, dtype=torch.int32)
+    g_idx = torch.zeros(32, dtype=torch.int32)
+
+    qweight, _ = pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+    assert torch.equal(qweight[0] & 15, expected[rows])
+
+
 def test_paro_runtime_dtype_does_not_mutate_checkpoint_metadata():
     from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 

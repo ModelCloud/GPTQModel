@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 // SPDX-License-Identifier: Apache-2.0
 // Contact: qubitium@modelcloud.ai, x.com/qubitium
+// Contract: docs/cpu-block-packing.md#native-pack_block_cpu-extension-contract
 
 #include <ATen/Parallel.h>
 #include <torch/extension.h>
@@ -130,9 +131,23 @@ std::tuple<at::Tensor, at::Tensor> pack_block_cpu(
                     if (scale == 0.0f) {
                         scale = 1e-6f;
                     }
-                    float qf = std::nearbyint((w + offset) / scale);
-                    qf = std::max<float>(0.0f, std::min<float>(qf, static_cast<float>(max_q)));
-                    int32_t q = static_cast<int32_t>(qf);
+                    const float affine_sum = w + offset;
+                    int32_t q;
+                    if (std::isfinite(affine_sum)) {
+                        float qf = std::nearbyint(affine_sum / scale);
+                        qf = std::max<float>(0.0f, std::min<float>(qf, static_cast<float>(max_q)));
+                        q = static_cast<int32_t>(qf);
+                    } else {
+                        // The reconstruction grid can be finite while the
+                        // centered sum overflows FP32. Re-evaluate the same
+                        // quotient in FP64 so clamping happens after division.
+                        double qf = std::nearbyint(
+                            (static_cast<double>(w) + static_cast<double>(offset)) /
+                            static_cast<double>(scale)
+                        );
+                        qf = std::max(0.0, std::min(qf, static_cast<double>(max_q)));
+                        q = static_cast<int32_t>(qf);
+                    }
                     qvals[lane] = q;
                 }
 
