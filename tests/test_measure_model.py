@@ -11,6 +11,7 @@ move them.
 """
 
 import math
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -554,4 +555,53 @@ def test_ppl_only_candidate_does_not_sample_reference_logits():
 def test_positions_must_be_positive():
     with pytest.raises(ValueError, match="MeasureConfig.positions"):
         MeasureConfig(metrics=(RMSEConfig(),), positions=0)
+
+
+class _LogitsLifetimeProbe(torch.nn.Module):
+    """Records whether the previous forward's output was still alive."""
+
+    def __init__(self):
+        super().__init__()
+        self.previous = None
+        self.previous_live = []
+
+    def forward(self, input_ids, attention_mask):
+        if self.previous is not None:
+            self.previous_live.append(self.previous() is not None)
+        logits = torch.zeros((*input_ids.shape, 8), dtype=torch.float32)
+        self.previous = weakref.ref(logits)
+        return logits
+
+
+_LOGITS_LIFETIME_METRICS = [
+    pytest.param((PPLConfig(),), id="ppl"),
+    pytest.param((RMSEConfig(),), id="sampled"),
+    pytest.param((PPLConfig(), RMSEConfig()), id="both"),
+]
+
+
+@pytest.mark.parametrize("metrics", _LOGITS_LIFETIME_METRICS)
+def test_capture_releases_previous_logits_before_next_forward(metrics):
+    rows = [torch.tensor([[0, 1]]), torch.tensor([[1, 0]])]
+    config = MeasureConfig(metrics=metrics, batch=1, max_batches=2)
+    probe = _LogitsLifetimeProbe()
+
+    capture = capture_reference(probe, rows, config)
+
+    assert len(capture.batches) == 2
+    assert probe.previous_live == [False]
+
+
+@pytest.mark.parametrize("metrics", _LOGITS_LIFETIME_METRICS)
+def test_measure_against_releases_previous_logits_before_next_forward(metrics):
+    rows = [torch.tensor([[0, 1]]), torch.tensor([[1, 0]])]
+    config = MeasureConfig(metrics=metrics, batch=1, max_batches=2)
+    reference = _LogitsLifetimeProbe()
+    capture = capture_reference(reference, rows, config)
+    candidate = _LogitsLifetimeProbe()
+
+    measure_against(candidate, capture, config)
+
+    assert len(capture.batches) == 2
+    assert candidate.previous_live == [False]
 
