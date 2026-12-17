@@ -131,7 +131,7 @@ def source_fixture(path, family, **overrides):
     model.generation_config = (
         GenerationConfig.from_dict(json.loads(asset(family, "generation_config.json")))
         if family == "qwen3"
-        else GenerationConfig.from_model_config(Qwen3Config.from_dict(source))
+        else GenerationConfig.from_model_config(config)
     )
     model.save_pretrained(path, safe_serialization=True)
     return model
@@ -262,6 +262,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
         for name in [
             "bos_token_id",
             "eos_token_id",
+            "pad_token_id",
             "begin_suppress_tokens",
             "do_sample",
             "temperature",

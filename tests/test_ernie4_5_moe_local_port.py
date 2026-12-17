@@ -27,6 +27,7 @@ from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
+from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
 
 def tiny_config(**overrides):
@@ -115,8 +116,8 @@ def test_defusion_preserves_exact_expert_tensors_and_native_outputs(shared, bias
             continue
         for expert in range(model.config.moe_num_experts):
             gate, up = source[prefix + "gate_up_proj"][expert].chunk(2, dim=0)
-            for name, expected in (("gate_proj", gate), ("up_proj", up),
-                                   ("down_proj", source[prefix + "down_proj"][expert])):
+            for name, expected in (("gate", gate), ("up", up),
+                                   ("down", source[prefix + "down_proj"][expert])):
                 actual = layer.get_submodule(f"mlp.experts.{expert}.{name}")
                 torch.testing.assert_close(actual.weight, expected, rtol=0, atol=0)
         assert not hasattr(layer.mlp.experts, "gate_up_proj")
@@ -132,6 +133,10 @@ def test_defusion_preserves_exact_expert_tensors_and_native_outputs(shared, bias
 @pytest.mark.parametrize("shared", [0, 2])
 def test_native_cache_continuation_generation_and_safetensors_reload(tmp_path, shared):
     model = tiny_model(moe_num_shared_experts=shared)
+    source = copy.deepcopy(model)
+    source.save_pretrained(tmp_path)
+    assert list(tmp_path.glob("*.safetensors"))
+    assert not list(tmp_path.glob("*.bin"))
     assert _convert_model_with_defuser(Ernie4_5_MoeQModel, model, cleanup_original=True)
     ids = torch.tensor([[1, 7, 8, 9], [1, 4, 5, 6]])
     with torch.inference_mode():
@@ -144,9 +149,6 @@ def test_native_cache_continuation_generation_and_safetensors_reload(tmp_path, s
         cached = model.generate(ids, min_new_tokens=3, max_new_tokens=3, do_sample=False, use_cache=True)
         uncached = model.generate(ids, min_new_tokens=3, max_new_tokens=3, do_sample=False, use_cache=False)
         assert torch.equal(cached, uncached)
-    model.save_pretrained(tmp_path)
-    assert list(tmp_path.glob("*.safetensors"))
-    assert not list(tmp_path.glob("*.bin"))
     restored = Ernie4_5_MoeForCausalLM.from_pretrained(tmp_path, attn_implementation="eager").eval()
     assert _convert_model_with_defuser(Ernie4_5_MoeQModel, restored, cleanup_original=True)
     assert model.state_dict().keys() == restored.state_dict().keys()
@@ -194,9 +196,17 @@ def test_original_numbered_experts_and_legacy_statics_checkpoint_load_exactly(tm
             original[name.replace(".mlp.gate.moe_statics.", ".mlp.moe_statics.")] = tensor.clone()
     save_file(original, tmp_path / "model.safetensors", metadata={"format": "pt"})
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
-    assert loaded.model.state_dict().keys() == reference.state_dict().keys()
-    for name, expected in reference.state_dict().items():
-        torch.testing.assert_close(loaded.model.state_dict()[name], expected, rtol=0, atol=0)
+    reference_state = reference.state_dict()
+    loaded_state = loaded.model.state_dict()
+    mapping = runtime_checkpoint_key_map(loaded.model, reference_state)
+    # The canonical runtime keeps routed experts fused under the released name.
+    for name in reference_state:
+        if name.endswith(".mlp.experts.gate_up_proj"):
+            mapping[name] = name
+    assert set(mapping) == set(reference_state)
+    assert set(mapping.values()) == set(loaded_state)
+    for name, expected in reference_state.items():
+        torch.testing.assert_close(loaded_state[mapping[name]], expected, rtol=0, atol=0)
     ids = torch.tensor([[1, 5, 8, 9]])
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=0, atol=0)
@@ -207,13 +217,15 @@ def test_original_numbered_experts_and_legacy_statics_checkpoint_load_exactly(tm
 def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(tmp_path, caplog, dtype):
     source = tmp_path / "source"
     reference, marker = checkpoint(source, num_hidden_layers=2, intermediate_size=32, moe_intermediate_size=16)
-    router = {
-        name: tensor.clone() for name, tensor in reference.state_dict().items()
-        if ".mlp.gate." in name
-    }
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False)
     model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
                           dtype=dtype, attn_implementation="eager")
+    reference_state = reference.state_dict()
+    canonical = runtime_checkpoint_key_map(model.model, reference_state)
+    router = {
+        canonical[name]: tensor.clone() for name, tensor in reference_state.items()
+        if ".mlp.gate." in name
+    }
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10]])
     model.quantize(
         CalibrationConfig(dataset=[{"input_ids": ids, "attention_mask": torch.ones_like(ids)}], batch_size=1, min_length=1),
@@ -221,20 +233,21 @@ def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(
     )
     packed = {name: module for name, module in model.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected_names = {
-        f"model.layers.{layer}.self_attn.{projection}_proj" for layer in range(2) for projection in "qkvo"
+        f"model.layers.{layer}.self_attn.{projection}"
+        for layer in range(2) for projection in ("q", "k", "v", "out")
     }
-    expected_names.update(f"model.layers.0.mlp.{projection}" for projection in ("gate_proj", "up_proj", "down_proj"))
+    expected_names.update(f"model.layers.0.mlp.{projection}" for projection in ("gate", "up", "down"))
     expected_names.update(f"model.layers.1.mlp.shared_experts.{projection}"
-                          for projection in ("gate_proj", "up_proj", "down_proj"))
+                          for projection in ("gate", "up", "down"))
     expected_names.update(f"model.layers.1.mlp.experts.{index}.{projection}"
-                          for index in range(3) for projection in ("gate_proj", "up_proj", "down_proj"))
+                          for index in range(3) for projection in ("gate", "up", "down"))
     assert len(packed) == 23 and set(packed) == expected_names
     assert all(module.qweight.dtype == torch.int32 for module in packed.values())
     assert "no AWQ scaling groups were generated" not in caplog.text
     searched = {(int(row["layer"]), str(row["module"])) for row in model.quant_log if row["loss"] != "not applicable"}
     # Scale search ran on both the dense prefix and the routed/shared MoE layer.
-    assert {(0, "self_attn.q_proj"), (0, "mlp.gate_proj"), (1, "self_attn.q_proj"),
-            (1, "mlp.shared_experts.gate_proj")} <= searched
+    assert {(0, "self_attn.q"), (0, "mlp.gate"), (1, "self_attn.q"),
+            (1, "mlp.shared_experts.gate")} <= searched
     assert not marker.exists()
     for name, expected in router.items():
         actual = model.model.state_dict()[name]
