@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ..configuration import ModelingConfig
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
@@ -125,6 +126,9 @@ class BioGptForCausalLM(OPTPreTrainedModel, GenerationMixin):
     @property
     def lm_head(self):
         return self.output_projection
+
+    def set_output_embeddings(self, new_embeddings):
+        self.output_projection = inherit_module_node(self.output_projection, new_embeddings)
 
     def get_input_embeddings(self):
         return self.biogpt.token_embedding

@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ..native.gpt_neox.configuration_gpt_neox import GPTNeoXConfig
 from ..native.gpt_neox.modeling_gpt_neox import (
@@ -118,3 +119,6 @@ class GPTNeoXJapaneseForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
     @property
     def lm_head(self):
         return self.embed_out
+
+    def set_output_embeddings(self, new_embeddings):
+        self.embed_out = inherit_module_node(self.embed_out, new_embeddings)
