@@ -12,7 +12,6 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import DynamicCache, PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.intern_s2_preview import InternS2PreviewQModel
@@ -23,6 +22,7 @@ from gptqmodel.models.ports.intern_s2_preview.processing_interns2_preview import
 from gptqmodel.models.ports.intern_s2_preview.tokenization_interns1 import InternS1Tokenizer, bytes_to_unicode
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
+from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 
 
 @pytest.fixture(autouse=True)
@@ -83,7 +83,7 @@ def test_real_hybrid_forward_and_cache(layer_types, continuation):
     end = 3 + continuation
     output = model(ids[:, 3:end], past_key_values=prefill.past_key_values, use_cache=True)
     torch.testing.assert_close(output.logits, expected[:, 3:end], rtol=2e-5, atol=2e-6)
-    # Hybrid state lives in the native Transformers 5 cache, not a package-owned object.
+    # Hybrid state lives in the package-owned runtime cache.
     assert type(output.past_key_values) is DynamicCache
     assert output.past_key_values.get_seq_length() == end
 
@@ -95,8 +95,8 @@ def tiny_processor():
     vocab.update({token: i for i, token in enumerate(special, 80)})
     backend = Tokenizer(WordLevel(vocab, unk_token="token_0"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="token_0", pad_token="token_0",
-                                       additional_special_tokens=special)
+    tokenizer = TokenizersBackend(tokenizer_object=backend, unk_token="token_0", pad_token="token_0",
+                                  additional_special_tokens=special)
     common = {"patch_size": 2, "temporal_patch_size": 2, "merge_size": 2,
                   "size": {"shortest_edge": 16, "longest_edge": 64}, "image_mean": [.5]*3, "image_std": [.5]*3}
     return InternS2PreviewProcessor(
@@ -207,7 +207,7 @@ def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
     processor.save_pretrained(tmp_path)
     tiny_config().save_pretrained(tmp_path)
     restored = InternS2PreviewQModel.loader.load_processor(
-        tmp_path, tokenizer=PreTrainedTokenizerFast.from_pretrained(tmp_path), local_files_only=True,
+        tmp_path, tokenizer=TokenizersBackend.from_pretrained(tmp_path), local_files_only=True,
     )
     assert type(restored.image_processor) is Qwen2VLImageProcessor
     assert type(restored.video_processor) is Qwen3VLVideoProcessor
