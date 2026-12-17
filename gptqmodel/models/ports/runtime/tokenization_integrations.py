@@ -11,10 +11,9 @@ Adapted from Transformers 5.26:
   and pygguf author).
 
 The Mistral tekken and GGUF tokenizer conversions use package tokenizer
-classes and package runtime helpers. The only remaining framework seam is
-the T5 tokenizer used for GGUF unigram vocabularies, which is not ported yet;
-it is resolved lazily through the package tokenizer registry when a T5 GGUF
-tokenizer is built.
+classes and package runtime helpers. The T5 tokenizer used for GGUF unigram
+vocabularies is package-owned and resolved through the package tokenizer
+registry when a T5 GGUF tokenizer is built.
 """
 
 from __future__ import annotations
@@ -509,7 +508,7 @@ def byte_level_tokenizer(tokenizer_dict):
 
 
 def _t5_tokenizer_class():
-    """Resolve the T5 tokenizer lazily through the package tokenizer registry."""
+    """Resolve the package T5 tokenizer lazily through the tokenizer registry."""
     from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
     tokenizer_class = tokenizer_class_from_name("T5Tokenizer")
