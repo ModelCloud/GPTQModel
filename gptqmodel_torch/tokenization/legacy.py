@@ -93,6 +93,14 @@ _PROVIDERS = {
     "luke": ("legacy_luke", "LukeTokenizer", "vocab.json"),
     "mluke": ("legacy_mluke", "MLukeTokenizer", "sentencepiece.bpe.model"),
     "mgp-str": ("legacy_mgp_str", "MgpstrTokenizer", "vocab.json"),
+    "data2vec-audio": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "hubert": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "unispeech": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "unispeech-sat": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "wav2vec2": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "wav2vec2-bert": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "wav2vec2-conformer": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
+    "wav2vec2_phoneme": ("legacy_wav2vec2", "Wav2Vec2PhonemeCTCTokenizer", "vocab.json"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
