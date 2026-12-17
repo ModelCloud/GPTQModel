@@ -9,6 +9,7 @@ from collections.abc import Callable
 from logbar import LogBar
 
 from gptqmodel_torch.defusing import DEBUG_ON
+from gptqmodel_torch.defusing.model_registry import normalize_module_class_path
 from gptqmodel_torch.defusing.modeling.runtime_defusion import (
     _private_defusing_type,
     patch_dbrx_experts,
@@ -29,7 +30,6 @@ logger = LogBar(__name__)
 _MODEL_PATCH_REGISTRY: dict[str, Callable] = {}
 
 _NATIVE = "gptqmodel.models.ports.native."
-_LEGACY_MODEL_PREFIX = "transformers.models."
 
 _GLM_MLP = f"{_NATIVE}glm.modeling_glm.GlmMLP"
 _GLM4_MLP = f"{_NATIVE}glm4.modeling_glm4.Glm4MLP"
@@ -41,17 +41,15 @@ _DBRX_EXPERTS = f"{_NATIVE}dbrx.modeling_dbrx.DbrxExperts"
 _LONGCAT_FLASH_EXPERTS = f"{_NATIVE}longcat_flash.modeling_longcat_flash.LongcatFlashExperts"
 _JETMOE_EXPERTS = "gptqmodel.models.ports.jetmoe.JetMoeExpertLinear"
 
+# Package glm_ocr and phi4_multimodal keep their dense text MLP fused for
+# quantization, so these keys only split the stock Transformers classes.
 _LEGACY_GLM_OCR_TEXT_MLP = "transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextMLP"
 _LEGACY_PHI4_MLP = "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalMLP"
-_LEGACY_PHI4_AUDIO_MLP = "transformers.models.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP"
-_LEGACY_JETMOE_PARALLEL_EXPERTS = "transformers.models.jetmoe.modeling_jetmoe.JetMoeParallelExperts"
 
 
 def _normalize_class_path(class_path: str) -> str:
     """Map legacy Transformers class paths onto package-owned port paths."""
-    if class_path.startswith(_LEGACY_MODEL_PREFIX):
-        return _NATIVE + class_path[len(_LEGACY_MODEL_PREFIX):]
-    return class_path
+    return normalize_module_class_path(class_path)
 
 
 def register_model_patch(model_type: str):
@@ -217,7 +215,6 @@ def patch_phi4_multimodal_runtime(model, max_layers: int | None = None, filter_r
         model,
         {
             _PHI4_AUDIO_MLP: _STANDARD_SPLIT_GATE_UP_CLASSES[_PHI4_AUDIO_MLP],
-            _LEGACY_PHI4_AUDIO_MLP: "phi4_audio",
             _LEGACY_PHI4_MLP: "standard",
         },
         max_layers=max_layers,
@@ -258,7 +255,7 @@ def _patch_parallel_runtime(model, class_paths, *, max_layers: int | None = None
 def patch_jetmoe_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_parallel_runtime(
         model,
-        (_JETMOE_EXPERTS, _LEGACY_JETMOE_PARALLEL_EXPERTS),
+        (_JETMOE_EXPERTS,),
         max_layers=max_layers,
         filter_rules=filter_rules,
     )

@@ -84,6 +84,16 @@ def test_module_class_path_normalization_accepts_legacy_framework_paths():
         "transformers.models.inkling2_loop.modeling_inkling2_loop.Inkling2LoopExperts"
     ) == "gptqmodel.models.ports.inkling2_loop.experts.Inkling2LoopExperts"
     assert normalize_module_class_path(
+        "transformers.models.jetmoe.modeling_jetmoe.JetMoeParallelExperts"
+    ) == "gptqmodel.models.ports.jetmoe.JetMoeExpertLinear"
+    assert normalize_module_class_path(
+        "transformers.models.phi4_multimodal.modeling_phi4_multimodal."
+        "Phi4MultimodalAudioMLP"
+    ) == (
+        "gptqmodel.models.ports.native.phi4_multimodal.audio_encoder."
+        "Phi4MultimodalAudioMLP"
+    )
+    assert normalize_module_class_path(
         "transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe."
         "Qwen3OmniMoeThinkerTextSparseMoeBlock"
     ) == "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeSparseMoeBlock"

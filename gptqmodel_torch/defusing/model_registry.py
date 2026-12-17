@@ -21,6 +21,10 @@ _LEGACY_CLASS_ALIASES = {
         "gptqmodel.models.ports.native.gemma4.modeling_gemma4.Gemma4TextExperts",
     "gptqmodel.models.ports.native.inkling2_loop.modeling_inkling2_loop.Inkling2LoopExperts":
         "gptqmodel.models.ports.inkling2_loop.experts.Inkling2LoopExperts",
+    "gptqmodel.models.ports.native.jetmoe.modeling_jetmoe.JetMoeParallelExperts":
+        "gptqmodel.models.ports.jetmoe.JetMoeExpertLinear",
+    "gptqmodel.models.ports.native.phi4_multimodal.modeling_phi4_multimodal.Phi4MultimodalAudioMLP":
+        "gptqmodel.models.ports.native.phi4_multimodal.audio_encoder.Phi4MultimodalAudioMLP",
     "gptqmodel.models.ports.native.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeThinkerTextSparseMoeBlock":
         "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeSparseMoeBlock",
     "gptqmodel.models.ports.native.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeTalkerTextSparseMoeBlock":
@@ -78,7 +82,6 @@ MODEL_CONFIG = {
     "deepseek_v3": {},
     "deepseek_v32": {},
     "deepseek_v4": {},
-    "dia": {},
     "diffusion_gemma": {
         PATCH.EXPERTS_DEFUSE: [
             {
@@ -186,7 +189,6 @@ MODEL_CONFIG = {
     },
     "glm4v_moe": {},
     "glm4v_moe_text": {},
-    "glm_image": {},
     "glm5_next": {
         PATCH.EXPERTS_DEFUSE: [
             {
