@@ -12,9 +12,9 @@ import copy
 
 import pytest
 import torch
-from transformers.pytorch_utils import Conv1D
 
 from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.models.ports.runtime import Conv1D
 from gptqmodel.nn_modules.qlinear import _scales_for_storage
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, JointQConfig

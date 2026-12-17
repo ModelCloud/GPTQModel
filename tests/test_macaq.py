@@ -561,10 +561,9 @@ def test_macaq_processor_replays_through_packed_runtime(activation_precision, pl
 
 
 def test_macaq_processor_conv1d_replay_preserves_weight_layout():
-    from transformers import Conv1D
-
     from gptqmodel.looper.macaq_processor import MacaqProcessor
     from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.models.ports.runtime import Conv1D
 
     torch.manual_seed(31)
     wrapped = NamedModule(

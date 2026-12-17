@@ -460,9 +460,9 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
 def test_real_source_processor_pixels_audio_ids_and_save(tmp_path, sample_rate):
     import numpy as np
     from PIL import Image
-    from transformers import TokenizersBackend
 
     from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     _assets(tmp_path)
     tokenizer = TokenizersBackend.from_pretrained(tmp_path)

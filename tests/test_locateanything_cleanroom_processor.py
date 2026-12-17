@@ -11,12 +11,12 @@ import pytest
 import torch
 from PIL import Image
 from safetensors.torch import load_file
-from transformers import TokenizersBackend
 
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.ports.locateanything import processing_locateanything as proc_mod
 from gptqmodel.models.ports.locateanything.image_processing_locateanything import LocateAnythingImageProcessor
 from gptqmodel.models.ports.locateanything.processing_locateanything import LocateAnythingProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.image import ImageFetchError
 
 
