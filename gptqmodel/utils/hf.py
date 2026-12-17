@@ -571,7 +571,15 @@ def normalize_model_id_or_path_for_hf_gguf(
 
 
 def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
-    from transformers import AutoConfig, AutoModelForCausalLM
+    try:
+        from transformers import AutoConfig, AutoModelForCausalLM
+    except ImportError:
+        try:
+            payload = _model_config_payload(model_id_or_path, **config_selection_kwargs)
+        except Exception:
+            payload = None
+        model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
+        return False, str(model_type) if model_type else None, None
 
     # Qwen-Drive's top-level config is registered by the optional official
     # package, so it must be imported before Transformers first sees config.json.
@@ -639,9 +647,9 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
 
 def _model_config_payload(model_id_or_path, **kwargs):
     """Read standard checkpoint metadata without constructing a framework config."""
-    from ..models.ports.runtime import transformers_version
+    from ..models.ports.runtime import config_format_version
 
-    payload = read_model_config_metadata(model_id_or_path, config_format_version=transformers_version(), **kwargs)
+    payload = read_model_config_metadata(model_id_or_path, config_format_version=config_format_version(), **kwargs)
     if payload is not None:
         return payload
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
@@ -732,7 +740,10 @@ def has_native_transformers_model_support(model_id_or_path, loader, **config_loa
 
     if isinstance(loader, LocalModelLoader):
         return True
-    from transformers import AutoConfig
+    try:
+        from transformers import AutoConfig
+    except ImportError:
+        return False
 
     try:
         config = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
@@ -769,7 +780,10 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     # instantiates the config (importing that family's module) and registered
     # types such as ``nougat``/``gemma4_assistant`` fail construction with
     # default kwargs, so it cannot answer this membership question.
-    from transformers import CONFIG_MAPPING
+    try:
+        from transformers import CONFIG_MAPPING
+    except ImportError:
+        return False
 
     return str(model_type) in CONFIG_MAPPING
 

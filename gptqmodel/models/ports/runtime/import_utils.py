@@ -55,6 +55,19 @@ def transformers_version() -> str:
     return version
 
 
+#: Transformers ABI whose config format this package implements.
+SUPPORTED_TRANSFORMERS_VERSION = "5.26.0"
+
+
+def config_format_version() -> str:
+    """Return the installed Transformers version, or the supported ABI version."""
+
+    try:
+        return transformers_version()
+    except RuntimeError:
+        return SUPPORTED_TRANSFORMERS_VERSION
+
+
 @lru_cache
 def _torch_version() -> Version | None:
     raw = _package_version("torch")
@@ -503,6 +516,7 @@ __all__ = [
     "is_torchvision_greater_or_equal",
     "is_torchvision_v2_available",
     "is_yt_dlp_available",
+    "config_format_version",
     "transformers_version",
     "is_vision_available",
     "requires",

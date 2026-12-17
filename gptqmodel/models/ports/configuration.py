@@ -43,11 +43,11 @@ def read_pretrained_config_dict(model_id_or_path, **kwargs):
     """Read config data without invoking the framework's file resolver when possible."""
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
-    from .runtime import transformers_version
+    from .runtime import config_format_version
 
     config_dict = read_model_config_metadata(
         model_id_or_path,
-        config_format_version=transformers_version(),
+        config_format_version=config_format_version(),
         **kwargs,
     )
     if config_dict is None:

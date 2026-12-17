@@ -271,6 +271,7 @@ from .image_utils import (
     validate_preprocess_arguments,
 )
 from .import_utils import (
+    config_format_version,
     is_flash_attn_2_available,
     is_mistral_common_available,
     is_num2words_available,
@@ -648,6 +649,7 @@ __all__ = [
     "is_vision_available",
     "requires",
     "requires_backends",
+    "config_format_version",
     "transformers_version",
     "safe_load_json_file",
     "to_py_obj",
