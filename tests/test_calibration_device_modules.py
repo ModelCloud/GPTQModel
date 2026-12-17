@@ -5,9 +5,10 @@
 ``calibration_device_modules`` (or ``calibration_device_module_paths()``)
 replaced a hand-written ``pre_quantize_generate_hook_start``/``_end`` pair in
 each definition below. Every case builds the real vendored model on ``meta``
-from its native-parity fixture and drives both hooks. ``EXPECTED`` is the
-release order the removed hooks used, recorded from them before the change.
-The start hook materializes the same modules in the same order, except
+from its native-parity fixture and drives both hooks. ``EXPECTED`` keeps the
+release order recorded from the removed hooks, with module paths in the
+canonical runtime vocabulary. The start hook materializes the same modules in
+the same order, except
 Qwen2-VL/Qwen2.5-VL, whose removed start hook materialized ``visual`` first.
 Disk offload keeps naming each module relative to its immediate parent.
 """
@@ -35,37 +36,37 @@ PORTS = Path(__file__).resolve().parent / "fixtures" / "ports"
 NATIVE = PORTS / "native_parity"
 
 _LM = "model.language_model"
-_QWEN_VL = (f"{_LM}.embed_tokens", f"{_LM}.rotary_emb", "model.visual")
+_QWEN_VL = (f"{_LM}.token_embedding", f"{_LM}.rotary_emb", "model.visual")
 EXPECTED = {
-    "cohere_compass": (f"{_LM}.embed_tokens", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.visual"),
+    "cohere_compass": (f"{_LM}.token_embedding", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.visual"),
     "deepseek_ocr2": (
-        f"{_LM}.embed_tokens", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_tower", "model.multi_modal_projector",
+        f"{_LM}.token_embedding", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_tower", "model.multi_modal_projector",
     ),
-    "deepseek_vl": (f"{_LM}.embed_tokens", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_model", "model.aligner"),
+    "deepseek_vl": (f"{_LM}.token_embedding", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_model", "model.aligner"),
     "exaone4_5": _QWEN_VL,
     "gemma3": (
-        f"{_LM}.embed_tokens", f"{_LM}.rotary_emb", f"{_LM}.norm", "model.vision_tower", "model.multi_modal_projector",
+        f"{_LM}.token_embedding", f"{_LM}.rotary_emb", f"{_LM}.norm", "model.vision_tower", "model.multi_modal_projector",
     ),
     "glm_ocr": _QWEN_VL,
     "internvl": (
-        f"{_LM}.embed_tokens", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_tower", "model.multi_modal_projector",
+        f"{_LM}.token_embedding", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_tower", "model.multi_modal_projector",
     ),
     "lfm2_vl": (
-        f"{_LM}.embed_tokens", f"{_LM}.rotary_emb", f"{_LM}.embedding_norm", "model.vision_tower",
+        f"{_LM}.token_embedding", f"{_LM}.rotary_emb", f"{_LM}.embedding_norm", "model.vision_tower",
         "model.multi_modal_projector",
     ),
     "lfm3_vl": (
-        f"{_LM}.embed_tokens", f"{_LM}.rotary_emb", f"{_LM}.embedding_norm", "model.vision_tower",
+        f"{_LM}.token_embedding", f"{_LM}.rotary_emb", f"{_LM}.embedding_norm", "model.vision_tower",
         "model.multi_modal_projector",
     ),
     "llava": (
-        f"{_LM}.embed_tokens", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_tower", "model.multi_modal_projector",
+        f"{_LM}.token_embedding", f"{_LM}.norm", f"{_LM}.rotary_emb", "model.vision_tower", "model.multi_modal_projector",
     ),
-    "ovis2": (f"{_LM}.embed_tokens", f"{_LM}.rotary_emb", "model.vision_tower", "model.visual_embeddings_table"),
+    "ovis2": (f"{_LM}.token_embedding", f"{_LM}.rotary_emb", "model.vision_tower", "model.visual_embeddings_table"),
     "qwen2_5_vl": _QWEN_VL,
     "qwen2_5_vl_text": (),
     "qwen2_audio": (
-        "model.audio_tower", "model.multi_modal_projector", f"{_LM}.embed_tokens", f"{_LM}.rotary_emb",
+        "model.audio_tower", "model.multi_modal_projector", f"{_LM}.token_embedding", f"{_LM}.rotary_emb",
     ),
     "qwen2_vl": _QWEN_VL,
     "qwen2_vl_text": (),
@@ -73,11 +74,11 @@ EXPECTED = {
     "qwen3_vl": _QWEN_VL,
     "qwen3_vl_moe": _QWEN_VL,
     "smolvlm": (
-        "model.text_model.embed_tokens", "model.text_model.norm", "model.text_model.rotary_emb",
+        "model.text_model.token_embedding", "model.text_model.norm", "model.text_model.rotary_emb",
         "model.vision_model", "model.connector",
     ),
     "unlimited_ocr": (
-        "model.vision_tower", "model.multi_modal_projector", f"{_LM}.embed_tokens", f"{_LM}.norm",
+        "model.vision_tower", "model.multi_modal_projector", f"{_LM}.token_embedding", f"{_LM}.norm",
         f"{_LM}.rotary_emb",
     ),
 }
@@ -193,7 +194,7 @@ def _tiny_tied_lfm2_vl_checkpoint(path):
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
     config = CONFIG_MAPPING["lfm2_vl"].from_dict(_config_dict("lfm2_vl"))
-    # The fixture ties the head to `model.language_model.embed_tokens`, which
+    # The fixture ties the head to `model.language_model.token_embedding`, which
     # the side-module release offloads relative to `model.language_model`.
     assert config.tie_word_embeddings and config.text_config.tie_word_embeddings
     torch.manual_seed(0)
@@ -218,7 +219,7 @@ def _tiny_tied_lfm2_vl_checkpoint(path):
 def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monkeypatch):
     """Closing the capture window must leave a tied `lm_head` tied (and released).
 
-    The disk release file-backs `model.language_model.embed_tokens` relative to
+    The disk release file-backs `model.language_model.token_embedding` relative to
     `model.language_model`, so the root-level `lm_head` that the materialization
     tied to the embedding kept the old accelerator tensor: the tie broke and a
     vocab x hidden copy stayed on the quantization device through layer 0.
@@ -238,15 +239,15 @@ def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monk
     )
     assert qmodel.quantize_config.offload_to_disk and qmodel.checkpoint_source is not None
 
-    embed_tokens = qmodel.model.get_input_embeddings()
+    token_embedding = qmodel.model.get_input_embeddings()
     released = {}
     real_cache_inputs = StageInputsCapture.cache_inputs
 
     def cache_inputs(self, *args, **kwargs):
         real_cache_inputs(self, *args, **kwargs)
-        released["embed_weight"] = embed_tokens.weight
+        released["embed_weight"] = token_embedding.weight
         released["head_weight"] = qmodel.model.lm_head.weight
-        released["embed_backing"] = getattr(embed_tokens, FILE_BACKED_ATTR, None)
+        released["embed_backing"] = getattr(token_embedding, FILE_BACKED_ATTR, None)
         raise _CaptureReturned
 
     monkeypatch.setattr(StageInputsCapture, "cache_inputs", cache_inputs)
