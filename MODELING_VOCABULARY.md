@@ -199,7 +199,9 @@ Modeling code imports framework primitives from
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
 | `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; its compatibility metaclass accepts framework `PagedAttentionCache` instances in package `isinstance` checks |
-| `runtime.generation` | package-owned `GenerationMode`, cache-implementation constants, logits processors/warpers, stopping criteria and streamers (`runtime.generation_primitives`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`); `GenerationMixin` stays a framework seam, see below |
+| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers, stopping criteria and streamers (`runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
+| `runtime.generation_continuous` | lazy compatibility adapter that delegates `init_continuous_batching`, `generate_batch` and the continuous-batching context manager to the framework manager only when called |
+| `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
 `PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
@@ -242,13 +244,21 @@ class identity and break `isinstance` against values the framework creates.
 
 | Module | Why it must stay the framework's class |
 | --- | --- |
-| `transformers.generation` | `GenerationMixin` owns the decode loop and constructs caches. `GenerationMixin` is re-exported through `runtime.generation`; `GenerationConfig`, `CompileConfig`, `ContinuousBatchingConfig`, the watermarking configuration/processors, the generation-mode enum, cache-implementation constants, logits processors, stopping criteria, streamers, generate output dataclasses and `PagedAttentionCache` (`runtime.paged_attention_cache`) are package-owned. `ContinuousBatchingConfig` subclasses the framework class only so framework continuous-batching entry points accept it during the transition. Framework continuous batching still constructs the framework `PagedAttentionCache`; the package class accepts framework instances through its compatibility metaclass, while package instances are not yet accepted by framework `isinstance(cache, PagedAttentionCache)` checks until generation itself is package-owned. |
+| `transformers.generation` | Remaining framework seams only. `runtime.generation.ContinuousBatchingConfig` subclasses the framework config so framework continuous-batching entry points accept it; `runtime.generation_continuous` imports the framework `ContinuousMixin` lazily only when a continuous-batching entry point is called; `gptqmodel._accelerate_isolation` still rebinds framework Accelerate hooks. The package owns the decode loop (`runtime.generation_mixin`), `GenerationConfig`, `CompileConfig`, the watermarking configuration/processors, the generation-mode enum, cache-implementation constants, logits processors, stopping criteria, candidate generators, generate output dataclasses and `PagedAttentionCache` (`runtime.paged_attention_cache`). Framework continuous batching still constructs the framework `PagedAttentionCache`; the package class accepts framework instances through its compatibility metaclass. Package `GenerationMixin` uses a compatibility metaclass so framework `GenerationMixin` classes satisfy package `isinstance`/`issubclass` checks. |
 | `transformers.tokenization_utils_base` | The package-owned `TokenizersBackend` / `PreTrainedTokenizerFast` in `runtime.tokenization_tokenizers` are exposed through public subclasses of the framework `PreTrainedTokenizerBase` so framework generation and tokenization APIs keep their `isinstance` checks; `runtime.PreTrainedTokenizerBase` accepts framework tokenizers through its compatibility metaclass. |
+
+MTP-assisted decoding (`GenerationConfig.use_mtp`) raises `NotImplementedError`
+in `runtime.generation_candidate.MTPCandidateGenerator` until `MtpModel` and
+`MtpLayerHC` are package-owned; the framework modeling layers cannot be
+imported from the runtime. The DFlash candidate generator uses the package
+`DFlashCache`. Only `BaseStreamer` is package-owned; the concrete text
+streamers remain framework streamers.
 
 The package-owned KV-cache classes in `runtime.cache` use a compatibility
 metaclass and a `__class__` adapter so framework cache instances (which
-`GenerationMixin` constructs) satisfy package `isinstance`/`issubclass` checks
-and package cache instances satisfy framework checks. Copying a framework class
+framework generation and continuous batching still construct) satisfy package
+`isinstance`/`issubclass` checks and package cache instances satisfy framework
+checks. Copying a framework class
 without such an adapter would split class identity and silently reject one
 side's cache; any future shared-object copy needs an equivalent contract before
 it is made package-owned.

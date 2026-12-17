@@ -4,21 +4,21 @@
 
 The generation-mode enum, cache-implementation constants, logits processors,
 stopping criteria and streamers are package-owned in
-:mod:`runtime.generation_primitives`; ``GenerationConfig``, the watermarking
+:mod:`runtime.generation_primitives` (with the remaining logits processors and
+stopping criteria in :mod:`runtime.generation_logits` and
+:mod:`runtime.generation_stopping`); ``GenerationConfig``, the watermarking
 configuration objects and ``CompileConfig`` are package-owned in
 :mod:`runtime.generation_config`; the generate output dataclasses and union
-are package-owned in :mod:`runtime.generation_outputs`. The continuous-batching
-configuration is package-owned in :mod:`runtime.generation_config` with a
-compatibility subclass here. The decode loop (``GenerationMixin``) remains
-framework-owned until generation itself is package-owned; the paged-attention
-cache is package-owned in :mod:`runtime.paged_attention_cache`.
+are package-owned in :mod:`runtime.generation_outputs`; and the decode loop
+``GenerationMixin`` is package-owned in :mod:`runtime.generation_mixin`. The
+continuous-batching configuration is package-owned in
+:mod:`runtime.generation_config` with a compatibility subclass here so
+framework continuous batching still accepts it. The paged-attention cache is
+package-owned in :mod:`runtime.paged_attention_cache`.
 """
 
 from transformers.generation import (
     ContinuousBatchingConfig as _FrameworkContinuousBatchingConfig,
-)
-from transformers.generation import (
-    GenerationMixin,
 )
 
 from .generation_config import (
@@ -30,6 +30,27 @@ from .generation_config import (
 from .generation_config import (
     ContinuousBatchingConfig as _PackageContinuousBatchingConfig,
 )
+from .generation_continuous import ContinuousMixin
+from .generation_logits import (
+    EncoderNoRepeatNGramLogitsProcessor,
+    EncoderRepetitionPenaltyLogitsProcessor,
+    EpsilonLogitsWarper,
+    EtaLogitsWarper,
+    ExponentialDecayLengthPenalty,
+    ForcedBOSTokenLogitsProcessor,
+    ForcedEOSTokenLogitsProcessor,
+    InfNanRemoveLogitsProcessor,
+    LogitNormalization,
+    MinLengthLogitsProcessor,
+    MinNewTokensLengthLogitsProcessor,
+    NoBadWordsLogitsProcessor,
+    PrefixConstrainedLogitsProcessor,
+    SequenceBiasLogitsProcessor,
+    TopHLogitsWarper,
+    TypicalLogitsWarper,
+    UnbatchedClassifierFreeGuidanceLogitsProcessor,
+)
+from .generation_mixin import GenerationMixin
 from .generation_outputs import (
     GenerateBeamDecoderOnlyOutput,
     GenerateBeamEncoderDecoderOutput,
@@ -63,6 +84,12 @@ from .generation_primitives import (
     WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
 )
+from .generation_stopping import (
+    ConfidenceCriteria,
+    MaxTimeCriteria,
+    StopStringCriteria,
+    validate_stopping_criteria,
+)
 from .paged_attention_cache import PagedAttentionCache
 
 
@@ -76,9 +103,18 @@ __all__ = [
     "BaseStreamer",
     "ClassifierFreeGuidanceLogitsProcessor",
     "CompileConfig",
+    "ConfidenceCriteria",
     "ContinuousBatchingConfig",
+    "ContinuousMixin",
     "DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS",
+    "EncoderNoRepeatNGramLogitsProcessor",
+    "EncoderRepetitionPenaltyLogitsProcessor",
     "EosTokenCriteria",
+    "EpsilonLogitsWarper",
+    "EtaLogitsWarper",
+    "ExponentialDecayLengthPenalty",
+    "ForcedBOSTokenLogitsProcessor",
+    "ForcedEOSTokenLogitsProcessor",
     "GenerateBeamDecoderOnlyOutput",
     "GenerateBeamEncoderDecoderOutput",
     "GenerateDecoderOnlyOutput",
@@ -87,24 +123,37 @@ __all__ = [
     "GenerationConfig",
     "GenerationMixin",
     "GenerationMode",
+    "InfNanRemoveLogitsProcessor",
     "LOGITS_PROCESSOR_INPUTS_DOCSTRING",
+    "LogitNormalization",
     "LogitsProcessor",
     "LogitsProcessorList",
     "MaxLengthCriteria",
+    "MaxTimeCriteria",
+    "MinLengthLogitsProcessor",
+    "MinNewTokensLengthLogitsProcessor",
     "MinPLogitsWarper",
+    "NoBadWordsLogitsProcessor",
     "NoRepeatNGramLogitsProcessor",
     "PagedAttentionCache",
+    "PrefixConstrainedLogitsProcessor",
     "RepetitionPenaltyLogitsProcessor",
     "STATIC_CACHE_IMPLEMENTATIONS",
+    "SequenceBiasLogitsProcessor",
+    "StopStringCriteria",
     "StoppingCriteria",
     "StoppingCriteriaList",
     "SuppressTokensAtBeginLogitsProcessor",
     "SynthIDTextWatermarkingConfig",
     "SuppressTokensLogitsProcessor",
     "TemperatureLogitsWarper",
+    "TopHLogitsWarper",
     "TopKLogitsWarper",
     "TopPLogitsWarper",
+    "TypicalLogitsWarper",
+    "UnbatchedClassifierFreeGuidanceLogitsProcessor",
     "WatermarkingConfig",
     "WhisperNoSpeechDetection",
     "WhisperTimeStampLogitsProcessor",
+    "validate_stopping_criteria",
 ]
