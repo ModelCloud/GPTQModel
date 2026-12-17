@@ -98,6 +98,7 @@ class Apertus1p5AudioTokenizerModelOutput(BaseModelOutputWithPooling):
 @auto_docstring
 class Apertus1p5VisionTokenizerPreTrainedModel(TypedPreTrainedModel):
     config: Apertus1p5VisionTokenizerConfig
+    config_class = Apertus1p5VisionTokenizerConfig
     base_model_prefix = "vision_tokenizer"
     input_modalities = ("image",)
     _no_split_modules = ["_SpatialResidual", "_SpatialAttention"]
@@ -145,6 +146,7 @@ class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
 @auto_docstring
 class Apertus1p5PreTrainedModel(TypedPreTrainedModel):
     config: Apertus1p5Config
+    config_class = Apertus1p5Config
     base_model_prefix = "model"
     input_modalities = ("image", "audio", "text")
     supports_gradient_checkpointing = True
@@ -166,10 +168,12 @@ class Apertus1p5PreTrainedModel(TypedPreTrainedModel):
 # the extended-vocabulary config type differs.
 class Apertus1p5TextPreTrainedModel(ApertusPreTrainedModel):
     config: Apertus1p5TextConfig
+    config_class = Apertus1p5TextConfig
 
 
 class Apertus1p5TextModel(ApertusModel):
     config: Apertus1p5TextConfig
+    config_class = Apertus1p5TextConfig
 
 
 @auto_docstring
