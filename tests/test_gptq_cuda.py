@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ, _dynamic_group_processing_blocks
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
@@ -215,9 +216,9 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
     """Injecting the H-gather OOM must not permute W a second time.
 
     The real failure mode is a CUDA OOM while gathering the Hessian into its
-    ``cols x cols`` temporaries.  Raise the same ``RuntimeError`` from the
-    first one-dimensional index of the Hessian instead of waiting for the
-    allocator, then check that the fallback's W and H use one permutation.
+    ``cols x cols`` temporaries.  Raise the same ``RuntimeError`` at the
+    package-owned symmetric gather instead of waiting for the allocator, then
+    check that the fallback's W and H use one permutation.
     """
     device = torch.device("cuda:0")
     columns, rows, group_size = 64, 8, 16
@@ -239,24 +240,22 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
     task.add_batch(inputs.to(device), None)
     task.finalize_hessian(device)
 
-    original_getitem = torch.Tensor.__getitem__
+    original_gather = gptq_module.gather_symmetric_permutation
     original_find_params = task.quantizer.find_params
     original_hessian_inverse = task.hessian_inverse
     injected = {}
     fallback_w = []
 
-    def getitem(self, index):
+    def gather(matrix, perm):
         if (
             not injected
-            and self is task.H
-            and self.device.type == "cuda"
-            and isinstance(index, torch.Tensor)
-            and index.ndim == 1
+            and matrix is task.H
+            and matrix.device.type == "cuda"
         ):
-            injected["perm"] = index.detach().clone()
-            injected["H"] = self.detach().clone()
+            injected["perm"] = perm.detach().clone()
+            injected["H"] = matrix.detach().clone()
             raise RuntimeError("CUDA out of memory")
-        return original_getitem(self, index)
+        return original_gather(matrix, perm)
 
     def find_params(x, *args, **kwargs):
         if injected:
@@ -268,7 +267,7 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
             injected["H_permuted"] = hessian.detach().clone()
         return original_hessian_inverse(hessian)
 
-    monkeypatch.setattr(torch.Tensor, "__getitem__", getitem)
+    monkeypatch.setattr(gptq_module, "gather_symmetric_permutation", gather)
     monkeypatch.setattr(task.quantizer, "find_params", find_params)
     monkeypatch.setattr(task, "hessian_inverse", hessian_inverse)
     task.quantize()
