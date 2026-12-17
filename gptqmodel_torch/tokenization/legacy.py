@@ -60,6 +60,11 @@ _PROVIDERS = {
     "herbert": ("legacy_herbert", "HerbertTokenizer", "vocab.json"),
     "nougat": ("legacy_nougat", "NougatTokenizer", "vocab.json"),
     "pp_formulanet": ("legacy_nougat", "NougatTokenizer", "vocab.json"),
+    "canine": ("legacy_canine", "CanineTokenizer", None),
+    "clvp": ("legacy_clvp", "ClvpTokenizer", "vocab.json"),
+    "esm": ("legacy_esm", "EsmTokenizer", "vocab.txt"),
+    "esmc": ("legacy_esmc", "EsmcTokenizer", None),
+    "esmfold2": ("legacy_esmc", "EsmcTokenizer", None),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -85,6 +90,7 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_dia",
     "legacy_herbert",
     "legacy_nougat",
+    "legacy_esmc",
 })
 
 
