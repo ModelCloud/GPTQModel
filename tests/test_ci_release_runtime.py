@@ -77,6 +77,63 @@ def test_unit_jobs_use_the_same_toolkit_and_keep_pinned_free_threaded_python():
     assert "GPTQ_BYPASS_SAFETY_CHECKS" not in reusable["env"]
 
 
+def test_unit_jobs_install_the_transformers_test_requirement_before_running_tests():
+    reusable = _yaml(WORKFLOWS / "unit_tests_reusable.yml")
+    steps = reusable["jobs"]["test"]["steps"]
+    names = [step.get("name") for step in steps]
+    install_index = names.index("Install package from source")
+    run_index = names.index("Run tests")
+    assert install_index < run_index
+    script = steps[install_index]["run"]
+    assert "-r requirements.txt -r requirements/test.txt" in script
+    assert script.index("requirements/test.txt") < script.index("dist/*.tar.gz")
+
+    test_requirement = (ROOT / "requirements" / "test.txt").read_text(encoding="utf-8")
+    specs = [
+        line.strip().split("[", 1)[0].split(">=", 1)[0].split("==", 1)[0].lower()
+        for line in test_requirement.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert "transformers" in specs
+
+
+def _pip_install_lines(text):
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if "pip install" in line and not line.lstrip().startswith("#")
+    ]
+
+
+def test_runtime_and_package_jobs_do_not_install_the_test_only_dependency():
+    for path in sorted(WORKFLOWS.glob("*.yml")) + [CI / "actions/release-source-common/action.yml"]:
+        workflow = _yaml(path)
+        jobs = workflow.get("jobs") or {}
+        steps = [step for job in jobs.values() for step in (job.get("steps") or [])]
+        steps += (workflow.get("runs") or {}).get("steps") or []
+        for step in steps:
+            for line in _pip_install_lines(str(step.get("run", ""))):
+                assert "transformers" not in line, f"{path.name} installs Transformers directly: {line}"
+                assert "requirements/test.txt" not in line or path.name == "unit_tests_reusable.yml", (
+                    f"{path.name} installs the test-only manifest: {line}"
+                )
+
+    for path in sorted((CI / "scripts").glob("*.sh")):
+        for line in _pip_install_lines(path.read_text(encoding="utf-8")):
+            assert "requirements/test.txt" not in line and "transformers" not in line, (
+                f"{path.name} installs the test-only dependency: {line}"
+            )
+
+    deps = _yaml(CI / "scripts/deps.yaml")
+    common = [spec.strip().split("[", 1)[0].split(">=", 1)[0].split("==", 1)[0].lower() for spec in deps["common"]]
+    assert "transformers" not in common
+
+
+def test_ci_runtime_validates_changes_to_the_test_dependency_manifest():
+    workflow = _yaml(WORKFLOWS / "ci_runtime.yml")
+    assert "requirements/test.txt" in workflow[True]["pull_request"]["paths"]
+
+
 def test_unit_planning_and_setuptools_jobs_use_the_pinned_free_threaded_interpreter():
     unit = _yaml(WORKFLOWS / "unit_tests.yml")
     setuptools = _yaml(WORKFLOWS / "setuptools_compatibility_reusable.yml")

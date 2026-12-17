@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/**'
       - 'requirements.txt'
+      - 'requirements/test.txt'
       - 'pyproject.toml'
       - 'tests/test_ci_*'
   workflow_dispatch:
