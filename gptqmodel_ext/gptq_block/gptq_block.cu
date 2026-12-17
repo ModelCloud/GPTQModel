@@ -119,6 +119,12 @@ void block_update_cuda(
         code_stride = code_lo->stride(0);
     }
 
+    // A zero-row work matrix has nothing to update. Launching a zero-row grid
+    // is a runtime error, so keep all argument checks above and return a no-op.
+    if (rows == 0) {
+        return;
+    }
+
     c10::cuda::CUDAGuard guard(device);
     auto stream = at::cuda::getCurrentCUDAStream(device.index());
     block_update_kernel<<<rows, kWidth, 0, stream>>>(
