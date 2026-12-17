@@ -2155,19 +2155,25 @@ class TorchQuantEmbeddings(TorchLinear):
     #    an independent NVIDIA and an AMD ROCm host: full-table decode is 2.5x
     #    faster at a 32 MiB table (68.5 us vs 27.5 us), the paths cross at
     #    64 MiB (70.4 vs 89.3 us), and row decode is 2.7x faster at 128 MiB.
-    # 2. Token count. Every extra token adds gather + scratch traffic
+    # 2. Query width. Every extra token adds gather + scratch traffic
     #    proportional to its rows, while whole-table decode is constant. The
-    #    measured crossover is ~1K tokens for realistic vocabularies
-    #    (151936 x 3584: 83 us row vs 1615 us full at 1024 tokens; both ~1.5 ms
-    #    at 1025 tokens).
-    EMBEDDING_ROW_DECODE_LIMIT = 1024
+    #    measured crossover is relative to the vocabulary, not an absolute
+    #    token count: on NVIDIA and ROCm hosts with 64 MiB to 1 GiB tables and
+    #    hidden sizes 512-4096, row decode wins up to roughly 1/8 to 1/16 of
+    #    the vocabulary. A divisor of 12 sits between the measured crossovers.
+    #    On a 65536 x 1024 table, 1025 and 2048 tokens use 14 and 28 MiB with
+    #    row decode versus 132 and 136 MiB with whole-table decode, and row
+    #    decode is faster at both sizes.
+    EMBEDDING_ROW_DECODE_VOCAB_DIVISOR = 12
     EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 64 * 1024 * 1024
 
-    #: CPU row decode decodes bounded chunks so the transient code/scale
-    #: tensors stay proportional to the chunk instead of the whole query. CPU
-    #: has no kernel-launch amortization to recover, so the accelerator cutoffs
-    #: above do not apply there (#5772).
+    #: Row decode decodes bounded chunks so the transient code/scale tensors
+    #: stay proportional to the chunk instead of the whole query. CPU has no
+    #: kernel-launch amortization to recover, so the accelerator cutoffs above
+    #: do not apply there (#5772). Accelerator chunks bound scratch on large
+    #: vocabularies while keeping ordinary prefills in a single launch.
     EMBEDDING_CPU_ROW_DECODE_CHUNK = 8192
+    EMBEDDING_GPU_ROW_DECODE_CHUNK = 8192
 
     #: Dtype the forward returns. A quantized embedding's stored ``scales`` keep
     #: the checkpoint dtype (FP16 for GPTQ), which is not the model's compute
@@ -2332,19 +2338,21 @@ class TorchQuantEmbeddings(TorchLinear):
 
         The result is transient scratch for this forward: only the packed
         `qweight`/`qzeros`/`scales`/`g_idx` metadata persists afterwards.
-        CPU queries are decoded in bounded chunks so the intermediate code and
-        scale tensors stay proportional to the chunk, not the whole query.
+        CPU and accelerator queries are decoded in bounded chunks so the
+        intermediate code and scale tensors stay proportional to the chunk,
+        not the whole query.
         """
         self._init_wf_unsqueeze_buffers()
         state = self._embedding_row_decode_state()
         rows = input_ids.reshape(-1).to(device=self.qweight.device)
-        chunk = (
-            int(self.EMBEDDING_CPU_ROW_DECODE_CHUNK)
-            if self.qweight.device.type == "cpu"
-            else 0
+        is_cpu = self.qweight.device.type == "cpu"
+        chunk = int(
+            self.EMBEDDING_CPU_ROW_DECODE_CHUNK
+            if is_cpu
+            else self.EMBEDDING_GPU_ROW_DECODE_CHUNK
         )
         decode_chunk = self._dequantize_embedding_row_chunk
-        if chunk > 0 and rows.numel() >= 1024 and not dynamo_is_compiling():
+        if is_cpu and chunk > 0 and rows.numel() >= 1024 and not dynamo_is_compiling():
             # Repeated prefill tokens can reference the same packed row
             # hundreds of times. Keep the dynamic unique shape out of traces.
             decode_chunk = self._dequantize_cpu_embedding_row_chunk
@@ -2380,11 +2388,14 @@ class TorchQuantEmbeddings(TorchLinear):
     def _embedding_row_decode_eligible(self, input_ids: torch.Tensor) -> bool:
         """Cheap gate for row decode; CPU and accelerator policies differ.
 
-        The GPU cutoffs amortize kernel-launch cost and were measured on
-        accelerators. CPU gathers only the queried rows, so it uses row decode
-        whenever the query is no wider than the table; whole-table decode is
-        reserved for queries with more lookups than vocabulary rows, where it
-        decodes each row once instead of repeatedly (#5772).
+        The accelerator gate amortizes kernel-launch cost with a measured
+        table-size minimum and keeps row decode to queries small relative to
+        the vocabulary. It is not an absolute token cap: the measured
+        full-table crossover scales with the vocabulary size. CPU gathers only
+        the queried rows, so it uses row decode whenever the query is no wider
+        than the table; whole-table decode is reserved for queries with more
+        lookups than vocabulary rows, where it decodes each row once instead
+        of repeatedly (#5772).
         """
         if self.training or self.qweight is None:
             return False
@@ -2395,7 +2406,8 @@ class TorchQuantEmbeddings(TorchLinear):
         if self.qweight.device.type == "cpu":
             return input_ids.numel() <= self.in_features
         return (
-            input_ids.numel() <= self.EMBEDDING_ROW_DECODE_LIMIT
+            input_ids.numel() * self.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR
+            <= self.in_features
             and self.in_features * self.out_features * self.scales.element_size()
             >= self.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES
         )

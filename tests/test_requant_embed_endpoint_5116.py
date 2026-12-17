@@ -70,8 +70,9 @@ def _packed_embedding(*, force_row_decode: bool = False) -> TorchQuantEmbeddings
     )
     module.post_init()
     if force_row_decode:
-        # The default threshold is 64 MiB; force the row-decode branch.
+        # Force the row-decode branch for this small fixture.
         module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0
+        module.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR = 1
     return module.eval()
 
 
@@ -85,6 +86,9 @@ def test_embedding_forward_returns_the_recorded_output_dtype(force_row_decode):
     converted_module = _packed_embedding(force_row_decode=force_row_decode)
     converted_module.set_embedding_output_dtype(torch.bfloat16)
     ids = torch.randint(0, IN_FEATURES, (2, 8), dtype=torch.int64)
+    if force_row_decode:
+        assert module._embedding_row_decode_eligible(ids)
+        assert converted_module._embedding_row_decode_eligible(ids)
 
     with torch.inference_mode():
         default = module(ids)
