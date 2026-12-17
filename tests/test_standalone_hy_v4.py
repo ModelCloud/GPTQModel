@@ -100,7 +100,7 @@ def test_hy_v4_released_inventory():
     assert len(packed) == 59880
     assert sum(layer.self_attn.indexer is not None for layer in model.model.layers) == 21
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "411cde844dca69ffed438350acf299927195257d3290a828861fb1836f48ad34"
+    assert digest == "7b90ee6a6e4444c34dc6043172228d720fdf8e30ed6dd5fdacc48cd48d13e376"
     with pytest.raises(ValueError, match="independent hyperconnections"):
         decoder_class(config)({**config, "enable_ihc": False})
 

@@ -9,6 +9,7 @@ from transformers import HYV4ForCausalLM as RefHYModel
 
 from gptqmodel.models.definitions.cwm import CwmQModel
 from gptqmodel.models.definitions.hy_v4 import HYV4QModel
+from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 from tests.test_hy_v4_vl_local_port import tiny_config
 
 
@@ -43,7 +44,8 @@ def test_public_checkpoint_reload_and_cached_decode(tmp_path, family, original):
             save_file(released, path)
         local, status = definition.loader.from_pretrained(tmp_path, output_loading_info=True, attn_implementation="eager")
         assert not any(status.values())
-        assert local.state_dict().keys() == ref.state_dict().keys()
+        mapping = native_checkpoint_key_mapping(set(local.state_dict()), ref.state_dict().keys())
+        assert set(local.state_dict()) == {mapping.get(name, name) for name in ref.state_dict()}
         for model in (ref, local):
             model.eval()
         actual, expected = local(ids[:, :-1], use_cache=True), ref(ids[:, :-1], use_cache=True)
@@ -63,6 +65,10 @@ def test_text_hy_bfloat16_checkpoint_matches_release_precision(tmp_path):
         RefHYModel(RefHYConfig(**data)).save_pretrained(tmp_path)
         ref = RefHYModel.from_pretrained(tmp_path, **opts)
         local = HYV4QModel.loader.from_pretrained(tmp_path, **opts)
-        assert {k: v.dtype for k, v in ref.named_parameters()} == {k: v.dtype for k, v in local.named_parameters()}
+        ref_params = {name: parameter.dtype for name, parameter in ref.named_parameters()}
+        mapping = native_checkpoint_key_mapping({name for name, _ in local.named_parameters()}, ref_params)
+        assert {mapping.get(name, name): dtype for name, dtype in ref_params.items()} == {
+            name: parameter.dtype for name, parameter in local.named_parameters()
+        }
         ids = torch.tensor([[1, 2, 3, 4]])
         torch.testing.assert_close(local(ids).logits, ref(ids).logits, atol=1e-3, rtol=1e-2)

@@ -61,7 +61,7 @@ def test_hyv4vl_release_inventory():
     assert len(packed) == 59880
     assert sum(name.startswith("model.vision_tower.") for name in shapes) == 649
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "dbbbf692618d04aafe7b6b2b0fcda2d79818cc81a5257b38ecc909ee5fd699cc"
+    assert digest == "d11c4077cf67305782318e3b5f080b1447bcb3aacee69d44c5ff250985a9d674"
 
 
 def _prompts(device):
@@ -177,6 +177,12 @@ def test_hyv4vl_packed_media_and_dispatch(source, tmp_path, checkpoint_format, d
     model = HYV4VLForConditionalGeneration(config).eval().to(device)
     model.set_experts_implementation("eager")
     state = _glm_unpacked_state(packed, device)
+    # Standalone CLIP/Hunyuan vision keeps the released ``fc1``/``fc2`` names,
+    # while the package port uses the canonical ``up``/``down`` leaves.
+    state = {
+        key.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down."): value
+        for key, value in state.items()
+    }
     state.pop("model.dfly_layers.confidence_head.proj.bias")
     _glm_fuse_reference_experts(state, config.text_config.n_routed_experts)
     model.load_state_dict(state, strict=True)
