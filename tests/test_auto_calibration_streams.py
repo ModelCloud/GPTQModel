@@ -35,11 +35,12 @@ def test_text_auto_batch_measures_tokens_instead_of_character_order():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     native = Tokenizer(WordLevel({"[UNK]": 0, "w": 1}, unk_token="[UNK]"))
     native.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=native, unk_token="[UNK]")
+    tokenizer = TokenizersBackend(tokenizer_object=native, unk_token="[UNK]")
     model = SimpleNamespace(tokenizer=tokenizer)
     texts = ["x" * (400 + i) for i in range(4)] + ["w " * (16 + i) for i in range(4)]
     config = CalibrationConfig(dataset=texts, batch_size="auto", min_length=0)

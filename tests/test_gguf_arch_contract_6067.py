@@ -41,14 +41,15 @@ from gptqmodel.utils.internal_gguf import GGUFReader as NativeGGUFReader
 
 def _bytelevel_tokenizer():
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {token: index for index, token in enumerate(sorted(pre_tokenizers.ByteLevel.alphabet()))}
     vocab["ab"] = len(vocab)
     backend = Tokenizer(models.BPE(vocab=vocab, merges=[("a", "b")]))
     backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     backend.decoder = decoders.ByteLevel()
-    return PreTrainedTokenizerFast(tokenizer_object=backend, eos_token="<|endoftext|>")
+    return TokenizersBackend(tokenizer_object=backend, eos_token="<|endoftext|>")
 
 
 def _resolved_config(model_type, **overrides):

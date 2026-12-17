@@ -14,7 +14,6 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from torch import nn
-from transformers import PreTrainedTokenizerFast
 
 import gptqmodel.models.base as base_module
 import gptqmodel.models.loader as loader_module
@@ -25,6 +24,7 @@ from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.nn_modules.qlinear.fp4 import TorchFP4Linear
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
@@ -69,7 +69,7 @@ def _write_minimal_tokenizer(path: Path, vocab_size: int) -> None:
         WordLevel({f"w{i}": i for i in range(vocab_size)}, unk_token="w0")
     )
     backend.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=backend,
         unk_token="w0",
         pad_token="w0",

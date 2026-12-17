@@ -8,11 +8,11 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, AWQConfig
 from gptqmodel.utils.importer import build_kernel_support_maps
@@ -75,7 +75,7 @@ def _build_awq_checkpoint(path: Path) -> None:
     qcfg.save_pretrained(path)
     save_file(state, str(path / "model.safetensors"), metadata={"format": "pt"})
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(path)
 
 
 def _load_bf16(path: Path):

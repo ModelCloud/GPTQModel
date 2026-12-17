@@ -18,8 +18,8 @@ import torch
 httpx = pytest.importorskip("httpx")
 TestClient = pytest.importorskip("fastapi.testclient").TestClient
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils import openai_server
 
 
@@ -35,12 +35,12 @@ _GENERATED_TEXT_IDS = [65, 66, 67, 68, 69, 70, 71]
 _GENERATED_EOS_ID = 94
 
 
-def _tiny_tokenizer() -> PreTrainedTokenizerFast:
+def _tiny_tokenizer() -> TokenizersBackend:
     vocab = {chr(32 + offset): offset for offset in range(95)}
     backend = Tokenizer(models.BPE(vocab=vocab, merges=[]))
     backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     backend.decoder = decoders.ByteLevel()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend, eos_token="~", pad_token=" "
     )
     tokenizer.chat_template = (

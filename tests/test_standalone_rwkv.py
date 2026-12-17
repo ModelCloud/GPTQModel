@@ -8,11 +8,12 @@ from tests.test_standalone_llama import _worker, compare_decoding
 
 def write_tokenizer(source):
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3}
     vocab.update({chr(i + 32): i for i in range(4, 96)})
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=Tokenizer(models.BPE(vocab, [], unk_token="<unk>")),
         pad_token="<pad>",
         bos_token="<s>",

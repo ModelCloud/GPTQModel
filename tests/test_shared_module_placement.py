@@ -6,11 +6,11 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.model import co_locate_shared_module_aliases
@@ -109,7 +109,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
     source = tmp_path / "source"
     model.config.save_pretrained(source)
     save_file({key: value.detach().clone() for key, value in model.state_dict().items()}, source / "model.safetensors")
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(64)}, unk_token="t3")),
         pad_token="t0",
         bos_token="t1",
