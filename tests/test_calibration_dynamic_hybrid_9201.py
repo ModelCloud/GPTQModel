@@ -7,8 +7,6 @@ from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 def test_hybrid_plan_honors_concrete_dynamic_exclusions(tmp_path, monkeypatch):
-    from transformers import BatchFeature
-
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.looper import stage_layer
     from gptqmodel.models.local import LocalModelLoader
@@ -16,6 +14,7 @@ def test_hybrid_plan_honors_concrete_dynamic_exclusions(tmp_path, monkeypatch):
     from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import (
         Qwen3_5MoeConfig,
     )
+    from gptqmodel.models.ports.runtime import BatchFeature
     from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
 
     config = Qwen3_5MoeConfig(

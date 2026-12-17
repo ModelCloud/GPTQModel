@@ -22,7 +22,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-import transformers
 from torch import nn
 
 from gptqmodel.looper import gptq_processor
@@ -30,6 +29,7 @@ from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
+from gptqmodel.models.ports.runtime import Conv1D
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import (
     CalibrationConfig,
@@ -611,7 +611,7 @@ def _pre_change_prepare_block_grid(
 def _pre_change_narrow_reconstruction(self, Q):
     """The replay narrowing #5960 replaced, kept as the parity reference."""
 
-    if isinstance(self.module, transformers.Conv1D):
+    if isinstance(self.module, Conv1D):
         Q = Q.t()
     if Q.shape != self.module.weight.shape:
         Q = Q.reshape(self.module.weight.shape)

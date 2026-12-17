@@ -14,8 +14,9 @@ import math
 
 import pytest
 import torch
-from transformers import DynamicCache, LlamaConfig
 
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.turboquant import (
     TurboQuantConfig,
     TurboQuantDynamicCache,

@@ -85,7 +85,7 @@ class _PromptTokenizer:
     pad_token_id = 0
 
     def __call__(self, text, return_tensors=None, padding=None, padding_side=None):
-        from transformers import BatchEncoding
+        from gptqmodel.models.ports.runtime import BatchEncoding
 
         return BatchEncoding(
             {"input_ids": torch.tensor([[5, 6, 7]]), "attention_mask": torch.ones((1, 3), dtype=torch.long)}

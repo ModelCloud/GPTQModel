@@ -15,8 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import BatchEncoding
 
+from gptqmodel.models.ports.runtime import BatchEncoding
 from gptqmodel.utils.calibration import prepare_calibration_dataset
 
 

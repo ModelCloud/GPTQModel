@@ -18,7 +18,6 @@ import pytest
 import torch
 from datashoal.hf_compat import Dataset, DatasetDict
 from torch import nn
-from transformers import BatchEncoding
 
 from gptqmodel.models.definitions._vlm_calibration import split_calibration_dataset
 from gptqmodel.models.definitions.base_qwen2_5_omni import BaseQwen2_5_OmniGPTQ
@@ -34,6 +33,7 @@ from gptqmodel.models.definitions.minicpmv import MiniCPMVQModel
 from gptqmodel.models.definitions.minicpmv_4_6 import MiniCPMV4_6QModel
 from gptqmodel.models.definitions.ovis2 import Ovis2QModel
 from gptqmodel.models.definitions.smolvlm import SmolVLMQModel
+from gptqmodel.models.ports.runtime import BatchEncoding
 
 
 # Definitions that build on the shared conversation helper.
