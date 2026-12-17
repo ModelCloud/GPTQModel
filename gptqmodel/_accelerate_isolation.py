@@ -221,6 +221,15 @@ def is_installed() -> bool:
     return _INSTALLED
 
 
+def _transformers_available() -> bool:
+    """Whether Transformers can be imported, without importing it."""
+
+    try:
+        return importlib.util.find_spec("transformers") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def _require(module, name: str):
     if not hasattr(module, name):
         raise RuntimeError(
@@ -239,11 +248,7 @@ def install() -> None:
     global _ACCELERATE_ADD_HOOK, _ACCELERATE_ALIGN_DEVICES_HOOK, _ACCELERATE_EXTRACT_MODEL
     if _INSTALLED:
         return
-    try:
-        transformers_available = importlib.util.find_spec("transformers") is not None
-    except (ImportError, ValueError):
-        transformers_available = False
-    if not transformers_available:
+    if not _transformers_available():
         return
 
     import transformers.utils as tf_utils

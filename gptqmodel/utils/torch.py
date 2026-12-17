@@ -577,6 +577,15 @@ _INIT_CONTEXT_GUARDED = False
 _INIT_CONTEXT_GUARD_LOCK = threading.Lock()
 
 
+def _transformers_available() -> bool:
+    """Whether Transformers can be imported, without importing it."""
+
+    try:
+        return importlib.util.find_spec("transformers") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def install_model_global_state_dtype_guard() -> None:
     """Hold the global-state writer for every transformers construction window.
 
@@ -617,11 +626,7 @@ def install_model_global_state_dtype_guard() -> None:
     No-op when Transformers is not installed.
     """
 
-    try:
-        transformers_available = importlib.util.find_spec("transformers") is not None
-    except (ImportError, ValueError):
-        transformers_available = False
-    if not transformers_available:
+    if not _transformers_available():
         return
 
     _install_local_torch_dtype_guard()
@@ -635,6 +640,8 @@ def _install_local_torch_dtype_guard() -> None:
     global _LOCAL_TORCH_DTYPE_GUARDED
 
     if _LOCAL_TORCH_DTYPE_GUARDED:
+        return
+    if not _transformers_available():
         return
     with _LOCAL_TORCH_DTYPE_GUARD_LOCK:
         if _LOCAL_TORCH_DTYPE_GUARDED:
@@ -681,6 +688,8 @@ def _install_init_context_guard() -> None:
     global _INIT_CONTEXT_GUARDED
 
     if _INIT_CONTEXT_GUARDED:
+        return
+    if not _transformers_available():
         return
     with _INIT_CONTEXT_GUARD_LOCK:
         if _INIT_CONTEXT_GUARDED:
@@ -742,6 +751,9 @@ def _install_class_wide_patch_guards() -> None:
     writer here makes any use of either patch -- through ``get_init_context``
     or directly -- exclusive with a GPT-QModel construction or tie.
     """
+
+    if not _transformers_available():
+        return
 
     from transformers import initialization, modeling_utils
 
