@@ -65,6 +65,11 @@ _PROVIDERS = {
     "esm": ("legacy_esm", "EsmTokenizer", "vocab.txt"),
     "esmc": ("legacy_esmc", "EsmcTokenizer", None),
     "esmfold2": ("legacy_esmc", "EsmcTokenizer", None),
+    "cpm": ("legacy_cpm", "CpmTokenizer", "spiece.model"),
+    "flaubert": ("legacy_flaubert", "FlaubertTokenizer", "vocab.json"),
+    "funnel": ("legacy_funnel", "FunnelTokenizer", "vocab.txt"),
+    "layoutlmv2": ("legacy_layoutlmv2", "LayoutLMv2Tokenizer", "vocab.txt"),
+    "layoutlmv3": ("legacy_layoutlmv3", "LayoutLMv3Tokenizer", "vocab.json"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -91,6 +96,9 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_herbert",
     "legacy_nougat",
     "legacy_esmc",
+    "legacy_funnel",
+    "legacy_layoutlmv2",
+    "legacy_layoutlmv3",
 })
 
 
