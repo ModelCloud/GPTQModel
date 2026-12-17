@@ -1494,14 +1494,19 @@ class ProcessorMixin(PushToHubMixin, metaclass=_ProcessorCompatMeta):
                 from ..native.auto import NativeProcessor
 
                 config = kwargs.get("config")
+                backend = kwargs.get("backend")
+                model_type = kwargs.get("model_type") or getattr(config, "model_type", None)
+                sub_processor_kwargs = {
+                    key: value for key, value in kwargs.items() if key not in {"config", "backend", "model_type"}
+                }
                 sub_processor_class = NativeProcessor.sub_processor_class(
                     cls,
                     sub_processor_type,
                     pretrained_model_name_or_path,
-                    model_type=getattr(config, "model_type", None),
+                    model_type=model_type,
                     config=config,
-                    backend=kwargs.get("backend"),
-                    **kwargs,
+                    backend=backend,
+                    **sub_processor_kwargs,
                 )
                 if hasattr(cls, sub_processor_type + "_class"):
                     declared = getattr(cls, sub_processor_type + "_class")
