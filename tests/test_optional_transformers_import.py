@@ -9,6 +9,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -33,17 +35,52 @@ def _write_package_owned_config(path: Path) -> Path:
     return path
 
 
-def _run(program: str) -> subprocess.CompletedProcess:
+def _run(program: str, *args: str) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH")]))
     return subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(program)],
+        [sys.executable, "-c", textwrap.dedent(program), *args],
         cwd=str(REPO),
         env=env,
         capture_output=True,
         text=True,
         timeout=600,
     )
+
+
+def _write_tokenizer_checkpoint(
+    path: Path,
+    *,
+    model_type: str = "qwen2",
+    tokenizer_class: str | None = "Qwen2Tokenizer",
+    with_config: bool = True,
+) -> Path:
+    path.mkdir(parents=True)
+    if with_config:
+        (path / "config.json").write_text(
+            json.dumps(
+                {
+                    "model_type": model_type,
+                    "vocab_size": 8,
+                    "hidden_size": 8,
+                    "intermediate_size": 8,
+                    "num_hidden_layers": 1,
+                    "num_attention_heads": 1,
+                    "num_key_value_heads": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+    tokenizer_config = {"pad_token": "<pad>"}
+    if tokenizer_class is not None:
+        tokenizer_config["tokenizer_class"] = tokenizer_class
+    (path / "tokenizer_config.json").write_text(json.dumps(tokenizer_config), encoding="utf-8")
+    vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "[UNK]": 3, "a": 4, "b": 5, "ab": 6}
+    backend = Tokenizer(models.BPE(vocab, [("a", "b")], unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.save(str(path / "tokenizer.json"))
+    return path
 
 
 def test_gptqmodel_imports_without_transformers():
@@ -425,5 +462,89 @@ def test_base_model_teacher_and_reference_report_missing_transformers(tmp_path):
         """
     )
     assert result.returncode == 0 and "BASE_MODEL_UNSUPPORTED_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
+def test_package_tokenizer_loads_without_transformers(tmp_path):
+    qwen_path = _write_tokenizer_checkpoint(tmp_path / "qwen2")
+    tokenizer_only_path = _write_tokenizer_checkpoint(
+        tmp_path / "tokenizer-only",
+        with_config=False,
+        tokenizer_class=None,
+    )
+    unported_path = _write_tokenizer_checkpoint(
+        tmp_path / "fnet",
+        model_type="fnet",
+        tokenizer_class="FNetTokenizer",
+    )
+
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        qwen_path, tokenizer_only_path, unported_path = sys.argv[1:4]
+
+        from gptqmodel.models.ports.native.auto import NativeTokenizer
+        from gptqmodel.utils.hf import (
+            load_explicit_tokenizer,
+            load_hf_tokenizer,
+            load_model_config,
+            resolve_trust_remote_code,
+        )
+        from gptqmodel_torch.tokenization._framework import AutoConfig, AutoTokenizer
+        from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
+
+        assert tokenizer_class_from_name("Qwen2Tokenizer") is not None
+        assert tokenizer_class_from_name("FNetTokenizer") is None
+        assert tokenizer_class_from_name("MissingTokenizer") is None
+
+        for load in (
+            lambda: NativeTokenizer.from_pretrained(qwen_path),
+            lambda: AutoTokenizer.from_pretrained(qwen_path),
+            lambda: load_hf_tokenizer(qwen_path),
+        ):
+            tokenizer = load()
+            assert tokenizer("a b")["input_ids"] == [4, 5], (type(tokenizer), tokenizer("a b"))
+
+        config = load_model_config(qwen_path)
+        assert config.model_type == "qwen2"
+        assert AutoConfig.from_pretrained(qwen_path).model_type == "qwen2"
+        assert resolve_trust_remote_code(qwen_path, trust_remote_code=True) is False
+
+        tokenizer = load_hf_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
+        assert tokenizer("a b")["input_ids"] == [4, 5]
+        wrapped = load_explicit_tokenizer(tokenizer, model_config=config)
+        assert wrapped("a b")["input_ids"] == [4, 5]
+
+        tokenizer = load_hf_tokenizer(tokenizer_only_path)
+        assert tokenizer("a b")["input_ids"]
+
+        try:
+            AutoTokenizer.from_pretrained(unported_path)
+        except ImportError as exc:
+            assert "transformers" in str(exc), str(exc)
+        else:
+            raise AssertionError("unported tokenizer class unexpectedly loaded")
+
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print("TOKENIZER_WITHOUT_TRANSFORMERS_OK")
+        """,
+        str(qwen_path),
+        str(tokenizer_only_path),
+        str(unported_path),
+    )
+    assert result.returncode == 0 and "TOKENIZER_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
