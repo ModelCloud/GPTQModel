@@ -8,9 +8,9 @@
 checkpoint-declared classes the package does not own yet and for callers that
 pass positional initializer arguments.
 
-The remaining ``_EXPORTS`` entries still name framework tokenizer primitives
-(Mistral/GGUF conversion helpers) while their package-owned replacements are
-built out.
+All ``_EXPORTS`` entries route to package-owned runtime modules. The only
+remaining framework lookup is the lazy ``transformers.AutoTokenizer`` fallback
+for tokenizer classes the package does not own yet.
 """
 
 import os
@@ -24,7 +24,6 @@ from ._tokenizer_classes import (
 
 
 _EXPORTS = {
-    "MistralConverter": ("transformers.integrations.mistral.tokenizer", "MistralConverter"),
     "PreTrainedTokenizerBase": (
         "gptqmodel.models.ports.runtime.tokenization",
         "PreTrainedTokenizerBase",
@@ -47,10 +46,7 @@ _EXPORTS = {
         "TikTokenConverter",
     ),
     "TokenizersBackend": ("gptqmodel.models.ports.runtime.tokenization", "TokenizersBackend"),
-    "convert_gguf_tokenizer": ("transformers.integrations.gguf", "convert_gguf_tokenizer"),
     "get_class_from_dynamic_module": ("gptqmodel.utils.remote_code", "get_class_from_dynamic_module"),
-    "get_gguf_tokenizer": ("transformers.integrations.gguf", "get_gguf_tokenizer"),
-    "save_tekken_format": ("transformers.integrations.mistral.tokenizer", "save_tekken_format"),
 }
 
 _SELECTION_KEYS = (
