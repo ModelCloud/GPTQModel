@@ -28,6 +28,10 @@ _EXPORTS = {
         "gptqmodel.models.ports.runtime.tokenization",
         "PreTrainedTokenizerBase",
     ),
+    "_get_prepend_scheme": (
+        "gptqmodel.models.ports.runtime.tokenization",
+        "_get_prepend_scheme",
+    ),
     "PythonBackend": ("gptqmodel.models.ports.runtime.tokenization", "PythonBackend"),
     "SLOW_TO_FAST_CONVERTERS": (
         "gptqmodel.models.ports.runtime.tokenization_converters",

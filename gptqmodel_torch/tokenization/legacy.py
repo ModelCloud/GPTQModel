@@ -23,8 +23,36 @@ _PROVIDERS = {
     "marian": ("legacy_translation", "MarianTokenizer", "source.spm"),
     "plbart": ("legacy_translation", "PLBartTokenizer", "sentencepiece.bpe.model"),
     "prophetnet": ("legacy_prophetnet", "ProphetNetTokenizer", "prophetnet.tokenizer"),
+    "xlm-roberta": ("legacy_xlm_roberta", "XLMRobertaTokenizer", "sentencepiece.bpe.model"),
+    "trocr": ("legacy_xlm_roberta", "XLMRobertaTokenizer", "sentencepiece.bpe.model"),
+    "xmod": ("legacy_xlm_roberta", "XLMRobertaTokenizer", "sentencepiece.bpe.model"),
+    "gte": ("legacy_xlm_roberta", "XLMRobertaTokenizer", "sentencepiece.bpe.model"),
+    "jina_embeddings_v3": ("legacy_xlm_roberta", "XLMRobertaTokenizer", "sentencepiece.bpe.model"),
+    "metaclip_2": ("legacy_xlm_roberta", "XLMRobertaTokenizer", "sentencepiece.bpe.model"),
+    "camembert": ("legacy_camembert", "CamembertTokenizer", "sentencepiece.bpe.model"),
+    "mbart": ("legacy_mbart", "MBartTokenizer", "sentencepiece.bpe.model"),
+    "pegasus": ("legacy_pegasus", "PegasusTokenizer", "spiece.model"),
+    "reformer": ("legacy_reformer", "ReformerTokenizer", "spiece.model"),
+    "rembert": ("legacy_rembert", "RemBertTokenizer", "sentencepiece.model"),
+    "xlnet": ("legacy_xlnet", "XLNetTokenizer", "spiece.model"),
+    "xglm": ("legacy_xglm", "XGLMTokenizer", "tokenizer.json"),
+    "openai-gpt": ("legacy_openai", "OpenAIGPTTokenizer", "vocab.json"),
+    "blenderbot": ("legacy_blenderbot", "BlenderbotTokenizer", "vocab.json"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
+_SERIALIZED_TOKENIZER_MODULES = frozenset({
+    "legacy_bert",
+    "legacy_xlm_roberta",
+    "legacy_camembert",
+    "legacy_mbart",
+    "legacy_pegasus",
+    "legacy_reformer",
+    "legacy_rembert",
+    "legacy_xlnet",
+    "legacy_xglm",
+    "legacy_openai",
+    "legacy_blenderbot",
+})
 
 
 def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
@@ -66,7 +94,7 @@ def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
     module, name, asset = entry
     serialized = _tokenizer_file(path, "tokenizer.json", **kwargs)
     if serialized:
-        if module != "legacy_bert" or name == "BertGenerationTokenizer":
+        if module not in _SERIALIZED_TOKENIZER_MODULES or name == "BertGenerationTokenizer":
             return None
     elif not _tokenizer_file(path, asset, **kwargs):
         return None
