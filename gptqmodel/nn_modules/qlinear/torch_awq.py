@@ -20,7 +20,7 @@ from ...quantization.awq.utils.packing_utils import (
 )
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
-from . import AWQuantLinear
+from . import AWQuantLinear, empty_linear_output
 from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -359,6 +359,25 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return output
 
     def forward(self, x: torch.Tensor):
+        # An empty batch has no values to compute, so decoding the dense weight
+        # only materializes memory proportional to in_features * out_features
+        # (#10260). Preserve the input's batch dimensions and dtype. Only an
+        # empty batch with the declared input width may skip decoding: a
+        # zero-width input (e.g. ``[N, 0]``) remains a shape error, just as it
+        # is for ``nn.Linear``.
+        if x.numel() == 0 and x.shape[-1] == self.in_features:
+            out = empty_linear_output(x, self.out_features)
+            if self.adapter:
+                # The adapter's operands are trainable even when the batch is
+                # empty (an expert that received no tokens). Applying it keeps
+                # them connected so backward yields a zero gradient.
+                flat = x.reshape(-1, x.shape[-1])
+                out = self.adapter.apply(
+                    x=flat,
+                    out=out.reshape(-1, self.out_features),
+                ).reshape(out.shape)
+            return out
+
         input_dtype = x.dtype
         compute_dtype = input_dtype if input_dtype in (torch.float16, torch.bfloat16) else torch.float16
         original_shape = x.shape[:-1] + (self.out_features,)
