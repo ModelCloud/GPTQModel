@@ -286,15 +286,12 @@ def _by_name(name):
     return resolve_framework_class(name)
 
 
-def _checkpoint_json(model_id_or_path, filename, **kwargs):
-    """Read a checkpoint JSON file (tokenizer/processor config) without importing checkpoint code."""
-
-    import json
-
+def _checkpoint_file(model_id_or_path, filename, **kwargs):
+    """Resolve a checkpoint file without importing checkpoint code."""
     from .....utils.hub import cached_file
 
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only") if key in kwargs}
-    path = cached_file(
+    return cached_file(
         model_id_or_path,
         filename,
         _raise_exceptions_for_missing_entries=False,
@@ -302,6 +299,14 @@ def _checkpoint_json(model_id_or_path, filename, **kwargs):
         _raise_exceptions_for_connection_errors=False,
         **selection,
     )
+
+
+def _checkpoint_json(model_id_or_path, filename, **kwargs):
+    """Read a checkpoint JSON file (tokenizer/processor config) without importing checkpoint code."""
+
+    import json
+
+    path = _checkpoint_file(model_id_or_path, filename, **kwargs)
     if path is None:
         return {}
     with open(path, encoding="utf-8") as handle:
@@ -655,7 +660,13 @@ class NativeTokenizer:
                 # checkpoint can still declare a concrete package-owned class
                 # and ship that class's vocabulary instead of tokenizer.json
                 # (granite declares GPT2Tokenizer with vocab.json/merges.txt).
-                found = _tokenizer_by_name(hub_class)
+                # When tokenizer.json is present, AutoTokenizer ignores the
+                # declared hub class and loads the serialized backend.
+                found = (
+                    None
+                    if _checkpoint_file(model_id_or_path, "tokenizer.json", **selection) is not None
+                    else _tokenizer_by_name(hub_class)
+                )
             if found is not None and found.__name__ not in _GENERIC_TOKENIZER_NAMES:
                 return _prefer_fast_tokenizer(found, kwargs.get("use_fast"))
             return TokenizersBackend
