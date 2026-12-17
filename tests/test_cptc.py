@@ -360,10 +360,9 @@ def test_scalar_trellis_threshold_and_tail_biting():
     midpoint = torch.tensor(0.5)
     before = torch.nextafter(midpoint, torch.tensor(0.0))
     after = torch.nextafter(midpoint, torch.tensor(1.0))
-    targets = torch.tensor([before, midpoint, after, 0, 1, 1, 1, 0]).repeat(16).view(1, 128)
     # Make the rounding-threshold samples the first state of their own block
     # to avoid FP32 accumulation turning neighbors into path-cost ties.
-    scalar_targets = targets[:, :3].T.contiguous().repeat(1, 128)
+    scalar_targets = torch.stack([before, midpoint, after])[:, None].repeat(1, 128)
     states = viterbi_encode(scalar_targets, torch.tensor([0.0, 1.0]), scalar)
     assert states[:, 0].tolist() == [0, 0, 1]
 
