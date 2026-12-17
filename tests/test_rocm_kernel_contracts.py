@@ -350,7 +350,7 @@ _HIP_NATIVE_SYMBOLS = frozenset("""
     __longlong_as_double __double_as_longlong
     __half __half_raw __half2 __half2float __float2half __float2half_rn __float2half_rz
     __halves2half2 __low2half __high2half __half22float2 __floats2half2_rn
-    __lows2half2 __highs2half2 __half2half2 __hfma2
+    __lows2half2 __highs2half2 __low2half2 __high2half2 __half2half2 __hfma2 __hfma
     __ushort_as_half __half_as_ushort __hmul __hadd __hsub __hlt __hgt __heq __hne __hle __hge
     __hmul2 __hadd2 __low2float __high2float
     __builtin_amdgcn_perm __builtin_amdgcn_ds_bpermute __builtin_nontemporal_load
@@ -622,3 +622,91 @@ __global__ void rescale(const float* value, __nv_bfloat16* out)
 """,
     }
     assert _hip_shim_violations(fixed) == []
+
+
+def test_hip_shim_contract_accepts_hip_native_half_helpers():
+    # __low2half2, __high2half2 and __hfma are provided by hip_fp16.h.
+    sources = {
+        "gptqmodel_ext/exllamav3/example.cu": """\
+#if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
+#include <hip/hip_fp16.h>
+#else
+#include <cuda_fp16.h>
+#endif
+
+__device__ __half combine(__half2 value)
+{
+    return __hfma(__low2half2(value), __high2half2(value), __low2half2(value));
+}
+""",
+    }
+    assert _hip_shim_violations(sources) == []
+
+
+def test_hip_shim_contract_checks_the_hip_branch_of_a_cuda_only_fast_path():
+    # A CUDA-only fast path is skipped under HIP, while its portable #else
+    # branch must still be checked.
+    fixed = {
+        "gptqmodel_ext/exllamav3/example.cu": """\
+#if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
+#include <hip/hip_fp16.h>
+#else
+#include <cuda_fp16.h>
+#endif
+
+#if defined(EXL3_CODEBOOK_FAST_PAIR) && !defined(__HIP_PLATFORM_AMD__) && !defined(USE_ROCM)
+__device__ __forceinline__ uint32_t fast(uint32_t value)
+{
+    return __dp4a(value, 0x01010101u, 0x6400u);
+}
+#else
+__device__ __forceinline__ uint32_t fast(uint32_t value)
+{
+    return value;
+}
+#endif
+""",
+    }
+    assert _hip_shim_violations(fixed) == []
+
+    broken = {
+        "gptqmodel_ext/exllamav3/example.cu": """\
+#if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
+#include <hip/hip_fp16.h>
+#else
+#include <cuda_fp16.h>
+#endif
+
+#if defined(EXL3_CODEBOOK_FAST_PAIR) && !defined(__HIP_PLATFORM_AMD__) && !defined(USE_ROCM)
+__device__ __forceinline__ uint32_t fast(uint32_t value)
+{
+    return __dp4a(value, 0x01010101u, 0x6400u);
+}
+#else
+__device__ __forceinline__ uint32_t fast(uint32_t value)
+{
+    return __not_a_hip_intrinsic(value);
+}
+#endif
+""",
+    }
+    violations = _hip_shim_violations(broken)
+    assert len(violations) == 1, violations
+    assert "__not_a_hip_intrinsic" in violations[0]
+
+    # __dp4a is not HIP-native; a HIP-compiled use must still be reported.
+    hip_dp4a = {
+        "gptqmodel_ext/exllamav3/example.cu": """\
+#if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
+#include <hip/hip_fp16.h>
+#endif
+
+__device__ __forceinline__ uint32_t fast(uint32_t value)
+{
+    return __dp4a(value, 0x01010101u, 0x6400u);
+}
+""",
+    }
+    violations = _hip_shim_violations(hip_dp4a)
+    assert len(violations) == 1, violations
+    assert "__dp4a" in violations[0]

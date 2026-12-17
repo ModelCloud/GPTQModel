@@ -60,7 +60,7 @@ uint32_t exl3_vabsdiff4_sum(uint32_t a, uint32_t c)
 __device__ __forceinline__
 uint32_t exl3_mul1_pack_2(uint32_t x0, uint32_t x1)
 {
-#if defined(EXL3_CODEBOOK_FAST_PAIR)
+#if defined(EXL3_CODEBOOK_FAST_PAIR) && !defined(__HIP_PLATFORM_AMD__) && !defined(USE_ROCM)
     const uint32_t s1 = __dp4a(x1, 0x01010101u, 0x6400u);
     return __dp4a(x0, 0x01010101u, s1 * 65536u + 0x6400u);
 #else
@@ -76,7 +76,7 @@ half2 exl3_pair_sum_2(uint32_t x0, uint32_t x1)
 {
     half2_uint32 xu0(x0);
     half2_uint32 xu1(x1);
-#if defined(EXL3_CODEBOOK_FAST_PAIR)
+#if defined(EXL3_CODEBOOK_FAST_PAIR) && !defined(__HIP_PLATFORM_AMD__) && !defined(USE_ROCM)
     half2_uint32 r0(__hadd2(__low2half2(xu0.as_half2), __high2half2(xu0.as_half2)));
     half2_uint32 r1(__hadd2(__low2half2(xu1.as_half2), __high2half2(xu1.as_half2)));
     half2_uint32 r(__byte_perm(r0.as_uint32, r1.as_uint32, 0x7610));
