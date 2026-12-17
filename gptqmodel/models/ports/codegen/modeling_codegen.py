@@ -52,8 +52,8 @@ from .configuration_codegen import CodeGenConfig
 
 
 _CHECKPOINT_CONVERSION_MAPPING = [
-    CheckpointRename(source_patterns=r"\.attn\.qkv_proj\.", target_patterns=r".attn.qkv."),
-    CheckpointRename(source_patterns=r"\.attn\.out_proj\.", target_patterns=r".attn.out."),
+    CheckpointRename(source_patterns=r"\.attn\.qkv_proj\.", target_patterns=r".self_attn.fused_qkv."),
+    CheckpointRename(source_patterns=r"\.attn\.out_proj\.", target_patterns=r".self_attn.out."),
     CheckpointRename(source_patterns=r"\.mlp\.fc_in\.", target_patterns=r".mlp.up."),
     CheckpointRename(source_patterns=r"\.mlp\.fc_out\.", target_patterns=r".mlp.down."),
     CheckpointRename(source_patterns=r"\.ln_1\.", target_patterns=r".input_layernorm."),
