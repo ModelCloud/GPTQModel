@@ -115,7 +115,9 @@ def test_generation_mixin_is_package_owned_and_framework_compatible():
     assert generation.GenerationMixin is not FrameworkGenerationMixin
     assert issubclass(FrameworkGenerationMixin, generation.GenerationMixin)
     assert isinstance(FrameworkGenerationMixin(), generation.GenerationMixin)
-    assert isinstance(generation.GenerationMixin(), FrameworkGenerationMixin)
+    # GenerationMixin is in every model's MRO and must not install a `__class__`
+    # descriptor: model instances are reassigned to defuser alias classes.
+    assert "__class__" not in generation.GenerationMixin.__dict__
     # The mixin's cache factory must produce an instance our seam's Cache accepts.
     assert issubclass(cache.DynamicCache, cache.Cache)
     assert isinstance(transformers.cache_utils.DynamicCache(), cache.DynamicCache)
