@@ -199,7 +199,7 @@ Modeling code imports framework primitives from
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
 | `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; its compatibility metaclass accepts framework `PagedAttentionCache` instances in package `isinstance` checks |
-| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers, stopping criteria and streamers (`runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
+| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
 | `runtime.generation_continuous` | lazy compatibility adapter that delegates `init_continuous_batching`, `generate_batch` and the continuous-batching context manager to the framework manager only when called |
 | `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
 
@@ -251,8 +251,10 @@ MTP-assisted decoding (`GenerationConfig.use_mtp`) raises `NotImplementedError`
 in `runtime.generation_candidate.MTPCandidateGenerator` until `MtpModel` and
 `MtpLayerHC` are package-owned; the framework modeling layers cannot be
 imported from the runtime. The DFlash candidate generator uses the package
-`DFlashCache`. Only `BaseStreamer` is package-owned; the concrete text
-streamers remain framework streamers.
+`DFlashCache`. `BaseStreamer`, `TextStreamer`, `TextIteratorStreamer`,
+`AsyncTextIteratorStreamer` and `TextDiffusionStreamer` are package-owned in
+`runtime.generation_streamers` and re-exported through
+`runtime.generation_primitives`, `runtime.generation` and `runtime`.
 
 The package-owned KV-cache classes in `runtime.cache` use a compatibility
 metaclass and a `__class__` adapter so framework cache instances (which
