@@ -271,7 +271,7 @@ class VoxtralProcessor(ProcessorMixin):
         It relies on MistralCommonBackend and WhisperFeatureExtractor to prepare input ids and input features to the model.
 
         ```python
-        from transformers import VoxtralProcessor
+        from gptqmodel.models.ports.native.voxtral.processing_voxtral import VoxtralProcessor
 
         model_id = "mistralai/Voxtral-Mini-3B-2507"
         processor = VoxtralProcessor.from_pretrained(model_id)

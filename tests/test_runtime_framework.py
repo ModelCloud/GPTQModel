@@ -25,6 +25,24 @@ def test_resolve_framework_class_rejects_model_families_and_unknown_names():
     assert framework.resolve_framework_class("LlamaForCausalLM") is None
     assert framework.resolve_framework_class("BertTokenizer") is None
     assert framework.resolve_framework_class("NotARealClass") is None
+    # Non-class exports from runtime seams are not infrastructure classes.
+    assert framework.resolve_framework_class("load_checkpoint") is None
+    assert framework.resolve_framework_class(None) is None
+
+
+def test_runtime_framework_seams_never_resolve_transformers_model_classes():
+    runtime_classes = framework._runtime_classes()
+    assert runtime_classes
+    leaked = [
+        (name, cls.__module__)
+        for name, cls in runtime_classes.items()
+        if cls.__module__.startswith("transformers.models.")
+    ]
+    assert leaked == []
+    for name in framework._EXTRA_CLASSES:
+        resolved = framework.resolve_framework_class(name)
+        assert resolved is not None
+        assert not resolved.__module__.startswith("transformers.models.")
 
 
 def test_known_tokenizer_class_names_are_package_owned():

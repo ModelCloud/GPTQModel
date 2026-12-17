@@ -9,7 +9,7 @@ from gptqmodel.utils.hf import (
     INTERNAL_HF_GGUF_FILE_KWARG,
     get_hf_config_dtype,
     get_hf_gguf_load_kwargs,
-    is_transformers_native_config_type,
+    is_package_native_config_type,
     normalize_model_id_or_path_for_hf_gguf,
     normalize_torch_dtype_kwarg,
     resolve_trust_remote_code,
@@ -109,18 +109,44 @@ def test_normalize_model_id_or_path_for_hf_gguf_normalizes_local_file(tmp_path):
     assert get_hf_gguf_load_kwargs(kwargs) == {"gguf_file": "bonsai.gguf"}
 
 
-def test_is_transformers_native_config_type_checks_registry_membership():
+def test_is_package_native_config_type_checks_registry_membership():
     """The writer's export rule uses the package-owned config registry."""
 
-    assert is_transformers_native_config_type("llama") is True
-    assert is_transformers_native_config_type("qwen2") is True
-    # Transformers-native types without a package config entry are not owned.
-    assert is_transformers_native_config_type("nougat") is False
-    assert is_transformers_native_config_type("gemma4_assistant") is False
+    assert is_package_native_config_type("llama") is True
+    assert is_package_native_config_type("qwen2") is True
+    # Package config types absent from the registry are not owned.
+    assert is_package_native_config_type("nougat") is False
+    assert is_package_native_config_type("gemma4_assistant") is False
     # Package-owned port types outside the vendored config registry.
-    assert is_transformers_native_config_type("minicpmv") is False
-    assert is_transformers_native_config_type(None) is False
-    assert is_transformers_native_config_type("") is False
+    assert is_package_native_config_type("minicpmv") is False
+    assert is_package_native_config_type(None) is False
+    assert is_package_native_config_type("") is False
+
+
+def test_deprecated_transformers_named_aliases_delegate(monkeypatch):
+    monkeypatch.setattr(
+        hf_utils,
+        "_detect_native_model_port_causallm_support",
+        lambda model_id_or_path, **kwargs: (True, "fixture", "FixtureForCausalLM"),
+    )
+    monkeypatch.setattr(
+        hf_utils,
+        "has_native_model_port_support",
+        lambda model_id_or_path, loader, **kwargs: True,
+    )
+
+    with pytest.warns(DeprecationWarning):
+        assert hf_utils._detect_native_transformers_causallm_support("fixture") == (
+            True,
+            "fixture",
+            "FixtureForCausalLM",
+        )
+    with pytest.warns(DeprecationWarning):
+        assert hf_utils.has_native_transformers_causallm_support("fixture") is True
+    with pytest.warns(DeprecationWarning):
+        assert hf_utils.has_native_transformers_model_support("fixture", object()) is True
+    with pytest.warns(DeprecationWarning):
+        assert hf_utils.is_transformers_native_config_type("llama") is True
 
 
 def test_local_brumby_runs_without_legacy_default_rope_init(monkeypatch):
@@ -155,7 +181,7 @@ def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypa
     hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
     monkeypatch.setattr(
         hf_utils,
-        "_detect_native_transformers_causallm_support",
+        "_detect_native_model_port_causallm_support",
         lambda model_id_or_path: (True, "biogpt", "BioGptForCausalLM"),
     )
 
@@ -175,7 +201,7 @@ def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch
     hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
     monkeypatch.setattr(
         hf_utils,
-        "_detect_native_transformers_causallm_support",
+        "_detect_native_model_port_causallm_support",
         lambda model_id_or_path: (False, None, None),
     )
 
