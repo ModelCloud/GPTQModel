@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
-from safetensors import SafetensorError
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import GenerationConfig, PreTrainedTokenizerFast, Qwen3_5ForConditionalGeneration
@@ -25,6 +24,7 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import read_port_asset
 
 
@@ -204,7 +204,7 @@ def test_dense_two_cycles_assignment_failure_repair_retry(tmp_path, dtype, assig
         if index == 0:
             contents = payload.read_bytes()
             payload.write_bytes(b"corrupt")
-            with pytest.raises(SafetensorError, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
+            with pytest.raises(UnsafeCheckpointError, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
                 QwenDriveQModel.loader.from_pretrained(directory, dtype=dtype)
             payload.write_bytes(contents)
         copied = QwenDriveQModel.loader.from_pretrained(directory, dtype=dtype).eval()

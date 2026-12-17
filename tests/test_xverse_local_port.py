@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 import torch
 import torch.nn.functional as F
-from safetensors import SafetensorError
 from transformers import GenerationConfig
 from transformers.cache_utils import DynamicCache, StaticCache
 
@@ -21,6 +20,7 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import CalibrationConfig
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.hf import load_model_config
+from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import DATA, has_port_asset, read_port_asset, read_port_json
 
 
@@ -638,7 +638,7 @@ def test_failed_safetensor_load_repair_state_assignment_and_subfolder(tmp_path, 
     payload = nested / "model.safetensors"
     saved = payload.read_bytes()
     payload.write_bytes(b"not a safetensor")
-    with pytest.raises((SafetensorError, OSError), match="header|Header|safetensor"):
+    with pytest.raises(UnsafeCheckpointError, match="header|Header|safetensor"):
         XverseQModel.loader.from_pretrained(tmp_path, subfolder="nested")
     payload.write_bytes(saved)
     loaded = XverseQModel.loader.from_pretrained(tmp_path, subfolder="nested", attn_implementation="eager").eval()

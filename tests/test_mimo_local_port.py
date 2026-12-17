@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 import torch
 import torch.nn.functional as F
-from safetensors import SafetensorError
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
@@ -21,6 +20,7 @@ from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.hf import load_model_config
+from gptqmodel.weight_loader import UnsafeCheckpointError
 
 
 ASSETS = Path(__file__).parent / "fixtures/ports/mimo"
@@ -248,14 +248,14 @@ def test_safetensors_roundtrip_and_failed_load_retry(tmp_path, dtype, tied):
     tensor_file = tmp_path / "model.safetensors"
     contents = tensor_file.read_bytes()
     tensor_file.write_bytes(b"corrupt safetensors")
-    with pytest.raises(SafetensorError, match="header|Header|safetensor"):
+    with pytest.raises(UnsafeCheckpointError, match="header|Header|safetensor"):
         MimoQModel.loader.from_pretrained(tmp_path, dtype=dtype)
     tensor_file.write_bytes(contents)
     loaded = MimoQModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
     assert set(loaded.state_dict()) == set(expected.state_dict())
     for name, value in expected.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], value, rtol=0, atol=0)
-    assert (loaded.lm_head.weight is loaded.model.embed_tokens.weight) == tied
+    assert (loaded.lm_head.weight is loaded.model.token_embedding.weight) == tied
     ids = torch.tensor([[4, 5, 6, 7]])
     with torch.inference_mode():
         torch.testing.assert_close(loaded(ids).logits, expected(ids).logits, rtol=0, atol=0)
