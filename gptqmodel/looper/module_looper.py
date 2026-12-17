@@ -2087,7 +2087,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if quant_output_embeddings:
             steps.append(LoopStep("output_embeddings", layer_count, "output_embeddings"))
         elif self.gptq_model.quantize_config.lm_head:
-            steps.append(LoopStep("lm_head", layer_count, "lm_head"))
+            steps.append(LoopStep("lm_head", layer_count, self.gptq_model.lm_head))
         plan = LoopPlan(tuple(steps))
         self.start_step = self.extensions.start(LoopContext(
             plan, self.gptq_model, tuple(self.processors), shared_kv_cache_dict, self,
