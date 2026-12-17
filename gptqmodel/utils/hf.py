@@ -525,57 +525,11 @@ def normalize_model_id_or_path_for_hf_gguf(
     return normalized_model_id_or_path
 
 
-_TRANSFORMERS_CONFIG_REQUIRED = (
-    "Loading a checkpoint without a GPT-QModel local definition requires Hugging Face "
-    "Transformers (`transformers.AutoConfig`), which is not installed."
-)
-
-
-def _transformers_config_mapping():
-    """Return Transformers' config registry, or None when Transformers is absent."""
-
-    try:
-        from transformers import CONFIG_MAPPING
-    except ImportError:
-        return None
-    return CONFIG_MAPPING
-
-
-def _transformers_auto_config(*, required: bool = False):
-    """Return Transformers' AutoConfig, or None/raise when Transformers is absent."""
-
-    try:
-        from transformers import AutoConfig
-    except ImportError as exc:
-        if required:
-            raise ImportError(_TRANSFORMERS_CONFIG_REQUIRED) from exc
-        return None
-    return AutoConfig
-
-
-def _transformers_causallm_classes():
-    """Return Transformers' AutoConfig and AutoModelForCausalLM, or None when absent."""
-
-    try:
-        from transformers import AutoConfig, AutoModelForCausalLM
-    except ImportError:
-        return None
-    return AutoConfig, AutoModelForCausalLM
-
-
 def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
-    framework_classes = _transformers_causallm_classes()
-    if framework_classes is None:
-        try:
-            payload = _model_config_payload(model_id_or_path, **config_selection_kwargs)
-        except Exception:
-            payload = None
-        model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
-        return False, str(model_type) if model_type else None, None
-    AutoConfig, AutoModelForCausalLM = framework_classes
+    from ..models.ports.native.auto import AutoConfig, _by_name, causal_lm_class_name
 
-    # Qwen-Drive's top-level config is registered by the optional official
-    # package, so it must be imported before Transformers first sees config.json.
+    # Qwen-Drive's legacy top-level config may be registered by the optional
+    # official package when no package-owned loader exists.
     ensure_qwen_drive_registered(model_id_or_path)
     config_load_kwargs: dict[str, Any] = dict(config_selection_kwargs)
     gguf_file = config_load_kwargs.pop("gguf_file", None)
@@ -595,22 +549,42 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
             **selected,
         )
     except Exception as exc:
-        log.debug("HF: native transformers support check failed for `%s`: %s", normalized_model_id_or_path, exc)
-        return False, None, None
+        log.debug("HF: package config support check failed for `%s`: %s", normalized_model_id_or_path, exc)
+        try:
+            payload = _model_config_payload(model_id_or_path, **config_selection_kwargs)
+        except Exception:
+            payload = None
+        model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
+        return False, str(model_type) if model_type else None, None
 
     model_type = getattr(config, "model_type", None)
-    try:
-        model_cls = AutoModelForCausalLM._model_mapping[type(config)]
-    except Exception as exc:
+    model_cls_name = causal_lm_class_name(model_type)
+    if model_cls_name is None:
         log.debug(
-            "HF: config `%s` for `%s` has no native AutoModelForCausalLM mapping: %s",
+            "HF: config `%s` for `%s` has no package-owned causal LM mapping",
             type(config).__name__,
             normalized_model_id_or_path,
+        )
+        return False, model_type, None
+    try:
+        model_cls = _by_name(model_cls_name)
+    except Exception as exc:
+        log.debug(
+            "HF: package causal LM class `%s` for `%s` could not be resolved: %s",
+            model_cls_name,
+            type(config).__name__,
             exc,
         )
         return False, model_type, None
+    if model_cls is None:
+        log.debug(
+            "HF: package causal LM class `%s` for `%s` is unavailable",
+            model_cls_name,
+            normalized_model_id_or_path,
+        )
+        return False, model_type, None
 
-    return True, model_type, getattr(model_cls, "__name__", str(model_cls))
+    return True, model_type, getattr(model_cls, "__name__", model_cls_name)
 
 
 def _validate_selected_gguf(model_id_or_path, kwargs):
@@ -649,11 +623,66 @@ def _model_config_payload(model_id_or_path, **kwargs):
     return payload
 
 
+class _UnsupportedModelPortError(ImportError, ValueError):
+    """No package-owned model port and no permitted checkpoint config code."""
+
+
+def _unsupported_model_port_error(model_id_or_path, payload):
+    model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
+    return _UnsupportedModelPortError(
+        f"Cannot load config for `{model_id_or_path}`: model_type `{model_type}` has no "
+        "package-owned model port. Transformers AutoConfig fallback is not supported."
+    )
+
+
+def _remote_config_class_reference(payload) -> Optional[str]:
+    if not isinstance(payload, Mapping):
+        return None
+    auto_map = payload.get("auto_map")
+    if not isinstance(auto_map, Mapping):
+        return None
+    reference = auto_map.get("AutoConfig")
+    if isinstance(reference, (list, tuple)):
+        reference = next((item for item in reference if isinstance(item, str) and item), None)
+    return reference if isinstance(reference, str) and reference else None
+
+
+def _load_remote_model_config(model_id_or_path, payload, **kwargs):
+    """Load checkpoint-provided config Python after trust has been approved."""
+    reference = _remote_config_class_reference(payload)
+    if reference is None:
+        raise _unsupported_model_port_error(model_id_or_path, payload)
+
+    from .remote_code import get_class_from_dynamic_module
+
+    selection = get_config_selection_kwargs(kwargs)
+    dynamic_kwargs = {
+        key: selection[key]
+        for key in ("cache_dir", "force_download", "proxies", "token", "revision", "local_files_only")
+        if key in selection
+    }
+    if "token" not in dynamic_kwargs and "use_auth_token" in selection:
+        dynamic_kwargs["token"] = selection["use_auth_token"]
+    config_class = get_class_from_dynamic_module(
+        reference,
+        model_id_or_path,
+        code_revision=kwargs.get("code_revision"),
+        **dynamic_kwargs,
+    )
+    load_kwargs = dict(kwargs)
+    load_kwargs.pop("trust_remote_code", None)
+    load_kwargs.pop("code_revision", None)
+    load_kwargs.setdefault("_from_auto", True)
+    load_kwargs.setdefault("name_or_path", model_id_or_path)
+    return config_class.from_pretrained(model_id_or_path, **load_kwargs)
+
+
 def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kwargs):
-    """Read config data first, then select package-owned or native config code.
+    """Read config data first, then select package-owned config code.
 
     Preserve revision/subfolder/auth kwargs for both the data probe and final
-    load. A model port opts in through its definition's LocalModelLoader.
+    load. A model port opts in through its definition's LocalModelLoader; a
+    checkpoint without one is rejected rather than falling back to Transformers.
     """
     from ..models.local import local_model_loader_for_config
 
@@ -681,9 +710,15 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     trust_remote_code = resolve_trust_remote_code(
         model_id_or_path, trust_remote_code=trust_remote_code, **config_selection_kwargs
     )
-    AutoConfig = _transformers_auto_config(required=True)
-
-    return AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code, **kwargs)
+    if trust_remote_code:
+        return _load_remote_model_config(model_id_or_path, payload, **kwargs)
+    if _remote_config_class_reference(payload) is not None:
+        raise ValueError(
+            f"Checkpoint `{model_id_or_path}` requires checkpoint Python for its config "
+            "(`auto_map` AutoConfig); pass trust_remote_code=True and set "
+            "GPTQ_BYPASS_SAFETY_CHECKS=1 to load it."
+        )
+    raise _unsupported_model_port_error(model_id_or_path, payload)
 
 
 def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_code: bool, **config_load_kwargs) -> bool:
@@ -709,7 +744,7 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
         # their declared loader before considering any checkpoint Python.
         from ..models.auto import MODEL_MAP_CASEFOLD
 
-        definition = MODEL_MAP_CASEFOLD.get(str(payload.get("model_type", "")).lower())
+        definition = MODEL_MAP_CASEFOLD.get(str(payload.get("model_type", "")).lower()) if isinstance(payload, Mapping) else None
         if has_native_transformers_model_support(model_id_or_path, getattr(definition, "loader", None), **config_load_kwargs):
             return False
         return require_remote_code_permission(trust_remote_code)
@@ -717,7 +752,7 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
     warning_key = (str(model_id_or_path), model_type or "unknown", model_cls_name or "unknown")
     if warning_key not in _TRUST_REMOTE_CODE_OVERRIDE_WARNED:
         log.warning(
-            "HF: overriding trust_remote_code=True to False for `%s` because model_type `%s` is integrated in installed transformers as `%s`.",
+            "HF: overriding trust_remote_code=True to False for `%s` because model_type `%s` is owned by the package as `%s`.",
             model_id_or_path,
             model_type or "unknown",
             model_cls_name or "unknown",
@@ -729,18 +764,18 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
 
 def has_native_transformers_model_support(model_id_or_path, loader, **config_load_kwargs) -> bool:
     """Probe the definition's declared native auto class, including multimodal models."""
-    from ..models.local import LocalModelLoader
+    from ..models.local import LocalModelLoader, local_model_loader_for_config
 
     if isinstance(loader, LocalModelLoader):
         return True
-    AutoConfig = _transformers_auto_config()
-    if AutoConfig is None:
+    if loader is None or not hasattr(loader, "_model_mapping"):
         return False
+    from ..models.ports.native.auto import AutoConfig
 
     try:
         config = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
-        return type(config) in loader._model_mapping
-    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        return local_model_loader_for_config(config.to_dict()) is not None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, ImportError):
         return False
 
 
@@ -753,30 +788,22 @@ def has_native_transformers_causallm_support(model_id_or_path: Optional[str]) ->
 
 
 def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
-    """Whether installed Transformers resolves ``model_type`` itself.
+    """Whether the package-owned config registry resolves ``model_type``.
 
-    A package-owned port may serve a model type that Transformers does not
-    register (MiniCPM-V, InternVL-Chat, ...). Such an export must keep its
-    released ``auto_map`` and checkpoint Python files so ``AutoConfig`` can
-    still resolve it (issue #6134). Only a natively registered type can drop
-    them and load from the installed Transformers code.
+    GPT-QModel vendors the Transformers 5.26 config registry, so membership is
+    answered without importing Transformers. A package-owned port may serve a
+    model type outside that registry (MiniCPM-V, InternVL-Chat, ...). Such an
+    export must keep its released ``auto_map`` and checkpoint Python files so
+    ``AutoConfig`` can still resolve it (issue #6134). Only a natively
+    registered type can drop them.
     """
 
     if not model_type:
         return False
 
-    # ``CONFIG_MAPPING`` is Transformers' framework config registry, exported at
-    # the package top level (``configuration_auto.__all__``). Membership reads
-    # the lazy mapping's keys without importing a model-family module.
-    # ``AutoConfig.for_model`` is the only public constructor API, but it
-    # instantiates the config (importing that family's module) and registered
-    # types such as ``nougat``/``gemma4_assistant`` fail construction with
-    # default kwargs, so it cannot answer this membership question.
-    config_mapping = _transformers_config_mapping()
-    if config_mapping is None:
-        return False
+    from ..models.ports.native.auto import CONFIG_MAPPING
 
-    return str(model_type) in config_mapping
+    return str(model_type) in CONFIG_MAPPING
 
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
@@ -1467,15 +1494,9 @@ def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool
 
 # TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.from_config()
 def _is_standard_generation_config(value) -> bool:
-    """Whether ``value`` is the package or framework GenerationConfig base."""
+    """Whether ``value`` is the package GenerationConfig base."""
 
-    if type(value) is GenerationConfig:
-        return True
-    try:
-        from transformers import GenerationConfig as FrameworkGenerationConfig
-    except ImportError:
-        return False
-    return type(value) is FrameworkGenerationConfig
+    return type(value) is GenerationConfig
 
 
 def autofix_hf_model_config(model: PreTrainedModel, path: str = None):

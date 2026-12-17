@@ -62,12 +62,8 @@ def test_disabled_trust_defers_config_errors_and_allows_repair(tmp_path, model_t
 
 def test_native_model_with_custom_tokenizer_reports_missing_bypass(tmp_path, monkeypatch):
     monkeypatch.delenv(BYPASS_ENV, raising=False)
-    # Speculative assistants use the framework fallback for tokenizer selection.
-    (tmp_path / "config.json").write_text(json.dumps({
-        "model_type": "gemma4_assistant",
-        "text_config": {"model_type": "gemma4_text", "hidden_size_per_layer_input": 0,
-                        "vocab_size_per_layer_input": 0, "use_double_wide_mlp": False, "enable_moe_block": False},
-    }))
+    # Yi checkpoints may ship a tokenizer that exists only as checkpoint Python.
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "yi"}))
     tokenizer_config = tmp_path / "tokenizer_config.json"
     tokenizer_config.write_text(json.dumps({
         "tokenizer_class": "UnregisteredTokenizer",
