@@ -813,7 +813,11 @@ def clone_exllamav3_config_for_module(
         return None
 
     qcfg_clone = copy.deepcopy(qcfg)
-    is_head = lm_head_name in (module_full_name, module_full_name.rsplit(".", 1)[-1])
+    # ``lm_head_name`` is the definition's canonical full module path. Matching
+    # the leaf name as well would classify unrelated projections that share the
+    # custom head's leaf name (for example ``model.layers.0.self_attn.proj``
+    # when the head itself is ``proj``) as the output head.
+    is_head = module_full_name == lm_head_name
     qcfg_clone.head_bits = resolved_cfg.get("head_bits", qcfg.head_bits) if is_head else None
 
     if qcfg.dynamic is not None:
@@ -2331,7 +2335,7 @@ class EXL3Processor(SharedInputCaptureProcessor):
     def _is_lm_head(self, module: NamedModule) -> bool:
         """Returns whether the named module corresponds to the model lm_head."""
 
-        return module.full_name == self.lm_head_name or module.name == self.lm_head_name
+        return module.full_name == self.lm_head_name
 
     def _target_bits(self, module: NamedModule, module_qcfg: EXL3Config) -> int | float:
         """Chooses lm_head-specific bitwidth overrides when configured."""

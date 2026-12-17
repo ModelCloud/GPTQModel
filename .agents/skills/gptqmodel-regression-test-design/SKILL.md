@@ -177,6 +177,14 @@ by identity and that the key set is unchanged. Hook both tables, run
 the replacement served those IDs. Remove the hooks in `finally`.
 Supplying `inputs_embeds` can bypass the lookup entirely.
 
+**Output head identity.** A definition's `lm_head` is a canonical full module
+path. When a processor or config resolver decides whether a module is the
+output head, compare that full path; matching the leaf name misclassifies
+unrelated projections that share a custom short head name (`proj`, `head`,
+`output`, `decoder`). Test the real head and a same-leaf projection through
+both the per-module config resolver and the processor's head-bit selector,
+and include a nested head path as a control.
+
 **Inherited properties and defaults.** A class attribute can hide a
 registered child, and a property can call itself when its owner is `self`.
 For a shared decoder change, construct both a [headless Qwen2-VL](../../../tests/test_standalone_model_config.py)
