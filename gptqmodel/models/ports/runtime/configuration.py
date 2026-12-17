@@ -34,7 +34,7 @@ from ....utils.hub import cached_file, resolve_revision
 from ....utils.remote_code import custom_object_save
 from .heterogeneity import HeterogeneousConfigMixin
 from .hub_mixin import PushToHubMixin, copy_func, hf_api
-from .import_utils import config_format_version, is_torch_available, transformers_version
+from .import_utils import config_format_version, is_torch_available
 from .logging import get_logger
 from .rope_config import RotaryEmbeddingConfigMixin
 
@@ -1348,7 +1348,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
             output["model_type"] = self.__class__.model_type
 
         # Transformers version when serializing the model
-        output["transformers_version"] = transformers_version()
+        output["transformers_version"] = config_format_version()
 
         # Pop "kwargs" since they are unpacked and set in the post init
         output.pop("kwargs", None)

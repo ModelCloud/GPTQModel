@@ -55,12 +55,17 @@ def transformers_version() -> str:
     return version
 
 
-#: Transformers ABI whose config format this package implements.
+#: Config-format ABI this package targets when Transformers is absent.
 SUPPORTED_TRANSFORMERS_VERSION = "5.26.0"
 
 
+@lru_cache
 def config_format_version() -> str:
-    """Return the installed Transformers version, or the supported ABI version."""
+    """Transformers version used to select versioned checkpoint config files.
+
+    Package-owned config loading works without Transformers installed, so it
+    falls back to the Transformers ABI the package targets.
+    """
 
     try:
         return transformers_version()
