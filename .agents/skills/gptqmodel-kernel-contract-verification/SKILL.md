@@ -229,6 +229,11 @@ Command: <exact command line>
 - A new variant (more bits, larger group or tile) needing more than 48 KB of
   shared memory and failing to launch, because only the smaller variant was
   tested.
+- A kernel whose dynamic shared-memory request equals the device opt-in limit
+  while the compiler also allocates static LDS (HIP lowers `__syncthreads_or`
+  and similar intrinsics through static LDS). The dynamic-only capacity check
+  passes, then the attribute or launch fails. Budget static + dynamic against
+  the opt-in limit and check the compiled kernel's static shared size.
 - A tuned kernel never selected on newer GPUs because its architecture gate
   admitted only the older architecture, so the measured "default" was a
   fallback.

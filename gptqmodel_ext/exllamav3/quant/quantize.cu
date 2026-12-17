@@ -201,7 +201,7 @@ struct QuantizeLaunchCache
         return val;
     }
 
-    void ensure_dynamic_shmem(int device, int slot, const void* func, int shmem)
+    void ensure_dynamic_shmem(int device, int slot, const void* func, int shmem, int max_shmem)
     {
         // Only opt in to extended dynamic shared memory when needed (> 48 KiB);
         // calling cudaFuncSetAttribute with small shmem on SM120 shrinks the
@@ -213,6 +213,27 @@ struct QuantizeLaunchCache
         std::lock_guard<std::mutex> lock(mtx);
         if (cacheable && attr_set[device][slot].load(std::memory_order_relaxed))
             return;
+        // Static LDS counts against the same per-block opt-in limit as the
+        // dynamic request. Catch a future kernel that adds static LDS (for
+        // example, HIP's __syncthreads_or lowering) before the attribute call
+        // fails with an opaque runtime error.
+        cudaFuncAttributes attrs{};
+        cudaError_t attr_err = cudaFuncGetAttributes(&attrs, func);
+        if (attr_err != cudaSuccess)
+        {
+            (void) cudaGetLastError();
+            TORCH_CHECK(
+                false,
+                "EXL3 quantize_tiles cudaFuncGetAttributes failed on device ",
+                device, ": ", cudaGetErrorString(attr_err)
+            );
+        }
+        TORCH_CHECK(
+            (size_t) attrs.sharedSizeBytes + (size_t) shmem <= (size_t) max_shmem,
+            "EXL3 quantize_tiles needs ", shmem, " B of dynamic shared memory plus ",
+            attrs.sharedSizeBytes, " B of static shared memory, but this device allows at most ",
+            max_shmem, " B per block. Use bits >= 3 for this codebook on this GPU."
+        );
         cudaError_t err = cudaFuncSetAttribute(
             func,
             cudaFuncAttributeMaxDynamicSharedMemorySize,
@@ -328,6 +349,43 @@ __device__ __forceinline__ half decode_3inst_rt(int cb, uint32_t state)
     if (cb == 0) return decode_3inst<0>(state);
     if (cb == 1) return decode_3inst<1>(state);
     return decode_3inst<2>(state);
+}
+
+// HIP lowers __syncthreads_or() through static LDS (256 B with the current
+// toolchain). The compact K=2 kernel uses the entire 64 KiB per-block LDS
+// budget for its two FP16 cost buffers, so any static LDS makes the launch
+// attribute invalid on 64 KiB devices. Use dynamic scratch (which aliases dead
+// cost/reduction storage) for the compact instantiation; other instantiations
+// keep the native intrinsic.
+template <bool compact>
+__device__ __forceinline__ int syncthreads_or_compact(int pred, uint8_t* shbuf)
+{
+    if constexpr (!compact)
+    {
+        return __syncthreads_or(pred);
+    }
+    else
+    {
+        int* scratch = (int*) shbuf;
+        __syncthreads();
+        const int lane = threadIdx.x & 31;
+        const int warp = threadIdx.x >> 5;
+        const auto mask = __ballot_sync(__activemask(), pred != 0);
+        if (lane == 0) scratch[warp] = (mask != 0) ? 1 : 0;
+        __syncthreads();
+        if (threadIdx.x == 0)
+        {
+            int result = 0;
+            constexpr int kGroups = NUM_THREADS / 32;
+            #pragma unroll
+            for (int i = 0; i < kGroups; ++i) result |= scratch[i];
+            scratch[0] = result;
+        }
+        __syncthreads();
+        const int result = scratch[0];
+        __syncthreads();
+        return result;
+    }
 }
 
 } // namespace
@@ -468,7 +526,7 @@ void quantize_tiles_kernel
                 nonfinite = !isfinite(v);
                 if constexpr (!compact) sh_input_tile[thread] = __float2half_rn(v);
             }
-            if (__syncthreads_or(nonfinite))
+            if (syncthreads_or_compact<compact>(nonfinite, shbuf))
             {
                 if (thread == 0)
                 {
@@ -1147,7 +1205,7 @@ void quantize_tiles_kernel
             if (pass == 0)
             {
                 end_state = argmin_cost();
-                if (__syncthreads_or(thread == 0 && end_state < 0))
+                if (syncthreads_or_compact<compact>(thread == 0 && end_state < 0, shbuf))
                 {
                     if (thread == 0)
                     {
@@ -1176,7 +1234,7 @@ void quantize_tiles_kernel
                                                   : end_state;
                     pass2_bad = !__hlt(temp_costs[end_slot], H_INF);
                 }
-                bool sat = (__syncthreads_or(pass2_bad) != 0);
+                bool sat = (syncthreads_or_compact<compact>(pass2_bad, shbuf) != 0);
                 if (!sat)
                 {
                     const int closed_state = backward(0, true, end_state);
@@ -1630,7 +1688,7 @@ void quantize_tiles
     );
 
     const int attr_slot = compact ? (24 + cb) : kernel_idx;
-    cache.ensure_dynamic_shmem(device, attr_slot, (const void*) quantize_tiles_kernel_fn, shmem);
+    cache.ensure_dynamic_shmem(device, attr_slot, (const void*) quantize_tiles_kernel_fn, shmem, max_shmem);
 
     auto* status_entry = quantize_stream_status_cache().get_entry(device, cuda_stream);
     {
