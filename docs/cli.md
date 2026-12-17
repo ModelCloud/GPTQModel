@@ -34,6 +34,9 @@ Answers the questions a support thread otherwise asks for one at a time:
 | `extension` | compiled kernels: ones shipped next to the package, installed under `gptqmodel_ext`, built into the package JIT cache (`GPTQMODEL_TORCH_EXTENSIONS_DIR` or `~/.cache/gptqmodel/torch_extensions`), registered extensions in the generic torch cache, or present in the NF12 source-keyed cache |
 | `env` | flags that change behaviour: allocator, device order, offline mode, safety bypass |
 
+Transformers is an optional integration: when installed, `doctor` reports its
+version as `OK`; when absent, it is reported as `INFO`, not `FAIL`.
+
 Supported version ranges come from `requirements.txt` in a source checkout and
 from the installed package metadata in a wheel. An installed version outside its
 range is a `WARN` (the tool still runs; the combination is untested), while a
