@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 _warned_bpe_cleanup = False
 
 
+def _plain_getattribute(cls):
+    getter = cls.__getattribute__
+    return getter is object.__getattribute__ or getattr(getter, "_tokenizer_compat_only", False)
+
+
 def _warn_bpe_cleanup_once(message):
     global _warned_bpe_cleanup
     if _warned_bpe_cleanup:
@@ -119,7 +124,7 @@ class OwnedByteLevelDecode:
             and type(token_ids) in (list, tuple)
             and type(skip_special_tokens) is bool
             and (not kwargs or kwargs.keys() == {"clean_up_tokenization_spaces"})
-            and type(self).__getattribute__ is object.__getattribute__
+            and _plain_getattribute(type(self))
             and type(self)._decode is OwnedByteLevelDecode._decode
             and "_decode" not in self.__dict__
         ):
@@ -146,7 +151,7 @@ class OwnedByteLevelDecode:
             and self._tokenizer is state.backend
             and type(skip_special_tokens) is bool
             and not kwargs
-            and type(self).__getattribute__ is object.__getattribute__
+            and _plain_getattribute(type(self))
             and type(self)._decode is OwnedByteLevelDecode._decode
             and "_decode" not in self.__dict__
         ):
