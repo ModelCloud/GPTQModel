@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import GenerationConfig
 
+from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
     PROCESS_LOG_MODULE,

@@ -3,10 +3,10 @@
 
 import pytest
 import torch
-from transformers.cache_utils import StaticCache
 
 from gptqmodel.models.ports.native.gpt_neo.configuration_gpt_neo import GPTNeoConfig
 from gptqmodel.models.ports.native.gpt_neo.modeling_gpt_neo import GPTNeoForCausalLM
+from gptqmodel.models.ports.runtime import StaticCache
 
 
 @pytest.mark.parametrize("capacity", [8, 32])

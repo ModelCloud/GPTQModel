@@ -16,7 +16,7 @@ from tokenizers import Tokenizer
 from gptqmodel.models.definitions.zdtaichu5 import ZDTaichu5QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
-from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.models.ports.runtime import GenerationConfig, TokenizersBackend
 from gptqmodel.models.ports.zdtaichu5.configuration import ZDTaichu5_0_Config
 from gptqmodel.models.ports.zdtaichu5.image_processing import ZDTaichu5_0_ImageProcessor
 from gptqmodel.models.ports.zdtaichu5.modeling import ZDTaichu5_0_ForConditionalGeneration
@@ -536,8 +536,6 @@ def test_processor_asset_failure_repair_and_pixel_oracle(tmp_path):
 
 @torch.inference_mode()
 def test_released_generation_policy_eos_sampling_and_two_cycles(tmp_path):
-    from transformers import GenerationConfig
-
     torch.manual_seed(57)
     model = ZDTaichu5_0_ForConditionalGeneration(tiny_config()).eval()
     data = visual_inputs()

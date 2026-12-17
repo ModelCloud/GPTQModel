@@ -3,7 +3,6 @@
 """Owned Qwen2/Qwen3.5 providers are selected for definition and native aliases."""
 
 import pytest
-from transformers import PreTrainedConfig
 
 from gptqmodel.models.ports.native.auto import NativeTokenizer
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import (
@@ -14,6 +13,7 @@ from gptqmodel.models.ports.native.qwen3_5.tokenization_qwen3_5 import (
 )
 from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.models.ports.qwen3_5_tokenizer import Qwen3_5Tokenizer, select_owned_provider
+from gptqmodel.models.ports.runtime import PreTrainedConfig
 from gptqmodel.utils.hf import _load_package_tokenizer
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 

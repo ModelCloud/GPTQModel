@@ -3,10 +3,10 @@
 
 import pytest
 import torch
-from transformers.cache_utils import StaticCache
 
 from gptqmodel.models.ports.native.bloom.configuration_bloom import BloomConfig
 from gptqmodel.models.ports.native.bloom.modeling_bloom import BloomForCausalLM
+from gptqmodel.models.ports.runtime import StaticCache
 
 
 @pytest.mark.parametrize("left_padded", [False, True])
