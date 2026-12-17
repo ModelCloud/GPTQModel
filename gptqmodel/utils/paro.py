@@ -1242,7 +1242,13 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                 grad_x = (grad * scale_flat.unsqueeze(0)).reshape(ctx.orig_shape).to(ctx.orig_dtype)
             grad_scale = None
             if ctx.needs_scale_grad:
-                grad_scale = (x.reshape(batch_rows, hidden) * grad).sum(0).to(
+                # The reference accumulates this product in FP32. Multiply two
+                # FP16 operands in FP16 first can overflow even when the FP32
+                # scale gradient is representable.
+                grad_scale = (
+                    x.reshape(batch_rows, hidden).to(torch.float32)
+                    * grad.to(torch.float32)
+                ).sum(0).to(
                     dtype=scale_tensor.dtype,
                     device=scale_tensor.device,
                 )
