@@ -626,3 +626,124 @@ def test_generation_config_autofix_without_transformers():
     assert result.returncode == 0 and "GENERATION_CONFIG_AUTOFIX_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path):
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    checkpoint = _write_tiny_package_checkpoint(tmp_path / "tiny-llama")
+    write_tiny_tokenizer(checkpoint, vocab_size=32)
+    result = _run(
+        f"""
+        import importlib.abc
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {{fullname}}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import torch
+        from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+
+        model = GPTQModel.load(
+            {str(checkpoint)!r},
+            backend=BACKEND.TORCH,
+            device="cpu",
+            dtype=torch.float32,
+        )
+        assert type(model.model).__module__.startswith("gptqmodel.")
+
+        # Attach the quantization policy after the dense load so this exercises
+        # BaseQModel.quantize without the loader's Transformers weight-init hook.
+        model.quantize_config = GPTQConfig(
+            bits=4, group_size=16, sym=True, offload_to_disk=False, device="cpu"
+        )
+        model.quantize(
+            CalibrationConfig(
+                dataset=[{{"input_ids": torch.arange(1, 33).unsqueeze(0)}}],
+                batch_size=1,
+                min_length=1,
+            ),
+            backend=BACKEND.TORCH,
+        )
+        assert model.quantized
+        assert not any(
+            name == "transformers" or name.startswith("transformers.")
+            for name in sys.modules
+        )
+        print("PACKAGE_MODEL_QUANTIZED_OK")
+        """
+    )
+    assert result.returncode == 0 and "PACKAGE_MODEL_QUANTIZED_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
+def test_base_framework_fallbacks_require_transformers_only_for_unsupported_models():
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import torch
+        from gptqmodel.models.base import (
+            AutoModelForCausalLM,
+            AutoProcessor,
+            BaseQModel,
+            _is_model_object,
+        )
+        from gptqmodel.models.ports.runtime import PreTrainedModel
+
+        class PackageModel(PreTrainedModel):
+            pass
+
+        package_model = object.__new__(PackageModel)
+        assert _is_model_object(package_model) is True
+        assert _is_model_object(torch.nn.Linear(2, 2)) is False
+
+        class Unsupported(BaseQModel):
+            pass
+
+        owner = object.__new__(Unsupported)
+        owner.model = None
+        owner.tokenizer = None
+        owner.trust_remote_code = False
+        owner._processor_load_kwargs = {}
+
+        for label, call in (
+            ("base loader", lambda: BaseQModel.loader.from_pretrained("unsupported")),
+            ("auto model", lambda: AutoModelForCausalLM.from_pretrained("unsupported")),
+            ("auto processor", lambda: AutoProcessor.from_pretrained("unsupported")),
+            (
+                "required processor",
+                lambda: Unsupported._load_required_processor(owner, "unsupported"),
+            ),
+        ):
+            try:
+                call()
+            except ImportError as exc:
+                assert "Transformers" in str(exc), (label, str(exc))
+            else:
+                raise AssertionError(f"{label} should require Transformers")
+        assert not any(
+            name == "transformers" or name.startswith("transformers.")
+            for name in sys.modules
+        )
+        print("BASE_FALLBACKS_WITHOUT_TRANSFORMERS_OK")
+        """
+    )
+    assert result.returncode == 0 and "BASE_FALLBACKS_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
