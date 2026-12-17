@@ -23,9 +23,6 @@ _REMAINING_IMPORTS = {
         "transformers.utils",
         "transformers.utils.import_utils",
     },
-    "gptqmodel/models/base.py": {
-        "transformers",
-    },
     "gptqmodel/utils/hf.py": {
         "transformers",
     },

@@ -684,15 +684,18 @@ def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path):
     )
 
 
-def test_base_framework_fallbacks_require_transformers_only_for_unsupported_models():
+def test_unsupported_model_and_processor_fail_without_importing_transformers():
     result = _run(
         """
         import importlib.abc
         import sys
 
+        attempts = []
+
         class BlockTransformers(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path=None, target=None):
                 if fullname == "transformers" or fullname.startswith("transformers."):
+                    attempts.append(fullname)
                     raise ImportError(f"blocked {fullname}")
                 return None
 
@@ -723,6 +726,7 @@ def test_base_framework_fallbacks_require_transformers_only_for_unsupported_mode
         owner.trust_remote_code = False
         owner._processor_load_kwargs = {}
 
+        attempts.clear()
         for label, call in (
             ("base loader", lambda: BaseQModel.loader.from_pretrained("unsupported")),
             ("auto model", lambda: AutoModelForCausalLM.from_pretrained("unsupported")),
@@ -735,17 +739,19 @@ def test_base_framework_fallbacks_require_transformers_only_for_unsupported_mode
             try:
                 call()
             except ImportError as exc:
+                assert "no package-owned" in str(exc), (label, str(exc))
                 assert "Transformers" in str(exc), (label, str(exc))
             else:
-                raise AssertionError(f"{label} should require Transformers")
+                raise AssertionError(f"{label} should reject an unsupported model type")
+        assert not attempts, f"unsupported paths imported Transformers: {attempts}"
         assert not any(
             name == "transformers" or name.startswith("transformers.")
             for name in sys.modules
         )
-        print("BASE_FALLBACKS_WITHOUT_TRANSFORMERS_OK")
+        print("UNSUPPORTED_FALLBACKS_REJECTED_OK")
         """
     )
-    assert result.returncode == 0 and "BASE_FALLBACKS_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
+    assert result.returncode == 0 and "UNSUPPORTED_FALLBACKS_REJECTED_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
 

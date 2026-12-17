@@ -9,7 +9,6 @@ import copy
 import dataclasses
 import difflib
 import functools
-import importlib
 import inspect
 import itertools
 import os
@@ -274,40 +273,9 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
 })
 
 
-def _transformers_module():
-    """Import Transformers on demand for unsupported-model fallbacks."""
-    try:
-        return importlib.import_module("transformers")
-    except ImportError:
-        return None
-
-
-def _framework_pre_trained_model():
-    module = _transformers_module()
-    return None if module is None else module.PreTrainedModel
-
-
-def _framework_auto_model_for_causal_lm():
-    module = _transformers_module()
-    return None if module is None else module.AutoModelForCausalLM
-
-
-def _framework_auto_processor():
-    module = _transformers_module()
-    return None if module is None else module.AutoProcessor
-
-
 def _is_model_object(model) -> bool:
-    """Whether ``model`` is a model object, framework-owned or a package port.
-
-    Ports inherit the package-owned base in ``models.ports.runtime``; the
-    framework class still covers models built outside GPT-QModel (for example
-    a caller-supplied ``transformers`` model) when Transformers is installed.
-    """
-    if isinstance(model, PreTrainedModel):
-        return True
-    framework_model = _framework_pre_trained_model()
-    return framework_model is not None and isinstance(model, framework_model)
+    """Whether ``model`` is a package-owned model object."""
+    return isinstance(model, PreTrainedModel)
 
 
 def _needs_deterministic_hessian(run_plan: QuantizationRunPlan) -> bool:
@@ -1858,79 +1826,90 @@ def _direct_scale(checkpoint_tensors):
     return scale if isinstance(scale, torch.Tensor) else checkpoint_tensors.get("scale")
 
 
+_UNSUPPORTED_MODEL_MESSAGE = (
+    "This model type has no package-owned model port in GPT-QModel; "
+    "unsupported model types are not loaded through Hugging Face Transformers."
+)
+_UNSUPPORTED_PROCESSOR_MESSAGE = (
+    "This model type has no package-owned processor class in GPT-QModel; "
+    "unsupported processors are not loaded through Hugging Face Transformers."
+)
+
+
+def _reject_unsupported_config_loader(path, *, api_name: str) -> None:
+    """Fail before the framework config fallback for unsupported model types.
+
+    Package-owned checkpoints resolve through ``LocalModelLoader``. Reading the
+    config payload directly keeps an unsupported model type from reaching the
+    framework ``AutoConfig`` fallback in ``load_model_config``.
+    """
+    from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+
+    from .ports.runtime import config_format_version
+
+    payload = read_model_config_metadata(
+        path, config_format_version=config_format_version()
+    )
+    if not isinstance(payload, dict):
+        return
+    if local_model_loader_for_config(payload) is None:
+        raise ImportError(
+            f"{api_name} requires a package-owned model port; model type "
+            f"{payload.get('model_type')!r} has no package-owned model port."
+        )
+
+
+def _require_package_model_loader(config, *, api_name: str):
+    loader = local_model_loader_for_config(config.to_dict())
+    if loader is None:
+        raise ImportError(
+            f"{api_name} requires a package-owned model port; model type "
+            f"{getattr(config, 'model_type', None)!r} has no package-owned model port."
+        )
+    return loader
+
+
 def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> nn.Module:
     """Load the teacher on CPU. Its caller owns device placement."""
+    _reject_unsupported_config_loader(path, api_name="Loading a norm teacher")
     try:
         teacher_trust = resolve_trust_remote_code(path, trust_remote_code=trust_remote_code)
         config = load_model_config(path, trust_remote_code=teacher_trust)
     except ImportError as exc:
         raise ImportError(
-            "Loading a norm teacher requires Hugging Face Transformers because this checkpoint "
+            "Loading a norm teacher requires a package-owned model port; this checkpoint "
             "has no package-owned model port."
         ) from exc
-    loader = local_model_loader_for_config(config.to_dict()) or AutoModelForCausalLM
+    loader = _require_package_model_loader(config, api_name="Loading a norm teacher")
     # GPT-QModel-owned construction shares the load lock with model loading.
     # Weight I/O remains outside the process-wide framework construction window.
     with model_load_lock():
         return loader.from_pretrained(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
 
 
-class _LazyFrameworkClass:
-    """Resolve a Transformers class only when it is used."""
+class _UnavailableAutoLoader:
+    """Package-owned stand-in for an unsupported model type's auto loader.
 
-    def __init__(self, resolver):
-        self._resolver = resolver
+    GPT-QModel loads only model types with a package-owned port. The object
+    keeps the module-level attributes patchable while failing with an
+    actionable error instead of importing Transformers.
+    """
 
-    def __getattr__(self, name):
-        return getattr(self._resolver(), name)
+    def __init__(self, message: str):
+        self._message = message
 
-    def __call__(self, *args, **kwargs):
-        return self._resolver()(*args, **kwargs)
+    def from_pretrained(self, *args, **kwargs):
+        raise ImportError(self._message)
 
+    def from_config(self, *args, **kwargs):
+        raise ImportError(self._message)
 
-def _auto_model_for_causal_lm():
-    auto_model = _framework_auto_model_for_causal_lm()
-    if auto_model is None:
-        raise ImportError(
-            "This path requires Hugging Face Transformers (`transformers.AutoModelForCausalLM`)."
-        )
-    return auto_model
-
-
-AutoModelForCausalLM = _LazyFrameworkClass(_auto_model_for_causal_lm)
+    def load_processor(self, *args, **kwargs):
+        raise ImportError(self._message)
 
 
-def _auto_processor():
-    auto_processor = _framework_auto_processor()
-    if auto_processor is None:
-        raise ImportError(
-            "Loading this checkpoint's processor requires Hugging Face Transformers, because "
-            "the model definition does not declare a package-owned processor class."
-        )
-    return auto_processor
-
-
-AutoProcessor = _LazyFrameworkClass(_auto_processor)
-
-
-class _LazyAutoModelForCausalLM:
-    """Resolve Transformers' fallback loader only when a definition asks for it."""
-
-    def __get__(self, instance, owner):
-        auto_model = _framework_auto_model_for_causal_lm()
-        if auto_model is None:
-            return _UnavailableAutoModelForCausalLM()
-        return auto_model
-
-
-class _UnavailableAutoModelForCausalLM:
-    """Stand-in for the fallback loader when Transformers is not installed."""
-
-    def __getattr__(self, name):
-        raise ImportError(
-            "This model type has no package-owned port and requires Hugging Face "
-            "Transformers, which is not installed."
-        )
+AutoModelForCausalLM = _UnavailableAutoLoader(_UNSUPPORTED_MODEL_MESSAGE)
+AutoProcessor = _UnavailableAutoLoader(_UNSUPPORTED_PROCESSOR_MESSAGE)
 
 
 class BaseQModel(nn.Module):
@@ -2073,9 +2052,10 @@ class BaseQModel(nn.Module):
     # `utils.exl3_router_candidates.zero_route_recovery_context` on this model.
     zero_route_recovery = False
 
-    # Policy exception: only a model with no MODEL_MAP definition reaches this
-    # default; it runs Transformers' own (or checkpoint) code, never a port.
-    loader = _LazyAutoModelForCausalLM()
+    # Only a model type with no MODEL_MAP definition reaches this default;
+    # unsupported model types fail with a clear error instead of falling back
+    # to Transformers.
+    loader = AutoModelForCausalLM
 
     # monkey patch api for trust_remote_code=True models that have broken transformer compat
     require_monkeypatch = False
@@ -3532,25 +3512,21 @@ class BaseQModel(nn.Module):
         # Package-owned checkpoints load through their definition's loader.
         from ..utils.hf import load_model_config, resolve_trust_remote_code
 
+        _reject_unsupported_config_loader(
+            reference, api_name="Loading a reference checkpoint"
+        )
         trust_remote_code = resolve_trust_remote_code(reference, trust_remote_code=False)
         try:
             model_config = load_model_config(reference, trust_remote_code=trust_remote_code)
         except ImportError as exc:
             raise ImportError(
-                "Loading a reference checkpoint requires Hugging Face Transformers because this "
+                "Loading a reference checkpoint requires a package-owned model port; this "
                 "checkpoint has no package-owned model port."
             ) from exc
-        loader = local_model_loader_for_config(model_config.to_dict())
-        if loader is not None:
-            model = loader.from_pretrained(reference, config=model_config, dtype=torch.bfloat16)
-            return model.to(target)
-
-        if _framework_auto_model_for_causal_lm() is None:
-            raise ImportError(
-                "Loading a reference checkpoint requires Hugging Face Transformers unless the "
-                f"model type {getattr(model_config, 'model_type', None)!r} has a package-owned model port."
-            )
-        model = AutoModelForCausalLM.from_pretrained(reference, torch_dtype=torch.bfloat16)
+        loader = _require_package_model_loader(
+            model_config, api_name="Loading a reference checkpoint"
+        )
+        model = loader.from_pretrained(reference, config=model_config, dtype=torch.bfloat16)
         return model.to(target)
 
     @torch.compiler.disable
@@ -6251,16 +6227,12 @@ class BaseQModel(nn.Module):
         """Load the processor this definition declares as required."""
 
         loader = type(self).loader
-        if isinstance(loader, LocalModelLoader) and loader.processor_class is not None:
-            return loader.load_processor(
-                model_local_path,
-                config=self.model.config,
-                tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-                **self._processor_load_kwargs,
-            )
-
-        return AutoProcessor.from_pretrained(
-            model_local_path, trust_remote_code=self.trust_remote_code,
+        if not isinstance(loader, LocalModelLoader):
+            raise ImportError(_UNSUPPORTED_PROCESSOR_MESSAGE)
+        return loader.load_processor(
+            model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
             **self._processor_load_kwargs,
         )
 
