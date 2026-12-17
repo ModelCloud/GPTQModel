@@ -236,7 +236,7 @@
   "status": "verbatim"
  },
  "diffusion_gemma/configuration_diffusion_gemma.py": {
-  "sha256": "0266dc5671f8b35915e1ddfe3c55dd44cd4665f4a578a385b9ee67ae331777fa",
+  "sha256": "47835444b6ea03d35c58f91c89d70dc34be7abd01ea63f3d82942eb62e7ca814",
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
