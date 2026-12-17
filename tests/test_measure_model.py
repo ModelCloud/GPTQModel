@@ -187,6 +187,23 @@ def test_finite_identity_above_the_fp16_range_is_exact_through_the_model_api(dty
     assert values["TOP_K"][1] == 1.0
 
 
+@pytest.mark.parametrize("value", [1e20, 1e-24], ids=["large", "tiny"])
+def test_pooled_rmse_preserves_extreme_finite_fp32_errors(value):
+    reference = _ConstantLogits([0.0, value])
+    candidate = _ConstantLogits([0.0, 0.0])
+
+    report = measure_models(
+        candidate,
+        reference,
+        [torch.tensor([0, 1, 2])],
+        MeasureConfig(metrics=(RMSEConfig(normalize=True),)),
+    )
+
+    # Two sampled positions each carry the same error as the reference value,
+    # so the pooled normalized RMSE is exactly one instead of NaN or zero.
+    assert report.values["RMSE"] == pytest.approx(1.0)
+
+
 def test_all_four_metrics_share_one_forward_per_batch(tiny_model):
     model, _source = tiny_model
     reference = _Counting(model.model)
