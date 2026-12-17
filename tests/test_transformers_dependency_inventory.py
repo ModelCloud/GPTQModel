@@ -25,14 +25,6 @@ _REMAINING_IMPORTS = {
     "gptqmodel/models/base.py": {
         "transformers",
     },
-    "gptqmodel/models/ports/runtime/generation.py": {
-        "transformers.generation",
-    },
-    # Lazy continuous-batching manager adapter; only imported when a
-    # continuous-batching entry point is called.
-    "gptqmodel/models/ports/runtime/generation_continuous.py": {
-        "transformers.generation.continuous_batching",
-    },
     "gptqmodel/models/ports/runtime/tokenization.py": {
         "transformers.tokenization_utils_base",
     },

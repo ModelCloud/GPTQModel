@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned continuous-batching runtime pieces.
+"""Package-owned continuous-batching runtime.
 
 Adapted from ``transformers.generation.continuous_batching`` (Apache-2.0,
-Copyright The HuggingFace Team). The continuous-batching API manager remains
-behind the framework seam until it is ported in a follow-up; the scheduler,
-request containers, logits processors, input/output buffers, initialization,
-offloading, and model runner are package-owned here.
+Copyright The HuggingFace Team). The scheduler, request containers, logits
+processors, input/output buffers, initialization, offloading, model runner,
+manager, and mixin are all package-owned here.
 """
 
 from .cb_logits_processors import (
@@ -15,6 +14,14 @@ from .cb_logits_processors import (
     ContinuousBatchingTemperatureLogitsWarper,
     ContinuousBatchingTopKLogitsWarper,
     ContinuousBatchingTopPLogitsWarper,
+)
+from .continuous_api import (
+    BackgroundThreadStatus,
+    ContinuousBatchingManager,
+    ContinuousBatchProcessor,
+    ContinuousMixin,
+    OutputRouter,
+    ProtoPretrainedModel,
 )
 from .distributed import DistributedHelper
 from .initialization import (
@@ -79,10 +86,14 @@ __all__ = [
     "FALLBACK_DEFAULTS",
     "SCHEDULER_MAPPING",
     "TMP_TOKEN_ID",
+    "BackgroundThreadStatus",
+    "ContinuousBatchProcessor",
     "ContinuousBatchingAsyncIOs",
     "ContinuousBatchingIOs",
     "ContinuousBatchingLogitsProcessor",
     "ContinuousBatchingLogitsProcessorList",
+    "ContinuousBatchingManager",
+    "ContinuousMixin",
     "ContinuousBatchingTemperatureLogitsWarper",
     "ContinuousBatchingTopKLogitsWarper",
     "ContinuousBatchingTopPLogitsWarper",
@@ -95,8 +106,10 @@ __all__ = [
     "HostDeviceIOPair",
     "ModelRunner",
     "OffloadingManager",
+    "OutputRouter",
     "PagedAttentionArgs",
     "PrefillFirstScheduler",
+    "ProtoPretrainedModel",
     "RequestState",
     "RequestStatus",
     "Scheduler",

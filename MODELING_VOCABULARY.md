@@ -199,10 +199,10 @@ Modeling code imports framework primitives from
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
 | `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; its compatibility metaclass accepts framework `PagedAttentionCache` instances in package `isinstance` checks |
-| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/watermarking configuration (`runtime.generation_config`), `ContinuousBatchingConfig` (package base in `runtime.generation_config`, with the framework-compatible subclass in `runtime.generation`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
-| `runtime.generation_continuous` | lazy compatibility adapter that delegates `init_continuous_batching`, `destroy_cached_continuous_batching_manager`, `generate_batch` and the continuous-batching context manager to the framework manager only when called |
+| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), `ContinuousMixin` (re-exported from `runtime.continuous_batching`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
+| `runtime.generation_continuous` | compatibility re-export of the package-owned `ContinuousMixin` from `runtime.continuous_batching.continuous_api`; no framework import |
 | `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
-| `runtime.continuous_batching` | package-owned continuous-batching runtime: request/future state containers, `FIFOScheduler`/`PrefillFirstScheduler`, continuous-batching logits processors, I/O buffers (`ContinuousBatchingIOs`, `HostDeviceIOPair`), config initialization/validation, offloading manager, model runner, and helpers; the `continuous_api` manager (`ContinuousBatchProcessor`, `ContinuousBatchingManager`, `ContinuousMixin`) remains a framework seam for a follow-up |
+| `runtime.continuous_batching` | package-owned continuous-batching runtime: request/future state containers, `FIFOScheduler`/`PrefillFirstScheduler`, continuous-batching logits processors, I/O buffers (`ContinuousBatchingIOs`, `HostDeviceIOPair`), config initialization/validation, offloading manager, model runner, manager (`ContinuousBatchProcessor`, `ContinuousBatchingManager`), mixin (`ContinuousMixin`), output routing/background-thread control, and helpers |
 
 `runtime/model_base.py` is the package-owned model base (`PreTrainedModel`,
 `PreTrainedAudioTokenizerBase`) that every port inherits. Checkpoint loading
@@ -243,10 +243,12 @@ run after a checkpoint load.
 Some framework modules are not modeling code but *shared runtime objects*:
 they cross the boundary in both directions, so a package copy would split
 class identity and break `isinstance` against values the framework creates.
+The generation stack, including continuous batching, is package-owned; the
+remaining shared runtime object is the tokenizer base below. `gptqmodel._accelerate_isolation`
+still rebinds framework Accelerate hooks and is tracked by the dependency inventory.
 
 | Module | Why it must stay the framework's class |
 | --- | --- |
-| `transformers.generation` | Remaining framework seams only. `runtime.generation.ContinuousBatchingConfig` subclasses the framework config so framework continuous-batching entry points accept it; `runtime.generation_continuous` imports the framework `ContinuousMixin` lazily only when a continuous-batching entry point is called; `gptqmodel._accelerate_isolation` still rebinds framework Accelerate hooks. The package owns the decode loop (`runtime.generation_mixin`), `GenerationConfig`, `CompileConfig`, the watermarking configuration/processors, the generation-mode enum, cache-implementation constants, logits processors, stopping criteria, candidate generators, generate output dataclasses and `PagedAttentionCache` (`runtime.paged_attention_cache`). Framework continuous batching still constructs the framework `PagedAttentionCache`; the package class accepts framework instances through its compatibility metaclass. Package `GenerationMixin` uses a compatibility metaclass so framework `GenerationMixin` classes satisfy package `isinstance`/`issubclass` checks. |
 | `transformers.tokenization_utils_base` | The package-owned `TokenizersBackend` / `PreTrainedTokenizerFast` base in `runtime.tokenization_tokenizers` is exposed through a public subclass in `runtime.tokenization` that also inherits the framework `PreTrainedTokenizerBase`, so framework generation and tokenization APIs keep their `isinstance` checks; `runtime.PreTrainedTokenizerBase` accepts framework tokenizers through its compatibility metaclass. |
 
 The remaining framework imports outside the runtime seam table are tracked by
@@ -276,10 +278,10 @@ imported from the runtime. The DFlash candidate generator uses the package
 `runtime.generation_primitives`, `runtime.generation` and `runtime`.
 
 The package-owned KV-cache classes in `runtime.cache` use a compatibility
-metaclass and a `__class__` adapter so framework cache instances (which
-framework generation and continuous batching still construct) satisfy package
-`isinstance`/`issubclass` checks and package cache instances satisfy framework
-checks. Copying a framework class
+metaclass and a `__class__` adapter so framework cache instances satisfy
+package `isinstance`/`issubclass` checks and package cache instances satisfy
+framework checks. Package `GenerationMixin` uses the same compatibility
+contract for framework `GenerationMixin` classes. Copying a framework class
 without such an adapter would split class identity and silently reject one
 side's cache; any future shared-object copy needs an equivalent contract before
 it is made package-owned.

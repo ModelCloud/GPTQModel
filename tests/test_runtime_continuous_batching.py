@@ -4,7 +4,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import queue
+import threading
+import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -12,11 +16,29 @@ import torch
 from transformers.generation.configuration_utils import (
     ContinuousBatchingConfig as FrameworkContinuousBatchingConfig,
 )
+from transformers.generation.configuration_utils import (
+    GenerationConfig as FrameworkGenerationConfig,
+)
 from transformers.generation.continuous_batching.cache import (
     PagedAttentionCache as FrameworkPagedAttentionCache,
 )
 from transformers.generation.continuous_batching.cb_logits_processors import (
     ContinuousBatchingLogitsProcessorList as FrameworkContinuousBatchingLogitsProcessorList,
+)
+from transformers.generation.continuous_batching.continuous_api import (
+    BackgroundThreadStatus as FrameworkBackgroundThreadStatus,
+)
+from transformers.generation.continuous_batching.continuous_api import (
+    ContinuousBatchingManager as FrameworkContinuousBatchingManager,
+)
+from transformers.generation.continuous_batching.continuous_api import (
+    ContinuousBatchProcessor as FrameworkContinuousBatchProcessor,
+)
+from transformers.generation.continuous_batching.continuous_api import (
+    ContinuousMixin as FrameworkContinuousMixin,
+)
+from transformers.generation.continuous_batching.continuous_api import (
+    OutputRouter as FrameworkOutputRouter,
 )
 from transformers.generation.continuous_batching.distributed import (
     DistributedHelper as FrameworkDistributedHelper,
@@ -47,6 +69,9 @@ from transformers.generation.continuous_batching.requests import (
 )
 from transformers.generation.continuous_batching.requests import (
     FutureRequestState as FrameworkFutureRequestState,
+)
+from transformers.generation.continuous_batching.requests import (
+    GenerationOutput as FrameworkGenerationOutput,
 )
 from transformers.generation.continuous_batching.requests import (
     RequestState as FrameworkRequestState,
@@ -120,6 +145,7 @@ from gptqmodel.models.ports.runtime import (
 )
 from gptqmodel.models.ports.runtime.continuous_batching import (
     cb_logits_processors,
+    continuous_api,
     distributed,
     initialization,
     input_outputs,
@@ -1038,3 +1064,614 @@ def test_distributed_helper_basics_match_framework():
     package_helper.destroy_cpu_comm_group()
     framework_helper.destroy_cpu_comm_group()
     assert package_helper.cpu_comm_group is framework_helper.cpu_comm_group is None
+
+
+def _manager_config():
+    config = _config(attn_implementation="eager")
+    config.eos_token_id = 2
+    config.get_text_config = lambda *args, **kwargs: config
+    return config
+
+
+def _manager_cb_kwargs(**overrides):
+    return _cb_kwargs(
+        page_size=4,
+        num_blocks=8,
+        max_batch_tokens=32,
+        max_memory_percent=0.9,
+        max_blocks_per_request=4,
+        max_requests_per_batch=8,
+        allow_block_sharing=True,
+        use_async_batching=False,
+        return_logprobs=False,
+        cpu_offload_space=0.0,
+        seed=123,
+        **overrides,
+    )
+
+
+class _FakeCausalLM(torch.nn.Module):
+    def __init__(self, config, logits_processor_factory):
+        super().__init__()
+        self.config = config
+        self._supports_flash_attn = False
+        self._device_mesh = None
+        self.tp_plan = {}
+        self._logits_processor_factory = logits_processor_factory
+        self.attn_implementations = []
+
+    @property
+    def device(self):
+        return torch.device("cpu")
+
+    @property
+    def dtype(self):
+        return torch.float32
+
+    def set_attn_implementation(self, implementation, **kwargs):
+        self.attn_implementations.append(implementation)
+        self.config._attn_implementation = implementation
+
+    def _get_logits_processor(self, generation_config):
+        return self._logits_processor_factory()
+
+    def _supports_logits_to_keep(self):
+        return False
+
+
+class _FakeContinuousModel(continuous_api.ContinuousMixin, _FakeCausalLM):
+    pass
+
+
+def _status_snapshot(status):
+    return (
+        status.local_status,
+        status.tp_status,
+        status.can_accept_new_requests(),
+        None if status.fatal_error is None else str(status.fatal_error),
+        status.is_pause_requested(),
+        status.is_pause_requested(local=True),
+    )
+
+
+def test_background_thread_status_matches_framework():
+    package = continuous_api.BackgroundThreadStatus()
+    framework = FrameworkBackgroundThreadStatus()
+    assert _status_snapshot(package) == _status_snapshot(framework)
+
+    for status in (package, framework):
+        status.request_stop(status.FLUSH_AND_STOP, global_rank=0)
+    assert _status_snapshot(package) == _status_snapshot(framework)
+
+    for status in (package, framework):
+        status.request_stop(status.HARD_STOP, global_rank=0)
+        status.update_with_tp_status(status.HARD_STOP)
+    assert _status_snapshot(package) == _status_snapshot(framework)
+
+    for status in (package, framework):
+        status.record_fatal_error(RuntimeError("boom"))
+        status.mark_as_stopped()
+    assert _status_snapshot(package) == _status_snapshot(framework)
+
+    with pytest.raises(ValueError):
+        package.request_stop(99, global_rank=0)
+    with pytest.raises(ValueError):
+        framework.request_stop(99, global_rank=0)
+
+    package_pause = continuous_api.BackgroundThreadStatus()
+    framework_pause = FrameworkBackgroundThreadStatus()
+    package_acquired = threading.Event()
+    framework_acquired = threading.Event()
+    package_released = threading.Event()
+    framework_released = threading.Event()
+
+    def _acquire(status, acquired):
+        status.acquire_pause(threading.Event())
+        acquired.set()
+
+    def _pause(status, released):
+        status.pause_and_wait()
+        released.set()
+
+    package_acquire_thread = threading.Thread(target=_acquire, args=(package_pause, package_acquired))
+    framework_acquire_thread = threading.Thread(
+        target=_acquire, args=(framework_pause, framework_acquired)
+    )
+    package_acquire_thread.start()
+    framework_acquire_thread.start()
+    deadline = time.monotonic() + 5
+    while not (package_pause.is_pause_requested() and framework_pause.is_pause_requested()):
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+    package_pause_thread = threading.Thread(target=_pause, args=(package_pause, package_released))
+    framework_pause_thread = threading.Thread(target=_pause, args=(framework_pause, framework_released))
+    package_pause_thread.start()
+    framework_pause_thread.start()
+    while not (package_pause._paused and framework_pause._paused):
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+    package_acquire_thread.join(timeout=5)
+    framework_acquire_thread.join(timeout=5)
+    assert package_acquired.is_set() and framework_acquired.is_set()
+
+    package_pause.release_pause()
+    framework_pause.release_pause()
+    package_pause_thread.join(timeout=5)
+    framework_pause_thread.join(timeout=5)
+    assert package_released.is_set() and framework_released.is_set()
+    assert _status_snapshot(package_pause) == _status_snapshot(framework_pause)
+
+    for status in (package_pause, framework_pause):
+        status.mark_as_stopped()
+    with pytest.raises(RuntimeError):
+        package_pause.acquire_pause(threading.Event())
+    with pytest.raises(RuntimeError):
+        framework_pause.acquire_pause(threading.Event())
+
+
+def test_output_router_matches_framework():
+    class _FakeLoop:
+        def __init__(self):
+            self.calls = []
+
+        def call_soon_threadsafe(self, callback, *args):
+            self.calls.append((callback, args))
+
+    package_router = continuous_api.OutputRouter()
+    framework_router = FrameworkOutputRouter()
+    package_loop = _FakeLoop()
+    framework_loop = _FakeLoop()
+    package_seen = []
+    framework_seen = []
+
+    package_router.result_handlers["handled"] = (
+        lambda output: package_seen.append(output.request_id),
+        package_loop,
+    )
+    framework_router.result_handlers["handled"] = (
+        lambda output: framework_seen.append(output.request_id),
+        framework_loop,
+    )
+
+    package_outputs = [
+        requests.GenerationOutput(request_id="handled", prompt_ids=[1], generated_tokens=[2]),
+        requests.GenerationOutput(request_id="queued", prompt_ids=[3], generated_tokens=[4]),
+    ]
+    framework_outputs = [
+        FrameworkGenerationOutput(request_id="handled", prompt_ids=[1], generated_tokens=[2]),
+        FrameworkGenerationOutput(request_id="queued", prompt_ids=[3], generated_tokens=[4]),
+    ]
+    package_router.deliver(package_outputs[0])
+    framework_router.deliver(framework_outputs[0])
+    assert len(package_loop.calls) == len(framework_loop.calls) == 1
+    package_loop.calls[0][0](*package_loop.calls[0][1])
+    framework_loop.calls[0][0](*framework_loop.calls[0][1])
+    assert package_seen == framework_seen == ["handled"]
+
+    package_router.deliver_batch(package_outputs)
+    framework_router.deliver_batch(framework_outputs)
+    assert package_router.output_queue.get_nowait().request_id == "queued"
+    assert framework_router.output_queue.get_nowait().request_id == "queued"
+    assert len(package_loop.calls) == len(framework_loop.calls) == 2
+    package_loop.calls[1][0](*package_loop.calls[1][1])
+    framework_loop.calls[1][0](*framework_loop.calls[1][1])
+    assert package_seen == framework_seen == ["handled", "handled"]
+
+    package_state = requests.RequestState("failed", [1])
+    framework_state = FrameworkRequestState("failed", [1])
+    package_router.fail_and_deliver(package_state, ValueError("bad request"))
+    framework_router.fail_and_deliver(framework_state, ValueError("bad request"))
+    package_failed = package_router.output_queue.get_nowait()
+    framework_failed = framework_router.output_queue.get_nowait()
+    assert package_state.status.name == framework_state.status.name == "FAILED"
+    assert package_state.error == framework_state.error == "bad request"
+    assert package_failed.error == framework_failed.error == "bad request"
+    assert package_failed.status.name == framework_failed.status.name == "FAILED"
+
+def test_continuous_batching_manager_matches_framework():
+    package_config = _manager_config()
+    framework_config = _manager_config()
+    package_gen_config = generation_config.GenerationConfig(
+        do_sample=False,
+        max_new_tokens=4,
+        eos_token_id=2,
+        pad_token_id=0,
+        bos_token_id=1,
+        num_return_sequences=1,
+    )
+    framework_gen_config = FrameworkGenerationConfig(
+        do_sample=False,
+        max_new_tokens=4,
+        eos_token_id=2,
+        pad_token_id=0,
+        bos_token_id=1,
+        num_return_sequences=1,
+    )
+    package_model = _FakeCausalLM(package_config, generation_primitives.LogitsProcessorList)
+    framework_model = _FakeCausalLM(framework_config, FrameworkLogitsProcessorList)
+    package_manager = continuous_api.ContinuousBatchingManager(
+        package_model,
+        package_gen_config,
+        generation_config.ContinuousBatchingConfig(**_manager_cb_kwargs()),
+        utils.WorkloadHints(max_prompt_length=8, max_generated_length=4, num_requests=2),
+    )
+    framework_manager = FrameworkContinuousBatchingManager(
+        framework_model,
+        framework_gen_config,
+        FrameworkContinuousBatchingConfig(**_manager_cb_kwargs()),
+        FrameworkWorkloadHints(max_prompt_length=8, max_generated_length=4, num_requests=2),
+    )
+
+    assert package_model.attn_implementations == framework_model.attn_implementations == ["paged|eager"]
+    assert package_config._attn_implementation == framework_config._attn_implementation == "paged|eager"
+    assert package_manager.continuous_batching_config.__dict__ == framework_manager.continuous_batching_config.__dict__
+    assert package_manager.logit_processor.do_processing is framework_manager.logit_processor.do_processing is False
+    assert package_manager.is_tp_driver is framework_manager.is_tp_driver is True
+    assert package_manager.num_return_sequences == framework_manager.num_return_sequences == 1
+
+    assert package_manager.add_request([1, 2, 3], max_new_tokens=2) == "req_0"
+    assert framework_manager.add_request([1, 2, 3], max_new_tokens=2) == "req_0"
+    package_state = package_manager.input_queue.get_nowait()
+    framework_state = framework_manager.input_queue.get_nowait()
+    assert package_state.request_id == framework_state.request_id == "req_0"
+    assert package_state.initial_tokens == framework_state.initial_tokens == [1, 2, 3]
+    assert package_state.max_new_tokens == framework_state.max_new_tokens == 2
+    assert package_state.eos_token_id == framework_state.eos_token_id == 2
+    assert package_state.status.name == framework_state.status.name == "PENDING"
+
+    assert package_manager.add_requests([[1, 2], [3, 4, 5]], max_new_tokens=2) == ["req_1", "req_2"]
+    assert framework_manager.add_requests([[1, 2], [3, 4, 5]], max_new_tokens=2) == ["req_1", "req_2"]
+    package_order = [package_manager.input_queue.get_nowait().initial_tokens for _ in range(2)]
+    framework_order = [framework_manager.input_queue.get_nowait().initial_tokens for _ in range(2)]
+    assert package_order == framework_order == [[3, 4, 5], [1, 2]]
+
+    package_manager.cancel_request("req_1")
+    framework_manager.cancel_request("req_1")
+    assert package_manager.cancel_queue.get_nowait() == framework_manager.cancel_queue.get_nowait() == "req_1"
+
+    package_manager.output_router.output_queue.put(
+        requests.GenerationOutput(
+            request_id="req_0",
+            prompt_ids=[1],
+            generated_tokens=[2],
+            status=requests.RequestStatus.FINISHED,
+        )
+    )
+    framework_manager.output_router.output_queue.put(
+        FrameworkGenerationOutput(
+            request_id="req_0",
+            prompt_ids=[1],
+            generated_tokens=[2],
+            status=FrameworkRequestStatus.FINISHED,
+        )
+    )
+    package_result = package_manager.get_result()
+    framework_result = framework_manager.get_result()
+    assert package_result.request_id == framework_result.request_id == "req_0"
+    assert package_result.generated_tokens == framework_result.generated_tokens == [2]
+    assert package_result.status.name == framework_result.status.name == "FINISHED"
+
+
+def test_register_result_handler_matches_framework():
+    package_manager = object.__new__(continuous_api.ContinuousBatchingManager)
+    package_manager.output_router = continuous_api.OutputRouter()
+    framework_manager = object.__new__(FrameworkContinuousBatchingManager)
+    framework_manager.output_router = FrameworkOutputRouter()
+
+    async def _exercise(manager, output):
+        received = []
+        manager.register_result_handler(output.request_id, received.append)
+        manager.output_router.deliver(output)
+        await asyncio.sleep(0)
+        return received, output.request_id in manager.output_router.result_handlers
+
+    package_received, package_registered = asyncio.run(
+        _exercise(
+            package_manager,
+            requests.GenerationOutput(
+                request_id="async",
+                prompt_ids=[1],
+                generated_tokens=[2],
+                status=requests.RequestStatus.FINISHED,
+            ),
+        )
+    )
+    framework_received, framework_registered = asyncio.run(
+        _exercise(
+            framework_manager,
+            FrameworkGenerationOutput(
+                request_id="async",
+                prompt_ids=[1],
+                generated_tokens=[2],
+                status=FrameworkRequestStatus.FINISHED,
+            ),
+        )
+    )
+    assert [output.request_id for output in package_received] == ["async"]
+    assert [output.request_id for output in framework_received] == ["async"]
+    assert package_registered is framework_registered is False
+
+
+def _make_processor_pair(**cb_overrides):
+    config = _config(attn_implementation="paged|eager")
+    package_cache, framework_cache, package_cb, framework_cb, config = _cache_pair(
+        config, seed=123, **cb_overrides
+    )
+    package_processors, framework_processors = _make_logits_processors()
+    package_gen_config = generation_config.GenerationConfig(
+        do_sample=False, max_new_tokens=2, eos_token_id=2, pad_token_id=0, bos_token_id=1
+    )
+    framework_gen_config = FrameworkGenerationConfig(
+        do_sample=False, max_new_tokens=2, eos_token_id=2, pad_token_id=0, bos_token_id=1
+    )
+    package_input = queue.Queue()
+    framework_input = queue.Queue()
+    package_router = continuous_api.OutputRouter()
+    framework_router = FrameworkOutputRouter()
+    package_processor = continuous_api.ContinuousBatchProcessor(
+        cache=package_cache,
+        config=config,
+        generation_config=package_gen_config,
+        continuous_batching_config=package_cb,
+        logit_processor=package_processors,
+        input_queue=package_input,
+        cancel_queue=queue.Queue(),
+        output_router=package_router,
+        background_thread_status=continuous_api.BackgroundThreadStatus(),
+        model_device=torch.device("cpu"),
+        model_dtype=torch.float32,
+        scheduler=scheduler.FIFOScheduler(package_cache, safety_margin=0.15, max_requests_per_batch=8),
+        distributed_helper=distributed.DistributedHelper(None, None),
+    )
+    framework_processor = FrameworkContinuousBatchProcessor(
+        cache=framework_cache,
+        config=config,
+        generation_config=framework_gen_config,
+        continuous_batching_config=framework_cb,
+        logit_processor=framework_processors,
+        input_queue=framework_input,
+        cancel_queue=queue.Queue(),
+        output_router=framework_router,
+        background_thread_status=FrameworkBackgroundThreadStatus(),
+        model_device=torch.device("cpu"),
+        model_dtype=torch.float32,
+        scheduler=FrameworkFIFOScheduler(framework_cache, safety_margin=0.15, max_requests_per_batch=8),
+        distributed_helper=FrameworkDistributedHelper(None, None),
+    )
+    return package_processor, framework_processor, package_input, framework_input, package_router, framework_router
+
+
+def test_continuous_batch_processor_lifecycle_matches_framework():
+    (
+        package_processor,
+        framework_processor,
+        package_input,
+        framework_input,
+        package_router,
+        framework_router,
+    ) = _make_processor_pair()
+    package_input.put(
+        requests.RequestState("req", [1, 2, 3], max_new_tokens=2, eos_token_id=2, streaming=True)
+    )
+    framework_input.put(
+        FrameworkRequestState("req", [1, 2, 3], max_new_tokens=2, eos_token_id=2, streaming=True)
+    )
+
+    assert package_processor.prepare_next_batch() is True
+    assert framework_processor.prepare_next_batch() is True
+    _assert_model_kwargs_equal(
+        package_processor.inputs_and_outputs.get_model_kwargs(),
+        framework_processor.inputs_and_outputs.get_model_kwargs(),
+    )
+
+    package_processor.inputs_and_outputs.output_ids[0, 0] = 7
+    framework_processor.inputs_and_outputs.output_ids[0, 0] = 7
+    package_processor.update_batch()
+    framework_processor.update_batch()
+    package_state = package_processor.scheduler.active_requests["req"]
+    framework_state = framework_processor.scheduler.active_requests["req"]
+    assert package_state.status.name == framework_state.status.name == "DECODING"
+    assert package_state.generated_tokens == framework_state.generated_tokens == [7]
+    assert package_state.tokens_to_process == framework_state.tokens_to_process == [7]
+    package_output = package_router.output_queue.get_nowait()
+    framework_output = framework_router.output_queue.get_nowait()
+    assert package_output.request_id == framework_output.request_id == "req"
+    assert package_output.generated_tokens == framework_output.generated_tokens == [7]
+    assert package_output.status.name == framework_output.status.name == "DECODING"
+
+    assert package_processor.prepare_next_batch() is True
+    assert framework_processor.prepare_next_batch() is True
+    _assert_model_kwargs_equal(
+        package_processor.inputs_and_outputs.get_model_kwargs(),
+        framework_processor.inputs_and_outputs.get_model_kwargs(),
+    )
+
+    package_processor.inputs_and_outputs.output_ids[0, 0] = 2
+    framework_processor.inputs_and_outputs.output_ids[0, 0] = 2
+    package_processor.update_batch()
+    framework_processor.update_batch()
+    assert "req" not in package_processor.scheduler.active_requests
+    assert "req" not in framework_processor.scheduler.active_requests
+    package_final = package_router.output_queue.get_nowait()
+    framework_final = framework_router.output_queue.get_nowait()
+    assert package_final.generated_tokens == framework_final.generated_tokens == [7, 2]
+    assert package_final.status.name == framework_final.status.name == "FINISHED"
+    assert package_processor.cache.compute_free_capacity() == pytest.approx(
+        framework_processor.cache.compute_free_capacity()
+    )
+
+
+def test_continuous_mixin_lifecycle():
+    config = _manager_config()
+    model = _FakeContinuousModel(config, generation_primitives.LogitsProcessorList)
+    model.generation_config = generation_config.GenerationConfig(
+        do_sample=False,
+        max_new_tokens=2,
+        eos_token_id=2,
+        pad_token_id=0,
+        bos_token_id=1,
+        num_return_sequences=1,
+    )
+    manager = model.init_continuous_batching(
+        continuous_batching_config=generation_config.ContinuousBatchingConfig(**_manager_cb_kwargs())
+    )
+    assert isinstance(manager, continuous_api.ContinuousBatchingManager)
+    assert manager.model is model
+    assert model.config._attn_implementation == "paged|eager"
+
+    model._cached_continuous_batching_manager = manager
+    assert model.init_continuous_batching() is manager
+    model.destroy_cached_continuous_batching_manager()
+    assert not hasattr(model, "_cached_continuous_batching_manager")
+
+    class _FakeContextManager:
+        def __init__(self):
+            self.calls = []
+            self.warmed_up = False
+
+        def warmup(self):
+            self.calls.append("warmup")
+            self.warmed_up = True
+
+        def start(self):
+            self.calls.append("start")
+
+        def stop(self, **kwargs):
+            self.calls.append(("stop", kwargs))
+
+        def destroy(self):
+            self.calls.append("destroy")
+
+    model.init_continuous_batching = lambda **kwargs: _FakeContextManager()
+    context_model = model
+    fake_manager = context_model.init_continuous_batching()
+    context_model.init_continuous_batching = lambda **kwargs: fake_manager
+    with context_model.continuous_batching_context_manager(
+        block=False, timeout=3, persistent_manager=False, warmup=True
+    ) as yielded:
+        assert yielded is fake_manager
+    assert fake_manager.calls == [
+        "warmup",
+        "start",
+        ("stop", {"block": False, "timeout": 3, "keep_for_next_session": False}),
+        "destroy",
+    ]
+
+    persistent_manager = _FakeContextManager()
+    context_model.init_continuous_batching = lambda **kwargs: persistent_manager
+    with context_model.continuous_batching_context_manager(
+        block=True, timeout=None, persistent_manager=True, warmup=False
+    ) as yielded:
+        assert yielded is persistent_manager
+    assert persistent_manager.calls == [
+        "start",
+        ("stop", {"block": True, "timeout": None, "keep_for_next_session": True}),
+    ]
+
+
+def test_generate_batch_matches_framework():
+    class _FakeResultManager:
+        def __init__(self, results):
+            self.results = list(results)
+            self.added = None
+
+        def add_requests(self, inputs, max_new_tokens=None, record_timestamps=False, **kwargs):
+            self.added = (inputs, max_new_tokens, record_timestamps, kwargs)
+            return [f"req_{index}" for index in range(len(inputs))]
+
+        def get_result(self, timeout=None):
+            return self.results.pop(0) if self.results else None
+
+        def is_running(self):
+            return False
+
+    class _PackageHarness(continuous_api.ContinuousMixin):
+        def __init__(self, manager, gen_config):
+            self._manager = manager
+            self.generation_config = gen_config
+            self.context_kwargs = None
+
+        @contextmanager
+        def continuous_batching_context_manager(self, **kwargs):
+            self.context_kwargs = kwargs
+            yield self._manager
+
+    class _FrameworkHarness(FrameworkContinuousMixin):
+        def __init__(self, manager, gen_config):
+            self._manager = manager
+            self.generation_config = gen_config
+            self.context_kwargs = None
+
+        @contextmanager
+        def continuous_batching_context_manager(self, **kwargs):
+            self.context_kwargs = kwargs
+            yield self._manager
+
+    package_gen_config = generation_config.GenerationConfig(
+        do_sample=False, max_new_tokens=2, eos_token_id=2, num_return_sequences=1
+    )
+    framework_gen_config = FrameworkGenerationConfig(
+        do_sample=False, max_new_tokens=2, num_return_sequences=1
+    )
+    package_manager = _FakeResultManager(
+        [
+            requests.GenerationOutput(
+                request_id="req_1",
+                prompt_ids=[3, 4],
+                generated_tokens=[9],
+                status=requests.RequestStatus.FINISHED,
+            ),
+            requests.GenerationOutput(
+                request_id="req_0",
+                prompt_ids=[1, 2],
+                generated_tokens=[8],
+                status=requests.RequestStatus.FINISHED,
+            ),
+        ]
+    )
+    framework_manager = _FakeResultManager(
+        [
+            FrameworkGenerationOutput(
+                request_id="req_1",
+                prompt_ids=[3, 4],
+                generated_tokens=[9],
+                status=FrameworkRequestStatus.FINISHED,
+            ),
+            FrameworkGenerationOutput(
+                request_id="req_0",
+                prompt_ids=[1, 2],
+                generated_tokens=[8],
+                status=FrameworkRequestStatus.FINISHED,
+            ),
+        ]
+    )
+    package_harness = _PackageHarness(package_manager, package_gen_config)
+    framework_harness = _FrameworkHarness(framework_manager, framework_gen_config)
+
+    package_results = package_harness.generate_batch(
+        [[1, 2], [3, 4]],
+        max_new_tokens=3,
+        record_timestamps=True,
+        progress_bar=False,
+        warmup=False,
+    )
+    framework_results = framework_harness.generate_batch(
+        [[1, 2], [3, 4]],
+        max_new_tokens=3,
+        record_timestamps=True,
+        progress_bar=False,
+        warmup=False,
+    )
+    assert list(package_results) == list(framework_results) == ["req_0", "req_1"]
+    assert [output.generated_tokens for output in package_results.values()] == [[8], [9]]
+    assert [output.generated_tokens for output in framework_results.values()] == [[8], [9]]
+    assert package_manager.added == framework_manager.added
+    assert package_harness.context_kwargs["warmup"] is framework_harness.context_kwargs["warmup"] is False
+    assert package_harness.context_kwargs["block"] is framework_harness.context_kwargs["block"] is True
+    assert package_harness.context_kwargs["timeout"] == framework_harness.context_kwargs["timeout"] == 5
+    package_hints = package_harness.context_kwargs["workload_hints"]
+    framework_hints = framework_harness.context_kwargs["workload_hints"]
+    assert vars(package_hints) == vars(framework_hints)
+    assert package_harness.generate_batch([], progress_bar=False) == {}
+    assert framework_harness.generate_batch([], progress_bar=False) == {}

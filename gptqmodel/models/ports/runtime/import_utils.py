@@ -234,27 +234,57 @@ def is_torch_flex_attn_available() -> bool:
     return is_torch_available() and _current_accelerator_type() != "tpu"
 
 
-@lru_cache
-def is_flash_attn_2_available() -> bool:
-    """Whether a supported flash-attn 2 package is installed on an accelerator."""
-    if not _package_available("flash_attn"):
-        return False
-    version = _package_version("flash_attn")
-    if version is None:
+_FLASH_ATTN_KERNEL_FALLBACK = {
+    2: "kernels-community/flash-attn2",
+    3: "kernels-community/vllm-flash-attn3",
+    4: "kernels-community/flash-attn4",
+}
+
+
+def _flash_attn_kernel_fallback_available(fa_version: int) -> bool:
+    repo_id = _FLASH_ATTN_KERNEL_FALLBACK.get(fa_version)
+    if repo_id is None or not _package_available("kernels"):
         return False
     try:
-        if Version(version) < Version("2.3.3"):
-            return False
-    except InvalidVersion:
-        return False
-    import torch
+        from kernels import get_kernel
 
-    for backend in ("cuda", "mlu", "musa"):
-        device = getattr(torch, backend, None)
-        is_available = getattr(device, "is_available", None)
-        if callable(is_available) and is_available():
-            return True
-    return False
+        get_kernel(repo_id)
+    except Exception:
+        return False
+    return True
+
+
+@lru_cache
+def is_flash_attn_2_available(kernels_fallback_ok: bool = False) -> bool:
+    """Whether a supported flash-attn 2 package is installed on an accelerator."""
+    available = False
+    if _package_available("flash_attn"):
+        version = _package_version("flash_attn")
+        if version is not None:
+            try:
+                if Version(version) >= Version("2.3.3"):
+                    import torch
+
+                    for backend in ("cuda", "mlu", "musa"):
+                        device = getattr(torch, backend, None)
+                        is_available = getattr(device, "is_available", None)
+                        if callable(is_available) and is_available():
+                            available = True
+                            break
+            except InvalidVersion:
+                available = False
+    return available or (kernels_fallback_ok and _flash_attn_kernel_fallback_available(2))
+
+
+@lru_cache
+def is_flash_attn_3_available(kernels_fallback_ok: bool = False) -> bool:
+    """Whether FlashAttention 3 is installed on a CUDA accelerator."""
+    available = False
+    if _package_available("flash_attn_interface"):
+        import torch
+
+        available = torch.cuda.is_available()
+    return available or (kernels_fallback_ok and _flash_attn_kernel_fallback_available(3))
 
 
 def is_torchdynamo_exporting() -> bool:
@@ -489,6 +519,7 @@ __all__ = [
     "is_cv2_available",
     "is_decord_available",
     "is_flash_attn_2_available",
+    "is_flash_attn_3_available",
     "is_hqq_available",
     "is_jinja_available",
     "is_mistral_common_available",

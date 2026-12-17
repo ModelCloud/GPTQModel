@@ -96,49 +96,22 @@ def test_generation_modules_do_not_import_framework_generation(name):
     assert _transformers_imports(_RUNTIME / name) == []
 
 
-def test_continuous_adapter_imports_framework_only_lazily():
-    imports = _transformers_imports(_RUNTIME / "generation_continuous.py")
-    assert imports
-    tree = ast.parse((_RUNTIME / "generation_continuous.py").read_text())
-    module_level = {node.lineno for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))}
-    assert all(lineno not in module_level for lineno, _ in imports)
+def test_continuous_adapter_is_package_owned():
+    from gptqmodel.models.ports.runtime.continuous_batching import continuous_api
+
+    assert _transformers_imports(_RUNTIME / "generation_continuous.py") == []
+    assert generation_continuous.ContinuousMixin is continuous_api.ContinuousMixin
+    assert issubclass(generation_mixin.GenerationMixin, continuous_api.ContinuousMixin)
 
 
-def test_continuous_mixin_delegates_to_framework_manager(monkeypatch):
-    calls = []
-
-    class _FrameworkContinuousMixin:
-        @staticmethod
-        def init_continuous_batching(self, **kwargs):
-            calls.append(("init", self, kwargs))
-            return "manager"
-
-        @staticmethod
-        def destroy_cached_continuous_batching_manager(self):
-            calls.append(("destroy", self))
-
-        @staticmethod
-        def continuous_batching_context_manager(self, **kwargs):
-            calls.append(("context", self, kwargs))
-            return "context"
-
-        @staticmethod
-        def generate_batch(self, **kwargs):
-            calls.append(("batch", self, kwargs))
-            return {"req": kwargs["inputs"]}
-
-    monkeypatch.setattr(generation_continuous, "_framework_continuous_mixin", lambda: _FrameworkContinuousMixin)
-
-    class _Model(generation_continuous.ContinuousMixin):
-        pass
-
-    model = _Model()
-    assert model.init_continuous_batching(generation_config="cfg") == "manager"
-    model.destroy_cached_continuous_batching_manager()
-    assert model.continuous_batching_context_manager(block=False) == "context"
-    assert model.generate_batch([[1, 2]], warmup=False) == {"req": [[1, 2]]}
-    assert [call[0] for call in calls] == ["init", "destroy", "context", "batch"]
-    assert all(call[1] is model for call in calls)
+def test_continuous_mixin_keeps_public_entry_points():
+    for name in (
+        "init_continuous_batching",
+        "destroy_cached_continuous_batching_manager",
+        "continuous_batching_context_manager",
+        "generate_batch",
+    ):
+        assert callable(getattr(generation_continuous.ContinuousMixin, name))
 
 
 @pytest.fixture(scope="module")
