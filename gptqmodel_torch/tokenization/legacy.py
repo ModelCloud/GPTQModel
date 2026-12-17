@@ -49,6 +49,7 @@ _PROVIDERS = {
     "mvp": ("legacy_mvp", "MvpTokenizer", "vocab.json"),
     "gpt-sw3": ("legacy_gpt_sw3", "GPTSw3Tokenizer", "spiece.model"),
     "cpmant": ("legacy_cpmant", "CpmAntTokenizer", "vocab.txt"),
+    "code_llama": ("legacy_code_llama", "CodeLlamaTokenizer", "tokenizer.model"),
     "t5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "mt5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "musicgen": ("legacy_t5", "T5Tokenizer", "spiece.model"),
@@ -73,6 +74,7 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_xglm",
     "legacy_openai",
     "legacy_blenderbot",
+    "legacy_code_llama",
     "legacy_t5",
 })
 
