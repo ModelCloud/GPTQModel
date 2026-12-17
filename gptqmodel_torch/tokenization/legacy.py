@@ -86,6 +86,8 @@ _PROVIDERS = {
     "funnel": ("legacy_funnel", "FunnelTokenizer", "vocab.txt"),
     "layoutlmv2": ("legacy_layoutlmv2", "LayoutLMv2Tokenizer", "vocab.txt"),
     "layoutlmv3": ("legacy_layoutlmv3", "LayoutLMv3Tokenizer", "vocab.json"),
+    "udop": ("legacy_udop", "UdopTokenizer", "spiece.model"),
+    "videoprism": ("legacy_videoprism", "VideoPrismTokenizer", "spiece.model"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -120,6 +122,8 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_layoutlmv2",
     "legacy_layoutlmv3",
     "legacy_barthez",
+    "legacy_udop",
+    "legacy_videoprism",
 })
 
 
