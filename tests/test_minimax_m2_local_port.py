@@ -98,16 +98,35 @@ def bare_wrapper(model_type, model):
 
 def source_state(model):
     state = {}
-    for key, value in model.state_dict().items():
+    state_dict = model.state_dict()
+    linear_layers = {
+        ".".join(key.split(".")[:3])
+        for key in state_dict
+        if key.endswith(".self_attn.fused_qkv.weight")
+    }
+    for key, value in state_dict.items():
+        linear = ".".join(key.split(".")[:3]) in linear_layers
         key = key.replace(".mlp.", ".block_sparse_moe.")
+        if key.startswith("model.token_embedding."):
+            key = key.replace("model.token_embedding.", "model.embed_tokens.", 1)
+        key = key.replace(".block_sparse_moe.router.", ".block_sparse_moe.gate.")
+        key = key.replace(".self_attn.fused_qkv.", ".self_attn.qkv_proj.")
+        key = pcre.sub(r"\.self_attn\.q\.", ".self_attn.q_proj.", key)
+        key = pcre.sub(r"\.self_attn\.k\.", ".self_attn.k_proj.", key)
+        key = pcre.sub(r"\.self_attn\.v\.", ".self_attn.v_proj.", key)
+        key = pcre.sub(
+            r"\.self_attn\.out\.",
+            ".self_attn.out_proj." if linear else ".self_attn.o_proj.",
+            key,
+        )
         if key.endswith(".experts.gate_up_proj"):
             prefix = key.removesuffix("gate_up_proj")
             for expert, packed in enumerate(value):
                 gate, up = packed.chunk(2, 0)
                 state[f"{prefix}{expert}.w1.weight"] = gate.contiguous()
                 state[f"{prefix}{expert}.w3.weight"] = up.contiguous()
-        elif key.endswith(".experts.down_proj"):
-            prefix = key.removesuffix("down_proj")
+        elif key.endswith(".experts.down"):
+            prefix = key.removesuffix("down")
             for expert, weight in enumerate(value):
                 state[f"{prefix}{expert}.w2.weight"] = weight.contiguous()
         else:
@@ -123,9 +142,9 @@ def full_attention_oracle(attn, x, config, *, m2=False, rotary_dim=None):
     """Independent float64 checkpoint equations, not native attention helpers."""
     b, s, _ = x.shape
     h, kv, d = config.num_attention_heads, config.num_key_value_heads, config.head_dim
-    q = F.linear(x, attn.q_proj.weight.double())
-    k = F.linear(x, attn.k_proj.weight.double())
-    v = F.linear(x, attn.v_proj.weight.double()).view(b, s, kv, d).transpose(1, 2)
+    q = F.linear(x, attn.q.weight.double())
+    k = F.linear(x, attn.k.weight.double())
+    v = F.linear(x, attn.v.weight.double()).view(b, s, kv, d).transpose(1, 2)
     if m2:
         q = rms(q, attn.q_norm.weight, config.rms_norm_eps)
         k = rms(k, attn.k_norm.weight, config.rms_norm_eps)
@@ -147,13 +166,13 @@ def full_attention_oracle(attn, x, config, *, m2=False, rotary_dim=None):
     scores = q @ k.transpose(-2, -1) / d**0.5
     scores.masked_fill_(torch.ones(s, s, dtype=torch.bool).triu(1), -torch.inf)
     out = scores.softmax(-1) @ v
-    return F.linear(out.transpose(1, 2).reshape(b, s, h * d), attn.o_proj.weight.double())
+    return F.linear(out.transpose(1, 2).reshape(b, s, h * d), attn.out.weight.double())
 
 
 def lightning_oracle(attn, x, config, idx):
     b, s, _ = x.shape
     h, d = config.num_attention_heads, config.head_dim
-    q, k, v = F.silu(F.linear(x, attn.qkv_proj.weight.double())).reshape(b, s, h, 3 * d).chunk(3, -1)
+    q, k, v = F.silu(F.linear(x, attn.fused_qkv.weight.double())).reshape(b, s, h, 3 * d).chunk(3, -1)
     slope = (2 ** (-8.0 / h)) ** torch.arange(1, h + 1).double()
     slope *= 1 - idx / (config.num_hidden_layers - 1 + 1e-5) + 1e-5
     memory = torch.zeros(b, h, d, d, dtype=torch.float64)
@@ -164,13 +183,13 @@ def lightning_oracle(attn, x, config, idx):
     out = torch.stack(rows, dim=1).reshape(b, s, h * d)
     out = rms(out, attn.norm.weight, attn.norm.variance_epsilon)
     out *= F.linear(x, attn.output_gate.weight.double()).sigmoid()
-    return F.linear(out, attn.out_proj.weight.double())
+    return F.linear(out, attn.out.weight.double())
 
 
 def moe_oracle(mlp, x, config, *, m2):
     shape = x.shape
     flat = x.reshape(-1, shape[-1])
-    logits = F.linear(flat, mlp.gate.weight.double())
+    logits = F.linear(flat, mlp.router.weight.double())
     scores = logits.sigmoid() if m2 else logits.softmax(-1)
     choices = scores + mlp.e_score_correction_bias.double() if m2 else scores
     indices = choices.topk(config.num_experts_per_tok, -1).indices
@@ -181,7 +200,7 @@ def moe_oracle(mlp, x, config, *, m2):
         for slot, expert in enumerate(indices[row].tolist()):
             gate, up = mlp.experts.gate_up_proj[expert].double().chunk(2, 0)
             val = F.silu(F.linear(flat[row], gate)) * F.linear(flat[row], up)
-            result[row] += F.linear(val, mlp.experts.down_proj[expert].double()) * weights[row, slot]
+            result[row] += F.linear(val, mlp.experts.down[expert].double()) * weights[row, slot]
     return result.reshape(shape)
 
 
@@ -199,7 +218,7 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
             for layer in model.model.layers:
                 layer.mlp.e_score_correction_bias.copy_(torch.tensor([0.17, -0.11, 0.03]))
     config = model.config
-    x = model.model.embed_tokens(IDS).double()
+    x = model.model.token_embedding(IDS).double()
     with torch.inference_mode():
         for idx, layer in enumerate(model.model.layers):
             normed = rms(x, layer.input_layernorm.weight, config.rms_norm_eps)
@@ -340,13 +359,22 @@ def test_entire_pinned_checkpoint_inventory_matches_real_meta_model(model_type):
             assert key in {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"}
             continue
         owner = key.split(".", 3)[-1].replace("block_sparse_moe", "mlp")
-        owner = pcre.sub(r"\.w1\.weight$", ".gate_proj.weight", owner)
-        owner = pcre.sub(r"\.w2\.weight$", ".down_proj.weight", owner)
-        owner = pcre.sub(r"\.w3\.weight$", ".up_proj.weight", owner)
+        owner = pcre.sub(r"\.w1\.weight$", ".gate.weight", owner)
+        owner = pcre.sub(r"\.w2\.weight$", ".down.weight", owner)
+        owner = pcre.sub(r"\.w3\.weight$", ".up.weight", owner)
         owner = owner.removesuffix(".weight")
+        owner = {
+            "mlp.gate": "mlp.router",
+            "self_attn.q_proj": "self_attn.q",
+            "self_attn.k_proj": "self_attn.k",
+            "self_attn.v_proj": "self_attn.v",
+            "self_attn.o_proj": "self_attn.out",
+            "self_attn.out_proj": "self_attn.out",
+            "self_attn.qkv_proj": "self_attn.fused_qkv",
+        }.get(owner, owner)
         spec = plan.find(owner)
         assert spec is not None, owner
-        if owner.endswith(("norm", "layernorm", "e_score_correction_bias", ".gate")):
+        if owner.endswith(("norm", "layernorm", "e_score_correction_bias", ".router")):
             assert not spec.quantize
         else:
             assert spec.quantize
@@ -485,14 +513,14 @@ def test_minimax_m2_awq_folds_are_neutral(kv):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(MODEL_MAP["minimax_m2"], model, layer, forward)
         groups = {(source, tuple(targets)): consumers for source, targets, consumers in checked}
-        assert groups[("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"))] == []
-        assert (("self_attn.v_proj", ("self_attn.o_proj",)) in groups) == (kv == 4)
-        targets = tuple(f"mlp.experts.{i}.{p}" for i in experts for p in ("gate_proj", "up_proj"))
+        assert groups[("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))] == []
+        assert (("self_attn.v", ("self_attn.out",)) in groups) == (kv == 4)
+        targets = tuple(f"mlp.experts.{i}.{p}" for i in experts for p in ("gate", "up"))
         # The sigmoid router reads the normed input and absorbs the scale; the
         # score-correction bias is added after the sigmoid and is scale-free.
-        assert groups[("post_attention_layernorm", targets)] == ["mlp.gate"]
+        assert groups[("post_attention_layernorm", targets)] == ["mlp.router"]
         for index in experts:
-            assert (f"mlp.experts.{index}.up_proj", (f"mlp.experts.{index}.down_proj",)) in groups
+            assert (f"mlp.experts.{index}.up", (f"mlp.experts.{index}.down",)) in groups
 
 
 @pytest.mark.parametrize("layout", ["mixed", "full", "linear"])
@@ -508,7 +536,7 @@ def test_minimax_text01_awq_folds_are_neutral(layout, shared, postnorm):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(MODEL_MAP["minimax"], model, layer, forward)
         groups = {(source, tuple(targets)) for source, targets, _consumers in checked}
-        expected = {(f"mlp.experts.{i}.up_proj", (f"mlp.experts.{i}.down_proj",)) for i in experts}
+        expected = {(f"mlp.experts.{i}.up", (f"mlp.experts.{i}.down",)) for i in experts}
         if shared:
             expected.add(("shared_experts.up", ("shared_experts.down",)))
         # The postnorm residual is the normed value, and the lightning output
@@ -535,13 +563,13 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
     packed = {name for name, m in wrapper.model.named_modules() if isinstance(m, BaseQuantLinear)}
     assert packed
     searched = {(int(row["layer"]), str(row["module"])) for row in wrapper.quant_log if row["loss"] != "not applicable"}
-    expected_search = "self_attn.q_proj" if model_type == "minimax_m2" else "shared_experts.down" if shared else None
+    expected_search = "self_attn.q" if model_type == "minimax_m2" else "shared_experts.down" if shared else None
     if expected_search is not None:
         assert {(0, expected_search), (1, expected_search)} <= searched, sorted(searched)
     assert any(".self_attn." in name for name in packed)
     assert any(".mlp.experts." in name for name in packed)
     # M2 folds scales into its decoder norms and compensates the router.
-    folded = (".input_layernorm.", ".post_attention_layernorm.", ".mlp.gate.") if model_type == "minimax_m2" else ()
+    folded = (".input_layernorm.", ".post_attention_layernorm.", ".mlp.router.") if model_type == "minimax_m2" else ()
     for key, value in original.state_dict().items():
         if ".experts." in key or any(key.startswith(name + ".") for name in packed):
             continue
