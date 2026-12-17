@@ -9,7 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from gptqmodel_torch.tokenization import _tokenizer_classes, legacy
+from gptqmodel_torch.tokenization import legacy
 from gptqmodel_torch.tokenization._tokenizer_classes import (
     package_tokenizer_class_from_name,
     tokenizer_class_from_name,
@@ -65,7 +65,7 @@ def _write_fnet_checkpoint(path):
     return path
 
 
-def test_fnet_tokenizer_class_resolution_prefers_package(monkeypatch):
+def test_fnet_tokenizer_class_resolution_prefers_package():
     from gptqmodel.models.ports.native.auto import _tokenizer_by_name
     from gptqmodel_torch.tokenization.legacy_fnet import FNetTokenizer
 
@@ -76,11 +76,6 @@ def test_fnet_tokenizer_class_resolution_prefers_package(monkeypatch):
     assert package_tokenizer_class_from_name("FNetTokenizerFast") is expected
     assert _tokenizer_by_name("FNetTokenizer") is expected
     assert _tokenizer_by_name("FNetTokenizerFast") is expected
-
-    def fail(_name):
-        raise AssertionError("framework lookup used for package-owned FNetTokenizer")
-
-    monkeypatch.setattr(_tokenizer_classes, "_framework_tokenizer_class", fail)
     assert tokenizer_class_from_name("FNetTokenizer") is expected
 
 

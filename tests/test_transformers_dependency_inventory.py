@@ -32,12 +32,6 @@ _REMAINING_IMPORTS = {
     "gptqmodel/utils/torch.py": {
         "transformers",
     },
-    "gptqmodel_torch/tokenization/_framework.py": {
-        "transformers",
-    },
-    "gptqmodel_torch/tokenization/_tokenizer_classes.py": {
-        "transformers",
-    },
 }
 
 

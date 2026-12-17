@@ -6,6 +6,8 @@ import ast
 import json
 from pathlib import Path
 
+import pytest
+
 from gptqmodel_torch.tokenization import _framework
 
 
@@ -48,12 +50,9 @@ def test_framework_seam_routes_converters_through_package():
     assert not hasattr(_framework, "FrameworkPreTrainedTokenizerBase")
 
 
-def test_owned_tokenizer_registry_matches_framework():
+def test_owned_tokenizer_registry_is_package_only():
     from transformers.models.auto.tokenization_auto import (
         TOKENIZER_MAPPING_NAMES as framework_names,
-    )
-    from transformers.models.auto.tokenization_auto import (
-        tokenizer_class_from_name as framework_lookup,
     )
 
     from gptqmodel_torch.tokenization._tokenizer_classes import (
@@ -69,18 +68,14 @@ def test_owned_tokenizer_registry_matches_framework():
         "PreTrainedTokenizer",
         "MistralCommonBackend",
         "MissingTokenizer",
+        "FNetTokenizer",
     ):
-        resolved = tokenizer_class_from_name(name)
-        expected = framework_lookup(name)
-        if expected is None:
-            assert resolved is None, name
-            continue
-        assert resolved is not None and resolved.__name__ == expected.__name__, name
         package_class = package_tokenizer_class_from_name(name)
-        if package_class is not None:
-            assert resolved is package_class, name
+        resolved = tokenizer_class_from_name(name)
+        if package_class is None:
+            assert resolved is None, name
         else:
-            assert resolved is expected, name
+            assert resolved is package_class, name
 
 
 def _write_tokenizer_checkpoint(path, model_type, tokenizer_class, *, vocab_file=False):
@@ -118,29 +113,22 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
     assert tokenizer("a b")["input_ids"] == [4, 5]
 
 
-def test_package_auto_tokenizer_falls_back_for_framework_only_class(
-    tmp_path, monkeypatch
-):
-    import transformers
+def test_package_auto_tokenizer_rejects_unported_class_and_options(tmp_path):
+    path = _write_tokenizer_checkpoint(tmp_path / "unported", "bert", "UnportedTokenizer")
+    with pytest.raises(ValueError, match="not package-owned") as excinfo:
+        _framework.AutoTokenizer.from_pretrained(str(path))
+    message = str(excinfo.value)
+    assert "UnportedTokenizer" in message
+    assert "trust_remote_code" in message
+    assert "get_class_from_dynamic_module" in message
 
-    sentinel = object()
-    calls = []
-
-    def from_pretrained(cls, path, *args, **kwargs):
-        calls.append((path, args, kwargs))
-        return sentinel
-
-    monkeypatch.setattr(
-        transformers.AutoTokenizer,
-        "from_pretrained",
-        classmethod(from_pretrained),
-    )
-    path = _write_tokenizer_checkpoint(
-        tmp_path / "unported", "bert", "UnportedTokenizer"
-    )
-    tokenizer = _framework.AutoTokenizer.from_pretrained(str(path))
-    assert tokenizer is sentinel
-    assert calls == [(str(path), (), {})]
+    qwen = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
+    with pytest.raises(ValueError, match="tokenizer_type"):
+        _framework.AutoTokenizer.from_pretrained(str(qwen), tokenizer_type="bert")
+    with pytest.raises(ValueError, match="mistral_format"):
+        _framework.AutoTokenizer.from_pretrained(str(qwen), mistral_format="tekken")
+    with pytest.raises(ValueError, match="positional initializer arguments"):
+        _framework.AutoTokenizer.from_pretrained(str(qwen), "positional")
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():

@@ -104,9 +104,8 @@ def _tapas_checkpoint(path: Path) -> Path:
     return path
 
 
-def test_legacy_batch16_class_resolution(monkeypatch):
+def test_legacy_batch16_class_resolution():
     from gptqmodel.models.ports.native.auto import _tokenizer_by_name
-    from gptqmodel_torch.tokenization import _tokenizer_classes
     from gptqmodel_torch.tokenization._tokenizer_classes import (
         package_tokenizer_class_from_name,
         tokenizer_class_from_name,
@@ -128,11 +127,6 @@ def test_legacy_batch16_class_resolution(monkeypatch):
         assert tokenizer_class_from_name(name) is tokenizer_class
         assert tokenizer_class_from_name(name + "Fast") is tokenizer_class
 
-    monkeypatch.setattr(
-        _tokenizer_classes,
-        "_framework_tokenizer_class",
-        lambda name: pytest.fail(f"framework lookup used for {name}"),
-    )
     assert tokenizer_class_from_name("Speech2TextTokenizer") is legacy_tokenizer_class(
         "Speech2TextTokenizer"
     )
@@ -141,6 +135,7 @@ def test_legacy_batch16_class_resolution(monkeypatch):
     )
     assert package_tokenizer_class_from_name("UnportedTokenizer") is None
     assert _tokenizer_by_name("UnportedTokenizer") is None
+    assert tokenizer_class_from_name("UnportedTokenizer") is None
 
 
 def test_speech2text_matches_framework(tmp_path):

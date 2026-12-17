@@ -532,10 +532,24 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
 
         try:
             AutoTokenizer.from_pretrained(unported_path)
-        except ImportError as exc:
-            assert "transformers" in str(exc), str(exc)
+        except ValueError as exc:
+            message = str(exc)
+            assert "not package-owned" in message, message
+            assert "trust_remote_code" in message, message
+            assert "get_class_from_dynamic_module" in message, message
         else:
             raise AssertionError("unported tokenizer class unexpectedly loaded")
+
+        for kwargs, option in (
+            ({"tokenizer_type": "bert"}, "tokenizer_type"),
+            ({"mistral_format": "tekken"}, "mistral_format"),
+        ):
+            try:
+                AutoTokenizer.from_pretrained(qwen_path, **kwargs)
+            except ValueError as exc:
+                assert option in str(exc), str(exc)
+            else:
+                raise AssertionError(f"{option} unexpectedly loaded")
 
         assert not any(
             name == "transformers" or name.startswith("transformers.") for name in sys.modules

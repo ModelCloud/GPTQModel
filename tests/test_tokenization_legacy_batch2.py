@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from gptqmodel_torch.tokenization import _tokenizer_classes, legacy_cpmant
+from gptqmodel_torch.tokenization import legacy_cpmant
 from gptqmodel_torch.tokenization._tokenizer_classes import (
     package_tokenizer_class_from_name,
     tokenizer_class_from_name,
@@ -40,7 +40,7 @@ _LEGACY_CLASSES = (
 
 
 @pytest.mark.parametrize("name", _LEGACY_CLASSES)
-def test_legacy_tokenizer_class_resolution_prefers_package(name, monkeypatch):
+def test_legacy_tokenizer_class_resolution_prefers_package(name):
     from gptqmodel.models.ports.native.auto import _tokenizer_by_name
 
     expected = legacy_tokenizer_class(name)
@@ -48,11 +48,6 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name, monkeypatch):
     assert expected.__module__.startswith("gptqmodel_torch.tokenization.legacy_")
     assert package_tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
-
-    def fail(_name):
-        raise AssertionError(f"framework lookup used for package-owned class {name}")
-
-    monkeypatch.setattr(_tokenizer_classes, "_framework_tokenizer_class", fail)
     assert tokenizer_class_from_name(name) is expected
 
 
@@ -71,20 +66,9 @@ def test_legacy_tokenizer_class_resolution_handles_fast_names(name, base):
     assert tokenizer_class_from_name(name) is tokenizer_class_from_name(base)
 
 
-def test_unported_tokenizer_class_keeps_framework_fallback(monkeypatch):
-    class FrameworkTokenizer:
-        pass
-
-    calls = []
-
-    def lookup(name):
-        calls.append(name)
-        return FrameworkTokenizer if name == "UnportedTokenizer" else None
-
-    monkeypatch.setattr(_tokenizer_classes, "_framework_tokenizer_class", lookup)
+def test_unported_tokenizer_class_returns_none():
     assert package_tokenizer_class_from_name("UnportedTokenizer") is None
-    assert tokenizer_class_from_name("UnportedTokenizer") is FrameworkTokenizer
-    assert calls == ["UnportedTokenizer"]
+    assert tokenizer_class_from_name("UnportedTokenizer") is None
 
 
 def _mvp_checkpoint(path):

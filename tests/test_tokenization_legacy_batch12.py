@@ -177,9 +177,8 @@ def _assert_parity(package, framework, texts, *, type_name=True):
 
 
 @pytest.mark.parametrize("name", _LEGACY_CLASSES)
-def test_legacy_tokenizer_class_resolution_prefers_package(name, monkeypatch):
+def test_legacy_tokenizer_class_resolution_prefers_package(name):
     from gptqmodel.models.ports.native.auto import _tokenizer_by_name
-    from gptqmodel_torch.tokenization import _tokenizer_classes
 
     expected = legacy.legacy_tokenizer_class(name)
     assert expected is not None
@@ -187,12 +186,6 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name, monkeypatch):
     assert package_tokenizer_class_from_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
-
-    def fail(_name):
-        raise AssertionError(f"framework lookup used for package-owned class {name}")
-
-    monkeypatch.setattr(_tokenizer_classes, "_framework_tokenizer_class", fail)
-    assert tokenizer_class_from_name(name) is expected
 
 
 @pytest.mark.parametrize(
@@ -226,19 +219,9 @@ def test_serialized_tokenizer_support():
     assert "legacy_fsmt" not in legacy._SERIALIZED_TOKENIZER_MODULES
 
 
-def test_unported_tokenizer_keeps_framework_fallback(monkeypatch):
-    from gptqmodel_torch.tokenization import _tokenizer_classes
-
-    class FrameworkTokenizer:
-        pass
-
-    monkeypatch.setattr(
-        _tokenizer_classes,
-        "_framework_tokenizer_class",
-        lambda name: FrameworkTokenizer if name == "UnportedTokenizer" else None,
-    )
+def test_unported_tokenizer_returns_none():
     assert package_tokenizer_class_from_name("UnportedTokenizer") is None
-    assert tokenizer_class_from_name("UnportedTokenizer") is FrameworkTokenizer
+    assert tokenizer_class_from_name("UnportedTokenizer") is None
 
 
 def test_dpr_question_encoder_matches_framework_and_round_trips(tmp_path):

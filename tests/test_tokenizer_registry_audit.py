@@ -8,10 +8,10 @@ import sys
 import textwrap
 from pathlib import Path
 
-from gptqmodel_torch.tokenization import _tokenizer_classes
 from gptqmodel_torch.tokenization._tokenizer_classes import (
     TOKENIZER_MAPPING_NAMES,
     package_tokenizer_class_from_name,
+    tokenizer_class_from_name,
 )
 
 
@@ -34,19 +34,21 @@ def test_all_mapped_tokenizers_are_package_owned():
     assert unresolved == UNPORTED_MAPPED_TOKENIZERS
 
 
-def test_resolved_mapped_tokenizers_are_package_owned_and_never_use_framework(monkeypatch):
-    def fail(name):
-        raise AssertionError(f"framework tokenizer lookup used for {name}")
-
-    monkeypatch.setattr(_tokenizer_classes, "_framework_tokenizer_class", fail)
-    resolved = {
-        name: package_tokenizer_class_from_name(name) for name in _mapped_tokenizer_names()
-    }
-    resolved = {name: cls for name, cls in resolved.items() if cls is not None}
+def test_resolved_mapped_tokenizers_are_package_owned_and_unported_resolve_to_none():
+    resolved = 0
+    for name in _mapped_tokenizer_names():
+        package_class = package_tokenizer_class_from_name(name)
+        lookup = tokenizer_class_from_name(name)
+        if package_class is None:
+            assert lookup is None, name
+            continue
+        resolved += 1
+        assert package_class.__module__.startswith(("gptqmodel.", "gptqmodel_torch.")), (
+            name,
+            package_class.__module__,
+        )
+        assert lookup is package_class, name
     assert resolved
-    for name, cls in resolved.items():
-        assert cls.__module__.startswith(("gptqmodel.", "gptqmodel_torch.")), (name, cls.__module__)
-        assert _tokenizer_classes.tokenizer_class_from_name(name) is cls
 
 
 def test_mapped_package_tokenizers_resolve_without_transformers():
