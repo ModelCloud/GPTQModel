@@ -6,11 +6,11 @@ import weakref
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import base
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT
 from gptqmodel.utils.backend import BACKEND
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -32,7 +32,7 @@ def test_quantization_releases_its_auxiliary_rotation_matrix(tmp_path, monkeypat
         unk_token="[UNK]",
     ))
     tokenize.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenize, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save_pretrained(tmp_path)
     qmodel = GPTQModel.load(str(tmp_path), quantize_config=QuantizeConfig(

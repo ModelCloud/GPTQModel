@@ -14,7 +14,6 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 import gptqmodel.models.loader as loader_module
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
@@ -22,6 +21,7 @@ from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
 from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoV2ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import (
     AutoModuleDecoderConfig,
     AWQConfig,
@@ -128,7 +128,7 @@ def make_source(
         )
     )
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<bos>",

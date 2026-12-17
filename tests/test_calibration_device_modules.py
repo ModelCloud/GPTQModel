@@ -189,7 +189,8 @@ class _CaptureReturned(Exception):
 
 def _tiny_tied_lfm2_vl_checkpoint(path):
     from tokenizers import Tokenizer, models, pre_tokenizers, trainers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     config = CONFIG_MAPPING["lfm2_vl"].from_dict(_config_dict("lfm2_vl"))
     # The fixture ties the head to `model.language_model.embed_tokens`, which
@@ -204,7 +205,7 @@ def _tiny_tied_lfm2_vl_checkpoint(path):
         ["the quick brown fox jumps", "lorem ipsum dolor sit amet"],
         trainers.WordLevelTrainer(special_tokens=["<s>", "</s>", "<unk>", "<pad>"], vocab_size=64),
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="</s>",
     ).save_pretrained(path)
     (Path(path) / "preprocessor_config.json").write_text(json.dumps({
