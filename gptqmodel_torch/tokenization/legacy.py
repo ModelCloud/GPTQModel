@@ -101,6 +101,9 @@ _PROVIDERS = {
     "wav2vec2-bert": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
     "wav2vec2-conformer": ("legacy_wav2vec2", "Wav2Vec2CTCTokenizer", "vocab.json"),
     "wav2vec2_phoneme": ("legacy_wav2vec2", "Wav2Vec2PhonemeCTCTokenizer", "vocab.json"),
+    "dpr": ("legacy_dpr", "DPRQuestionEncoderTokenizer", "vocab.txt"),
+    "fsmt": ("legacy_fsmt", "FSMTTokenizer", "vocab-src.json"),
+    "led": ("legacy_led", "LEDTokenizer", "vocab.json"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -139,6 +142,8 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_videoprism",
     "legacy_luke",
     "legacy_mluke",
+    "legacy_dpr",
+    "legacy_led",
 })
 
 
