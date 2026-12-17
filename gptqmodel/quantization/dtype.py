@@ -297,6 +297,21 @@ def _fast_scale_arg(
     return scale_tensor, 1 if max_abs <= 1.0 else 2
 
 
+def _native_axis_arg(axis: Optional[int], ndim: int) -> tuple[int, bool]:
+    """Normalize a negative axis for native CPU dequantization.
+
+    Out-of-range values are left unchanged so the native validator rejects
+    them for the scale layouts that consume the axis.
+    """
+
+    if axis is None:
+        return 0, True
+    resolved = int(axis)
+    if resolved < 0:
+        resolved += ndim
+    return resolved, False
+
+
 def _expand_scale(
     scale_tensor: torch.Tensor,
     result: torch.Tensor,
@@ -813,13 +828,14 @@ def dequantize_f8_e4m3(
                     hasattr(torch, "float8_e4m3fn") and
                     tensor.dtype is torch.float8_e4m3fn
                 )
+                axis_arg, axis_is_none = _native_axis_arg(axis, tensor.ndim)
                 source = tensor.contiguous().view(torch.uint8)
                 return ops.dequantize_fp8_cpu(
                     source,
                     fast_scale,
                     scale_mode,
-                    0 if axis is None else int(axis),
-                    axis is None,
+                    axis_arg,
+                    axis_is_none,
                     _TARGET_DTYPE_CODES[target_dtype],
                     int(format_code),
                     _cpu_floatx_threads(tensor.numel(), enable_large_threads=enable_large_threads),
@@ -883,6 +899,7 @@ def dequantize_f4_e2m1(
         ops = _load_floatx_cpu_ops()
         if ops is not None:
             fast_scale, scale_mode = _fast_scale_arg(scale=scale, scale_inv=scale_inv)
+            axis_arg, axis_is_none = _native_axis_arg(axis, tensor.ndim)
             source = tensor.contiguous()
             if source.dtype is not torch.uint8:
                 source = source.view(torch.uint8)
@@ -890,8 +907,8 @@ def dequantize_f4_e2m1(
                 source,
                 fast_scale,
                 scale_mode,
-                0 if axis is None else int(axis),
-                axis is None,
+                axis_arg,
+                axis_is_none,
                 _TARGET_DTYPE_CODES[target_dtype],
                 _cpu_floatx_threads(source.numel() * 2),
                 get_kernel_config().floatx_cpu_simd_level,
