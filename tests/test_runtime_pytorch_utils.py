@@ -3,6 +3,8 @@
 """The package-owned Conv1D and tensor storage helpers."""
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import torch
@@ -54,3 +56,52 @@ def test_package_does_not_import_pytorch_utils_from_transformers():
                 if isinstance(node, ast.ImportFrom) and node.module == "transformers.pytorch_utils":
                     offenders.append(f"{path}:{node.lineno}")
     assert offenders == []
+
+
+def test_conv1d_and_awq_scale_work_without_transformers():
+    program = """
+import importlib.abc
+import sys
+
+class BlockTransformers(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "transformers" or fullname.startswith("transformers."):
+            raise ImportError(f"blocked {fullname}")
+        return None
+
+sys.meta_path.insert(0, BlockTransformers())
+
+import torch
+
+from gptqmodel.models.ports.native.bloom.modeling_bloom import BloomGelu
+from gptqmodel.models.ports.native.cohere.modeling_cohere import CohereLayerNorm
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
+from gptqmodel.quantization.awq.quantize.scale import (
+    _is_fold_activation,
+    _is_fold_norm,
+    is_foldable_source,
+)
+from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
+from gptqmodel_torch.conv1d import Conv1D, is_conv1d
+from gptqmodel_torch.layout import is_transformers_conv1d
+
+conv = Conv1D(nf=4, nx=3)
+assert is_conv1d(conv)
+assert is_transformers_conv1d(conv)
+assert not is_conv1d(torch.nn.Linear(3, 4))
+
+for norm in (CohereLayerNorm(4), LlamaRMSNorm(4)):
+    assert _is_fold_norm(norm)
+    assert is_foldable_source(norm)
+for activation in (GELUActivation(), GELUTanh(), NewGELUActivation(), BloomGelu()):
+    assert _is_fold_activation(activation)
+
+assert not any(
+    name == "transformers" or name.startswith("transformers.") for name in sys.modules
+)
+"""
+    subprocess.run(
+        [sys.executable, "-c", program],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
