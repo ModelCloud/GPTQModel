@@ -105,13 +105,17 @@ def kl_top_loss(
     count = 0
     mask_chunks = repeat(None) if mask is None else mask.split(chunk_size)
     for teacher_chunk, student_chunk, keep in zip(teacher.split(chunk_size), student.split(chunk_size), mask_chunks):
+        # Filter the teacher rows, but pass student positions so autograd does
+        # not retain a filtered full-vocabulary student copy until backward.
+        positions = None
         if keep is not None:
-            if not bool(keep.any()):
-                continue
-            teacher_chunk = teacher_chunk[keep]
-            student_chunk = student_chunk[keep]
+            if not bool(keep.all()):
+                positions = keep.nonzero(as_tuple=True)[0]
+                if positions.numel() == 0:
+                    continue
+                teacher_chunk = teacher_chunk[positions]
         top_teacher, indices = _teacher_topk(teacher_chunk, top_k)
-        total = total + _kl_top_chunk(student_chunk, top_teacher, indices)
+        total = total + _kl_top_chunk(student_chunk, top_teacher, indices, positions)
         count += teacher_chunk.shape[0]
     if count == 0:
         # Keep the graph alive without reading excluded logits: reducing them
