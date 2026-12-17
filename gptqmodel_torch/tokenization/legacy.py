@@ -55,6 +55,11 @@ _PROVIDERS = {
     "musicgen": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "musicgen_melody": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "switch_transformers": ("legacy_t5", "T5Tokenizer", "spiece.model"),
+    "byt5": ("legacy_byt5", "ByT5Tokenizer", None),
+    "dia": ("legacy_dia", "DiaTokenizer", None),
+    "herbert": ("legacy_herbert", "HerbertTokenizer", "vocab.json"),
+    "nougat": ("legacy_nougat", "NougatTokenizer", "vocab.json"),
+    "pp_formulanet": ("legacy_nougat", "NougatTokenizer", "vocab.json"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -76,6 +81,10 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_blenderbot",
     "legacy_code_llama",
     "legacy_t5",
+    "legacy_byt5",
+    "legacy_dia",
+    "legacy_herbert",
+    "legacy_nougat",
 })
 
 
@@ -131,7 +140,7 @@ def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
     if serialized:
         if module not in _SERIALIZED_TOKENIZER_MODULES or name == "BertGenerationTokenizer":
             return None
-    elif not _tokenizer_file(path, asset, **kwargs):
+    elif asset is not None and not _tokenizer_file(path, asset, **kwargs):
         return None
     provider = getattr(import_module("." + module, __package__), name)
     values = {
