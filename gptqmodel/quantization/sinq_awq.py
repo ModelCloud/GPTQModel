@@ -362,16 +362,51 @@ def compute_sinq_awq_scale(
     return best_scale, best_error * (activation_unit * weight_unit) ** 2
 
 
+def _resolve_output_head_name(
+    model: nn.Module,
+    modules: Dict[str, nn.Module],
+    lm_head_name: Optional[str],
+) -> str:
+    """Resolve the model-relative name of the output head to exclude."""
+
+    if lm_head_name:
+        return lm_head_name
+
+    names_by_id = {id(module): name for name, module in modules.items()}
+    getter = getattr(model, "get_output_embeddings", None)
+    if callable(getter):
+        try:
+            head = getter()
+        except NotImplementedError:
+            head = None
+        if head is not None:
+            name = names_by_id.get(id(head))
+            if name is not None:
+                return name
+
+    head = getattr(model, "lm_head", None)
+    if isinstance(head, str):
+        return head
+    if head is not None:
+        name = names_by_id.get(id(head))
+        if name is not None:
+            return name
+    return "lm_head"
+
+
 def _target_linears(
     model: nn.Module,
     *,
     lm_head: bool,
     qcfg: SINQConfig,
+    lm_head_name: Optional[str] = None,
 ) -> Dict[str, nn.Module]:
     """Return the quantizable projections by model-relative name.
 
     A module excluded by the per-layer dynamic configuration is not quantized,
-    so calibrating it would only waste capture memory and search time.
+    so calibrating it would only waste capture memory and search time. When
+    ``lm_head`` is false, exclude the model's resolved output head rather than
+    assuming it is named ``lm_head``.
     """
 
     modules = find_modules(model, layers=_TARGET_TYPES)
@@ -382,7 +417,7 @@ def _target_linears(
         and qcfg.dynamic_get(layer_name=name) is not False
     }
     if not lm_head:
-        targets.pop("lm_head", None)
+        targets.pop(_resolve_output_head_name(model, modules, lm_head_name), None)
     return targets
 
 
@@ -543,6 +578,7 @@ def compute_sinq_awq_scales(
     logger=None,
     is_routed: Optional[Callable[[str], bool]] = None,
     capture_budget_bytes: Optional[int] = None,
+    lm_head_name: Optional[str] = None,
 ) -> SinqAwqCalibration:
     """Run the A-SINQ calibration pass and return per-module scales.
 
@@ -562,7 +598,12 @@ def compute_sinq_awq_scales(
         )
 
     result = SinqAwqCalibration(grid=grid, search=qcfg.awq_search)
-    targets = _target_linears(model, lm_head=bool(qcfg.lm_head), qcfg=qcfg)
+    targets = _target_linears(
+        model,
+        lm_head=bool(qcfg.lm_head),
+        qcfg=qcfg,
+        lm_head_name=lm_head_name,
+    )
     if not targets:
         if logger is not None:
             logger.warn(
