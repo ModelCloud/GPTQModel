@@ -108,6 +108,10 @@ _PROVIDERS = {
     "lasr_encoder": ("legacy_lasr", "LasrTokenizer", "spiece.model"),
     "layoutxlm": ("legacy_layoutxlm", "LayoutXLMTokenizer", "sentencepiece.bpe.model"),
     "lxmert": ("legacy_lxmert", "LxmertTokenizer", "vocab.txt"),
+    "perceiver": ("legacy_perceiver", "PerceiverTokenizer", None),
+    "rag": ("legacy_rag", "RagTokenizer", None),
+    "seamless_m4t": ("legacy_seamless", "SeamlessM4TTokenizer", "sentencepiece.bpe.model"),
+    "seamless_m4t_v2": ("legacy_seamless", "SeamlessM4TTokenizer", "sentencepiece.bpe.model"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -151,6 +155,9 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_lasr",
     "legacy_layoutxlm",
     "legacy_lxmert",
+    "legacy_perceiver",
+    "legacy_rag",
+    "legacy_seamless",
 })
 
 
