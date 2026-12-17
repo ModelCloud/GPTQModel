@@ -145,8 +145,7 @@ def test_normalize_eos_token_ids_single_owner():
 
 
 def test_weight_to_matrix_single_owner():
-    from transformers.pytorch_utils import Conv1D
-
+    from gptqmodel.models.ports.runtime import Conv1D
     from gptqmodel.nn_modules.qlinear import bitsandbytes, fp8, gguf
     from gptqmodel.utils.tensor import _weight_to_matrix as owner
 

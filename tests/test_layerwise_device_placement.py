@@ -305,9 +305,8 @@ def test_budget_with_an_accelerator_resolves_to_the_budget_devices():
 def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
     """The guard must run before a kernel is selected or a checkpoint is read."""
 
-    from transformers import LlamaConfig
-
     from gptqmodel import GPTQModel
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
     from gptqmodel.weight_loader import Placement
 
     config = LlamaConfig(

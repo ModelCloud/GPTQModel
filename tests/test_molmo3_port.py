@@ -8,7 +8,6 @@ import torch
 from datashoal import SafeTensors
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.molmo3 import Molmo3QModel
@@ -18,6 +17,7 @@ from gptqmodel.models.ports.molmo3.image_processing_molmo2 import Molmo2ImagePro
 from gptqmodel.models.ports.molmo3.modeling_molmo3 import Molmo3ForConditionalGeneration
 from gptqmodel.models.ports.molmo3.processing_molmo3 import Molmo3Processor
 from gptqmodel.models.ports.molmo3.video_processing_molmo3 import Molmo3VideoProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
 from gptqmodel.weight_loader.source import CheckpointSource

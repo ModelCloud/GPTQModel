@@ -10,8 +10,8 @@ Every helper must round-trip through ``load_hf_tokenizer``.
 """
 
 import pytest
-from transformers import Qwen2Config
 
+from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.utils.hf import load_hf_tokenizer, tokenizer_is_usable
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 from tests.tiny_tokenizer import write_tiny_tokenizer

@@ -11,7 +11,6 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors import safe_open
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.local import LocalModelLoader
@@ -22,6 +21,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
 )
 from gptqmodel.models.ports.native.apertus.configuration_apertus import ApertusConfig
 from gptqmodel.models.ports.native.apertus.modeling_apertus import ApertusForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -103,7 +103,7 @@ def tokenizer():
     vocab = {"[UNK]": 0, "[BOS]": 1, "[EOS]": 2, "[PAD]": 3}
     vocab.update({v: i + 4 for i, v in enumerate(special.values())})
     vocab.update({f"w{i}": i for i in range(12, 96)})
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="[UNK]")),
         unk_token="[UNK]", bos_token="[BOS]", eos_token="[EOS]", pad_token="[PAD]",
         extra_special_tokens=special,

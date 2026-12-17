@@ -8,7 +8,6 @@ import shutil
 import pytest
 import torch
 from test_locateanything_cleanroom_fixtures import FIXTURES, expected, load, tiny_config
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
@@ -16,6 +15,7 @@ from gptqmodel.models.ports.locateanything.configuration_locateanything import L
 from gptqmodel.models.ports.locateanything.modeling_locateanything import LocateAnythingForConditionalGeneration
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config
+from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 
 
 def _tokens(model, ids):
@@ -174,7 +174,6 @@ def test_awq_quantize_save_reload(tmp_path, variant):
         trust_remote_code=False,
     )
     from PIL import Image
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
     from gptqmodel.models.ports.locateanything.image_processing_locateanything import LocateAnythingImageProcessor
     from gptqmodel.models.ports.locateanything.processing_locateanything import LocateAnythingProcessor
