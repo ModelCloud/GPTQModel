@@ -9934,7 +9934,23 @@ class BaseQModel(nn.Module):
         "embed_in",
         "token_embedding",
     )
-    _OUTPUT_HEAD_CHILD_NAMES = ("lm_head", "embed_out", "output")
+    _OUTPUT_HEAD_CHILD_NAMES = (
+        "lm_head",
+        "embed_out",
+        "output",
+        # Custom output-head names used by supported definitions. The declared
+        # ``lm_head`` path is resolved first; these names let the structural
+        # fallback resolve a direct child of a decoder ancestor too.
+        "output_projection",
+        "output_layer",
+        "head",
+        "proj",
+        "proj_out",
+        "decoder",
+        "lm_loss",
+        "diffusion_head",
+        "generator_lm_head",
+    )
 
     def _declared_decoder_ancestor_paths(self) -> List[str]:
         """Paths from each declared decoder up to the wrapper root, nearest first.
@@ -9964,10 +9980,18 @@ class BaseQModel(nn.Module):
 
         Composite wrappers can leave ``get_input_embeddings`` /
         ``get_output_embeddings`` unimplemented while the module tree still
-        declares the decoder that owns them (#4816). Resolution is structural:
-        only an ``nn.Embedding`` (input) or ``nn.Linear`` (output) that is a
-        direct child of a declared decoder ancestor is accepted.
+        declares the decoder that owns them (#4816). For the output head, the
+        definition's declared ``lm_head`` path is authoritative when it
+        resolves to an ``nn.Linear``. Otherwise resolution is structural: only
+        an ``nn.Embedding`` (input) or ``nn.Linear`` (output) that is a direct
+        child of a declared decoder ancestor is accepted.
         """
+        if output:
+            declared = self.lm_head
+            if isinstance(declared, str) and declared:
+                head = get_module(self.model, key=declared)
+                if isinstance(head, nn.Linear):
+                    return head
         names = self._OUTPUT_HEAD_CHILD_NAMES if output else self._INPUT_EMBEDDING_CHILD_NAMES
         kind = nn.Linear if output else nn.Embedding
         modules = []
