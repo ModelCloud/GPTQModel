@@ -23,6 +23,8 @@ from typing import Any
 
 import torch
 
+from gptqmodel_torch.attention_keys import SPLIT_PROJECTION_ALIASES
+
 
 class ConversionOps(ABC):
     """Base class for a single checkpoint weight conversion operation."""
@@ -339,7 +341,7 @@ class PermuteForRope(ConversionOps):
         output: dict[str, torch.Tensor] = {}
         for source_pattern, tensors in input_dict.items():
             target_pattern = self.get_target_pattern(source_pattern, source_patterns, target_patterns)
-            if self.permute_layer_names is None or any(name in source_pattern for name in self.permute_layer_names):
+            if self._permutes(source_pattern):
                 if isinstance(tensors, list) and len(tensors) > 1:
                     raise ValueError("PermuteForRope expects a single tensor per key.")
                 tensors = tensors[0] if not isinstance(tensors, torch.Tensor) else tensors
@@ -349,6 +351,21 @@ class PermuteForRope(ConversionOps):
 
             output[target_pattern] = output_tensor
         return output
+
+    def _permutes(self, source_pattern: str) -> bool:
+        """Whether ``source_pattern`` names a layer to permute.
+
+        Target patterns may be canonicalized from the released ``q_proj`` /
+        ``k_proj`` spellings to ``q`` / ``k`` before conversion, so match both.
+        """
+        if self.permute_layer_names is None:
+            return True
+        parts = source_pattern.split(".")
+        for name in self.permute_layer_names:
+            canonical = SPLIT_PROJECTION_ALIASES.get(name, name)
+            if name in source_pattern or canonical in parts:
+                return True
+        return False
 
     def get_target_pattern(self, source_pattern: str, source_patterns: list[str], target_patterns: list[str]) -> str:
         if (len(target_patterns) > 1 and len(source_patterns) == 1) or (

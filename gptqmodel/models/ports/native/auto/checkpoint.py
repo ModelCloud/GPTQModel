@@ -8,7 +8,11 @@ from dataclasses import replace
 
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, native_checkpoint_key_mapping
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    native_checkpoint_key_mapping,
+)
 
 from ...runtime import (
     WeightRenaming,
@@ -59,23 +63,41 @@ def _literal_canonical_target(suffix, runtime, modules):
     if not suffix or any(character in suffix for character in "\\[](){}*+?|^$"):
         return None
     has_context = "." in suffix
-    for container, canonicalize in (
-        ("mlp", canonicalize_checkpoint_leaf),
-        ("self_attn", canonicalize_attention_key),
-    ):
-        candidate = canonicalize(suffix if has_context else f"{container}.{suffix}")
-        if candidate == suffix:
-            continue
-        if has_context:
-            if any(path.endswith(f".{candidate}") for path in runtime):
-                return candidate
-            continue
-        prefix = f"{container}."
-        if not candidate.startswith(prefix):
-            continue
-        leaf = candidate[len(prefix):]
-        if any(module.endswith(f".{leaf}") for module in modules):
-            return leaf
+
+    def module_exists(module_path):
+        prefix = f"{module_path}."
+        inner = f".{module_path}."
+        return any(name.startswith(prefix) or inner in name for name in runtime)
+
+    sources = [suffix]
+    if has_context:
+        # Framework converters may name a released container (``attn.q_proj``,
+        # ``attention.k_proj``) while the port registers the canonical one
+        # (``self_attn.q``). Try the canonical container only when the receiver
+        # has that module, so a family that keeps ``attn`` resolves to its own
+        # container instead.
+        containerized = canonicalize_container_key(suffix, exists=module_exists)
+        if containerized != suffix:
+            sources.append(containerized)
+
+    for source in sources:
+        for container, canonicalize in (
+            ("mlp", canonicalize_checkpoint_leaf),
+            ("self_attn", canonicalize_attention_key),
+        ):
+            candidate = canonicalize(source if has_context else f"{container}.{source}")
+            if candidate == suffix:
+                continue
+            if has_context:
+                if module_exists(candidate) or any(path.endswith(f".{candidate}") for path in runtime):
+                    return candidate
+                continue
+            prefix = f"{container}."
+            if not candidate.startswith(prefix):
+                continue
+            leaf = candidate[len(prefix):]
+            if any(module.endswith(f".{leaf}") for module in modules):
+                return leaf
     return None
 
 
