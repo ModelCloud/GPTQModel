@@ -564,7 +564,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     def _module_weight_matrix(module: NamedModule) -> torch.Tensor:
         """Return the module weight in the optimizer's ``[out, in]`` layout.
 
-        ``transformers.Conv1D`` (GPT-2 and friends) stores ``[in, out]``, so
+        The legacy ``Conv1D`` layout (GPT-2 and friends) stores ``[in, out]``, so
         handing it to the optimizer unchanged failed with
         ``addmm: mat1 and mat2 shapes cannot be multiplied`` whenever the two
         axes differed (#5856). Presenting the canonical matrix here keeps one
@@ -1119,12 +1119,12 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
 
     @staticmethod
     def _can_cache_rotary_position_embeddings(rotary: Optional[nn.Module]) -> bool:
-        """Allow memoized rotary embeddings only for Transformers 5.23 rotary classes (vendored copies) that depend on ids, device, and dtype."""
+        """Allow memoized rotary embeddings only for package-owned rotary classes that depend on ids, device, and dtype."""
         if rotary is None:
             return False
         rotary_type = type(rotary)
         return rotary_type.__module__.startswith(
-            ("gptqmodel.models.ports.native.", "transformers.models.")
+            "gptqmodel.models.ports.native."
         ) and rotary_type.__name__.endswith("RotaryEmbedding")
 
     def _cached_group_position_ids(

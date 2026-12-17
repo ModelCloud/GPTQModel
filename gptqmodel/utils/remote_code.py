@@ -30,8 +30,10 @@ from .logger import setup_logger
 
 log = setup_logger()
 
-# Share the on-disk module cache with Transformers so a refreshed legacy
-# dynamic module is visible to the subsequent ``trust_remote_code`` load.
+# Keep Hugging Face's ``transformers_modules`` cache directory name so refreshed
+# legacy modules share the on-disk cache and importable package with subsequent
+# ``trust_remote_code`` loads. Renaming it would orphan existing caches and
+# break that handoff.
 _DYNAMIC_MODULE_NAME = "transformers_modules"
 _DYNAMIC_MODULE_LOCK = threading.Lock()
 

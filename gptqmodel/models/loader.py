@@ -4455,7 +4455,7 @@ def ModelLoader(cls):
                     ):
                         os.makedirs(os.path.dirname(missing_file), exist_ok=True)
                         with open(missing_file, "w", encoding="utf-8") as fp:
-                            fp.write("from transformers.models.llama.configuration_llama import *\n")
+                            fp.write("from gptqmodel.models.ports.native.llama.configuration_llama import *\n")
 
                     auto_map = getattr(config, "auto_map", None) or {}
                     class_ref = auto_map.get("AutoModelForCausalLM")
