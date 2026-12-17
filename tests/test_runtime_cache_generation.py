@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cache and generation seams stay interoperable with the framework.
 
-``GenerationMixin._prepare_cache_for_generation`` builds a framework cache and
-hands it to ``forward``, and ports reject foreign caches with ``isinstance``.
 The cache classes are package-owned in ``runtime.cache`` with a compatibility
 metaclass and ``__class__`` adapter so both directions satisfy ``isinstance``.
-Until the decode loop is package-owned, ``GenerationMixin`` and
-``PagedAttentionCache`` stay framework seams. The generation-mode enum,
-cache-implementation constants, logits processors, stopping criteria and
-streamers are package-owned in ``runtime.generation_primitives``, and the
-generate output dataclasses in ``runtime.generation_outputs``.
+The decode loop is package-owned in ``runtime.generation_mixin``, with a
+compatibility metaclass that recognizes framework ``GenerationMixin`` classes.
+``PagedAttentionCache`` is package-owned in ``runtime.paged_attention_cache``.
+The generation-mode enum, cache-implementation constants, logits processors,
+stopping criteria and streamers are package-owned in
+``runtime.generation_primitives``, and the generate output dataclasses in
+``runtime.generation_outputs``.
 """
 
 import importlib
@@ -25,21 +25,17 @@ from gptqmodel.models.ports.runtime import (
     cache,
     generation,
     generation_config,
+    generation_continuous,
+    generation_logits,
+    generation_mixin,
     generation_outputs,
     generation_primitives,
+    generation_stopping,
     paged_attention_cache,
 )
 
 
 CACHE_SOURCE = transformers.cache_utils
-GENERATION_SOURCES = {
-    "transformers.generation": transformers.generation,
-    "transformers.generation.configuration_utils": importlib.import_module(
-        "transformers.generation.configuration_utils"
-    ),
-    "transformers.generation.logits_process": importlib.import_module("transformers.generation.logits_process"),
-    "transformers.generation.utils": importlib.import_module("transformers.generation.utils"),
-}
 
 PACKAGE_OWNED_GENERATION_CONFIG = (
     "CompileConfig",
@@ -67,11 +63,6 @@ _PACKAGE_GENERATION_CONFIG_NAMES = frozenset({
     "WatermarkingConfig",
 })
 
-_FRAMEWORK_GENERATION_SEAM_NAMES = frozenset({
-    "GenerationMixin",
-})
-
-
 @pytest.mark.parametrize("name", generation.__all__)
 def test_generation_exports_are_package_owned_or_framework_seams(name):
     if name in generation_primitives.__all__:
@@ -79,6 +70,15 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
         return
     if name in generation_outputs.__all__:
         assert getattr(generation, name) is getattr(generation_outputs, name)
+        return
+    if name in generation_logits.__all__:
+        assert getattr(generation, name) is getattr(generation_logits, name)
+        return
+    if name in generation_stopping.__all__:
+        assert getattr(generation, name) is getattr(generation_stopping, name)
+        return
+    if name == "ContinuousMixin":
+        assert generation.ContinuousMixin is generation_continuous.ContinuousMixin
         return
     if name == "ContinuousBatchingConfig":
         assert generation.ContinuousBatchingConfig is not generation_config.ContinuousBatchingConfig
@@ -93,14 +93,8 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
     if name == "PagedAttentionCache":
         assert generation.PagedAttentionCache is paged_attention_cache.PagedAttentionCache
         return
-    if name in _FRAMEWORK_GENERATION_SEAM_NAMES:
-        expected = None
-        for module in GENERATION_SOURCES.values():
-            if hasattr(module, name):
-                expected = getattr(module, name)
-                break
-        assert expected is not None, name
-        assert getattr(generation, name) is expected
+    if name == "GenerationMixin":
+        assert generation.GenerationMixin is generation_mixin.GenerationMixin
         return
     raise AssertionError(f"unclassified generation export: {name}")
 
@@ -116,8 +110,13 @@ def test_paged_attention_cache_is_package_owned_and_framework_compatible():
     assert isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttentionCache)
 
 
-def test_generation_mixin_is_the_one_generation_builds_caches_with():
-    assert generation.GenerationMixin is transformers.generation.GenerationMixin
+def test_generation_mixin_is_package_owned_and_framework_compatible():
+    from transformers.generation import GenerationMixin as FrameworkGenerationMixin
+
+    assert generation.GenerationMixin is generation_mixin.GenerationMixin
+    assert generation.GenerationMixin is not FrameworkGenerationMixin
+    assert issubclass(FrameworkGenerationMixin, generation.GenerationMixin)
+    assert isinstance(FrameworkGenerationMixin(), generation.GenerationMixin)
     # The mixin's cache factory must produce an instance our seam's Cache accepts.
     assert issubclass(cache.DynamicCache, cache.Cache)
     assert isinstance(transformers.cache_utils.DynamicCache(), cache.DynamicCache)
@@ -161,10 +160,15 @@ def test_no_port_imports_the_framework_cache_or_generation_directly():
         capture_output=True,
         text=True,
     )
+    allowed = {
+        "gptqmodel/models/ports/runtime/cache.py",
+        "gptqmodel/models/ports/runtime/generation.py",
+        "gptqmodel/models/ports/runtime/generation_continuous.py",
+    }
     offenders = [
         line
         for line in result.stdout.splitlines()
-        if "models/ports/runtime/cache.py" not in line and "models/ports/runtime/generation.py" not in line
+        if line not in allowed
     ]
     assert not offenders, offenders
 
