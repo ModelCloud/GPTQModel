@@ -9,6 +9,7 @@ import json
 
 import pytest
 import torch
+from native_parity_naming import load_oracle_state
 from PIL import Image
 from torch.nn import functional as F
 
@@ -111,7 +112,7 @@ def _vision_oracle(weights, images):
             y = y * w[p + ".norm.weight"][:, None, None] + w[p + ".norm.bias"][:, None, None]
             batch, channels, height, width = y.shape
             y = y.flatten(2).transpose(1, 2)
-            packed = F.linear(y, w[p + ".token_mixer.qkv.weight"])
+            packed = F.linear(y, w[p + ".token_mixer.fused_qkv.weight"])
             q, k, v = packed.reshape(batch, -1, 3, channels // 32, 32).permute(2, 0, 3, 1, 4)
             probs = (torch.einsum("bhnd,bhmd->bhnm", q, k) / 32 ** 0.5).softmax(-1)
             y = torch.einsum("bhnm,bhmd->bhnd", probs, v).transpose(1, 2).reshape(batch, -1, channels)
@@ -151,18 +152,18 @@ def _decoder_oracle(weights, config, embeddings, mask, positions):
     for index in range(config.num_hidden_layers):
         p = f"model.layers.{index}"
         y = norm(x, p + ".input_layernorm")
-        q = linear(y, p + ".self_attn.q_proj").reshape(batch, length, heads, dim).transpose(1, 2)
+        q = linear(y, p + ".self_attn.q").reshape(batch, length, heads, dim).transpose(1, 2)
         k, v = [linear(y, p + ".self_attn." + name).reshape(batch, length, kv_heads, dim).transpose(1, 2)
-                for name in ("k_proj", "v_proj")]
+                for name in ("k", "v")]
         q, k = rotate(q), rotate(k).repeat_interleave(heads // kv_heads, 1)
         v = v.repeat_interleave(heads // kv_heads, 1)
         scores = ((q @ k.transpose(-1, -2)) / dim ** 0.5).masked_fill(~allowed, -torch.inf)
         # Pad queries are not compared; finite fill mirrors eager attention.
         scores = scores.nan_to_num(neginf=torch.finfo(scores.dtype).min)
         y = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, -1)
-        x = x + linear(y, p + ".self_attn.o_proj")
+        x = x + linear(y, p + ".self_attn.out")
         y = norm(x, p + ".post_attention_layernorm")
-        x = x + linear(F.silu(linear(y, p + ".mlp.gate_proj")) * linear(y, p + ".mlp.up_proj"), p + ".mlp.down_proj")
+        x = x + linear(F.silu(linear(y, p + ".mlp.gate")) * linear(y, p + ".mlp.up"), p + ".mlp.down")
     return linear(norm(x, "model.norm"), "lm_head")
 
 
@@ -190,8 +191,8 @@ def test_image_forward_matches_independent_vision_projector_and_decoder_oracles(
                     projected = F.gelu(projected)
                 p = f"model.mm_projector.{index * 2}"
                 projected = F.linear(projected, weights[p + ".weight"].double(), weights[p + ".bias"].double())
-        embeddings = torch.cat((weights["model.embed_tokens.weight"][ids[:, :1]].double(), projected,
-                                weights["model.embed_tokens.weight"][ids[:, 2:]].double()), 1)
+        embeddings = torch.cat((weights["model.token_embedding.weight"][ids[:, :1]].double(), projected,
+                                weights["model.token_embedding.weight"][ids[:, 2:]].double()), 1)
         positions = torch.arange(embeddings.shape[1])[None]
         expected = _decoder_oracle(weights, model.config, embeddings, torch.ones_like(positions), positions)
         actual = model(ids, images=images, output_hidden_states=True)
@@ -263,7 +264,7 @@ def test_multicrop_multiimage_labels_positions_and_padding_match_explicit_assemb
                     rows = torch.cat((rows, model.model.image_newline[None, None].expand(2, 1, -1)), 1)
                 merged = torch.cat((features[0], rows.flatten(0, 1)))
             expected_features.append(merged)
-        e = model.model.embed_tokens.weight
+        e = model.model.token_embedding.weight
         expected_rows = [torch.cat((e[4:5], expected_features[0], e[8:9], expected_features[1], e[9:10])),
                          torch.cat((e[4:5], expected_features[2], e[9:10]))]
         for row, expected in enumerate(expected_rows):
@@ -360,8 +361,10 @@ def test_text_only_forward_agrees_with_native_qwen2_and_dummy_image_row_consumpt
     from transformers import Qwen2Config, Qwen2ForCausalLM
     model = _model("clip")
     native = Qwen2ForCausalLM(Qwen2Config(**model.config.to_dict())).eval()
-    native.load_state_dict({k: v for k, v in model.state_dict().items()
-                            if not k.startswith(("model.vision_tower.", "model.mm_projector."))}, strict=True)
+    load_oracle_state(native, {
+        k: v for k, v in model.state_dict().items()
+        if not k.startswith(("model.vision_tower.", "model.mm_projector."))
+    })
     ids = torch.tensor([[4, 8, 11]])
     with torch.inference_mode():
         torch.testing.assert_close(model(ids).logits, native(ids).logits)
@@ -509,15 +512,15 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
     assert expected_length in lengths, "Calibration must expand -200 into actual image features"
     names = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected_names = {f"model.layers.{index}.{name}" for index in range(2) for name in
-                      ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                       "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")}
+                      ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                       "mlp.gate", "mlp.up", "mlp.down")}
     assert names == expected_names
     # Scale search ran on image-expanded calibration for every decoder layer
-    # (the tiny config is GQA, so v_proj -> o_proj is width-ineligible).
+    # (the tiny config is GQA, so v -> out is width-ineligible).
     assert applied == 2 * [
-        ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-        ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-        ("mlp.up_proj", ("mlp.down_proj",)),
+        ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("mlp.up", ("mlp.down",)),
     ]
     with torch.inference_mode():
         expected = wrapper.model(**batch, use_cache=False).logits

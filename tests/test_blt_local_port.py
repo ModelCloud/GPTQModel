@@ -5,10 +5,14 @@ import json
 
 import pytest
 import torch
+from native_parity_naming import align_state, load_oracle_state
 from transformers import BltConfig as ReferenceConfig
 from transformers import BltForCausalLM as Reference
 
 from gptqmodel.models.ports.blt import BltConfig, BltForCausalLM
+
+
+_BLT_ALIASES = {"q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out"}
 
 
 def tiny():
@@ -42,7 +46,7 @@ def test_explicit_and_entropy_patched_logits(patches):
     torch.manual_seed(19)
     reference = Reference(ReferenceConfig(**tiny())).eval()
     port = BltForCausalLM(BltConfig(**tiny())).eval()
-    port.load_state_dict(reference.state_dict(), strict=True)
+    load_oracle_state(port, reference.state_dict(), aliases=_BLT_ALIASES)
     ids = torch.tensor([[7, 9, 2, 11, 4, 19, 22, 5]])
     with torch.inference_mode():
         expected = reference(ids, patch_lengths=patches, use_cache=False).logits
@@ -61,7 +65,7 @@ def test_masked_batched_byte_sequences_cross_attention_and_generation():
     torch.manual_seed(53)
     ref = Reference(ReferenceConfig(**attrs)).eval()
     port = BltForCausalLM(BltConfig(**attrs)).eval()
-    port.load_state_dict(ref.state_dict(), strict=True)
+    load_oracle_state(port, ref.state_dict(), aliases=_BLT_ALIASES)
     ids = torch.tensor([[1, 17, 9, 4, 18, 7, 11, 2], [1, 7, 4, 19, 3, 11, 5, 7]])
     valid = torch.tensor([[1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 0, 0, 0]])
     patches = torch.tensor([[1, 3, 4], [1, 6, 1]])
@@ -79,10 +83,17 @@ def test_published_one_billion_parameter_checkpoint_header():
     config = BltConfig(encoder_config={"intermediate_size": 2816})
     with torch.device("meta"):
         model = BltForCausalLM(config)
-    inventory = sorted((name, list(weight.shape)) for name, weight in model.state_dict().items())
+        reference = Reference(ReferenceConfig(encoder_config={"intermediate_size": 2816}))
+    inventory = sorted((name, list(weight.shape)) for name, weight in reference.state_dict().items())
     assert len(inventory) == 510
     fingerprint = hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest()
     assert fingerprint == "dcf11022a57166fc51e7f364d2e6a077c1a96c84c47172e8516b3f79d122c507"
+    pairs, missing, unexpected = align_state(
+        reference.state_dict(), model.state_dict(), aliases=_BLT_ALIASES
+    )
+    assert not missing and not unexpected
+    for source, target in pairs.items():
+        assert tuple(reference.state_dict()[source].shape) == tuple(model.state_dict()[target].shape)
 
 
 def test_entropy_boundaries_for_mixed_rows_and_patch_length_cap():

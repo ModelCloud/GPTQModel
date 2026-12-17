@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 import torch
+from native_parity_naming import canonical_state_dict
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.models.definitions.differential import BitNetQModel, DiffLlamaQModel
@@ -15,7 +16,7 @@ def test_decoder_projected_logits_and_cached_continuation(tmp_path, key, definit
     oracle = AutoModelForCausalLM.from_config(config, attn_implementation=implementation).eval()
     oracle.save_pretrained(tmp_path)
     local = definition.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
-    assert set(local.state_dict()) == set(oracle.state_dict())
+    assert canonical_state_dict(local).keys() == canonical_state_dict(oracle).keys()
     prompt = torch.tensor([[1, 6, 4, 3, 2], [0, 0, 4, 7, 1]])
     mask = prompt.ne(0).long()
     with torch.inference_mode():

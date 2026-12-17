@@ -4,6 +4,7 @@ import json
 
 import pytest
 import torch
+from native_parity_naming import align_state
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.models.auto import MODEL_MAP
@@ -42,9 +43,10 @@ def test_release_defaults_and_cached_generation_from_saved_weights(family, tmp_p
     model = loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
     assert model.config.model_type == family
     assert type(model).__module__.startswith("gptqmodel.models.ports.")
-    assert model.state_dict().keys() == oracle.state_dict().keys()
-    for key, tensor in oracle.state_dict().items():
-        torch.testing.assert_close(model.state_dict()[key], tensor, rtol=0, atol=0)
+    pairs, missing, unexpected = align_state(oracle.state_dict(), model.state_dict())
+    assert not missing and not unexpected
+    for source, target in pairs.items():
+        torch.testing.assert_close(model.state_dict()[target], oracle.state_dict()[source], rtol=0, atol=0)
     tokens = torch.tensor([[5, 7, 3, 9]])
     with torch.inference_mode():
         reference = oracle(tokens).logits

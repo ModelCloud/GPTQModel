@@ -7,6 +7,7 @@ from copy import deepcopy
 
 import pytest
 import torch
+from native_parity_naming import canonical_state_dict, load_oracle_state
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
@@ -143,8 +144,8 @@ def test_vendored_port_matches_transformers_oracle(layer_types, implementation):
     oracle = NativeExaone4ForCausalLM._from_config(
         NativeExaone4Config(**config.to_dict()), attn_implementation=implementation
     ).eval()
-    assert set(model.state_dict()) == set(oracle.state_dict())
-    oracle.load_state_dict(model.state_dict())
+    assert canonical_state_dict(model).keys() == canonical_state_dict(oracle).keys()
+    load_oracle_state(oracle, model.state_dict())
     ids = torch.tensor([[1, 7, 11, 13, 19, 23, 29]])
     assert torch.equal(model(ids, use_cache=False).logits, oracle(ids, use_cache=False).logits)
     assert torch.equal(

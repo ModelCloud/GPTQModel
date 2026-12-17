@@ -305,9 +305,9 @@ def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, b
                             dtype=torch.float16, attn_implementation="eager")
     expected_names = {f"model.language_model.layers.{i}.{name}" for i in range(3)
                       for name in (["conv.in_proj", "conv.out_proj"] if i == 0 else
-                                   [f"self_attn.{p}_proj" for p in ("q", "k", "v", "o")])}
-    expected_names.update(f"model.language_model.layers.{i}.mlp.w{p}"
-                          for i in range(3) for p in (1, 2, 3))
+                                   [f"self_attn.{p}" for p in ("q", "k", "v", "out")])}
+    expected_names.update(f"model.language_model.layers.{i}.mlp.{name}"
+                          for i in range(3) for name in ("gate", "up", "down"))
     # AWQ folds its scales into the input norms and the compensated gate.
     folded = {f"model.language_model.layers.{i}.{name}" for i in range(3)
               for name in ("operator_norm", "ffn_norm", "self_attn.g_proj")}
