@@ -104,6 +104,10 @@ _PROVIDERS = {
     "dpr": ("legacy_dpr", "DPRQuestionEncoderTokenizer", "vocab.txt"),
     "fsmt": ("legacy_fsmt", "FSMTTokenizer", "vocab-src.json"),
     "led": ("legacy_led", "LEDTokenizer", "vocab.json"),
+    "lasr_ctc": ("legacy_lasr", "LasrTokenizer", "spiece.model"),
+    "lasr_encoder": ("legacy_lasr", "LasrTokenizer", "spiece.model"),
+    "layoutxlm": ("legacy_layoutxlm", "LayoutXLMTokenizer", "sentencepiece.bpe.model"),
+    "lxmert": ("legacy_lxmert", "LxmertTokenizer", "vocab.txt"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -144,6 +148,9 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_mluke",
     "legacy_dpr",
     "legacy_led",
+    "legacy_lasr",
+    "legacy_layoutxlm",
+    "legacy_lxmert",
 })
 
 
