@@ -941,7 +941,7 @@ def from_pretrained(
     variant = kwargs.pop("variant", None)
     kwargs.pop("adapter_kwargs", None)
     kwargs.pop("adapter_name", None)
-    kwargs.pop("generation_config", None)
+    generation_config = kwargs.pop("generation_config", None)
     gguf_file = kwargs.pop("gguf_file", None)
     distributed_config = kwargs.pop("distributed_config", None)
     device_mesh = kwargs.pop("device_mesh", None)
@@ -1082,6 +1082,16 @@ def from_pretrained(
     loading_info = _finalize_model_loading(model, load_config, loading_info)
     model.eval()
     model.use_kernels = False
+
+    if model.can_generate() and hasattr(model, "adjust_generation_fn") and gguf_file is None:
+        model.adjust_generation_fn(
+            generation_config,
+            False,
+            False,
+            pretrained_model_name_or_path,
+            **download_kwargs,
+            trust_remote_code=False,
+        )
 
     if hf_quantizer is not None:
         model.hf_quantizer = hf_quantizer

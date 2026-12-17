@@ -99,10 +99,10 @@ def _source_oracle(model, tokens):
         return x / (x.square().mean(-1, keepdim=True) + eps).sqrt() * w[name + ".weight"]
 
     def mlp(x, name):
-        g, v = linear(x, name + ".gate_proj"), linear(x, name + ".up_proj")
+        g, v = linear(x, name + ".gate"), linear(x, name + ".up")
         g = c.activation_situ_beta * (g / c.activation_situ_beta).tanh() * g.sigmoid()
         v = c.activation_situ_linear_beta * (v / c.activation_situ_linear_beta).tanh()
-        return linear(g * v, name + ".down_proj")
+        return linear(g * v, name + ".down")
 
     def route(stream, name):
         n = c.raon_mhc_streams
@@ -127,7 +127,7 @@ def _source_oracle(model, tokens):
         return pre, post, (1 - gamma) * eye + gamma * chart
 
     b, t = tokens.shape
-    streams = F.embedding(tokens, w["model.embed_tokens.weight"]).unsqueeze(2).expand(-1, -1, c.raon_mhc_streams, -1)
+    streams = F.embedding(tokens, w["model.token_embedding.weight"]).unsqueeze(2).expand(-1, -1, c.raon_mhc_streams, -1)
     for idx in range(c.num_hidden_layers):
         p = f"model.layers.{idx}"
         for site, norm_name in [("self_attn", "input_layernorm"), ("mlp", "post_attention_layernorm")]:
@@ -138,9 +138,9 @@ def _source_oracle(model, tokens):
                     out = mlp(x, p + ".mlp")
                 else:
                     mp = p + ".moe"
-                    scores = linear(x, mp + ".gate").sigmoid()
+                    scores = linear(x, mp + ".router").sigmoid()
                     top = (
-                        (scores + w[mp + ".gate.e_score_correction_bias"])
+                        (scores + w[mp + ".router.e_score_correction_bias"])
                         .topk(c.num_experts_per_token, dim=-1)
                         .indices
                     )
@@ -172,13 +172,13 @@ def _source_oracle(model, tokens):
                 context = (scores.softmax(-1) @ v).transpose(1, 2).reshape(b, t, -1)
                 if c.mla_use_output_gate:
                     context *= linear(x, ap + ".g_proj").sigmoid()
-                out = linear(context, ap + ".o_proj")
+                out = linear(context, ap + ".out")
             else:
                 ap = p + ".self_attn"
                 h, d = c.rda_num_heads, c.rda_head_dim
 
                 def conv(name):
-                    raw = linear(x, ap + "." + name + "_proj").transpose(1, 2)
+                    raw = linear(x, ap + "." + name).transpose(1, 2)
                     padded = F.pad(raw, (c.rda_conv_kernel_size - 1, 0))
                     weight = w[ap + "." + name + "_conv1d.weight"]
                     value = sum(
@@ -210,7 +210,7 @@ def _source_oracle(model, tokens):
                     outputs.append((state * q[:, ti].unsqueeze(-2)).sum(-1))
                 output = norm(torch.stack(outputs, 1), ap + ".o_norm", c.rms_norm_eps)
                 output *= linear(x, ap + ".g_proj").reshape(b, t, h, d).sigmoid()
-                out = linear(output.flatten(2), ap + ".o_proj")
+                out = linear(output.flatten(2), ap + ".out")
             streams = mix @ streams + post[..., None] * out.unsqueeze(2)
     hidden = norm(streams.mean(2), "model.norm", c.rms_norm_eps)
     return linear(hidden, "lm_head")
@@ -663,9 +663,16 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
             captured.append(args[0].detach().clone())
 
     handle = wrapped.model.model.layers[0].register_forward_pre_hook(capture)
+    # Layers are quantized in order, so later MoE layers see the quantized
+    # output of earlier layers. Cover every routed expert under fallback=None.
+    calibration = [
+        ids,
+        torch.tensor([[0, 8, 16, 24, 32, 40, 48, 56]]),
+        torch.tensor([[7, 15, 23, 31, 39, 47, 55, 63]]),
+    ]
     wrapped.quantize(
         CalibrationConfig(
-            dataset=[{"input_ids": ids, "attention_mask": torch.ones_like(ids)}],
+            dataset=[{"input_ids": row, "attention_mask": torch.ones_like(row)} for row in calibration],
             concat_size=None,
             min_length=1,
             batch_size=1,
@@ -674,7 +681,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
     )
     handle.remove()
     torch.testing.assert_close(
-        captured[0], F.embedding(ids, model.model.embed_tokens.weight).unsqueeze(2).expand(-1, -1, 4, -1)
+        captured[0], F.embedding(ids, model.model.token_embedding.weight).unsqueeze(2).expand(-1, -1, 4, -1)
     )
     assert cfg.fallback is None
     packed = {name for name, module in wrapped.model.named_modules() if isinstance(module, AwqTorchLinear)}
@@ -833,9 +840,8 @@ def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, 
 
 @pytest.mark.parametrize("layout", ["hybrid", "rda", "mla"])
 def test_cache_is_native_cache_and_incremental_greedy_matches_full_forward(layout):
-    from transformers.cache_utils import Cache
-
     from gptqmodel.models.ports.raon1_mini.modeling_raon1_mini import Raon1MiniDynamicCache
+    from gptqmodel.models.ports.runtime import Cache
 
     model = _model(layout=layout)
     ids = torch.tensor([[1, 7, 5, 9]])
