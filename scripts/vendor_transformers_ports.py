@@ -805,6 +805,14 @@ TASK_TABLES = {
     "FEATURE_EXTRACTOR": ("feature_extraction_auto", "FEATURE_EXTRACTOR_MAPPING_NAMES"),
 }
 
+RUNTIME_TOKENIZER_MODULE = "gptqmodel.models.ports.runtime.tokenization"
+FRAMEWORK_TOKENIZER_MODULES = frozenset({
+    "transformers.tokenization_utils_tokenizers",
+    "transformers.tokenization_utils_base",
+    "transformers.tokenization_utils",
+    "transformers.tokenization_python",
+})
+
 
 def _table(module, name):
     from importlib import import_module
