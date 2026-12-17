@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Wheel metadata must not require Transformers at runtime.
+
+Transformers is the test/parity oracle (``requirements/test.txt``), not a
+runtime dependency. The published metadata of both the main ``GPTQModel``
+wheel and the standalone ``gptqmodel-torch`` wheel must therefore contain no
+``Requires-Dist`` entry for it.
+"""
+
+import tomllib
+from pathlib import Path
+
+from packaging.markers import Marker
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
+
+REPO = Path(__file__).resolve().parents[1]
+MAIN_CONFIG = REPO / "pyproject.toml"
+STANDALONE_CONFIG = REPO / "scripts" / "standalone-wheel.toml"
+MAIN_REQUIREMENTS = REPO / "requirements.txt"
+TEST_REQUIREMENTS = REPO / "requirements" / "test.txt"
+UNIT_TEST_WORKFLOW = REPO / ".github" / "workflows" / "unit_tests_reusable.yml"
+
+
+def _requirements_from_file(path: Path) -> list[str]:
+    return [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def _requires_dist(config_path: Path) -> list[str]:
+    """Reconstruct the wheel's ``Requires-Dist`` entries from a build config."""
+
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    project = config["project"]
+    entries = list(project.get("dependencies", ()))
+    dynamic = config.get("tool", {}).get("setuptools", {}).get("dynamic", {})
+    dynamic_dependencies = dynamic.get("dependencies")
+    if dynamic_dependencies is not None:
+        for relative_path in dynamic_dependencies["file"]:
+            entries.extend(_requirements_from_file(config_path.parent / relative_path))
+    for extra, requirements in project.get("optional-dependencies", {}).items():
+        extra_marker = f'extra == "{extra}"'
+        for raw in requirements:
+            requirement = Requirement(raw)
+            if requirement.marker is None:
+                requirement.marker = Marker(extra_marker)
+            else:
+                requirement.marker = Marker(f"({requirement.marker}) and {extra_marker}")
+            entries.append(str(requirement))
+    return entries
+
+
+def test_wheel_metadata_does_not_require_transformers():
+    for config_path in (MAIN_CONFIG, STANDALONE_CONFIG):
+        entries = _requires_dist(config_path)
+        assert entries, f"{config_path.relative_to(REPO)} declares no requirements"
+        offenders = [entry for entry in entries if "transformers" in entry.lower()]
+        assert not offenders, (
+            f"{config_path.relative_to(REPO)} Requires-Dist mentions transformers: {offenders}"
+        )
+
+
+def test_transformers_is_test_only_and_wired_into_unit_tests():
+    runtime_names = {
+        canonicalize_name(Requirement(line).name)
+        for line in _requirements_from_file(MAIN_REQUIREMENTS)
+    }
+    assert "transformers" not in runtime_names
+
+    test_requirements = [Requirement(line) for line in _requirements_from_file(TEST_REQUIREMENTS)]
+    transformers = [
+        requirement
+        for requirement in test_requirements
+        if canonicalize_name(requirement.name) == "transformers"
+    ]
+    assert len(transformers) == 1, transformers
+    assert str(transformers[0].specifier) == ">=5.26.0", transformers[0]
+    assert transformers[0].marker is None
+
+    workflow = UNIT_TEST_WORKFLOW.read_text(encoding="utf-8")
+    install_lines = [
+        line.strip()
+        for line in workflow.splitlines()
+        if not line.lstrip().startswith("#")
+        and "uv pip install" in line
+        and "-r requirements.txt" in line
+    ]
+    assert install_lines, "unit-test workflow does not install requirements.txt"
+    assert any("-r requirements/test.txt" in line for line in install_lines), (
+        "unit-test workflow must install requirements/test.txt alongside requirements.txt"
+    )
