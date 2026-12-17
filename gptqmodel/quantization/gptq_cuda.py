@@ -59,7 +59,8 @@ def gptq_block_update(
 
     ``code_lo``/``code_hi`` are the optional inclusive integer code range per
     ``(group, row)`` that keeps each reconstruction inside the destination
-    dtype's finite range. Passing both as ``None`` keeps the natural
+    dtype's finite range. Their rows must be contiguous; each bound may use
+    its own outer stride. Passing both as ``None`` keeps the natural
     ``[0, maxq]`` grid exactly as before.
     """
 

@@ -211,6 +211,85 @@ def test_cuda_block_preserves_nan_quantization():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize(
+    "lo_stride,hi_stride",
+    [
+        (4, 4),
+        (4, 8),
+        (8, 4),
+        (8, 12),
+        (12, 8),
+    ],
+)
+def test_cuda_block_update_uses_each_code_bound_stride(lo_stride, hi_stride):
+    """Padded code-bound views must be read with their own outer strides."""
+
+    from gptqmodel.quantization import gptq_cuda
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    rows, groups, maxq = 4, 2, 15
+    code_lo = torch.tensor(
+        [[1.0, 2.0, 3.0, 4.0], [3.0, 4.0, 5.0, 6.0]], device=device
+    )
+    code_hi = torch.tensor(
+        [[7.0, 8.0, 9.0, 10.0], [9.0, 10.0, 11.0, 12.0]], device=device
+    )
+    capacity = (groups - 1) * max(lo_stride, hi_stride) + rows
+
+    def padded_view(values, stride):
+        # Backing storage covers both the real stride and the other bound's
+        # stride so the pre-fix kernel reads the sentinel padding, not OOB.
+        backing = torch.full((capacity,), 15.0, device=device)
+        view = torch.as_strided(backing, values.shape, (stride, 1))
+        view.copy_(values)
+        return view
+
+    lo_view = padded_view(code_lo, lo_stride)
+    hi_view = padded_view(code_hi, hi_stride)
+    assert lo_view.stride() == (lo_stride, 1)
+    assert hi_view.stride() == (hi_stride, 1)
+
+    work = torch.zeros((rows, 128), device=device)
+    work[:, 0] = -100.0
+    work[:, 1] = 100.0
+    work[:, 64] = -100.0
+    work[:, 65] = 100.0
+    scale = torch.ones((groups, rows), device=device)
+    zero = torch.zeros_like(scale)
+    column_group = torch.arange(128, device=device, dtype=torch.int32) // 64
+    quantized = torch.empty_like(work)
+    errors = torch.empty_like(work)
+    losses = torch.empty_like(work)
+
+    gptq_cuda.gptq_block_update(
+        work.clone(),
+        torch.eye(128, device=device),
+        scale,
+        zero,
+        column_group,
+        lo_view,
+        hi_view,
+        quantized,
+        errors,
+        losses,
+        maxq,
+    )
+
+    expected = work.clone()
+    for group in range(groups):
+        columns = slice(group * 64, (group + 1) * 64)
+        expected[:, columns] = torch.clamp(
+            work[:, columns],
+            min=code_lo[group].unsqueeze(1),
+            max=code_hi[group].unsqueeze(1),
+        )
+    torch.testing.assert_close(quantized, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize("rows", [0, 2])
 def test_cuda_block_empty_rows_is_noop(rows):
     from gptqmodel.quantization import gptq_cuda
