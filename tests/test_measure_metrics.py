@@ -369,6 +369,45 @@ def test_pooled_rmse_sums_leave_the_inputs_untouched():
     assert torch.equal(reference, before)
 
 
+@pytest.mark.parametrize("value", [1.0, 1e20, 1e-24], ids=["unit", "large", "tiny"])
+def test_logit_rmse_preserves_extreme_finite_fp32_errors(value):
+    reference = torch.tensor([[[0.0, value]]], dtype=torch.float32)
+    candidate = torch.zeros_like(reference)
+    expected = abs(float(reference[0, 0, 1])) / math.sqrt(2)
+
+    assert logit_rmse(reference, candidate) == pytest.approx(expected, rel=1e-6)
+    assert logit_rmse(reference, candidate, normalize=True) == pytest.approx(1.0)
+
+    squared_error, squared_reference, count = logit_rmse_sums(
+        reference, candidate, normalize=True
+    )
+    assert count == 2
+    assert math.isfinite(squared_error)
+    assert math.isfinite(squared_reference)
+    assert squared_error > 0
+    assert squared_error == pytest.approx(squared_reference, rel=1e-6)
+
+
+def test_logit_rmse_sums_chunking_matches_the_fp64_oracle(monkeypatch):
+    monkeypatch.setattr(metrics_module, "_RMSE_FP64_CHUNK_ELEMENTS", 4)
+    reference = _logits(batch=2, sequence=5, vocab=7, seed=21).transpose(0, 1)
+    candidate = _logits(batch=5, sequence=2, vocab=7, seed=22)
+    assert not reference.is_contiguous()
+
+    reference_fp64 = reference.to(torch.float64)
+    candidate_fp64 = candidate.to(torch.float64)
+    expected_error = float(((reference_fp64 - candidate_fp64) ** 2).sum())
+    expected_reference = float((reference_fp64 ** 2).sum())
+
+    squared_error, squared_reference, count = logit_rmse_sums(
+        reference, candidate, normalize=True
+    )
+
+    assert count == reference.numel()
+    assert squared_error == pytest.approx(expected_error, rel=1e-12)
+    assert squared_reference == pytest.approx(expected_reference, rel=1e-12)
+
+
 def test_a_constant_shift_is_invisible_to_topk_but_not_to_rmse():
     reference = _logits(seed=6)
     shifted = reference + 5.0

@@ -20,7 +20,7 @@ returning ``NaN`` or ``inf``.
 """
 
 import math
-from typing import Optional, Tuple
+from typing import Iterator, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -340,6 +340,43 @@ def topk_overlap_sum(
     return float(per_position.sum()), int(per_position.numel())
 
 
+#: Elements per FP64 temporary while accumulating squared logit errors. A
+#: bounded chunk keeps the widened difference and square independent of the
+#: full logit tensor size.
+_RMSE_FP64_CHUNK_ELEMENTS = 1 << 18
+
+
+def _logit_rmse_chunks(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+) -> Iterator[Tuple[torch.Tensor, torch.Tensor]]:
+    """Yield matching slices of at most the RMSE FP64 chunk budget."""
+
+    batch, sequence, vocab = reference_logits.shape
+    vocab_step = min(max(1, vocab), _RMSE_FP64_CHUNK_ELEMENTS)
+    rows_per_chunk = max(1, _RMSE_FP64_CHUNK_ELEMENTS // vocab_step)
+    sequence_step = min(sequence, rows_per_chunk)
+    batch_step = max(1, rows_per_chunk // sequence_step)
+    for batch_start in range(0, batch, batch_step):
+        batch_end = min(batch_start + batch_step, batch)
+        for sequence_start in range(0, sequence, sequence_step):
+            sequence_end = min(sequence_start + sequence_step, sequence)
+            for vocab_start in range(0, vocab, vocab_step):
+                vocab_end = min(vocab_start + vocab_step, vocab)
+                yield (
+                    reference_logits[
+                        batch_start:batch_end,
+                        sequence_start:sequence_end,
+                        vocab_start:vocab_end,
+                    ],
+                    candidate_logits[
+                        batch_start:batch_end,
+                        sequence_start:sequence_end,
+                        vocab_start:vocab_end,
+                    ],
+                )
+
+
 def logit_rmse_sums(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
@@ -353,6 +390,10 @@ def logit_rmse_sums(
     weight a short final batch as heavily as a full one. ``squared reference``
     is zero unless ``normalize`` is set, so the reference RMS is only
     materialised when it is actually needed.
+
+    Squared sums are accumulated in FP64 over bounded chunks. Squaring finite
+    FP32 logits in FP32 can overflow a large error to infinity or underflow a
+    small nonzero error to zero; every finite FP32 square fits in FP64.
     """
 
     _require_logits(reference_logits, "reference_logits")
@@ -363,13 +404,20 @@ def logit_rmse_sums(
             f"{tuple(candidate_logits.shape)}"
         )
 
-    # `.float()` returns the input itself when it is already float32, so never
-    # subtract in place here: the caller still owns `reference_logits`.
-    reference = reference_logits.float()
-    squared_reference = float(reference.pow(2).sum()) if normalize else 0.0
-    difference = reference - candidate_logits.float()
-    squared_error = float(difference.pow(2).sum())
-    return squared_error, squared_reference, int(difference.numel())
+    squared_error = 0.0
+    squared_reference = 0.0
+    count = int(reference_logits.numel())
+    for reference_chunk, candidate_chunk in _logit_rmse_chunks(
+        reference_logits, candidate_logits
+    ):
+        # Widen before subtracting and squaring. Never mutate the caller's
+        # tensors: a view cast returns a new tensor.
+        reference = reference_chunk.to(torch.float64)
+        if normalize:
+            squared_reference += float((reference * reference).sum())
+        difference = reference - candidate_chunk.to(torch.float64)
+        squared_error += float((difference * difference).sum())
+    return squared_error, squared_reference, count
 
 
 def logit_rmse(
