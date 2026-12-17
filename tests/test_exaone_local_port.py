@@ -184,21 +184,21 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
 
 @torch.no_grad()
 def test_application_registered_attention_backend(monkeypatch):
-    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS as masks
-    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS as backends
+    from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, ALL_MASK_ATTENTION_FUNCTIONS
 
-    # Keep the application's registration local to this test.
-    for registry in (backends, masks):
-        monkeypatch.setattr(type(registry), "_global_mapping", registry._global_mapping.copy())
     calls = []
 
     def custom_sdpa(*args, **kwargs):
         calls.append(1)
-        return backends["sdpa"](*args, **kwargs)
+        return ALL_ATTENTION_FUNCTIONS["sdpa"](*args, **kwargs)
 
     name = "exaone_test_sdpa"
-    backends.register(name, custom_sdpa)
-    masks.register(name, masks["sdpa"])
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, name, custom_sdpa)
+    monkeypatch.setitem(
+        ALL_MASK_ATTENTION_FUNCTIONS._global_mapping,
+        name,
+        ALL_MASK_ATTENTION_FUNCTIONS["sdpa"],
+    )
     tokens = torch.tensor([[1, 3, 7, 8, 9]])
     expected = tiny_model(attn_implementation="sdpa")(tokens, use_cache=False).logits
     model = tiny_model(attn_implementation=name)
@@ -373,7 +373,9 @@ def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, 
     with monkeypatch.context() as patch:
         handles = []
         if failure_site == "loss":
-            patch.setattr(model, "_loss_function", fail_after_write, raising=False)
+            from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
+
+            patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", fail_after_write)
         elif failure_site == "encoding":
             from gptqmodel.models.ports.runtime import CausalLMOutputWithPast
             patch.setattr(CausalLMOutputWithPast, "to_tuple", fail_after_write)

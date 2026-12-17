@@ -49,7 +49,13 @@ def _rollback_cache_on_error(forward):
         if not isinstance(cache, Cache) or inputs is None:
             return forward(self, *args, **kwargs)
         layers = list(cache.layers)
-        if getattr(cache, "offloading", False) or any(type(layer) not in (DynamicLayer, StaticLayer) for layer in layers):
+        # The cache compatibility metaclass accepts framework layers by class
+        # name; reject subclasses whose in-place rollback this helper cannot restore.
+        if getattr(cache, "offloading", False) or any(
+            not isinstance(layer, (DynamicLayer, StaticLayer))
+            or type(layer).__name__ not in ("DynamicLayer", "StaticLayer")
+            for layer in layers
+        ):
             raise ValueError("EXAONE supports non-offloaded DynamicCache and StaticCache layers only")
         snapshots = []
         for layer in layers:
