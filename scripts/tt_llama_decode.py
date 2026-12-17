@@ -78,7 +78,7 @@ def _eos(config):
 
 
 def cmd_generate(args):
-    from transformers import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.checkpoint)
     prompts = args.prompt or ["What is the capital of France?"]
@@ -184,7 +184,7 @@ def _passkey_prompt(tok, ctx, key, depth, filler):
 
 
 def cmd_passkey(args):
-    from transformers import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.checkpoint)
     if args.filler:

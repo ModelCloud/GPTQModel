@@ -121,7 +121,7 @@ def _import_symbol(dotted: str) -> Any:
 def _signature(obj: Any) -> inspect.Signature | None:
     try:
         return inspect.signature(obj, eval_str=True)
-    except (TypeError, ValueError):
+    except (NameError, TypeError, ValueError):
         pass
     try:
         return inspect.signature(obj)

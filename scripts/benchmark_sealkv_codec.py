@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline SealKV codec ablation on captured Qwen3 activations.
 
-Requires torch and transformers. Run from the checkout root. The probe uses
-the repository's Torch codec and measures FP64 attention on fixed activations.
-It does not execute GPT-QModel generation or native packed attention.
+Requires torch. Run from the checkout root. The probe uses the repository's
+Torch codec and measures FP64 attention on fixed activations. It does not
+execute GPT-QModel generation or native packed attention.
 """
 
 import argparse
@@ -42,11 +42,12 @@ def load_codec():
 
 
 def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_text=None, all_head_layers=()):
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-    from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
+    from gptqmodel.models.ports.native.auto import NativeForCausalLM
+    from gptqmodel_torch.nn import apply_rotary_pos_emb
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=revision, local_files_only=local_only)
-    model = AutoModelForCausalLM.from_pretrained(
+    model = NativeForCausalLM.from_pretrained(
         MODEL, revision=revision, local_files_only=local_only, dtype=torch.bfloat16,
     ).eval()
     captured = {}
@@ -54,9 +55,9 @@ def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_te
     def capture(module, args, kwargs, head):
         hidden = kwargs["hidden_states"] if "hidden_states" in kwargs else args[0]
         shape = (*hidden.shape[:-1], -1, module.head_dim)
-        q = module.q_norm(module.q_proj(hidden).view(shape)).transpose(1, 2)
-        k = module.k_norm(module.k_proj(hidden).view(shape)).transpose(1, 2)
-        v = module.v_proj(hidden).view(shape).transpose(1, 2)
+        q = module.q_norm(module.q(hidden).view(shape)).transpose(1, 2)
+        k = module.k_norm(module.k(hidden).view(shape)).transpose(1, 2)
+        v = module.v(hidden).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *kwargs["position_embeddings"])
         group = module.num_key_value_groups
         for index in range(k.shape[1]) if head is None else (head,):

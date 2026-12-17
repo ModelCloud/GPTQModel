@@ -10,6 +10,9 @@ tester in the Transformers checkout's ``tests/models/<family>``, writes
 ``tests/fixtures/ports/native_parity/<family>.json`` (config + model class
 names) and ``<family>.safetensors`` (the exact tester inputs). The parity test
 rebuilds the native and vendored models from these files only.
+
+Requires the Transformers 5.26 package and checkout on ``PYTHONPATH``; this is
+development tooling, not a runtime path.
 """
 
 import importlib
@@ -20,6 +23,7 @@ import unittest
 from pathlib import Path
 
 import torch
+
 from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 

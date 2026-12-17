@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# Requires Transformers: this benchmark loads the reference Llama model and
+# resolves its Hugging Face module paths through Transformers.
 
 from __future__ import annotations
 
@@ -129,7 +131,7 @@ def _capture_module_inputs(
 ) -> dict[str, torch.Tensor]:
     module_names_set = set(module_names)
     captured: dict[str, list[torch.Tensor]] = {name: [] for name in module_names}
-    captured_rows = {name: 0 for name in module_names}
+    captured_rows = dict.fromkeys(module_names, 0)
     hooks = []
 
     def make_hook(name: str):

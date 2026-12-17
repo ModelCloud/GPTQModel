@@ -326,10 +326,10 @@ def _single_case_main(args: argparse.Namespace) -> int:
     import torch
     from model_test import BACKEND
     from test_qwen3_5_moe import TestQwen3_5Moe
-    from transformers.utils import is_flash_attn_2_available
 
     from gptqmodel import DEBUG_ON, CalibrationConfig, GPTQModel
     from gptqmodel.looper.module_looper import StopMainLoop
+    from gptqmodel.models.ports.runtime import is_flash_attn_2_available
     from gptqmodel.quantization.config import VramStrategy
     from gptqmodel.utils.torch import torch_empty_cache
 

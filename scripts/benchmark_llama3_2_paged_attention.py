@@ -31,18 +31,16 @@ os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 import torch
 from tabulate import tabulate
-from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.utils.torch import torch_empty_cache
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TESTS_MODELS_DIR = REPO_ROOT / "tests" / "models"
 if str(TESTS_MODELS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_MODELS_DIR))
-
-from test_llama3_2 import TestLlama3_2  # noqa: E402
 
 
 DEFAULT_PROMPT = (
@@ -183,6 +181,8 @@ def cleanup_cuda() -> None:
 
 
 def quantize_once(artifact_dir: Path) -> None:
+    from test_llama3_2 import TestLlama3_2
+
     test = TestLlama3_2(methodName="test_llama3_2")
     test.PIN_CUDA_DEVICE = 0
     test.SAVE_PATH = str(artifact_dir)
@@ -209,10 +209,19 @@ def load_quantized_model(artifact_dir: Path, attn_implementation: str):
         str(artifact_dir),
         trust_remote_code=False,
         backend=BACKEND.MARLIN,
-        device_map={"": "cuda:0"},
+        device="cuda:0",
         attn_implementation=attn_implementation,
     )
     return model, model.tokenizer
+
+
+def _artifact_model_id(artifact_dir: Path) -> str:
+    try:
+        config = json.loads((artifact_dir / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return str(artifact_dir)
+    model_id = config.get("_name_or_path")
+    return model_id if isinstance(model_id, str) and model_id else str(artifact_dir)
 
 
 def build_shared_prefix(decoder, target_tokens: int) -> str:
@@ -1237,7 +1246,7 @@ def main() -> int:
             "physical_gpu_index": physical_gpu_index,
             "logical_gpu_index": logical_gpu_index,
             "gpu_name": gpu_name,
-            "model_id": TestLlama3_2.NATIVE_MODEL_ID,
+            "model_id": _artifact_model_id(artifact_dir),
             "scenario": args.scenario,
             "batch_sizes": batch_sizes,
             "prompts_by_batch": prompts_by_batch,
@@ -1286,7 +1295,7 @@ def main() -> int:
         "physical_gpu_index": physical_gpu_index,
         "logical_gpu_index": logical_gpu_index,
         "gpu_name": gpu_name,
-        "model_id": TestLlama3_2.NATIVE_MODEL_ID,
+        "model_id": _artifact_model_id(artifact_dir),
         "scenario": args.scenario,
         "stream_request_count": args.stream_request_count,
         "stream_arrival_ms": args.stream_arrival_ms,

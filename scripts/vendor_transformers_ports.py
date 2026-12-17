@@ -15,6 +15,9 @@ generator output), and commit the file together with its patch and native/MANIFE
 Without --refresh, existing family directories are kept. ``--all`` means every vendored family
 directory already present under <repo_root>.
 
+Requires Transformers 5.26 to be installed (the generator imports its auto
+mapping tables).
+
 Copies configuration/modeling/processing/... modules verbatim, rewrites framework
 imports (`from ...x` -> `from transformers.x`), keeps sibling-family relative imports
 (`from ..other.x` resolves to ports/native/other), and routes `..auto` to a

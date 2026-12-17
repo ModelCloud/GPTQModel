@@ -160,14 +160,16 @@ def main(argv: list) -> int:
     os.environ.setdefault("USE_TORCH_XLA", "0")
 
     import torch
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
+    from gptqmodel import GPTQModel
+    from gptqmodel.models.ports.native.auto import AutoConfig
     from gptqmodel.utils.tt_blockfloat_quant import (
         build_blockfloat_model,
         quantize_model_blockfloat,
         resolve_blockfloat_dtype,
         save_blockfloat_model,
     )
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     # 'auto' follows the source checkpoint's declared precision, like
     # from_pretrained and the CUDA/ROCm GPTQ path. Loading a bf16 model as
@@ -177,7 +179,7 @@ def main(argv: list) -> int:
         args.dtype, AutoConfig.from_pretrained(args.model)
     )
     tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype)
+    model = GPTQModel.load(args.model, device="cpu", dtype=dtype).model
     print(f"[Q] source dtype: {dtype}", flush=True)
 
     if args.calibration is not None:

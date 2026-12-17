@@ -34,7 +34,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
-from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.measure import (
@@ -51,6 +50,7 @@ from gptqmodel.quantization.config import (
     NVFP4Config,
     RTNConfig,
 )
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 WIKITEXT_ID = "Salesforce/wikitext"

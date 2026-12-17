@@ -34,10 +34,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 import torch.nn as nn
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from gptqmodel import GPTQModel
 from gptqmodel.quantization.nvfp4 import gptq_nvfp4_quantize
 from gptqmodel.utils.dataset_loader import load_dataset
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 _LAYER_PATTERN = pcre.compile(r"(?:^|\.)layers\.(\d+)\.")
@@ -245,8 +246,7 @@ def main() -> int:
 
     print(f"Loading tokenizer/model from {args.model}", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_pretrained(args.model)
-    model.to(device)
+    model = GPTQModel.load(args.model, device=device).model
     model.eval()
     model.config.use_cache = False
 

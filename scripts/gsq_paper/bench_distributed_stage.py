@@ -20,6 +20,7 @@ The default is 64 documents, microbatch 2, sequence 4096, BF16, and the complete
 Without --model, weights and activations are synthetic; this is a geometry
 benchmark, not a model quality evaluation. --model reads a local safetensors
 checkpoint's one decoder layer without loading/saving the rest of the model.
+Layer construction uses Transformers' Llama decoder classes.
 No model or activation artifacts are written. Cached targets include the full
 teacher block and the fixed attention residual; their construction is reported
 separately. --cached-targets none reruns the full teacher and student block.
@@ -54,9 +55,11 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from gptqmodel.quantization import gsq_training as stage
+
 
 REFERENCE_REVISION = '03fc16484c369e3127225615d5e03e8d3a6043e3'
 

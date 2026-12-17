@@ -178,12 +178,14 @@ def run_eval(
     os.environ.setdefault("USE_TORCH_XLA", "0")
 
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    from gptqmodel import GPTQModel
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(model_id)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float32)
+    model = GPTQModel.load(model_id, device="cpu", dtype=torch.float32).model
 
     restored = 0
     checkpoint_source = None

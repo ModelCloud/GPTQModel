@@ -252,10 +252,9 @@ def _timed(device: torch.device, fn) -> tuple[float, Any]:
 
 
 def run(args: argparse.Namespace) -> int:
-    from transformers import AutoTokenizer
-
     from gptqmodel import CalibrationConfig, GPTQModel
     from gptqmodel.utils.backend import BACKEND
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     device = torch.device(args.device)
     torch.cuda.set_device(device)

@@ -17,10 +17,10 @@ import statistics
 import time
 
 import torch
-from transformers import AutoTokenizer
 
 from gptqmodel import GPTQModel
 from gptqmodel.quantization import RTNConfig, SINQConfig
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 def parse_args() -> argparse.Namespace:

@@ -30,7 +30,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 from datashoal.hf_compat import load_dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.looper.twla_processor import apply_ila_amp
@@ -42,6 +41,7 @@ from gptqmodel.quantization.config import (
     TWLAConfig,
 )
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -199,8 +199,9 @@ def _write_activation_checkpoint(
 
     import shutil
 
+    from gptqmodel.utils.safe import safetensors_load_file as load_file
+    from gptqmodel.utils.safe import safetensors_save_file as save_file
     from gptqmodel.weight_loader import safe_open
-    from gptqmodel.utils.safe import safetensors_load_file as load_file, safetensors_save_file as save_file
 
     dest.mkdir(parents=True, exist_ok=True)
     rewritten = {"model.safetensors", "quantize_config.json", "config.json"}
@@ -250,7 +251,7 @@ def _derive_activation_row(
         raise FileNotFoundError(f"{name} needs the `twla-a16` checkpoint at {base}")
     updates = {}
     if name == "twla-a4":
-        bits = {module: 4 for module in _checkpoint_activation_bits(base)}
+        bits = dict.fromkeys(_checkpoint_activation_bits(base), 4)
         updates["act_bits"] = 4
     elif name == "twla-a4mp":
         cfg = _build_config(name, args)
@@ -400,14 +401,14 @@ def main() -> None:
     rows = []
     for name in [item.strip() for item in args.configs.split(",") if item.strip()]:
         if name == "dense":
-            model = AutoModelForCausalLM.from_pretrained(
+            dense = GPTQModel.load(
                 args.model,
-                torch_dtype=torch.float16,
-                device_map={"": args.device},
+                device=args.device,
+                dtype=torch.float16,
                 local_files_only=args.local_files_only,
-            ).eval()
-            ppl = _perplexity(model, eval_tokens, args.device, args.eval_seq_len)
-            del model
+            )
+            ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)
+            del dense
             gc.collect()
             torch.cuda.empty_cache()
             row = {"config": name, "ppl": ppl}

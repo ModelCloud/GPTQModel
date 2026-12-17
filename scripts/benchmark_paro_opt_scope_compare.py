@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# Requires Transformers: the official PARO comparison loads its reference
+# Llama model through Transformers and relies on its module layout.
 
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import torch.nn.functional as F
 from tabulate import tabulate
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OFFICIAL_REPO = Path("/root/official_paro")
 if str(OFFICIAL_REPO) not in sys.path:
@@ -27,8 +30,16 @@ if str(OFFICIAL_REPO) not in sys.path:
 
 from paro.optim.qlinear import PseudoQuantizedLinear
 from paro.optim.rotation import transform_to_kernel_data
-from paro.optim.train import get_random_rotation_pairs, optimize_module as official_optimize_module
-from paro.optim.util import catch_first_layer_input, get_blocks, get_calib_dataset, get_named_linears, move_embed, set_module_by_name
+from paro.optim.train import get_random_rotation_pairs
+from paro.optim.train import optimize_module as official_optimize_module
+from paro.optim.util import (
+    catch_first_layer_input,
+    get_blocks,
+    get_calib_dataset,
+    get_named_linears,
+    move_embed,
+    set_module_by_name,
+)
 
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.named_module import NamedModule
@@ -270,7 +281,6 @@ def _benchmark_local_module(
 ) -> BenchRow:
     layer = copy.deepcopy(base_layer).to(dtype=dtype)
     all_inputs = train_input_batches + val_input_batches
-    all_outputs = train_output_batches + val_output_batches
     processor = _build_processor(
         opt_scope="module",
         kwargs=kwargs,
@@ -458,16 +468,16 @@ def _benchmark_official_layer(
     ):
         optim_params = []
         for new_module in named_pseudo_modules.values():
-            new_module.set_optim_enabled(**{name: True for name in step_params})
+            new_module.set_optim_enabled(**dict.fromkeys(step_params, True))
             for param_name, lr in step_params.items():
                 optim_params.append(
-                    dict(
-                        params=new_module.get_optim_params(param_name),
-                        lr=lr,
-                        weight_decay=0.01,
-                        betas=(0.9, 0.95),
-                        eps=1e-10,
-                    )
+                    {
+                        "params": new_module.get_optim_params(param_name),
+                        "lr": lr,
+                        "weight_decay": 0.01,
+                        "betas": (0.9, 0.95),
+                        "eps": 1e-10,
+                    }
                 )
 
         official_optimize_module(

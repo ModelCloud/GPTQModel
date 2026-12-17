@@ -133,7 +133,7 @@ class UtilSampler:
 
 
 def _fixture(model_dir: str):
-    from transformers import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(model_dir)
     texts = [

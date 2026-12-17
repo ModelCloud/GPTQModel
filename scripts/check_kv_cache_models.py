@@ -22,10 +22,12 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
-from transformers import AutoConfig  # noqa: E402
-
 from gptqmodel.models.auto import SUPPORTED_MODELS  # noqa: E402
+from gptqmodel.models.ports.native.auto import AutoConfig  # noqa: E402
 from gptqmodel.utils.kv_cache import estimate_kv_cache  # noqa: E402
+
+
+_CONFIG_TYPE_ALIASES = {"gpt-sw3": "gpt2"}
 
 
 def classify() -> list[dict]:
@@ -33,7 +35,7 @@ def classify() -> list[dict]:
     for model_type in sorted(SUPPORTED_MODELS):
         row = {"model_type": model_type}
         try:
-            config = AutoConfig.for_model(model_type)
+            config = AutoConfig.for_model(_CONFIG_TYPE_ALIASES.get(model_type, model_type))
         except Exception as exc:
             row.update(status="unmapped", reason=f"{type(exc).__name__}")
             rows.append(row)

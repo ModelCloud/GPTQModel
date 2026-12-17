@@ -1490,8 +1490,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         )
 
     def turboquant_cache() -> bool:
-        from transformers import LlamaConfig
-
+        from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
         from gptqmodel.utils.turboquant import TurboQuantConfig, make_turboquant_cache
 
         config = LlamaConfig(

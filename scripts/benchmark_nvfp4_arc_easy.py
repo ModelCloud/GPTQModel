@@ -27,25 +27,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from gptqmodel.utils.dataset_loader import load_dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import GPTQModel
-
-
-def _has_quantization_config(path: Path) -> bool:
-    try:
-        payload = json.loads((path / "config.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(payload.get("quantization_config"), dict)
+from gptqmodel.utils.dataset_loader import load_dataset
+from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
 
 def _load_model(path: str, device: torch.device):
-    local = Path(path)
-    if local.is_dir() and _has_quantization_config(local):
-        return GPTQModel.load(path, device=device, dtype=torch.float16).model
-    return AutoModelForCausalLM.from_pretrained(path, dtype=torch.float16).eval().to(device)
+    return GPTQModel.load(path, device=device, dtype=torch.float16).model.eval()
 
 
 @torch.inference_mode()
