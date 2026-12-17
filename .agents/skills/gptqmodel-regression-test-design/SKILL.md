@@ -353,6 +353,13 @@ A read from an unused stage can leave the numerical result unchanged. If the
 device is unavailable, record the static reasoning and identify the pending
 native test separately.
 
+When a Python decoder accepts negative axes and forwards them to a native op
+that accepts only non-negative axes, normalize against the logical output rank
+before dispatch. Test each negative axis against its positive equivalent with
+non-uniform scales so the axis changes the result, and keep an out-of-range
+control that still fails. Scalar or full-shape scales that ignore the axis do
+not exercise normalization.
+
 #### Audit the whole entry point, not only the validator
 
 When you change a native entry point, take responsibility for the whole function.
