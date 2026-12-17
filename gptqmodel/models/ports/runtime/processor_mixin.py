@@ -134,6 +134,13 @@ class _ProcessorCompatMeta(type):
 
 
 def _is_framework_class_instance(value, name: str) -> bool:
+    """Recognize stock framework mixins that have no package compat metaclass.
+
+    Tokenizers are handled by ``PreTrainedTokenizerBase``'s metaclass, but the
+    audio-tokenizer, feature-extractor and image/video-processor bases are
+    plain package classes, so external callers may still pass framework
+    instances of them into package processors.
+    """
     return any(
         base.__name__ == name and base.__module__.startswith("transformers.")
         for base in type(value).__mro__
@@ -153,11 +160,10 @@ def _is_audio_tokenizer(value) -> bool:
 def _is_tokenizer(value) -> bool:
     from .tokenization import PreTrainedTokenizerBase
 
-    return (
-        isinstance(value, PreTrainedTokenizerBase)
-        or _is_framework_class_instance(value, "PreTrainedTokenizerBase")
-        or _is_framework_class_instance(value, "MistralCommonBackend")
-    )
+    # ``PreTrainedTokenizerBase``'s compatibility metaclass already accepts
+    # stock framework tokenizers (including ``MistralCommonBackend``, which
+    # subclasses the framework base), so no separate name scan is needed.
+    return isinstance(value, PreTrainedTokenizerBase)
 
 
 def _is_feature_extractor(value) -> bool:
