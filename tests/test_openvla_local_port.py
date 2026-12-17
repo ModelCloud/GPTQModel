@@ -177,17 +177,17 @@ def _llama_equations(model, embeddings, padding):
     for i in range(c.num_hidden_layers):
         p = f"model.layers.{i}."
         hidden = norm(x, p + "input_layernorm")
-        q = linear(hidden, p + "self_attn.q_proj").reshape(batch, length, heads, dim).transpose(1, 2)
-        k = linear(hidden, p + "self_attn.k_proj").reshape(batch, length, kv, dim).transpose(1, 2)
-        v = linear(hidden, p + "self_attn.v_proj").reshape(batch, length, kv, dim).transpose(1, 2)
+        q = linear(hidden, p + "self_attn.q").reshape(batch, length, heads, dim).transpose(1, 2)
+        k = linear(hidden, p + "self_attn.k").reshape(batch, length, kv, dim).transpose(1, 2)
+        v = linear(hidden, p + "self_attn.v").reshape(batch, length, kv, dim).transpose(1, 2)
         k = rotate(k).repeat_interleave(heads // kv, dim=1)
         v = v.repeat_interleave(heads // kv, dim=1)
         scores = ((rotate(q) @ k.transpose(-1, -2)) / (dim ** 0.5)).masked_fill(~allowed, -torch.inf)
         attention = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, width)
-        x = x + linear(attention, p + "self_attn.o_proj")
+        x = x + linear(attention, p + "self_attn.out")
         hidden = norm(x, p + "post_attention_layernorm")
-        hidden = F.silu(linear(hidden, p + "mlp.gate_proj")) * linear(hidden, p + "mlp.up_proj")
-        x = x + linear(hidden, p + "mlp.down_proj")
+        hidden = F.silu(linear(hidden, p + "mlp.gate")) * linear(hidden, p + "mlp.up")
+        x = x + linear(hidden, p + "mlp.down")
     return linear(norm(x, "model.norm"), "lm_head")
 
 
@@ -558,9 +558,9 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
                       text_config={"vocab_size": 32064, "qk_layernorm": phi})
     original.save_pretrained(source)
     _write_assets(source, original.config)
-    linears = {"self_attn." + name + "_proj" for name in ("q", "k", "v")}
-    linears |= {"self_attn.dense", "mlp.fc1", "mlp.fc2"} if phi else {
-        "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+    linears = {"self_attn." + name for name in ("q", "k", "v", "out")}
+    linears |= {"mlp.up", "mlp.down"} if phi else {
+        "mlp.gate", "mlp.up", "mlp.down",
     }
     expected_paths = {f"language_model.model.layers.{i}.{name}" for i in range(2) for name in linears}
     # AWQ folds its activation scales into the Llama/Mistral pre-norm gains.
@@ -597,11 +597,11 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
                     if name in linears}
     awq_sources = [get_op_name(awq_layer, node["prev_op"])
                    for node in wrapper.awq_get_modules_for_scaling(awq_layer, awq_features, {})]
-    # Phi's parallel norm and GELU leave only `v_proj -> dense`; GQA (two KV
-    # heads) narrows it below `dense`'s input, so the processor drops it and
+    # Phi's parallel norm and GELU leave only `v -> out`; GQA (two KV
+    # heads) narrows it below `out`'s input, so the processor drops it and
     # Phi takes the plain AWQ path.
-    assert awq_sources == (["self_attn.v_proj"] if phi else [
-        "input_layernorm", "self_attn.v_proj", "post_attention_layernorm", "mlp.up_proj",
+    assert awq_sources == (["self_attn.v"] if phi else [
+        "input_layernorm", "self_attn.v", "post_attention_layernorm", "mlp.up",
     ])
     wrapper.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),

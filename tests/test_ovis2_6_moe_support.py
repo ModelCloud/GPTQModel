@@ -26,13 +26,13 @@ def test_ovis2_6_moe_module_tree_expands_qwen3_moe_paths():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    assert "self_attn.q_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
     assert "self_attn.q_norm" not in flat_modules
     assert "self_attn.k_norm" not in flat_modules
     assert "mlp.gate" not in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.2.down_proj" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.2.down" in flat_modules
     assert Ovis2_6_MoeQModel.defuser_module_paths == ("llm",)
 
 
