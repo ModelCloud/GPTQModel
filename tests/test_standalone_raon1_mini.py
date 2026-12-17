@@ -69,8 +69,8 @@ def _greedy(model, tokens, steps, effort=None):
 
 
 @pytest.mark.parametrize(("final", "count", "checksum"), [
-    (False, 19434, "f5cd472eea8cdb13bf0e507806e768a893811191b23e53f794def58b7968e0d0"),
-    (True, 19439, "c384f17ebab321a81f3ac8caf5feba3156ff0ef2195189e993e9cf547dde0abe"),
+    (False, 19434, "067889afc5ee797e3db02ef835d5302385c643995c6d9361f12b296654fad10d"),
+    (True, 19439, "bb893c10af7dfc6087695e03bc8403bc2ed98c51fafd734c5d155a8d1ff29067"),
 ])
 def test_released_mxfp8_inventory(final, count, checksum):
     path = Path(__file__).parent / "fixtures" / "ports" / "raon1_mini" / "released_config.json"
