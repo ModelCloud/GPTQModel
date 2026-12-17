@@ -46,6 +46,7 @@ from gptqmodel_torch.inkling2_layers import (
 )
 
 from ..model_entry import TypedPreTrainedModel
+from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..runtime import (
     BaseModelOutputWithPooling,
     Cache,
@@ -160,6 +161,15 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
         load_config = replace(
             load_config,
             weight_mapping=[*mapping, *(load_config.weight_mapping or ())],
+        )
+        # The root mapping already carries the text-decoder renames, so adding
+        # the scoped submodule copy would apply them twice.
+        load_config = canonical_checkpoint_load_config(
+            model,
+            state_dict,
+            checkpoint_files,
+            load_config,
+            include_scoped_submodules=False,
         )
         return PreTrainedModel._load_pretrained_model(
             model, state_dict, checkpoint_files, load_config, expected_keys,
