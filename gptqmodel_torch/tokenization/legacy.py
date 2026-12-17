@@ -90,6 +90,9 @@ _PROVIDERS = {
     "videoprism": ("legacy_videoprism", "VideoPrismTokenizer", "spiece.model"),
     "speech_to_text": ("legacy_speech2text", "Speech2TextTokenizer", "vocab.json"),
     "tapas": ("legacy_tapas", "TapasTokenizer", "vocab.txt"),
+    "luke": ("legacy_luke", "LukeTokenizer", "vocab.json"),
+    "mluke": ("legacy_mluke", "MLukeTokenizer", "sentencepiece.bpe.model"),
+    "mgp-str": ("legacy_mgp_str", "MgpstrTokenizer", "vocab.json"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -126,6 +129,8 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_barthez",
     "legacy_udop",
     "legacy_videoprism",
+    "legacy_luke",
+    "legacy_mluke",
 })
 
 
