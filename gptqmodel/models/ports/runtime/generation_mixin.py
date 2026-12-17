@@ -55,6 +55,7 @@ from .cache import (
 from .configuration import get_head_shapes
 from .decorators import deprecate_kwarg
 from .distributed_parallel import get_kv_heads_per_rank
+from .framework_compat import FrameworkCompat, FrameworkCompatMeta
 from .generation_candidate import (
     AssistantVocabTranslatorCache,
     AssistedCandidateGenerator,
@@ -150,28 +151,6 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
-
-_FRAMEWORK_GENERATION_MIXIN_MODULE = "transformers.generation.utils"
-
-
-def _is_framework_generation_mixin_class(candidate, package_cls) -> bool:
-    for base in candidate.__mro__:
-        if base.__name__ == package_cls.__name__ and base.__module__ == _FRAMEWORK_GENERATION_MIXIN_MODULE:
-            return True
-    return False
-
-
-class _GenerationMixinCompatMeta(type):
-    """Accept framework GenerationMixin instances/classes in package checks."""
-
-    def __instancecheck__(cls, instance):
-        return super().__instancecheck__(instance) or _is_framework_generation_mixin_class(type(instance), cls)
-
-    def __subclasscheck__(cls, subclass):
-        return super().__subclasscheck__(subclass) or _is_framework_generation_mixin_class(subclass, cls)
-
-
-
 
 # Variable names used to hold the cache at generation time
 DEPRECATED_CACHE_NAMES = [
@@ -376,7 +355,7 @@ class DeferredStopCheck(StopCheck):
         return steps_to_undo
 
 
-class GenerationMixin(ContinuousMixin, metaclass=_GenerationMixinCompatMeta):
+class GenerationMixin(FrameworkCompat, ContinuousMixin, metaclass=FrameworkCompatMeta):
     """
     A class containing all functions for auto-regressive text generation, to be used as a mixin in model classes.
     Inheriting from this class causes the model to have special generation-related behavior, such as loading a
@@ -404,6 +383,8 @@ class GenerationMixin(ContinuousMixin, metaclass=_GenerationMixinCompatMeta):
 
     To learn more about decoding strategies refer to the [text generation strategies guide](../generation_strategies).
     """
+
+    __framework_module__ = "transformers.generation.utils"
 
     # Should be overwritten by models that can generate non-text output
     output_modalities = ("text",)

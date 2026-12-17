@@ -198,7 +198,8 @@ Modeling code imports framework primitives from
 | `runtime.moe_kernels` | optional fused MoE kernel bridges (`deepgemm_bf16_experts_forward`, `sonicmoe_experts_forward`) loaded from Kernel Hub on first use |
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
-| `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; its compatibility metaclass accepts framework `PagedAttentionCache` instances in package `isinstance` checks |
+| `runtime.framework_compat` | shared bridge for package-owned classes with framework counterparts: `FrameworkCompatMeta` accepts framework classes and instances in package `isinstance`/`issubclass` checks, and `FrameworkCompat` exposes an already-loaded framework counterpart through `__class__` without importing Transformers |
+| `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; uses `runtime.framework_compat` so framework and package `PagedAttentionCache` instances interoperate in both directions |
 | `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), `ContinuousMixin` (re-exported from `runtime.continuous_batching`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
 | `runtime.generation_continuous` | compatibility re-export of the package-owned `ContinuousMixin` from `runtime.continuous_batching.continuous_api`; no framework import |
 | `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
@@ -283,11 +284,16 @@ re-exported through `runtime.generation_primitives`, `runtime.generation` and
 The package-owned KV-cache classes in `runtime.cache` use a compatibility
 metaclass and a `__class__` adapter so framework cache instances satisfy
 package `isinstance`/`issubclass` checks and package cache instances satisfy
-framework checks. Package `GenerationMixin` uses the same compatibility
-contract for framework `GenerationMixin` classes. Copying a framework class
-without such an adapter would split class identity and silently reject one
-side's cache; any future shared-object copy needs an equivalent contract before
-it is made package-owned.
+framework checks. `runtime.framework_compat` provides the same contract for
+`PagedAttentionCache` and `GenerationMixin`: `FrameworkCompatMeta` recognizes
+the framework class by module and name, while `FrameworkCompat` returns the
+loaded framework counterpart from `__class__` without importing Transformers.
+Model subclasses keep their own class identity, so framework checks against a
+model instance's `GenerationMixin` base are not part of the contract; the
+framework never tests `isinstance(model, GenerationMixin)`. Copying a
+framework class without such an adapter would split class identity and
+silently reject one side's object; any future shared-object copy needs an
+equivalent contract before it is made package-owned.
 
 `ProcessorMixin` and `OmniModalProcessorMixin` are package-owned in
 `runtime.processor_mixin` (re-exported by `runtime.processing`). Their

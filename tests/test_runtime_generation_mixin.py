@@ -80,6 +80,29 @@ def test_generation_mixin_is_package_owned_and_framework_compatible():
     assert generation.GenerationMixin is not framework_mixin
     assert issubclass(framework_mixin, generation.GenerationMixin)
     assert isinstance(framework_mixin(), generation.GenerationMixin)
+    # Package instances satisfy framework checks without importing Transformers.
+    assert isinstance(generation.GenerationMixin(), framework_mixin)
+
+
+def test_framework_compat_preserves_subclass_identity():
+    class _Model(generation.GenerationMixin):
+        pass
+
+    model = _Model()
+    assert model.__class__ is _Model
+    assert isinstance(model, generation.GenerationMixin)
+
+
+def test_framework_compat_without_loaded_framework_module():
+    from gptqmodel.models.ports.runtime.framework_compat import FrameworkCompat, FrameworkCompatMeta
+
+    class PackageOnly(FrameworkCompat, metaclass=FrameworkCompatMeta):
+        __framework_module__ = "gptqmodel._missing_framework_module"
+
+    instance = PackageOnly()
+    assert instance.__class__ is PackageOnly
+    assert isinstance(instance, PackageOnly)
+    assert not isinstance(object(), PackageOnly)
 
 
 @pytest.mark.parametrize(
@@ -90,6 +113,7 @@ def test_generation_mixin_is_package_owned_and_framework_compatible():
         "generation_logits.py",
         "generation_stopping.py",
         "generation_helpers.py",
+        "framework_compat.py",
     ],
 )
 def test_generation_modules_do_not_import_framework_generation(name):
