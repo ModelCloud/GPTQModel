@@ -13,15 +13,6 @@ from typing import Any, Mapping, Optional
 
 import pcre
 import torch
-from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/support probes only
-    CONFIG_MAPPING,
-    AutoConfig,
-    AutoModelForCausalLM,
-)
-from transformers import (
-    GenerationConfig as FrameworkGenerationConfig,
-)
-from transformers.initialization import no_init_weights
 
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
@@ -50,7 +41,7 @@ from .hub import cached_file
 
 
 __all__ = [
-    "no_init_weights",
+    "no_init_weights",  # noqa: F822 - resolved lazily by module __getattr__
     "suspend_hf_weight_init",
     "assert_loaded_model_state",
     "get_hf_config_dtype",
@@ -247,6 +238,8 @@ def _install_init_suspension():
     entered for the whole outermost scope: re-entering it per caller is what
     makes overlapping entries lose the originals.
     """
+
+    from transformers.initialization import no_init_weights
 
     no_init = no_init_weights()
     no_init.__enter__()
@@ -578,6 +571,8 @@ def normalize_model_id_or_path_for_hf_gguf(
 
 
 def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+    from transformers import AutoConfig, AutoModelForCausalLM
+
     # Qwen-Drive's top-level config is registered by the optional official
     # package, so it must be imported before Transformers first sees config.json.
     ensure_qwen_drive_registered(model_id_or_path)
@@ -685,6 +680,8 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     trust_remote_code = resolve_trust_remote_code(
         model_id_or_path, trust_remote_code=trust_remote_code, **config_selection_kwargs
     )
+    from transformers import AutoConfig
+
     return AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code, **kwargs)
 
 
@@ -735,6 +732,8 @@ def has_native_transformers_model_support(model_id_or_path, loader, **config_loa
 
     if isinstance(loader, LocalModelLoader):
         return True
+    from transformers import AutoConfig
+
     try:
         config = AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
         return type(config) in loader._model_mapping
@@ -770,6 +769,8 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     # instantiates the config (importing that family's module) and registered
     # types such as ``nougat``/``gemma4_assistant`` fail construction with
     # default kwargs, so it cannot answer this membership question.
+    from transformers import CONFIG_MAPPING
+
     return str(model_type) in CONFIG_MAPPING
 
 
@@ -1462,6 +1463,11 @@ def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool
 # TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.from_config()
 def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
     if model.can_generate():
+        try:
+            from transformers import GenerationConfig as FrameworkGenerationConfig
+        except ImportError:
+            FrameworkGenerationConfig = None
+
         # Specialized generation implementations (for example DiffusionGemma)
         # attach a GenerationConfig subclass with structured, model-specific
         # fields. Reconstructing it as the generic GenerationConfig destroys
@@ -1689,3 +1695,12 @@ def build_shell_model(
         )
 
     return shell
+
+
+def __getattr__(name):
+    if name == "no_init_weights":
+        from transformers.initialization import no_init_weights
+
+        globals()[name] = no_init_weights
+        return no_init_weights
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

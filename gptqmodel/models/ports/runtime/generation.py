@@ -18,9 +18,12 @@ framework continuous batching still accepts it. The paged-attention cache is
 package-owned in :mod:`runtime.paged_attention_cache`.
 """
 
-from transformers.generation import (
-    ContinuousBatchingConfig as _FrameworkContinuousBatchingConfig,
-)
+try:
+    from transformers.generation import (
+        ContinuousBatchingConfig as _FrameworkContinuousBatchingConfig,
+    )
+except ImportError:
+    _FrameworkContinuousBatchingConfig = None
 
 from .generation_config import (
     CompileConfig,
@@ -98,8 +101,15 @@ from .generation_stopping import (
 from .paged_attention_cache import PagedAttentionCache
 
 
-class ContinuousBatchingConfig(_PackageContinuousBatchingConfig, _FrameworkContinuousBatchingConfig):
-    """Package-owned continuous-batching config with framework isinstance compatibility."""
+if _FrameworkContinuousBatchingConfig is not None:
+
+    class ContinuousBatchingConfig(_PackageContinuousBatchingConfig, _FrameworkContinuousBatchingConfig):
+        """Package-owned continuous-batching config with framework isinstance compatibility."""
+
+else:
+
+    class ContinuousBatchingConfig(_PackageContinuousBatchingConfig):
+        """Package-owned continuous-batching config (framework not installed)."""
 
 
 __all__ = [
