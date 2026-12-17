@@ -300,6 +300,79 @@ def test_embedding_row_decode_matrix_covers_declared_support():
     }
 
 
+DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not torch.cuda.is_available(), reason="accelerator required"
+        ),
+    ),
+]
+
+
+def _small_row_decode_embedding(device):
+    module = _pack_embedding(4, FORMAT.GPTQ_V2, vocab=512, dim=128).to(torch.float16)
+    module._triton_dequant_enabled = False
+    module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0
+    return module.to(device)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "invalid_ids",
+    [
+        [0, 2**32, 1],
+        [0, 2**32 + 1, 1],
+        [0, -2**32, 1],
+        [0, -2**32 + 1, 1],
+        [0, 512, 1],
+        [0, -1, 1],
+    ],
+)
+def test_embedding_row_decode_rejects_out_of_range_ids(device, invalid_ids):
+    module = _small_row_decode_embedding(device)
+    reference = module.dequantize_weight()
+
+    dequant_calls = []
+    original = module.dequantize_weight
+    module.dequantize_weight = lambda *args, **kwargs: (
+        dequant_calls.append(1),
+        original(*args, **kwargs),
+    )[1]
+
+    valid_ids = torch.tensor([[0, 1, 511]], dtype=torch.int64, device=device)
+    torch.testing.assert_close(
+        module(valid_ids), F.embedding(valid_ids, reference), rtol=0, atol=0
+    )
+    assert dequant_calls == []
+
+    with pytest.raises(IndexError, match="index out of range in self"):
+        module(torch.tensor(invalid_ids, dtype=torch.int64, device=device))
+    assert dequant_calls == []
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_embedding_rejects_out_of_range_int32_ids(device):
+    module = _small_row_decode_embedding(device)
+    with pytest.raises(IndexError, match="index out of range in self"):
+        module(torch.tensor([0, 512, 1], dtype=torch.int32, device=device))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_embedding_full_table_rejects_out_of_range_int64_ids(device):
+    # More lookups than vocabulary rows selects the whole-table F.embedding
+    # path on CPU; the small table stays below the accelerator row-decode
+    # threshold on CUDA. Both paths must reject IDs that wrap in int32.
+    module = _small_row_decode_embedding(device)
+    module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 1 << 60
+    input_ids = torch.full((513,), 1, dtype=torch.int64, device=device)
+    input_ids[1] = 2**32
+
+    with pytest.raises(IndexError, match="index out of range in self"):
+        module(input_ids)
+
+
 def test_embedding_row_decode_keeps_packed_storage(monkeypatch):
     module = _pack_embedding(
         4, FORMAT.GPTQ_V2, vocab=ROW_DECODE_VOCAB, dim=ROW_DECODE_DIM
