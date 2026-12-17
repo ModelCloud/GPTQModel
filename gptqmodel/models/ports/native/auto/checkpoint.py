@@ -6,8 +6,6 @@ from collections import defaultdict
 from copy import copy
 from dataclasses import replace
 
-import pcre
-
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, native_checkpoint_key_mapping
@@ -190,6 +188,7 @@ def canonical_checkpoint_load_config(model, state_dict, checkpoint_files, load_c
         for key in _checkpoint_keys(state_dict, checkpoint_files)
     }
     names = native_checkpoint_key_mapping(runtime, structural_keys - runtime)
-    conversions.extend(WeightRenaming(f"^{pcre.escape(source)}$", target)
-                       for source, target in sorted(names.items()))
+    # Keep the rename reversible: ``save_pretrained`` swaps the patterns, so
+    # anchored regex spellings would be written back as literal key suffixes.
+    conversions.extend(WeightRenaming(source, target) for source, target in sorted(names.items()))
     return replace(load_config, weight_mapping=conversions)

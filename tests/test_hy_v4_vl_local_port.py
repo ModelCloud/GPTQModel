@@ -191,3 +191,31 @@ def test_bfloat16_checkpoint_preserves_fp32_controls_and_head(tmp_path):
         }
         ids = torch.tensor([[3, 15, 7, 6, 2, 14]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=1.5e-3, rtol=1e-2)
+
+
+@pytest.mark.parametrize("original", ["canonical", "hf_original", "tencent"])
+def test_loaded_checkpoint_saves_and_reloads_without_anchor_leaks(tmp_path, original):
+    with torch.random.fork_rng(), torch.inference_mode():
+        torch.manual_seed(156)
+        reference = ReferenceModel(ReferenceConfig(**tiny_config())).eval()
+        source = tmp_path / "source"
+        reference.save_pretrained(source, save_original_format=original != "canonical")
+        if original == "tencent":
+            file = source / "model.safetensors"
+            raw = {
+                name.replace(".hc_pre.hc_attn_layer.", ".hc_attn_layer.hc_pre.")
+                .replace(".hc_pre.hc_mlp_layer.", ".hc_mlp_layer.hc_pre.")
+                .replace(".hc_head.hc_pre.", ".hc_head."): value
+                for name, value in load_file(file).items()
+            }
+            save_file(raw, file)
+        model = HYV4VLQModel.loader.from_pretrained(source, attn_implementation="eager").eval()
+        saved = tmp_path / "saved"
+        model.save_pretrained(saved)
+        assert not any(name.endswith("$") for name in load_file(saved / "model.safetensors"))
+        reloaded, info = HYV4VLQModel.loader.from_pretrained(
+            saved, output_loading_info=True, attn_implementation="eager"
+        )
+        assert not any(info.values())
+        ids = torch.tensor([[1, 3, 7, 9, 8, 12]])
+        torch.testing.assert_close(reloaded(ids).logits, model(ids).logits, atol=0, rtol=0)
