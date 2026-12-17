@@ -54,8 +54,9 @@ allowed_act_fns = [
     *(_vendored(family, name) for family, name in _VENDORED_FOLD_ACTIVATIONS),
 ]
 
-# The identical Transformers classes (an unsupported model built by
-# Transformers itself) are recognized by class path, without importing them.
+# Stock Transformers modules passed in by external callers are recognized by
+# class path, without importing Transformers. Package-owned ports match the
+# class lists above.
 _TRANSFORMERS_FOLD_NORM_PATHS = frozenset(
     f"transformers.models.{family}.modeling_{family}.{name}" for family, name in _VENDORED_FOLD_NORMS
 )
