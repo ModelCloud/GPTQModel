@@ -210,6 +210,66 @@ def test_cuda_block_preserves_nan_quantization():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("rows", [0, 2])
+def test_cuda_block_empty_rows_is_noop(rows):
+    from gptqmodel.quantization import gptq_cuda
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    work = torch.ones(rows, 128, device=device)
+    hinv = torch.eye(128, device=device)
+    scale = torch.ones(2, rows, device=device)
+    zero = torch.zeros(2, rows, device=device)
+    column_group = torch.arange(128, device=device, dtype=torch.int32) // 64
+    code_lo = torch.zeros_like(scale)
+    code_hi = torch.full_like(scale, 15.0)
+    quantized = torch.empty_like(work)
+    errors = torch.empty_like(work)
+    losses = torch.empty_like(work)
+
+    gptq_cuda.gptq_block_update(
+        work, hinv, scale, zero, column_group, code_lo, code_hi,
+        quantized, errors, losses, 15,
+    )
+    torch.cuda.synchronize(device)
+    assert work.shape == (rows, 128)
+    assert quantized.shape == (rows, 128)
+    if rows == 0:
+        assert work.numel() == 0
+    else:
+        assert torch.isfinite(work).all()
+        assert torch.isfinite(quantized).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_cuda_block_empty_rows_still_validates_arguments():
+    from gptqmodel.quantization import gptq_cuda
+
+    if not gptq_cuda.block_update_available():
+        pytest.skip(gptq_cuda._EXTENSION.last_error_message())
+
+    device = torch.device("cuda:0")
+    empty = torch.empty(0, 128, device=device)
+    hinv = torch.eye(128, device=device)
+    scale = torch.ones(2, 0, device=device)
+    zero = torch.zeros(2, 0, device=device)
+    column_group = torch.arange(128, device=device, dtype=torch.int32) // 64
+    outputs = [torch.empty_like(empty) for _ in range(3)]
+
+    with pytest.raises(RuntimeError, match="code_lo and code_hi must be provided together"):
+        gptq_cuda.gptq_block_update(
+            empty, hinv, scale, zero, column_group, zero, None, *outputs, 15,
+        )
+    with pytest.raises(RuntimeError, match="hinv must be 128 by 128"):
+        gptq_cuda.gptq_block_update(
+            empty, torch.eye(64, device=device), scale, zero, column_group,
+            None, None, *outputs, 15,
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize("ordering", ["desc_act", "act_group_aware"])
 def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering):
     """Injecting the H-gather OOM must not permute W a second time.
