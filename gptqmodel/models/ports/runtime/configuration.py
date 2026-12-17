@@ -34,7 +34,7 @@ from ....utils.hub import cached_file, resolve_revision
 from ....utils.remote_code import custom_object_save
 from .heterogeneity import HeterogeneousConfigMixin
 from .hub_mixin import PushToHubMixin, copy_func, hf_api
-from .import_utils import is_torch_available, transformers_version
+from .import_utils import config_format_version, is_torch_available, transformers_version
 from .logging import get_logger
 from .rope_config import RotaryEmbeddingConfigMixin
 
@@ -1737,7 +1737,7 @@ def get_configuration_file(configuration_files: list[str]) -> str:
 
     # Defaults to FULL_CONFIGURATION_FILE and then try to look at some newer versions.
     configuration_file = CONFIG_NAME
-    installed_version = version.parse(transformers_version())
+    installed_version = version.parse(config_format_version())
     for v in available_versions:
         if version.parse(v) <= installed_version:
             configuration_file = configuration_files_map[v]
