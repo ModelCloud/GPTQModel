@@ -842,6 +842,9 @@ class Quantizer(nn.Module):
         # the checkpoint: they mirror the fitted grid, they are not new state.
         self.register_buffer("code_lo", None, persistent=False)
         self.register_buffer("code_hi", None, persistent=False)
+        # Last ``value_limit`` passed to ``find_params``. A state-dict load
+        # re-derives ``code_lo``/``code_hi`` from the loaded grid with it.
+        self._value_limit = None
         # ``(key, safe_scale, safe_zero)`` for :meth:`_prepared_grid`.
         self._prepared_grid_cache = None
 
@@ -990,6 +993,7 @@ class Quantizer(nn.Module):
         finite range; leave it ``None`` for callers that keep the FP32
         reconstruction.
         """
+        self._value_limit = value_limit
         # A refit rewrites ``scale``/``zero``, and the shrink paths do it in
         # place, so drop the identity-keyed prepared grid here instead of
         # relying on the buffer ids changing.
@@ -1231,13 +1235,40 @@ class Quantizer(nn.Module):
         self._prepared_grid_cache = (key, safe_scale, safe_zero)
         return safe_scale, safe_zero
 
-    def _load_from_state_dict(self, *args, **kwargs):
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
         # A checkpoint copy writes into the existing ``scale``/``zero`` buffers,
         # so their ids do not change and the identity key would keep a stale
         # grid. ``find_params`` also clears the cache, but a load need not be
         # followed by a refit.
         self._prepared_grid_cache = None
-        return super()._load_from_state_dict(*args, **kwargs)
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+        # The bounds mirror the loaded grid; re-derive them instead of keeping
+        # the destination's bounds from its previous weights.
+        self._maxq_value = int(self.maxq)
+        self.code_lo, self.code_hi = _finite_code_bounds(
+            self.scale,
+            self.zero,
+            self._maxq_value,
+            self.requires_groupwise_processing(),
+            self._value_limit,
+        )
 
     # def enabled(self):
     #     return self.maxq > 0
