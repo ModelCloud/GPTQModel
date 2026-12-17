@@ -54,6 +54,14 @@ _PROVIDERS = {
     "myt5": ("legacy_myt5", "MyT5Tokenizer", "byte_maps.json"),
     "speecht5": ("legacy_speecht5", "SpeechT5Tokenizer", "spm_char.model"),
     "vits": ("legacy_vits", "VitsTokenizer", "vocab.json"),
+    "bertweet": ("legacy_bertweet", "BertweetTokenizer", "vocab.txt"),
+    "bert-japanese": (
+        "legacy_bert_japanese",
+        "BertJapaneseTokenizer",
+        ("vocab.txt", "spiece.model"),
+    ),
+    "barthez": ("legacy_barthez", "BarthezTokenizer", "sentencepiece.bpe.model"),
+    "bartpho": ("legacy_bartpho", "BartphoTokenizer", "sentencepiece.bpe.model"),
     "t5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "mt5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "musicgen": ("legacy_t5", "T5Tokenizer", "spiece.model"),
@@ -103,6 +111,7 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_funnel",
     "legacy_layoutlmv2",
     "legacy_layoutlmv3",
+    "legacy_barthez",
 })
 
 
@@ -158,7 +167,10 @@ def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
     if serialized:
         if module not in _SERIALIZED_TOKENIZER_MODULES or name == "BertGenerationTokenizer":
             return None
-    elif asset is not None and not _tokenizer_file(path, asset, **kwargs):
+    elif asset is not None and not any(
+        _tokenizer_file(path, candidate, **kwargs)
+        for candidate in ((asset,) if isinstance(asset, str) else asset)
+    ):
         return None
     provider = getattr(import_module("." + module, __package__), name)
     values = {
