@@ -7,13 +7,13 @@ import json
 
 import pytest
 import torch
-from safetensors import SafetensorError
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.mobilellm import MobileLLMQModel
 from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.weight_loader import UnsafeCheckpointError
 
 
 def test_definition_owns_model_without_checkpoint_python():
@@ -360,7 +360,7 @@ def test_failure_before_cache_mutation_then_repair_retry(tiny_config, tmp_path):
     model.save_pretrained(tmp_path)
     original = (tmp_path / "model.safetensors").read_bytes()
     (tmp_path / "model.safetensors").write_bytes(b"corrupt")
-    with pytest.raises(SafetensorError):
+    with pytest.raises(UnsafeCheckpointError):
         MobileLLMForCausalLM.from_pretrained(tmp_path)
     (tmp_path / "model.safetensors").write_bytes(original)
     retry = MobileLLMForCausalLM.from_pretrained(tmp_path)

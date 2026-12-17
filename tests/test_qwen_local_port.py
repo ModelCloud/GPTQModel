@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from safetensors import SafetensorError
 from torch.nn import functional as F
 from transformers import GenerationConfig, Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
@@ -26,6 +25,7 @@ from gptqmodel.models.ports.qwen.tokenization_qwen import PAT_STR, SPECIAL_TOKEN
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import read_port_asset
 
 
@@ -250,7 +250,7 @@ def test_two_safetensors_cycles_corrupt_load_repair_and_assign(tmp_path, dtype, 
         weight = dst / "model.safetensors"
         data = weight.read_bytes()
         weight.write_bytes(b"broken")
-        with pytest.raises(SafetensorError):
+        with pytest.raises(UnsafeCheckpointError):
             QwenQModel.loader.from_pretrained(dst, dtype=dtype)
         weight.write_bytes(data)
         loaded = QwenQModel.loader.from_pretrained(dst, dtype=dtype, attn_implementation="eager").eval()
@@ -258,7 +258,7 @@ def test_two_safetensors_cycles_corrupt_load_repair_and_assign(tmp_path, dtype, 
             torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
         with torch.inference_mode():
             torch.testing.assert_close(loaded(ids).logits, expected, rtol=0, atol=0)
-        assert (loaded.lm_head.weight is loaded.transformer.wte.weight) == tied
+        assert (loaded.lm_head.weight is loaded.transformer.token_embedding.weight) == tied
         model = loaded
     with torch.device("meta"):
         shell = QWenLMHeadModel(model.config)
