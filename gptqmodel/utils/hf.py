@@ -237,9 +237,16 @@ def _install_init_suspension():
     restores them on exit. It is not re-entrant across threads, so it is kept
     entered for the whole outermost scope: re-entering it per caller is what
     makes overlapping entries lose the originals.
+
+    When Transformers is not installed there is no framework initializer to
+    suspend, so the scope is a no-op and package-owned models keep their normal
+    initialization.
     """
 
-    from transformers.initialization import no_init_weights
+    try:
+        from transformers.initialization import no_init_weights
+    except ImportError:
+        return None
 
     no_init = no_init_weights()
     no_init.__enter__()
@@ -247,7 +254,8 @@ def _install_init_suspension():
 
 
 def _restore_init_suspension(no_init):
-    no_init.__exit__(None, None, None)
+    if no_init is not None:
+        no_init.__exit__(None, None, None)
 
 
 @contextmanager
