@@ -126,14 +126,54 @@ def _manual_kl_top(student, teacher, mask, k):
 def test_kl_top_loss_matches_the_manual_topk_kl():
     torch.manual_seed(0)
     student = torch.randn(2, 5, 32, requires_grad=True)
+    reference = student.detach().clone().requires_grad_(True)
     teacher = torch.randn(2, 5, 32)
     mask = torch.tensor([[1, 1, 1, 0, 0], [1, 1, 1, 1, 0]], dtype=torch.bool)
     actual = kl_top_loss(student, teacher, mask, top_k=8, chunk_size=3)
-    expected = _manual_kl_top(student, teacher, mask.reshape(-1), 8)
+    expected = _manual_kl_top(reference, teacher, mask.reshape(-1), 8)
     assert torch.allclose(actual, expected, atol=1e-5)
     actual.backward()
+    expected.backward()
     assert student.grad is not None
     assert torch.isfinite(student.grad).all()
+    torch.testing.assert_close(student.grad, reference.grad, atol=1e-5, rtol=1e-5)
+    masked = ~mask.reshape(-1)
+    assert torch.count_nonzero(student.grad.reshape(-1, 32)[masked]) == 0
+
+
+@pytest.mark.parametrize(
+    "mask",
+    [
+        None,
+        torch.ones(2, 5, dtype=torch.bool),
+        torch.tensor([[1, 1, 1, 0, 0], [1, 1, 1, 1, 0]], dtype=torch.bool),
+    ],
+    ids=["no-mask", "all-valid", "partial-mask"],
+)
+def test_kl_top_loss_does_not_retain_extra_full_vocab_student_copy(mask):
+    torch.manual_seed(0)
+    student = torch.randn(2, 5, 32, requires_grad=True)
+    teacher = torch.randn(2, 5, 32)
+    saved = []
+
+    def pack(tensor):
+        saved.append(tensor)
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        loss = kl_top_loss(student, teacher, mask, top_k=8, chunk_size=3)
+
+    input_storage = student.untyped_storage().data_ptr()
+    extra_full_vocab = [
+        tuple(tensor.shape)
+        for tensor in saved
+        if tensor.ndim > 0
+        and tensor.shape[-1] == student.shape[-1]
+        and tensor.untyped_storage().data_ptr() != input_storage
+    ]
+    assert not extra_full_vocab, f"retained full-vocabulary student copies: {extra_full_vocab}"
+    loss.backward()
+    assert student.grad is not None
 
 
 def test_kl_top_loss_ignores_padding_only_batches():
