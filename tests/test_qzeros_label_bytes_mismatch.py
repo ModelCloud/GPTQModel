@@ -27,6 +27,7 @@ import os
 
 import pytest
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
 from gptqmodel import BACKEND
@@ -37,6 +38,7 @@ from gptqmodel.nn_modules.qlinear import (
 )
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
+from gptqmodel.quantization.config import META_FIELD_EXPORT_ID
 
 
 IN_FEATURES = 32
@@ -45,6 +47,7 @@ GROUP = 32
 BITS = 4
 V1_WORD = qzeros_symmetric_word(BITS, 32, stored=True) & 0xFFFFFFFF
 V2_WORD = qzeros_symmetric_word(BITS, 32, stored=False) & 0xFFFFFFFF
+SYNTHETIC_EXPORT_ID = "mislabelled-qzeros-fixture-export"
 
 
 def _build(*, sym=True, bits=BITS, fmt=FORMAT.GPTQ, pack_dtype=torch.int32):
@@ -334,12 +337,20 @@ def _quantized_checkpoint(tmp_path):
 
 
 def _mislabelled_copy(current, destination):
-    """Copy ``current``, rewriting every ``qzeros`` to the v2 word under a v1 label."""
+    """Copy ``current``, rewriting every ``qzeros`` to the v2 word under a v1 label.
+
+    The copy keeps a single synthetic export identity in every shard header and
+    config sidecar so the HF bridge identity guard accepts it and the load
+    reaches the qzeros label/word handling under test.
+    """
 
     destination.mkdir()
     for name in os.listdir(current):
         source = current / name
         if name.endswith(".safetensors"):
+            with safe_open(str(source), framework="pt") as handle:
+                metadata = dict(handle.metadata() or {})
+            metadata[META_FIELD_EXPORT_ID] = SYNTHETIC_EXPORT_ID
             tensors = load_file(str(source))
             for key in list(tensors):
                 if key.endswith("qzeros"):
@@ -347,14 +358,16 @@ def _mislabelled_copy(current, destination):
                     tensors[key] = torch.full_like(
                         tensor, qzeros_word_for_dtype(V2_WORD, tensor.dtype), dtype=tensor.dtype
                     )
-            save_file(tensors, str(destination / name), metadata={"format": "pt"})
+            save_file(tensors, str(destination / name), metadata=metadata)
         elif name.endswith(".json"):
             with open(source, encoding="utf-8") as handle:
                 payload = json.load(handle)
             if name == "quantize_config.json":
                 payload["checkpoint_format"] = "gptq"
+                payload.setdefault("meta", {})[META_FIELD_EXPORT_ID] = SYNTHETIC_EXPORT_ID
             elif name == "config.json" and "quantization_config" in payload:
                 payload["quantization_config"]["checkpoint_format"] = "gptq"
+                payload["quantization_config"].setdefault("meta", {})[META_FIELD_EXPORT_ID] = SYNTHETIC_EXPORT_ID
             with open(destination / name, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, indent=2)
         elif source.is_file():
