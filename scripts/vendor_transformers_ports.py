@@ -895,6 +895,12 @@ def _class_home(cls_name):
     return ("framework", module)
 
 
+_FRAMEWORK_MODULE_REDIRECTS = {
+    "transformers.tokenization_python": "gptqmodel.models.ports.runtime.tokenization",
+    "transformers.tokenization_utils_tokenizers": "gptqmodel.models.ports.runtime.tokenization",
+}
+
+
 def required_families(families):
     """Families providing any class the vendored families' tables reference."""
 
@@ -924,7 +930,7 @@ def registry(families):
             if home is None:
                 continue
             if home[0] == "framework":
-                result[model_type] = [home[1], cls_name]
+                result[model_type] = [_FRAMEWORK_MODULE_REDIRECTS.get(home[1], home[1]), cls_name]
             elif home[1] in vendored:
                 result[model_type] = [f"gptqmodel.models.ports.native.{home[1]}.{home[2]}", cls_name]
         # zai-org/GLM-OCR declares GLM-4.6V's processor in processor_config.json.
