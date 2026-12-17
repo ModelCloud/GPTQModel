@@ -52,7 +52,10 @@ def _llama_ignores(model):
     return [LlamaQModel.lm_head] + LlamaQModel.get_base_modules(model)
 
 
-def _build(model, device, layers, ignores, budget=None, num_gpus=None):
+def _build(model, device, layers, ignores, budget=None, num_gpus=None, output_head_name=None):
+    kwargs = {}
+    if output_head_name is not None:
+        kwargs["output_head_name"] = output_head_name
     return _build_layerwise_assignment(
         model,
         device,
@@ -61,6 +64,7 @@ def _build(model, device, layers, ignores, budget=None, num_gpus=None):
         BACKEND.TORCH,
         num_gpus=num_gpus,
         budget=budget,
+        **kwargs,
     )
 
 
@@ -310,3 +314,76 @@ def test_quantized_layerwise_budget_accounts_for_independent_final_norm(aux_capa
         return
     assignment = _build(model, TWO_DEVICES, list(model.layers), [model.norm], budget)
     assert assignment == {"embed": "cuda:0", "layers.0": "cuda:0", "norm": "cuda:1"}
+
+
+class _CustomOutputHeadModel(torch.nn.Module):
+    def __init__(self, *, head_name="output", tied=False, expose_getter=True):
+        super().__init__()
+        self.embed = torch.nn.Embedding(8, 4)
+        self.layers = torch.nn.ModuleList([torch.nn.Linear(4, 4, bias=False)])
+        head = torch.nn.Linear(4, 8, bias=True)
+        if tied:
+            head.weight = self.embed.weight
+        setattr(self, head_name, head)
+        self.aux = torch.nn.Linear(4, 5, bias=False)
+        self._head_name = head_name
+        self._expose_getter = expose_getter
+
+    def get_input_embeddings(self):
+        return self.embed
+
+    def get_output_embeddings(self):
+        if not self._expose_getter:
+            return None
+        return getattr(self, self._head_name)
+
+
+@pytest.mark.parametrize(
+    ("tied", "budget_bytes"),
+    [
+        (True, 128 + 64 + 100),
+        (False, 128 + 64 + 200),
+    ],
+)
+def test_custom_output_head_is_reserved_under_budget(tied, budget_bytes):
+    model = _CustomOutputHeadModel(tied=tied)
+    assignment = _build(
+        model,
+        TWO_DEVICES,
+        list(model.layers),
+        [model.aux],
+        budget=_budget({"cuda:0": budget_bytes, "cuda:1": 1 << 30}),
+        num_gpus=2,
+    )
+    assert assignment["embed"] == "cuda:0"
+    assert assignment["output"] == "cuda:0"
+    assert assignment["aux"] == "cuda:1"
+
+
+def test_custom_output_head_name_without_getter_is_reserved_under_budget():
+    model = _CustomOutputHeadModel(head_name="proj", expose_getter=False)
+    assignment = _build(
+        model,
+        TWO_DEVICES,
+        list(model.layers),
+        [model.aux],
+        budget=_budget({"cuda:0": 128 + 64 + 200, "cuda:1": 1 << 30}),
+        num_gpus=2,
+    )
+    assert assignment["proj"] == "cuda:0"
+    assert assignment["aux"] == "cuda:1"
+
+
+def test_explicit_output_head_name_is_reserved_under_budget():
+    model = _CustomOutputHeadModel(head_name="readout", expose_getter=False)
+    assignment = _build(
+        model,
+        TWO_DEVICES,
+        list(model.layers),
+        [model.aux],
+        budget=_budget({"cuda:0": 128 + 64 + 200, "cuda:1": 1 << 30}),
+        num_gpus=2,
+        output_head_name="readout",
+    )
+    assert assignment["readout"] == "cuda:0"
+    assert assignment["aux"] == "cuda:1"
