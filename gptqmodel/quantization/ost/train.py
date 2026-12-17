@@ -114,8 +114,9 @@ def kl_top_loss(
         total = total + _kl_top_chunk(student_chunk, top_teacher, indices)
         count += teacher_chunk.shape[0]
     if count == 0:
-        # Keep the graph alive without changing the parameters.
-        return student_logits.float().sum() * 0.0
+        # Keep the graph alive without reading excluded logits: reducing them
+        # in FP32 can overflow to infinity before multiplying by zero.
+        return student_logits.reshape(-1)[:0].float().sum()
     return total / count
 
 
