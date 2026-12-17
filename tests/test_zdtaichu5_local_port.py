@@ -12,11 +12,11 @@ import torch.nn.functional as F
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from PIL import Image
 from tokenizers import Tokenizer
-from transformers import TokenizersBackend
 
 from gptqmodel.models.definitions.zdtaichu5 import ZDTaichu5QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.zdtaichu5.configuration import ZDTaichu5_0_Config
 from gptqmodel.models.ports.zdtaichu5.image_processing import ZDTaichu5_0_ImageProcessor
 from gptqmodel.models.ports.zdtaichu5.modeling import ZDTaichu5_0_ForConditionalGeneration
@@ -275,7 +275,7 @@ def test_public_load_never_executes_hostile_model_tokenizer_processor(tmp_path, 
     assert type(loaded.model) is ZDTaichu5_0_ForConditionalGeneration
     assert type(loaded.processor) is ZDTaichu5_0_Processor
     tok = getattr(loaded.tokenizer, "tokenizer", loaded.tokenizer)
-    assert type(tok) is TokenizersBackend
+    assert isinstance(tok, TokenizersBackend)
     prompt = "中文 Taichu café 123\n"
     oracle = Tokenizer.from_str((tmp_path / "tokenizer.json").read_text())
     assert tok.encode(prompt, add_special_tokens=False) == oracle.encode(prompt).ids

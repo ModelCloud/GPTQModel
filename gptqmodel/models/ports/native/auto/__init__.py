@@ -237,6 +237,9 @@ for _table in (
         _CLASS_INDEX.setdefault(_name, (_module, _name))
 for _name, _module in _registry.TOKENIZER_CLASSES.items():
     _CLASS_INDEX.setdefault(_name, (_module, _name))
+# The generic fast backend is package-owned; the vendored table still names the
+# framework module for the generated model-type entries.
+_CLASS_INDEX["TokenizersBackend"] = ("gptqmodel.models.ports.runtime.tokenization", "TokenizersBackend")
 
 
 def _vendored_pil_entry(name):

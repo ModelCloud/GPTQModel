@@ -188,9 +188,8 @@ def test_owned_gpt_bytelevel_decode_preserves_vendored_provider(tmp_path, monkey
 
 @pytest.mark.parametrize(("model_type", "class_name"), [("gpt2", "GPT2Tokenizer"), ("gpt_neox", "GPTNeoXTokenizer")])
 def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_path, monkeypatch, model_type, class_name):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
     from gptqmodel.models.ports import gpt_bytelevel
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 
     path = tmp_path / "ckpt"
@@ -457,9 +456,8 @@ def test_unqualified_qwen_multimodal_alias_preserves_vendored_provider(tmp_path,
 
 @pytest.mark.parametrize("model_type", ["qwen2_audio", "qwen3_vl"])
 def test_owned_qwen_multimodal_preserves_serialized_provider(tmp_path, monkeypatch, model_type):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
     from gptqmodel.models.ports.qwen import tokenization_qwen2
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
     from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as OwnedSerializedBackend
 
@@ -679,9 +677,8 @@ def test_owned_qwen_skip_probe_keeps_live_decoder_private_until_metadata_is_read
 
 
 def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path, monkeypatch):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
     from gptqmodel.models.ports.qwen import tokenization_qwen2
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 
     path = _write_qwen_bpe(tmp_path / "ckpt", "qwen2", "Qwen2TokenizerFast", prefix=True)
@@ -698,9 +695,8 @@ def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path
 
 
 def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
-
     from gptqmodel.models.ports.native.auto import NativeTokenizer
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
     from gptqmodel_torch.tokenization import owned_serialized
 

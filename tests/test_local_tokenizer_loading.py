@@ -20,7 +20,6 @@ from transformers import (
     LlamaConfig,
     LlamaTokenizer,
     PreTrainedConfig,
-    PreTrainedTokenizerFast,
 )
 
 from gptqmodel import CalibrationConfig, GPTQModel
@@ -31,6 +30,7 @@ from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
 from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 from gptqmodel_torch.tokenization import Tokenicer
@@ -42,7 +42,7 @@ VOCAB = {"<pad>": 0, "<s>": 1, "</s>": 2, "hello": 3, "science": 4, "<unk>": 5, 
 def _write_tokenizer(path):
     backend = Tokenizer(WordLevel(VOCAB, unk_token="<unk>"))
     backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend,
         bos_token="<s>",
         eos_token="</s>",
@@ -117,7 +117,7 @@ def owned(monkeypatch):
     module = ModuleType(module_name)
     calls = []
 
-    class OwnedTokenizer(PreTrainedTokenizerFast):
+    class OwnedTokenizer(TokenizersBackend):
         @classmethod
         def from_pretrained(cls, path, **kwargs):
             calls.append((path, dict(kwargs)))
@@ -359,7 +359,7 @@ def test_public_model_load_uses_owned_tokenizer(tmp_path, monkeypatch, owned, tr
 def test_caller_tokenizer_keeps_identity_and_normalization_overrides(tmp_path, monkeypatch, owned):
     _, tokenizer_class, calls = owned
     _write_tokenizer(tmp_path)
-    supplied = PreTrainedTokenizerFast.from_pretrained(tmp_path, padding_side="left", model_max_length=79)
+    supplied = TokenizersBackend.from_pretrained(tmp_path, padding_side="left", model_max_length=79)
     config = _config()
     _ban_auto(monkeypatch)
     loaded = load_hf_tokenizer(
@@ -508,7 +508,7 @@ def test_same_checkpoint_class_name_uses_each_definitions_full_path(tmp_path, mo
     module_name = "gptqmodel._second_scientific_tokenizer_fixture"
     module = ModuleType(module_name)
 
-    class OwnedTokenizer(PreTrainedTokenizerFast):
+    class OwnedTokenizer(TokenizersBackend):
         @classmethod
         def from_pretrained(cls, path, **kwargs):
             result = super().from_pretrained(path, **kwargs)
@@ -564,7 +564,7 @@ def test_ordinary_models_keep_auto_tokenizer_loading(tmp_path, monkeypatch, loca
     monkeypatch.setattr(AutoConfig, "from_pretrained", _reject_auto)
     # A definition without tokenizer metadata keeps the normal Tokenicer path.
     loaded = load_hf_tokenizer(str(tmp_path), model_config=config, pad_tokens=["<pad>"])
-    assert type(loaded) is PreTrainedTokenizerFast
+    assert type(loaded) is TokenizersBackend
     assert loaded("hello science", add_special_tokens=False).input_ids == [3, 4]
     assert loaded.pad_token_id == config.pad_token_id == 0
 
@@ -601,7 +601,7 @@ def test_ordinary_models_preserve_tokenicers_serialized_preference(tmp_path, mon
         )
     )
     config = LlamaConfig(bos_token_id=1, eos_token_id=2, pad_token_id=None)
-    serialized = PreTrainedTokenizerFast.from_pretrained(tmp_path)
+    serialized = TokenizersBackend.from_pretrained(tmp_path)
     legacy = LlamaTokenizer.from_pretrained(tmp_path)
     probes = ["Hello world, this is a scientific test.", "  leading and repeated whitespace "]
 

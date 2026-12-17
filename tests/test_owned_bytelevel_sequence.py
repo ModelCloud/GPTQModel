@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import Tokenizer, decoders
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 from gptqmodel_torch.tokenization import owned_serialized
 

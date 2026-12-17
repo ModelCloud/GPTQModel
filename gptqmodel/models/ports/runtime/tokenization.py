@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from tokenizers import AddedToken
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase as _FrameworkPreTrainedTokenizerBase
-from transformers.tokenization_utils_tokenizers import PreTrainedTokenizerFast, TokenizersBackend
 
 from .tokenization_base import (
     TOKENIZER_CONFIG_FILE,
@@ -22,9 +21,33 @@ from .tokenization_base import (
     register_tokenizer_base_compat,
 )
 from .tokenization_python import PreTrainedTokenizer, PythonBackend
+from .tokenization_tokenizers import TokenizersBackend as _PackageTokenizersBackend
 
 
 register_tokenizer_base_compat(_FrameworkPreTrainedTokenizerBase)
+
+
+def _is_framework_fast_tokenizer(instance):
+    return isinstance(instance, _FrameworkPreTrainedTokenizerBase) and getattr(instance, "is_fast", False) is True
+
+
+def _is_framework_fast_tokenizer_class(cls):
+    return issubclass(cls, _FrameworkPreTrainedTokenizerBase) and any(
+        base.__module__ == "transformers.tokenization_utils_tokenizers" and base.__name__ == "TokenizersBackend"
+        for base in getattr(cls, "__mro__", ())
+    )
+
+
+class TokenizersBackend(_PackageTokenizersBackend, _FrameworkPreTrainedTokenizerBase):
+    """Package-owned fast tokenizer backend compatible with framework checks."""
+
+    # Compatibility is scoped to this class: framework fast backends pass the
+    # package checks, while package subclasses keep normal MRO semantics.
+    __compat_instance_check__ = _is_framework_fast_tokenizer
+    __compat_subclass_check__ = _is_framework_fast_tokenizer_class
+
+
+PreTrainedTokenizerFast = TokenizersBackend
 
 
 __all__ = [

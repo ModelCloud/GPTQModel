@@ -391,10 +391,9 @@ def _checkpoint(path, **overrides):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monkeypatch, trust, bypass):
-    from transformers import TokenizersBackend
-
     from gptqmodel import GPTQModel
     from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
