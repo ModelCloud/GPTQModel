@@ -26,11 +26,6 @@ import numpy as np
 import pcre
 import torch
 import torch.nn as nn
-from transformers import (  # Auto*: unsupported-model fallback only (see BaseQModel.loader)
-    AutoModelForCausalLM,
-    AutoProcessor,
-    PreTrainedModel,
-)
 
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
@@ -228,6 +223,7 @@ from .writer import ModelWriter
 if TYPE_CHECKING:
     from datashoal.hf_compat import Dataset as HFDatasetType
     from datashoal.hf_compat import IterableDataset as HFIterableDatasetType
+    from transformers import PreTrainedModel
 
     from ..looper.checkpoint_store import CheckpointConfig
     from ..looper.named_module import NamedModule
@@ -287,7 +283,13 @@ def _is_model_object(model) -> bool:
     """
     from .ports.runtime import PreTrainedModel as PortPreTrainedModel
 
-    return isinstance(model, (PreTrainedModel, PortPreTrainedModel))
+    if isinstance(model, PortPreTrainedModel):
+        return True
+    try:
+        from transformers import PreTrainedModel
+    except ImportError:
+        return False
+    return isinstance(model, PreTrainedModel)
 
 
 def _needs_deterministic_hessian(run_plan: QuantizationRunPlan) -> bool:
@@ -1849,6 +1851,52 @@ def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> 
         return loader.from_pretrained(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
 
 
+class _LazyFrameworkClass:
+    """Resolve a Transformers class only when it is used."""
+
+    def __init__(self, resolver):
+        self._resolver = resolver
+
+    def __getattr__(self, name):
+        return getattr(self._resolver(), name)
+
+    def __call__(self, *args, **kwargs):
+        return self._resolver()(*args, **kwargs)
+
+
+def _auto_model_for_causal_lm():
+    try:
+        from transformers import AutoModelForCausalLM
+    except ImportError as exc:
+        raise ImportError(
+            "This path requires Hugging Face Transformers (`transformers.AutoModelForCausalLM`)."
+        ) from exc
+    return AutoModelForCausalLM
+
+
+AutoModelForCausalLM = _LazyFrameworkClass(_auto_model_for_causal_lm)
+
+
+class _LazyAutoModelForCausalLM:
+    """Resolve Transformers' fallback loader only when a definition asks for it."""
+
+    def __get__(self, instance, owner):
+        try:
+            from transformers import AutoModelForCausalLM
+        except ImportError:
+            return _UnavailableAutoModelForCausalLM()
+        return AutoModelForCausalLM
+
+
+class _UnavailableAutoModelForCausalLM:
+    """Stand-in for the fallback loader when Transformers is not installed."""
+
+    def __getattr__(self, name):
+        raise ImportError(
+            "This model requires Hugging Face Transformers, which is not installed."
+        )
+
+
 class BaseQModel(nn.Module):
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
@@ -1991,7 +2039,7 @@ class BaseQModel(nn.Module):
 
     # Policy exception: only a model with no MODEL_MAP definition reaches this
     # default; it runs Transformers' own (or checkpoint) code, never a port.
-    loader = AutoModelForCausalLM
+    loader = _LazyAutoModelForCausalLM()
 
     # monkey patch api for trust_remote_code=True models that have broken transformer compat
     require_monkeypatch = False
@@ -6155,6 +6203,8 @@ class BaseQModel(nn.Module):
                 tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
                 **self._processor_load_kwargs,
             )
+        from transformers import AutoProcessor
+
         return AutoProcessor.from_pretrained(
             model_local_path, trust_remote_code=self.trust_remote_code,
             **self._processor_load_kwargs,

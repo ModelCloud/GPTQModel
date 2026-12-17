@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import importlib
+import importlib.util
 import inspect
 import os
 import sys
@@ -612,7 +613,16 @@ def install_model_global_state_dtype_guard() -> None:
     Both patches are installed once per process. The writer is re-entrant, so
     nested constructions and a load that runs compiled code while it owns the
     writer keep working.
+
+    No-op when Transformers is not installed.
     """
+
+    try:
+        transformers_available = importlib.util.find_spec("transformers") is not None
+    except (ImportError, ValueError):
+        transformers_available = False
+    if not transformers_available:
+        return
 
     _install_local_torch_dtype_guard()
     _install_init_context_guard()

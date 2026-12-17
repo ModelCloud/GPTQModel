@@ -48,6 +48,9 @@ affected.
 This is a deliberate, maintainer-sanctioned exception to the "never patch
 Transformers" rule (AGENTS.md); ``tests/test_transformers_unpatched.py`` pins
 that it is the only one.
+
+When Transformers is not installed, :func:`install` is a no-op and
+:func:`is_installed` stays false: there is no framework to isolate.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ import contextlib
 import functools
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import sys
 from contextvars import ContextVar
 from typing import Callable, Dict, Optional
@@ -213,6 +217,7 @@ class _TransformersImportFinder(importlib.abc.MetaPathFinder):
 
 
 def is_installed() -> bool:
+    """Whether the isolation was installed for an installed Transformers."""
     return _INSTALLED
 
 
@@ -225,11 +230,20 @@ def _require(module, name: str):
 
 
 def install() -> None:
-    """Idempotently install the scoped isolation (see module docs)."""
+    """Idempotently install the scoped isolation (see module docs).
+
+    No-op when Transformers is not installed: there is no framework to isolate.
+    """
 
     global _INSTALLED, _ORIGINAL_IS_ACCELERATE_AVAILABLE
     global _ACCELERATE_ADD_HOOK, _ACCELERATE_ALIGN_DEVICES_HOOK, _ACCELERATE_EXTRACT_MODEL
     if _INSTALLED:
+        return
+    try:
+        transformers_available = importlib.util.find_spec("transformers") is not None
+    except (ImportError, ValueError):
+        transformers_available = False
+    if not transformers_available:
         return
 
     import transformers.utils as tf_utils
