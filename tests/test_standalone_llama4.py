@@ -180,8 +180,40 @@ def test_scout_release_checkpoint_schema():
     shapes, _ = _source_shapes(model)
     assert shapes["vision_model.patch_embedding.linear.weight"] == (1408, 588)
     assert shapes["multi_modal_projector.linear_1.weight"] == (5120, 4096)
-    pattern = pcre.compile(r"(\.feed_forward\.experts)\.\d+\.(gate|up|down)_proj\.weight$")
-    keys = {pattern.sub(lambda m: m[1] + (".down_proj" if m[2] == "down" else ".gate_up_proj"), key) for key in shapes}
+
+    def release_key(name):
+        name = name.replace(
+            "language_model.model.token_embedding.weight",
+            "language_model.model.embed_tokens.weight",
+        )
+        name = pcre.sub(
+            r"^(language_model\.model\.layers\.\d+)\.mlp\.experts\.\d+\.(gate|up)\.weight$",
+            r"\1.feed_forward.experts.gate_up_proj",
+            name,
+        )
+        name = pcre.sub(
+            r"^(language_model\.model\.layers\.\d+)\.mlp\.experts\.\d+\.down\.weight$",
+            r"\1.feed_forward.experts.down_proj",
+            name,
+        )
+        name = pcre.sub(r"^(language_model\.model\.layers\.\d+)\.mlp\.", r"\1.feed_forward.", name)
+        name = pcre.sub(
+            r"^(language_model\.model\.layers\.\d+)\.feed_forward\.(gate|up|down)\.weight$",
+            lambda m: f"{m[1]}.feed_forward.{m[2]}_proj.weight",
+            name,
+        )
+        name = pcre.sub(
+            r"\.shared_expert\.(gate|up|down)\.",
+            lambda m: f".shared_expert.{m[1]}_proj.",
+            name,
+        )
+        name = pcre.sub(r"\.self_attn\.(q|k|v)\.", lambda m: f".self_attn.{m[1]}_proj.", name)
+        name = name.replace(".self_attn.out.", ".self_attn.o_proj.")
+        name = pcre.sub(r"^(vision_model\.model\.layers\.\d+)\.mlp\.up\.", r"\1.mlp.fc1.", name)
+        name = pcre.sub(r"^(vision_model\.model\.layers\.\d+)\.mlp\.down\.", r"\1.mlp.fc2.", name)
+        return name
+
+    keys = {release_key(key) for key in shapes}
     # unsloth/Llama-4-Scout-17B-16E-Instruct@afd8e498c87bda51c7ea8ec68ea2f7c066e6340b,
     # model.safetensors.index.json, SHA-256 of its sorted, newline-joined weight_map keys.
     assert len(keys) == 1133
