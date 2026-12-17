@@ -226,6 +226,35 @@ def test_mapping_attention_mask_excludes_padding_from_scoring():
         assert capture.batches[0].attention_mask.tolist() == [[1, 1]]
 
 
+def test_mapping_attention_mask_fractional_values_match_tensor_rows():
+    class _ZeroLogits(torch.nn.Module):
+        def forward(self, input_ids, attention_mask):
+            return torch.zeros(*input_ids.shape, 8)
+
+    expected_ids = [[1, 2, 3]]
+    expected_score_mask = [[False, True, True]]
+    for attention_mask in (
+        [1.0, 0.5, 1.0, 0.0],
+        (1.0, 0.5, 1.0, 0.0),
+        torch.tensor([1.0, 0.5, 1.0, 0.0]),
+        [1, 1, 1, 0],
+    ):
+        rows = build_token_rows(
+            None,
+            [{"input_ids": [1, 2, 3, 0], "attention_mask": attention_mask}],
+            window=8,
+        )
+
+        assert len(rows) == 1
+        assert rows[0].input_ids.tolist() == expected_ids
+        assert rows[0].score_mask.tolist() == expected_score_mask
+        assert int(rows[0].score_mask.sum()) == 2
+        capture = capture_reference(
+            _ZeroLogits(), rows, MeasureConfig(metrics=[PPLConfig()])
+        )
+        assert capture.tokens == 2
+
+
 def test_build_token_rows_stops_at_max_rows_without_building_extra_windows():
     tokens = torch.arange(1024)
     with patch("torch.arange", wraps=torch.arange) as arange:
