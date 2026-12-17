@@ -8,6 +8,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -145,6 +147,38 @@ _QUANTIZE_BODY = textwrap.dedent(
     """
 )
 
+_RTN_SAVE_RELOAD_BODY = textwrap.dedent(
+    """
+    from gptqmodel.quantization.config import RTNConfig
+
+    checkpoint = Path(sys.argv[1]) / "source"
+    exported = Path(sys.argv[1]) / "quantized"
+    create_tiny_llama_checkpoint(checkpoint)
+    loaded = GPTQModel.load(
+        str(checkpoint),
+        device="cpu",
+        backend="torch",
+        dtype=torch.float32,
+        quantize_config=RTNConfig(bits=4, group_size=16, offload_to_disk=False),
+    )
+    loaded.quantize()
+    assert loaded.quantized
+    loaded.save(str(exported))
+
+    reloaded = GPTQModel.load(str(exported), device="cpu", backend="torch")
+    ids = reloaded.tokenizer("eta", add_special_tokens=False).input_ids
+    assert ids
+    with torch.inference_mode():
+        logits = reloaded.model(torch.tensor([ids])).logits
+    assert logits.shape[:2] == (1, len(ids))
+    assert torch.isfinite(logits).all()
+    assert not any(
+        name == "transformers" or name.startswith("transformers.") for name in sys.modules
+    )
+    print("WITHOUT_TRANSFORMERS_RTN_ROUNDTRIP_OK")
+    """
+)
+
 
 def _run_without_transformers(body, tmp_path, expected):
     program = _PRELUDE + body
@@ -175,3 +209,13 @@ def test_construction_without_transformers_leaves_torch_init_untouched(tmp_path)
 
 def test_package_owned_model_quantizes_without_transformers(tmp_path):
     _run_without_transformers(_QUANTIZE_BODY, tmp_path, "WITHOUT_TRANSFORMERS_QUANTIZE_OK")
+
+
+def test_package_owned_rtn_save_and_reload_without_transformers(tmp_path):
+    pytest.importorskip("torch")
+    pytest.importorskip("tokenizers")
+    _run_without_transformers(
+        _RTN_SAVE_RELOAD_BODY,
+        tmp_path,
+        "WITHOUT_TRANSFORMERS_RTN_ROUNDTRIP_OK",
+    )
