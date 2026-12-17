@@ -170,6 +170,79 @@ def test_package_runtime_modules_import_without_transformers():
     )
 
 
+def test_runtime_cache_processor_and_tokenizer_work_without_transformers(tmp_path):
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+        from pathlib import Path
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import torch
+        from tokenizers import Tokenizer, models
+
+        from gptqmodel.models.ports.runtime import (
+            ImageProcessingMixin,
+            ProcessorMixin,
+            TokenizersBackend,
+            cache,
+            is_processor,
+        )
+
+        dynamic = cache.DynamicCache()
+        key = torch.randn(1, 2, 2, 4)
+        value = torch.randn(1, 2, 2, 4)
+        dynamic.update(key, value, 0)
+        assert dynamic.get_seq_length() == 2
+        assert isinstance(dynamic, cache.Cache)
+
+        class TinyImageProcessor(ImageProcessingMixin):
+            model_input_names = ["pixel_values"]
+
+        class TinyProcessor(ProcessorMixin):
+            def __init__(self, image_processor=None, chat_template=None):
+                super().__init__(image_processor, chat_template=chat_template)
+
+        processor = TinyProcessor(
+            TinyImageProcessor(size={"height": 8, "width": 8}),
+            chat_template="{{ messages[0]['content'] }}",
+        )
+        assert is_processor(processor)
+        processor.save_pretrained(sys.argv[1])
+        assert (Path(sys.argv[1]) / "processor_config.json").is_file()
+        restored = TinyProcessor.from_pretrained(
+            sys.argv[1],
+            image_processor=processor.image_processor,
+        )
+        assert restored.chat_template == "{{ messages[0]['content'] }}"
+
+        tokenizer = TokenizersBackend(
+            tokenizer_object=Tokenizer(models.WordLevel({"a": 0}, unk_token="a")),
+            unk_token="a",
+        )
+        assert tokenizer("a")["input_ids"] == [0]
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print("RUNTIME_COMPAT_WITHOUT_TRANSFORMERS_OK")
+        """,
+        str(tmp_path),
+    )
+    assert (
+        result.returncode == 0
+        and "RUNTIME_COMPAT_WITHOUT_TRANSFORMERS_OK" in result.stdout
+    ), (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
 def test_accelerate_isolation_installs_when_transformers_is_available():
     result = _run(
         """
