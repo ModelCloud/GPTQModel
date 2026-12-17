@@ -7,12 +7,12 @@ import torch
 from tokenizers import Tokenizer, models
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CPTCConfig, GPTQModel
 from gptqmodel.looper import weight_only_looper
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import CalibrationConfig
 from gptqmodel.weight_loader import load_state_dict
 
@@ -46,7 +46,7 @@ def _fixture(tmp_path):
     tokenizer.train_from_iterator(
         TEXTS, trainer=WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"])
     )
-    fast = PreTrainedTokenizerFast(
+    fast = TokenizersBackend(
         tokenizer_object=tokenizer, bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]", pad_token="[PAD]"
     )
     fast.save_pretrained(tmp_path)

@@ -4,10 +4,10 @@
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT
 from gptqmodel.utils.backend import BACKEND
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -26,7 +26,7 @@ def mixed_rotation_checkpoint(tmp_path_factory):
     vocab = {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "hello": 4, "world": 5}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
         eos_token="[EOS]", unk_token="[UNK]",
     ).save_pretrained(source)

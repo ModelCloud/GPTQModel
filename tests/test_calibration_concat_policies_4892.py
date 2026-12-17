@@ -343,14 +343,15 @@ def test_separator_accepts_a_tokenizer_without_an_attention_mask():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     backend = Tokenizer(WordLevel(
         {"[UNK]": 0, "one": 1, "two": 2, "three": 3, "four": 4, "sep": 5},
         unk_token="[UNK]",
     ))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend, pad_token="[UNK]", model_input_names=["input_ids"],
     )
     assert "attention_mask" not in tokenizer("sep", add_special_tokens=False)

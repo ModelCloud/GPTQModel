@@ -10,7 +10,6 @@ from PIL import Image
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.minicpmv import MiniCPMVQModel
@@ -18,6 +17,7 @@ from gptqmodel.models.ports.minicpmv.configuration_minicpm import MiniCPMVConfig
 from gptqmodel.models.ports.minicpmv.image_processing_minicpmv import MiniCPMVImageProcessor
 from gptqmodel.models.ports.minicpmv.modeling_minicpmv import MiniCPMV
 from gptqmodel.models.ports.minicpmv.processing_minicpmv import MiniCPMVProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_model_config
 
 
@@ -43,8 +43,8 @@ def tokenizer_fixture(path=None):
               "<image_id>", "</image_id>", "hello", "image", "test", "0", "1", "2"]
     backend = Tokenizer(WordLevel({t: i for i, t in enumerate(tokens)}, unk_token="<unk>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
-                                       eos_token="[EOS]", unk_token="<unk>")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
+                                  eos_token="[EOS]", unk_token="<unk>")
     tokenizer.add_special_tokens({"additional_special_tokens": tokens[4:10]})
     tokenizer.chat_template = "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
     if path is not None:

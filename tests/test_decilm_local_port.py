@@ -46,11 +46,12 @@ def tiny(alias="deci", **overrides):
 def save_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[UNK]": 2, "a": 3, "b": 4}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
-                            unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
+                      unk_token="[UNK]").save_pretrained(path)
 
 
 def malicious_checkpoint(path, alias):

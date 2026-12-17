@@ -10,10 +10,10 @@ identical quantization runs write different packed tensors.
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.rotation.rotation import get_orthogonal_matrix
 from gptqmodel.utils.backend import BACKEND
@@ -71,7 +71,7 @@ def _write_tiny_llama(root):
         )
     )
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="[PAD]",
         bos_token="[BOS]",
