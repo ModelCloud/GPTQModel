@@ -115,7 +115,6 @@ def _build_tiny_mpt(target_dir: str) -> str:
         n_heads=2,
         n_layers=1,
         max_seq_len=128,
-        expansion_ratio=2,
     )
     torch.manual_seed(31)
     MptForCausalLM(config).eval().save_pretrained(target_dir)
@@ -445,7 +444,7 @@ def test_untied_lm_head_quantizes_and_reloads(tmp_path):
     assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
     del model
 
-    reloaded = GPTQModel.load(str(saved_dir), placement="accel")
+    reloaded = GPTQModel.load(str(saved_dir), placement="accel:0")
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
     assert reloaded.model.lm_head.bits == 8
     input_ids = reloaded.tokenizer("the quick brown fox", return_tensors="pt").input_ids.to(

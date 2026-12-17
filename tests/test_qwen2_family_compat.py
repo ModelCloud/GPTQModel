@@ -76,7 +76,7 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
     nn.Module.__init__(instance)
     instance.model = _module(
         language_model=_module(
-            embed_tokens=nn.Embedding(4, 4),
+            token_embedding=nn.Embedding(4, 4),
             rotary_emb=nn.Identity(),
         ),
         visual=nn.Identity(),
@@ -92,7 +92,7 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
 
-    assert instance.model.language_model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.language_model.token_embedding.weight.device.type == "cpu"
 
 
 def test_qwen2_vl_layout_resolution_supports_nested_wrapper():
@@ -123,7 +123,7 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
     nn.Module.__init__(instance)
     instance.model = _module(
         language_model=_module(
-            embed_tokens=nn.Embedding(4, 4, device="meta"),
+            token_embedding=nn.Embedding(4, 4, device="meta"),
             rotary_emb=nn.Linear(4, 4, device="meta"),
         ),
         visual=nn.Linear(4, 4, device="meta"),
@@ -146,7 +146,7 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
     instance.pre_quantize_generate_hook_start()
 
     assert instance.model.visual.weight.device == torch.device("cpu")
-    assert instance.model.language_model.embed_tokens.weight.device == torch.device("cpu")
+    assert instance.model.language_model.token_embedding.weight.device == torch.device("cpu")
     assert instance.model.language_model.rotary_emb.weight.device == torch.device("cpu")
     assert len(materialized) == 3
 
@@ -330,7 +330,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
         def __init__(self):
             super().__init__()
             self.model = types.SimpleNamespace(
-                embed_tokens=nn.Embedding(4, 4),
+                token_embedding=nn.Embedding(4, 4),
                 rotary_emb=nn.Identity(),
                 layers=[
                     types.SimpleNamespace(
@@ -359,7 +359,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
 
     assert loaded_speakers == ["/tmp/qwen2_5_omni/spk_dict.pt"]
     assert len(materialized) == 6
-    assert instance.model.thinker.model.embed_tokens.weight.device.type == "cpu"
+    assert instance.model.thinker.model.token_embedding.weight.device.type == "cpu"
 
 
 def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_configs():

@@ -176,8 +176,10 @@ def _scoped_submodule_conversions(model):
     return scoped
 
 
-def canonical_checkpoint_load_config(model, state_dict, checkpoint_files, load_config):
-    scoped = _scoped_submodule_conversions(model)
+def canonical_checkpoint_load_config(
+    model, state_dict, checkpoint_files, load_config, *, include_scoped_submodules=True
+):
+    scoped = _scoped_submodule_conversions(model) if include_scoped_submodules else []
     if not load_config.weight_mapping and not scoped:
         return load_config
     runtime = set(model.state_dict())
