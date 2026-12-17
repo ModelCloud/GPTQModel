@@ -548,3 +548,81 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
     assert result.returncode == 0 and "TOKENIZER_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_unsupported_config_requires_transformers_with_clear_error(tmp_path):
+    checkpoint = tmp_path / "unsupported"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text(json.dumps({"model_type": "unported_fixture"}))
+    result = _run(
+        f"""
+        import importlib.abc
+        import sys
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {{fullname}}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        from gptqmodel.utils.hf import load_model_config
+
+        try:
+            load_model_config({str(checkpoint)!r})
+        except ImportError as exc:
+            message = str(exc)
+            assert "Hugging Face Transformers" in message, message
+            assert "AutoConfig" in message, message
+        else:
+            raise AssertionError("expected a missing-Transformers ImportError")
+        print("UNSUPPORTED_CONFIG_ERROR_OK")
+        """
+    )
+    assert result.returncode == 0 and "UNSUPPORTED_CONFIG_ERROR_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )
+
+
+def test_generation_config_autofix_without_transformers():
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+        from types import SimpleNamespace
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        from gptqmodel.models.ports.runtime import GenerationConfig
+        from gptqmodel.utils import hf
+
+        class SpecializedGenerationConfig(GenerationConfig):
+            pass
+
+        config = GenerationConfig(max_new_tokens=4, do_sample=False)
+        assert hf._is_standard_generation_config(config) is True
+        model = SimpleNamespace(generation_config=config, can_generate=lambda: True)
+        hf.autofix_hf_model_config(model)
+        assert model.generation_config is config
+
+        specialized = SpecializedGenerationConfig()
+        assert hf._is_standard_generation_config(specialized) is False
+        model = SimpleNamespace(generation_config=specialized, can_generate=lambda: True)
+        hf.autofix_hf_model_config(model)
+        assert model.generation_config is specialized
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+        print("GENERATION_CONFIG_AUTOFIX_OK")
+        """
+    )
+    assert result.returncode == 0 and "GENERATION_CONFIG_AUTOFIX_OK" in result.stdout, (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )

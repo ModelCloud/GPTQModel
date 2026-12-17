@@ -578,16 +578,54 @@ def normalize_model_id_or_path_for_hf_gguf(
     return normalized_model_id_or_path
 
 
-def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+_TRANSFORMERS_CONFIG_REQUIRED = (
+    "Loading a checkpoint without a GPT-QModel local definition requires Hugging Face "
+    "Transformers (`transformers.AutoConfig`), which is not installed."
+)
+
+
+def _transformers_config_mapping():
+    """Return Transformers' config registry, or None when Transformers is absent."""
+
+    try:
+        from transformers import CONFIG_MAPPING
+    except ImportError:
+        return None
+    return CONFIG_MAPPING
+
+
+def _transformers_auto_config(*, required: bool = False):
+    """Return Transformers' AutoConfig, or None/raise when Transformers is absent."""
+
+    try:
+        from transformers import AutoConfig
+    except ImportError as exc:
+        if required:
+            raise ImportError(_TRANSFORMERS_CONFIG_REQUIRED) from exc
+        return None
+    return AutoConfig
+
+
+def _transformers_causallm_classes():
+    """Return Transformers' AutoConfig and AutoModelForCausalLM, or None when absent."""
+
     try:
         from transformers import AutoConfig, AutoModelForCausalLM
     except ImportError:
+        return None
+    return AutoConfig, AutoModelForCausalLM
+
+
+def _detect_native_transformers_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
+    framework_classes = _transformers_causallm_classes()
+    if framework_classes is None:
         try:
             payload = _model_config_payload(model_id_or_path, **config_selection_kwargs)
         except Exception:
             payload = None
         model_type = payload.get("model_type") if isinstance(payload, Mapping) else None
         return False, str(model_type) if model_type else None, None
+    AutoConfig, AutoModelForCausalLM = framework_classes
 
     # Qwen-Drive's top-level config is registered by the optional official
     # package, so it must be imported before Transformers first sees config.json.
@@ -696,7 +734,7 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     trust_remote_code = resolve_trust_remote_code(
         model_id_or_path, trust_remote_code=trust_remote_code, **config_selection_kwargs
     )
-    from transformers import AutoConfig
+    AutoConfig = _transformers_auto_config(required=True)
 
     return AutoConfig.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code, **kwargs)
 
@@ -748,9 +786,8 @@ def has_native_transformers_model_support(model_id_or_path, loader, **config_loa
 
     if isinstance(loader, LocalModelLoader):
         return True
-    try:
-        from transformers import AutoConfig
-    except ImportError:
+    AutoConfig = _transformers_auto_config()
+    if AutoConfig is None:
         return False
 
     try:
@@ -788,12 +825,11 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     # instantiates the config (importing that family's module) and registered
     # types such as ``nougat``/``gemma4_assistant`` fail construction with
     # default kwargs, so it cannot answer this membership question.
-    try:
-        from transformers import CONFIG_MAPPING
-    except ImportError:
+    config_mapping = _transformers_config_mapping()
+    if config_mapping is None:
         return False
 
-    return str(model_type) in CONFIG_MAPPING
+    return str(model_type) in config_mapping
 
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
@@ -1483,19 +1519,26 @@ def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool
 
 
 # TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.from_config()
+def _is_standard_generation_config(value) -> bool:
+    """Whether ``value`` is the package or framework GenerationConfig base."""
+
+    if type(value) is GenerationConfig:
+        return True
+    try:
+        from transformers import GenerationConfig as FrameworkGenerationConfig
+    except ImportError:
+        return False
+    return type(value) is FrameworkGenerationConfig
+
+
 def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
     if model.can_generate():
-        try:
-            from transformers import GenerationConfig as FrameworkGenerationConfig
-        except ImportError:
-            FrameworkGenerationConfig = None
-
         # Specialized generation implementations (for example DiffusionGemma)
         # attach a GenerationConfig subclass with structured, model-specific
         # fields. Reconstructing it as the generic GenerationConfig destroys
         # those fields (notably sampler_config), and AR-only sanitization is not
         # applicable to their generate() implementation.
-        if type(model.generation_config) not in (GenerationConfig, FrameworkGenerationConfig):
+        if not _is_standard_generation_config(model.generation_config):
             log.info(
                 "Model: Preserving specialized `generation_config` type `%s`.",
                 type(model.generation_config).__name__,
