@@ -118,11 +118,29 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
     assert tokenizer("a b")["input_ids"] == [4, 5]
 
 
-def test_package_auto_tokenizer_falls_back_for_framework_only_class(tmp_path):
-    path = _write_tokenizer_checkpoint(tmp_path / "fnet", "bert", "FNetTokenizer")
+def test_package_auto_tokenizer_falls_back_for_framework_only_class(
+    tmp_path, monkeypatch
+):
+    import transformers
+
+    sentinel = object()
+    calls = []
+
+    def from_pretrained(cls, path, *args, **kwargs):
+        calls.append((path, args, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(
+        transformers.AutoTokenizer,
+        "from_pretrained",
+        classmethod(from_pretrained),
+    )
+    path = _write_tokenizer_checkpoint(
+        tmp_path / "unported", "bert", "UnportedTokenizer"
+    )
     tokenizer = _framework.AutoTokenizer.from_pretrained(str(path))
-    assert type(tokenizer).__module__.startswith("transformers.models.fnet.")
-    assert tokenizer("a b")["input_ids"]
+    assert tokenizer is sentinel
+    assert calls == [(str(path), (), {})]
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():

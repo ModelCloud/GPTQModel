@@ -112,6 +112,7 @@ _PROVIDERS = {
     "rag": ("legacy_rag", "RagTokenizer", None),
     "seamless_m4t": ("legacy_seamless", "SeamlessM4TTokenizer", "sentencepiece.bpe.model"),
     "seamless_m4t_v2": ("legacy_seamless", "SeamlessM4TTokenizer", "sentencepiece.bpe.model"),
+    "fnet": ("legacy_fnet", "FNetTokenizer", "spiece.model"),
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
@@ -158,6 +159,7 @@ _SERIALIZED_TOKENIZER_MODULES = frozenset({
     "legacy_perceiver",
     "legacy_rag",
     "legacy_seamless",
+    "legacy_fnet",
 })
 
 

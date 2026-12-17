@@ -139,8 +139,8 @@ def test_legacy_batch16_class_resolution(monkeypatch):
     assert tokenizer_class_from_name("TapasTokenizer") is legacy_tokenizer_class(
         "TapasTokenizer"
     )
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    assert _tokenizer_by_name("FNetTokenizer") is None
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert _tokenizer_by_name("UnportedTokenizer") is None
 
 
 def test_speech2text_matches_framework(tmp_path):

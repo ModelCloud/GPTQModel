@@ -17,16 +17,15 @@ from gptqmodel_torch.tokenization._tokenizer_classes import (
 
 REPO = Path(__file__).resolve().parents[1]
 
-# FNetTokenizer remains the framework-fallback fixture. Every other mapped
-# tokenizer class must be package-owned.
-UNPORTED_MAPPED_TOKENIZERS = frozenset({"FNetTokenizer"})
+# Every mapped tokenizer class must be package-owned.
+UNPORTED_MAPPED_TOKENIZERS = frozenset()
 
 
 def _mapped_tokenizer_names() -> list[str]:
     return sorted({name for name in TOKENIZER_MAPPING_NAMES.values() if name})
 
 
-def test_unported_mapped_tokenizers_are_only_fnet():
+def test_all_mapped_tokenizers_are_package_owned():
     mapped = set(_mapped_tokenizer_names())
     assert UNPORTED_MAPPED_TOKENIZERS <= mapped
     unresolved = {
@@ -76,7 +75,7 @@ def test_mapped_package_tokenizers_resolve_without_transformers():
                 name,
                 tokenizer_class.__module__,
             )
-        assert package_tokenizer_class_from_name("FNetTokenizer") is None
+        assert package_tokenizer_class_from_name("UnportedTokenizer") is None
         assert "transformers" not in sys.modules
         print("TOKENIZER_REGISTRY_WITHOUT_TRANSFORMERS_OK")
     """

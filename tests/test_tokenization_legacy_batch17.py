@@ -91,8 +91,8 @@ def test_legacy_batch17_class_resolution(monkeypatch):
     assert tokenizer_class_from_name("UdopTokenizer") is legacy_tokenizer_class(
         "UdopTokenizer"
     )
-    assert package_tokenizer_class_from_name("FNetTokenizer") is None
-    assert _tokenizer_by_name("FNetTokenizer") is None
+    assert package_tokenizer_class_from_name("UnportedTokenizer") is None
+    assert _tokenizer_by_name("UnportedTokenizer") is None
 
 
 def test_udop_matches_framework_and_round_trips(tmp_path):
