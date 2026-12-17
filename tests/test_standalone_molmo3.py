@@ -51,8 +51,6 @@ def _write_source(directory, model):
         state[original] = state.pop(canonical)
     for name in list(state):
         release = name
-        if ".vision_tower.layers." in name:
-            release = release.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
         release = release.replace(
             "model.grounding.image_encoder.subpatch_location_k_mlp.subpatch_gate_up_proj.",
             "model.subpatch_loc_k.w_in1.",
@@ -74,12 +72,6 @@ def _to_oracle_names(weights):
     renamed = {}
     for name, value in weights.items():
         target = name
-        if ".vision_tower.layers." in name:
-            target = target.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down.")
-        target = target.replace(
-            "model.grounding.image_encoder.subpatch_location_k_mlp.down_proj.",
-            "model.grounding.image_encoder.subpatch_location_k_mlp.down.",
-        )
         renamed[target] = value
     return renamed
 

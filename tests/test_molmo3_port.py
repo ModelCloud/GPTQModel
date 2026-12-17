@@ -55,11 +55,9 @@ def _released_parameter_name(name):
         name = name.replace(".mlp.up.", ".mlp.up_proj.")
         name = name.replace(".mlp.down.", ".mlp.down_proj.")
     name = name.replace("language_model.token_embedding", "language_model.embed_tokens")
-    for submodule in ("self_attn", "image_pooling_2d"):
-        name = name.replace(f".{submodule}.q.", f".{submodule}.q_proj.")
-        name = name.replace(f".{submodule}.k.", f".{submodule}.k_proj.")
-        name = name.replace(f".{submodule}.v.", f".{submodule}.v_proj.")
-        name = name.replace(f".{submodule}.out.", f".{submodule}.o_proj.")
+    if ".self_attn." in name or ".image_pooling_2a." in name or ".image_pooling_2d." in name:
+        name = name.replace(".q.", ".q_proj.").replace(".k.", ".k_proj.")
+        name = name.replace(".v.", ".v_proj.").replace(".out.", ".o_proj.")
     name = name.replace(".image_projector.gate.", ".image_projector.gate_proj.")
     name = name.replace(".image_projector.up.", ".image_projector.up_proj.")
     name = name.replace(".image_projector.down.", ".image_projector.down_proj.")
@@ -104,13 +102,13 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     decoder_prefix = "model.language_model.layers.0."
     original_prefix = "model.transformer.blocks.0."
     state[original_prefix + "att_proj.weight"] = torch.cat([
-        state.pop(decoder_prefix + f"self_attn.{name}_proj.weight") for name in ("q", "k", "v")
+        state.pop(decoder_prefix + f"self_attn.{name}.weight") for name in ("q", "k", "v")
     ])
     state[original_prefix + "ff_proj.weight"] = torch.cat([
-        state.pop(decoder_prefix + f"mlp.{name}_proj.weight") for name in ("up", "gate")
+        state.pop(decoder_prefix + f"mlp.{name}.weight") for name in ("up", "gate")
     ])
     names = {
-        "model.vision_tower.layers.0.self_attn.k_proj.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
+        "model.vision_tower.layers.0.self_attn.k.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
         "model.multi_modal_projector.positional_embeddings.bias": "model.connector.positional_embeddings.bias",
         "model.language_model.layers.0.input_layernorm.weight": "model.transformer.blocks.0.attn_norm.weight",
         "model.language_model.layers.0.self_attn.q_norm.weight": "model.transformer.blocks.0.q_norm.weight",
@@ -118,7 +116,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     }
     for current, original in names.items():
         state[original] = state.pop(current)
-    emb = state.pop("model.language_model.embed_tokens.weight")
+    emb = state.pop("model.language_model.token_embedding.weight")
     state["model.transformer.wte.embedding"] = emb[:60].contiguous()
     state["model.transformer.wte.new_embedding"] = emb[60:].contiguous()
     SafeTensors.save(tmp_path / "model.safetensors", state, metadata={"format": "pt"})
@@ -144,7 +142,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
         module_tree=Molmo3QModel.module_tree,
         hf_conversion_map_reversed=Molmo3QModel.resolve_hf_conversion_map_reversed(shell),
     )
-    for path in ("model.language_model.embed_tokens", "model.language_model.layers.0", "model.vision_tower.layers.0"):
+    for path in ("model.language_model.token_embedding", "model.language_model.layers.0", "model.vision_tower.layers.0"):
         subtree = shell.get_submodule(path)
         source.materialize_submodule(
             target_model=shell, target_submodule=subtree, module_path=path,

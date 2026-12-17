@@ -37,11 +37,11 @@ def checkpoint_mapping():
     rules.extend((
         WeightRenaming(r"transformer\.blocks\.", "language_model.layers."),
         WeightRenaming(r"transformer\.wte\.", "language_model.wte."),
-        WeightConverter("att_proj.weight", [f"self_attn.{letter}_proj.weight" for letter in "qkv"], operations=[Split(dim=0)]),
-        WeightConverter("ff_proj.weight", ["mlp.up_proj.weight", "mlp.gate_proj.weight"], operations=[Chunk(dim=0)]),
+        WeightConverter("att_proj.weight", [f"self_attn.{letter}.weight" for letter in "qkv"], operations=[Split(dim=0)]),
+        WeightConverter("ff_proj.weight", ["mlp.up.weight", "mlp.gate.weight"], operations=[Chunk(dim=0)]),
         WeightConverter(
             ["language_model.wte.embedding", "language_model.wte.new_embedding"],
-            "language_model.embed_tokens.weight", operations=[Concatenate(dim=0)],
+            "language_model.token_embedding.weight", operations=[Concatenate(dim=0)],
         ),
     ))
     return rules
