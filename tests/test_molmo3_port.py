@@ -102,13 +102,13 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     decoder_prefix = "model.language_model.layers.0."
     original_prefix = "model.transformer.blocks.0."
     state[original_prefix + "att_proj.weight"] = torch.cat([
-        state.pop(decoder_prefix + f"self_attn.{name}.weight") for name in ("q", "k", "v")
+        state.pop(decoder_prefix + f"self_attn.{name}_proj.weight") for name in ("q", "k", "v")
     ])
     state[original_prefix + "ff_proj.weight"] = torch.cat([
-        state.pop(decoder_prefix + f"mlp.{name}.weight") for name in ("up", "gate")
+        state.pop(decoder_prefix + f"mlp.{name}_proj.weight") for name in ("up", "gate")
     ])
     names = {
-        "model.vision_tower.layers.0.self_attn.k.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
+        "model.vision_tower.layers.0.self_attn.k_proj.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
         "model.multi_modal_projector.positional_embeddings.bias": "model.connector.positional_embeddings.bias",
         "model.language_model.layers.0.input_layernorm.weight": "model.transformer.blocks.0.attn_norm.weight",
         "model.language_model.layers.0.self_attn.q_norm.weight": "model.transformer.blocks.0.q_norm.weight",
@@ -116,7 +116,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
     }
     for current, original in names.items():
         state[original] = state.pop(current)
-    emb = state.pop("model.language_model.token_embedding.weight")
+    emb = state.pop("model.language_model.embed_tokens.weight")
     state["model.transformer.wte.embedding"] = emb[:60].contiguous()
     state["model.transformer.wte.new_embedding"] = emb[60:].contiguous()
     SafeTensors.save(tmp_path / "model.safetensors", state, metadata={"format": "pt"})
