@@ -22,12 +22,6 @@ from types import SimpleNamespace
 import pytest
 import torch
 from safetensors.torch import save_file
-from transformers import (
-    AutoConfig,
-    AutoModel,
-    AutoModelForCausalLM,
-    AutoModelForSeq2SeqLM,
-)
 
 from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
@@ -152,10 +146,6 @@ def _fake_compressed_tensors_deps():
         "apply_quantization_config": lambda *_args, **_kwargs: None,
         "map_module_to_scheme": lambda _model: {},
         "init_empty_weights": lambda **_kwargs: nullcontext(),
-        "AutoConfig": AutoConfig,
-        "AutoModel": AutoModel,
-        "AutoModelForCausalLM": AutoModelForCausalLM,
-        "AutoModelForSeq2SeqLM": AutoModelForSeq2SeqLM,
     }
 
 

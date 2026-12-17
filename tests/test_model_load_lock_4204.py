@@ -120,11 +120,13 @@ def test_dequant_from_config_enters_model_load_lock(monkeypatch):
             observed.append(lock.held())
             return SimpleNamespace()
 
+    monkeypatch.setattr(
+        "gptqmodel.models.local.local_model_loader",
+        lambda model_type: _Loader() if model_type == "lock_fixture" else None,
+    )
+
     deps = {
         "init_empty_weights": lambda **_kwargs: nullcontext(),
-        "AutoModelForCausalLM": _Loader(),
-        "AutoModelForSeq2SeqLM": None,
-        "AutoModel": None,
         "apply_quantization_config": lambda *_args, **_kwargs: None,
         "map_module_to_scheme": lambda _model: {},
     }
