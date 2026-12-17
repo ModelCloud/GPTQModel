@@ -11,6 +11,7 @@ move them.
 """
 
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -102,6 +103,20 @@ def test_identity_is_exact_through_the_model_api(tiny_model):
     assert report.values["PPL"] == pytest.approx(report.reference["PPL"], rel=1e-6)
     assert report.overall is None  # no grades configured
     assert report.passed is None
+
+
+def test_reference_checkpoint_uses_package_loader(tiny_model, monkeypatch):
+    model, source = tiny_model
+    import transformers
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("package-owned reference must not use AutoModelForCausalLM")
+
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", forbidden)
+    reference = BaseQModel._measurement_reference(
+        model, SimpleNamespace(reference=str(source), device="cpu")
+    )
+    assert type(reference).__module__.startswith("gptqmodel.")
 
 
 class _ConstantLogits(torch.nn.Module):

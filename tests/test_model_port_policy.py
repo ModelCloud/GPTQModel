@@ -254,12 +254,6 @@ def test_policy_detects_violations(tmp_path, monkeypatch):
 # class, keyed by file relative to gptqmodel/ -> the exact imports allowed. Only
 # two kinds qualify; each site carries an inline comment.
 PACKAGE_MODEL_IMPORT_EXCEPTIONS = {
-    # Unsupported models (no MODEL_MAP definition): BaseQModel's default loader
-    # and processor run Transformers' own or checkpoint code, never a port.
-    "models/base.py": {
-        "transformers.AutoModelForCausalLM (transformers.models.auto.modeling_auto)",
-        "transformers.AutoProcessor (transformers.models.auto.processing_auto)",
-    },
     # Unsupported models: config fallback and native-support probe.
     "utils/hf.py": {
         # Framework config registry, not a model family: the writer's export

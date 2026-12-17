@@ -22,9 +22,6 @@ _REMAINING_IMPORTS = {
         "transformers.utils",
         "transformers.utils.import_utils",
     },
-    "gptqmodel/models/base.py": {
-        "transformers",
-    },
     "gptqmodel/models/ports/runtime/tokenization.py": {
         "transformers.tokenization_utils_base",
     },
