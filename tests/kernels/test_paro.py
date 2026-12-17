@@ -1751,6 +1751,100 @@ def test_native_rotate_pair_layouts_match_reference(dtype, atol, rtol, cta_m, ro
         torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
 
 
+def test_paro_rotation_zero_rows_skips_native_dispatch(monkeypatch):
+    """Issue #10237: the empty-input result must not reach the native launcher."""
+    from gptqmodel.utils import paro as paro_utils
+
+    def _unexpected(*args, **kwargs):
+        raise AssertionError("zero-row rotation must return before native dispatch")
+
+    monkeypatch.setattr(paro_utils, "_rotation_kernel_ready", _unexpected)
+    monkeypatch.setattr(paro_utils, "_rotation_extension_ready_for_call", _unexpected)
+    monkeypatch.setattr(paro_utils, "_apply_fused_rotation", _unexpected)
+    x = torch.empty((0, 128), dtype=torch.float16)
+    pairs = torch.zeros((1, 128), dtype=torch.int16)
+    theta = torch.zeros((1, 64), dtype=torch.float16)
+    scales = torch.ones((1, 128), dtype=torch.float16)
+
+    out = paro_utils.apply_paro_rotation(x, pairs, theta, scales)
+    assert out.shape == x.shape
+    assert out.dtype == x.dtype
+    assert out.device == x.device
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm GPU required")
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_paro_rotation_zero_rows_returns_empty_before_dispatch(dtype):
+    """Issue #10237: a zero-row activation must not launch a zero-block grid."""
+    from gptqmodel.utils.paro import apply_paro_rotation
+
+    pairs, theta, scales = build_identity_rotation_buffers(
+        in_features=128, group_size=128, krot=1, device="cuda", dtype=dtype
+    )
+    for rows in (1, 0):
+        x = torch.ones((rows, 128), device="cuda", dtype=dtype)
+        out = apply_paro_rotation(x, pairs, theta, scales)
+        torch.cuda.synchronize()
+        assert out.shape == (rows, 128)
+        assert out.dtype == x.dtype
+        assert out.device == x.device
+        assert out.numel() == rows * 128
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm GPU required")
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_native_rotation_zero_rows_returns_empty(dtype):
+    """Direct native ops must return empty outputs without a zero-grid launch."""
+    from gptqmodel.utils.paro import _load_rotation_extension, _paro_rotation_op
+
+    if not _load_rotation_extension():
+        pytest.skip("the fused Paro rotation extension is not available")
+
+    rotate = _paro_rotation_op("rotate")
+    rotate_pair = _paro_rotation_op("rotate_pair")
+    launch_config = _paro_rotation_op("launch_config")
+    group_size = 128
+    in_features, krot = 128, 1
+    x, pairs, theta, scales = _native_rotation_fixture(
+        rows=0,
+        in_features=in_features,
+        krot=krot,
+        dtype=dtype,
+        group_size=group_size,
+        seed=10237,
+    )
+
+    out = rotate(x, pairs, theta, scales, group_size, 4, 2, 0)
+    torch.cuda.synchronize()
+    assert out.shape == x.shape
+    assert out.dtype == x.dtype
+    assert out.device == x.device
+
+    out_pair, out_pair2 = rotate_pair(x, x.clone(), pairs, theta, group_size, 4, 2)
+    torch.cuda.synchronize()
+    for actual in (out_pair, out_pair2):
+        assert actual.shape == x.shape
+        assert actual.dtype == x.dtype
+        assert actual.device == x.device
+
+    if dtype in (torch.float32, torch.float16):
+        rotate_pair_grad = _paro_rotation_op("rotate_pair_grad")
+        out_x, out_g, grad = rotate_pair_grad(x, x.clone(), pairs, theta, group_size, 4, 2)
+        torch.cuda.synchronize()
+        assert out_x.shape == x.shape
+        assert out_g.shape == x.shape
+        assert grad.shape == (krot, in_features // 2)
+        assert grad.dtype == torch.float32
+        assert torch.count_nonzero(grad).item() == 0
+
+    # Autotune must not benchmark a zero-row shape and fail on its empty launch.
+    cta_m, row_pad = launch_config(x, krot, True, group_size, -2, -2)
+    assert int(cta_m) in (4, 8, 16)
+    assert int(row_pad) in (0, 2)
+
+
 def _paro_module(in_features: int, out_features: int, group_size: int, dtype: torch.dtype) -> ParoLinear:
     """A Paro layer holding real packed codes, zero points, scales and a bias."""
     module = ParoLinear(
