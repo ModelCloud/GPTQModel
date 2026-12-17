@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedPreTrainedModel
+from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32Attention,
@@ -243,7 +244,7 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
     rotary_embedding_class = _RotaryEmbedding
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
-        "gate.weight",
+        "router.weight",
         "k_norm",
         "weights_proj",
         "sinks",
@@ -523,8 +524,13 @@ class HYV4VLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
         rules = checkpoint_mapping() + list(load_config.weight_mapping or ())
+        # Container renames produce released spellings; resolve the remaining
+        # leaf aliases against the runtime tree after those rules run.
+        load_config = canonical_checkpoint_load_config(
+            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules)
+        )
         return load_pretrained_model(
-            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules), expected_keys
+            model, state_dict, checkpoint_files, load_config, expected_keys
         )
 
     @can_return_tuple
