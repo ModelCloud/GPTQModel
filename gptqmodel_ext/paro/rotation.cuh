@@ -235,8 +235,11 @@ struct BFloat16Traits {
 // accumulated krot-stage rounding error is several times the single final
 // rounding (#4317).  FP16 additionally has a narrow exponent range, so a
 // partial sum above 65504 overflows to inf even when the final value is
-// representable (#5634).  Every stage accumulates in FP32 here; store_group is
-// the only place that narrows, matching apply_paro_rotation_reference.
+// representable (#5634).  Channel scales are widened to FP32 before the
+// multiply; an FP32 scale tensor is read without narrowing to FP16, which can
+// turn a representable product into inf/NaN or zero before the sweep starts
+// (#10239).  Every stage accumulates in FP32 here; store_group is the only
+// place that narrows, matching apply_paro_rotation_reference.
 template <typename scalar_t, typename Traits>
 struct RotateAccess16BitFloatWorkspace {
   using pair_t = typename Traits::pair_t;
@@ -269,6 +272,33 @@ struct RotateAccess16BitFloatWorkspace {
     float2 scale_pair;
     if constexpr (USE_SCALE) {
       scale_pair = Traits::to_float2(*reinterpret_cast<const pair_t *>(scales + offset));
+    } else {
+      scale_pair = make_float2(1.0f, 1.0f);
+    }
+#pragma unroll
+    for (int i = 0; i < CTA_M; i++) {
+      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      if (row < s) {
+        const float2 x_pair =
+            Traits::to_float2(*reinterpret_cast<const pair_t *>(x + row * h + offset));
+        x_grp[col0 + i] = x_pair.x * scale_pair.x;
+        x_grp[col1 + i] = x_pair.y * scale_pair.y;
+      }
+    }
+  }
+
+  template <int CTA_M, int ROW_STRIDE, int GROUP_SIZE, bool USE_SCALE>
+  __device__ static void load_group_fp32(float *__restrict__ x_grp,
+                                         const scalar_t *__restrict__ x,
+                                         const float *__restrict__ scales, const int64_t s,
+                                         const int64_t h, const int j, const int g, const int t) {
+    static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized access");
+    const int offset = GROUP_SIZE * g + 2 * t;
+    const int col0 = phys_col<ROW_STRIDE>(2 * t) * ROW_STRIDE;
+    const int col1 = phys_col<ROW_STRIDE>(2 * t + 1) * ROW_STRIDE;
+    float2 scale_pair;
+    if constexpr (USE_SCALE) {
+      scale_pair = make_float2(scales[offset], scales[offset + 1]);
     } else {
       scale_pair = make_float2(1.0f, 1.0f);
     }

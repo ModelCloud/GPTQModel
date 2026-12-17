@@ -585,6 +585,20 @@ The alias was removed. `transformers` now fails cleanly with
 instead of a FORMAT/METHOD mismatch, and `GPTQModel.load` continues to load
 Paro checkpoints with `ParoLinear`.
 
+## Fused rotation scale range
+
+The fused rotation loads 16-bit activations into an FP32 shared workspace and
+widens channel scales to FP32 before the multiply. The store to the activation
+dtype happens once after the Givens sweep, matching
+`apply_paro_rotation_reference`. Narrowing an FP32 scale to the activation dtype
+first can overflow a representable FP16 product to `inf`/`NaN` or underflow it
+to zero (#10239).
+
+| Contract | Invariant |
+| --- | --- |
+| Scale operand | `channel_scales` is widened to FP32 before multiplication; an FP32 scale tensor is read without narrowing, and the activation-dtype cast happens only at store |
+| Test | `tests/test_paro_rotation_scale_dtype_10239.py` covers both FP16 scale-range ends, BF16 scale precision, forward/autograd, and every `cta_m`/`row_pad`/`krot`/`reverse` launch layout |
+
 ## Fused rotation backward
 
 When the rotation angles train, `_ParoRotateTensorFunc.backward` runs

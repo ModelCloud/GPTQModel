@@ -77,7 +77,9 @@ __global__ void rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__
                                                     const scalar_t *__restrict__ scales, int64_t s,
                                                     int64_t h, int reverse) {
   // FP32 workspace: the whole Givens sweep accumulates in FP32 and store_group
-  // performs the single BF16 rounding (#4317).  The stride stays even so the
+  // performs the single BF16 rounding (#4317).  Channel scales are widened to
+  // FP32 before the multiply; FP32 scales are not narrowed to FP16 (#10239;
+  // docs/paro.md#fused-rotation-scale-range).  The stride stays even so the
   // float2 row-pair view in apply_one stays aligned; the access class swizzles
   // the physical columns to cut the remaining bank conflicts.
   constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
@@ -89,6 +91,41 @@ __global__ void rotate_kernel_16bit_float_workspace(const scalar_t *__restrict__
 
   Access::template load_group<CTA_M, ROW_STRIDE, GROUP_SIZE, USE_SCALE>(x_grp, x, scales, s, h, j,
                                                                        g, t);
+
+  float reg_theta[KROT];
+  int reg_idx[KROT];
+  Access::template load_coeffs<ROW_STRIDE, KROT, GROUP_SIZE>(reg_theta, reg_idx, idx_ij, theta, h,
+                                                             g, t);
+  __syncthreads();
+
+#pragma unroll
+  for (int r = 0; r < KROT; r++) {
+    const int rr = reverse ? (KROT - 1 - r) : r;
+    Access::template apply_one<CTA_M, ROW_STRIDE, GROUP_SIZE>(
+        x_grp, reg_idx[rr], reverse ? -reg_theta[rr] : reg_theta[rr]);
+    __syncthreads();
+  }
+
+  Access::template store_group<CTA_M, ROW_STRIDE, GROUP_SIZE>(out, x_grp, s, h, j, g, t);
+}
+
+// Separate instantiation for an FP32 scale tensor so the common 16-bit-scale
+// path keeps its original kernel body and launch behavior.
+template <typename scalar_t, typename Access, int CTA_M, int GROUP_SIZE, int KROT, bool USE_SCALE,
+          int ROW_PAD>
+__global__ void rotate_kernel_16bit_float_workspace_fp32_scale(
+    const scalar_t *__restrict__ x, scalar_t *__restrict__ out,
+    const int16_t *__restrict__ idx_ij, const scalar_t *__restrict__ theta,
+    const float *__restrict__ scales, int64_t s, int64_t h, int reverse) {
+  constexpr int ROW_STRIDE = CTA_M + ROW_PAD;
+  __shared__ __align__(16) float x_grp[ROW_STRIDE * GROUP_SIZE];
+
+  int j = blockIdx.x;
+  int g = blockIdx.y;
+  int t = threadIdx.x;
+
+  Access::template load_group_fp32<CTA_M, ROW_STRIDE, GROUP_SIZE, USE_SCALE>(x_grp, x, scales, s,
+                                                                             h, j, g, t);
 
   float reg_theta[KROT];
   int reg_idx[KROT];
@@ -141,9 +178,19 @@ torch::Tensor rotate_launcher_16bit_float_workspace(at::Tensor x, at::Tensor idx
 
   const auto target_dtype = x.scalar_type();
   auto theta_cast = theta.scalar_type() == target_dtype ? theta : theta.to(target_dtype);
-  auto scales_cast = !has_scale                        ? at::Tensor()
-                     : scales.scalar_type() == target_dtype ? scales
-                                                            : scales.to(target_dtype);
+  bool scale_is_float = false;
+  at::Tensor scales_cast;
+  if (has_scale) {
+    if (scales.scalar_type() == at::kFloat) {
+      scales_cast = scales;
+      scale_is_float = true;
+    } else if (scales.scalar_type() == target_dtype) {
+      scales_cast = scales;
+    } else {
+      scales_cast = scales.to(at::kFloat);
+      scale_is_float = true;
+    }
+  }
 
   dim3 grid(static_cast<unsigned int>((seq_len + CTA_M - 1) / CTA_M), groups_per_row);
   dim3 block(pn);
@@ -152,10 +199,18 @@ torch::Tensor rotate_launcher_16bit_float_workspace(at::Tensor x, at::Tensor idx
   auto *o_p = reinterpret_cast<scalar_t *>(out.data_ptr<torch_scalar_t>());
   auto *t_p = reinterpret_cast<scalar_t *>(theta_cast.data_ptr<torch_scalar_t>());
   if (has_scale) {
-    auto *s_p = reinterpret_cast<scalar_t *>(scales_cast.data_ptr<torch_scalar_t>());
-    rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, true, ROW_PAD>
-        <<<grid, block, 0, stream>>>(x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, s_p, seq_len, h,
-                                     reverse);
+    if (scale_is_float) {
+      const float *s_p = scales_cast.data_ptr<float>();
+      rotate_kernel_16bit_float_workspace_fp32_scale<scalar_t, Access, CTA_M, GROUP_SIZE, KROT,
+                                                     true, ROW_PAD><<<grid, block, 0, stream>>>(
+          x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, s_p, seq_len, h, reverse);
+    } else {
+      const scalar_t *s_p =
+          reinterpret_cast<const scalar_t *>(scales_cast.data_ptr<torch_scalar_t>());
+      rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, true,
+                                          ROW_PAD><<<grid, block, 0, stream>>>(
+          x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, s_p, seq_len, h, reverse);
+    }
   } else {
     rotate_kernel_16bit_float_workspace<scalar_t, Access, CTA_M, GROUP_SIZE, KROT, false, ROW_PAD>
         <<<grid, block, 0, stream>>>(x_p, o_p, idx_ij.data_ptr<int16_t>(), t_p, nullptr, seq_len, h,
@@ -181,8 +236,8 @@ torch::Tensor rotate_launcher(at::Tensor x, at::Tensor idx_ij, at::Tensor theta,
   auto dtype = x.scalar_type();
   auto theta_cast = theta.scalar_type() == dtype ? theta : theta.to(x.dtype());
   auto scales_cast = !has_scale                      ? at::Tensor()
-                     : scales.scalar_type() == dtype ? scales
-                                                     : scales.to(x.dtype());
+                     : scales.scalar_type() == at::kFloat ? scales
+                                                          : scales.to(at::kFloat);
 
   dim3 grid(static_cast<unsigned int>((seq_len + CTA_M - 1) / CTA_M), groups_per_row);
   dim3 block(pn);
