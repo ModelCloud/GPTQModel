@@ -55,11 +55,9 @@ def _released_parameter_name(name):
         name = name.replace(".mlp.up.", ".mlp.up_proj.")
         name = name.replace(".mlp.down.", ".mlp.down_proj.")
     name = name.replace("language_model.token_embedding", "language_model.embed_tokens")
-    for submodule in ("self_attn", "image_pooling_2d"):
-        name = name.replace(f".{submodule}.q.", f".{submodule}.q_proj.")
-        name = name.replace(f".{submodule}.k.", f".{submodule}.k_proj.")
-        name = name.replace(f".{submodule}.v.", f".{submodule}.v_proj.")
-        name = name.replace(f".{submodule}.out.", f".{submodule}.o_proj.")
+    if ".self_attn." in name or ".image_pooling_2a." in name or ".image_pooling_2d." in name:
+        name = name.replace(".q.", ".q_proj.").replace(".k.", ".k_proj.")
+        name = name.replace(".v.", ".v_proj.").replace(".out.", ".o_proj.")
     name = name.replace(".image_projector.gate.", ".image_projector.gate_proj.")
     name = name.replace(".image_projector.up.", ".image_projector.up_proj.")
     name = name.replace(".image_projector.down.", ".image_projector.down_proj.")
@@ -144,7 +142,7 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
         module_tree=Molmo3QModel.module_tree,
         hf_conversion_map_reversed=Molmo3QModel.resolve_hf_conversion_map_reversed(shell),
     )
-    for path in ("model.language_model.embed_tokens", "model.language_model.layers.0", "model.vision_tower.layers.0"):
+    for path in ("model.language_model.token_embedding", "model.language_model.layers.0", "model.vision_tower.layers.0"):
         subtree = shell.get_submodule(path)
         source.materialize_submodule(
             target_model=shell, target_submodule=subtree, module_path=path,

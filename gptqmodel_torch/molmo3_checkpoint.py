@@ -7,24 +7,27 @@ from .checkpoint import CheckpointIndexView, JoinedCheckpointRows, rename_checkp
 
 _TEXT_NAMES = {
     "attn_norm": "input_layernorm",
-    "attn_out": "self_attn.o_proj",
+    "attn_out": "self_attn.out",
     "q_norm": "self_attn.q_norm",
     "k_norm": "self_attn.k_norm",
     "ff_norm": "post_attention_layernorm",
-    "ff_out": "mlp.down_proj",
+    "ff_out": "mlp.down",
 }
 _VISION_NAMES = {
-    "attention_norm": "layer_norm1",
-    "ffn_norm": "layer_norm2",
-    "feed_forward.w1": "mlp.fc1",
-    "feed_forward.w2": "mlp.fc2",
-    **{f"attention.w{part}": f"self_attn.{part}_proj" for part in "qkvo"},
+    "attention_norm": "input_layernorm",
+    "ffn_norm": "post_attention_layernorm",
+    "feed_forward.w1": "mlp.up",
+    "feed_forward.w2": "mlp.down",
+    "attention.wq": "self_attn.q",
+    "attention.wk": "self_attn.k",
+    "attention.wv": "self_attn.v",
+    "attention.wo": "self_attn.out",
 }
 _PROJECTOR_NAMES = {
-    "image_projector.w1": "image_projector.gate_proj",
-    "image_projector.w2": "image_projector.down_proj",
-    "image_projector.w3": "image_projector.up_proj",
-    **{f"image_pooling_2d.w{part}": f"image_pooling_2d.{part}_proj" for part in "qkv"},
+    "image_projector.w1": "image_projector.gate",
+    "image_projector.w2": "image_projector.down",
+    "image_projector.w3": "image_projector.up",
+    **{f"image_pooling_2d.w{part}": f"image_pooling_2d.{part}" for part in "qkv"},
 }
 # These exact checkpoint owners are retained by the converter for integrated
 # consumers. The standalone token decoder never materializes their tensors.
@@ -39,7 +42,7 @@ _GROUNDING_NAMES = {
     "mask_affinity.conv": "grounding.image_encoder.mask_affinity.conv",
     "subpatch_loc_k.w_in1": "grounding.image_encoder.subpatch_location_k_mlp.subpatch_gate_up_proj",
     "subpatch_loc_k.w_in2": "grounding.image_encoder.subpatch_location_k_mlp.pooled_patch_gate_up_proj",
-    "subpatch_loc_k.w_out": "grounding.image_encoder.subpatch_location_k_mlp.down_proj",
+    "subpatch_loc_k.w_out": "grounding.image_encoder.subpatch_location_k_mlp.down",
     "patch_q": "grounding.head.pooled_patch_q_proj",
     "subpatch_q": "grounding.head.subpatch_q_proj",
     "mask_q": "grounding.head.mask_q_proj",
@@ -90,15 +93,15 @@ def normalize_molmo3_index(index, config):
     for i in range(config["layers_hidden"]):
         prefix = f"model.language_model.layers.{i}."
         split_checkpoint_rows(refs, prefix + "att_proj.weight", [
-            (prefix + f"self_attn.{part}_proj.weight", count) for part, count in (("q", q), ("k", kv), ("v", kv))
+            (prefix + f"self_attn.{part}.weight", count) for part, count in (("q", q), ("k", kv), ("v", kv))
         ], (width,))
         split_checkpoint_rows(refs, prefix + "ff_proj.weight", [
-            (prefix + f"mlp.{part}_proj.weight", channels) for part in ("up", "gate")
+            (prefix + f"mlp.{part}.weight", channels) for part in ("up", "gate")
         ], (width,))
     base = refs.pop("model.transformer.wte.embedding", None)
     extra = refs.pop("model.transformer.wte.new_embedding", None)
     if base is not None or extra is not None:
-        target = "model.language_model.embed_tokens.weight"
+        target = "model.language_model.token_embedding.weight"
         if (
             base is None or extra is None or target in refs or base.dtype != extra.dtype
             or base.shape[1:] != (width,) or extra.shape[1:] != (width,)

@@ -39,8 +39,25 @@ class _MolmoVisionAttention(_VisionAttention):
     output_projection_name = "out"
 
 
+class _MolmoVisionMLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        width = config["hidden_size"]
+        intermediate = config["intermediate_size"]
+        self.up = nn.Linear(width, intermediate)
+        self.down = nn.Linear(intermediate, width)
+        self.activation = ACT2FN[config["hidden_act"]]
+
+    def forward(self, x):
+        return self.down(self.activation(self.up(x)))
+
+
 class _MolmoVisionLayer(_VisionLayer):
     attention_class = _MolmoVisionAttention
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.mlp = _MolmoVisionMLP(config)
 
 
 class MolmoVision(nn.Module):
