@@ -196,13 +196,9 @@ def test_datasets_cache_is_not_redirected_into_tmp(tmp_path):
     _assert_not_tokenicer_tmp(datasets_cache)
 
 
-def test_tokenizer_load_skips_external_tokenicer(tmp_path):
-    fake_packages = tmp_path / "fake"
-    fake_packages.mkdir()
-    for package in ("tokenicer", "tokenicer_serialized"):
-        (fake_packages / f"{package}.py").write_text('raise AssertionError("External tokenizer imported")\n')
-    env = _probe_env(tmp_path / "home")
-    env["PYTHONPATH"] = str(fake_packages) + os.pathsep + env["PYTHONPATH"]
-    payload = _run_probe(tmp_path, _PROBE, env, "owned-tokenizer")
+def test_tokenizer_load_preserves_hf_cache_with_installed_tokenicer(tmp_path):
+    # Tokenicer is a declared dependency again (#9810); importing it and
+    # loading a tokenizer must still leave the caller's HF cache untouched.
+    payload = _run_probe(tmp_path, _PROBE, _probe_env(tmp_path / "home"), "tokenizer-cache")
 
     assert payload["after_tokenizer"] == payload["before"] == dict.fromkeys(HF_CACHE_ENV_VARS)
