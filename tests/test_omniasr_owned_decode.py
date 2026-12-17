@@ -4,9 +4,9 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from tokenizers import AddedToken, Tokenizer, decoders, models
-from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizer
 
 from gptqmodel.models.ports.omniasr import OmniASRConfig, tokenization_omniasr
+from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizer
 from gptqmodel.utils.hf import load_hf_tokenizer
 
 

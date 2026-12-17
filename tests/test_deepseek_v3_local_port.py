@@ -13,7 +13,7 @@ import pytest
 import torch
 from huggingface_hub import hf_hub_download
 from safetensors.torch import save_file
-from transformers import AutoConfig, AutoTokenizer, TokenizersBackend
+from transformers import AutoConfig, AutoTokenizer
 from transformers.models.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config as NativeDeepseekV3Config
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM as NativeDeepseekV3ForCausalLM
 
@@ -23,6 +23,7 @@ from gptqmodel.models.definitions.deepseek_v3 import DeepSeekV3QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
 from gptqmodel.models.ports.native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 

@@ -13,7 +13,6 @@ from datashoal import SafeTensors
 from tokenizers import AddedToken, Tokenizer, decoders
 from tokenizers.models import BPE, WordLevel
 from tokenizers.pre_tokenizers import ByteLevel, Whitespace
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.auto import check_and_get_model_definition
@@ -25,6 +24,7 @@ from gptqmodel.models.ports.qwen4_moe import (
     Qwen4MoeForConditionalGeneration,
     Qwen4MoeTextConfig,
 )
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel.weight_loader.source import CheckpointSource
 

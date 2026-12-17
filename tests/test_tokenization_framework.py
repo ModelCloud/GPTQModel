@@ -11,10 +11,11 @@ from gptqmodel_torch.tokenization import _framework
 
 def test_framework_seam_preserves_framework_identities():
     from transformers import PreTrainedTokenizerBase
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend as FrameworkTokenizersBackend
 
     from gptqmodel.models.ports.runtime import PreTrainedTokenizerBase as PackagePreTrainedTokenizerBase
     from gptqmodel.models.ports.runtime import PythonBackend as PackagePythonBackend
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
     assert _framework.PreTrainedTokenizerBase is PackagePreTrainedTokenizerBase
@@ -22,7 +23,10 @@ def test_framework_seam_preserves_framework_identities():
     assert _framework.PythonBackend is PackagePythonBackend
     assert issubclass(_framework.PythonBackend, _framework.PreTrainedTokenizerBase)
     assert _framework.TokenizersBackend is TokenizersBackend
+    assert _framework.TokenizersBackend is not FrameworkTokenizersBackend
     assert tokenizer_class_from_name("PreTrainedTokenizerFast") is TokenizersBackend
+    assert tokenizer_class_from_name("TokenizersBackend") is TokenizersBackend
+    assert tokenizer_class_from_name("BloomTokenizer") is TokenizersBackend
     assert tokenizer_class_from_name("MissingTokenizer") is None
 
 
@@ -53,10 +57,7 @@ def test_owned_tokenizer_registry_matches_framework():
     for name in (
         "LlamaTokenizer",
         "LlamaTokenizerFast",
-        "PreTrainedTokenizerFast",
         "PreTrainedTokenizer",
-        "BloomTokenizer",
-        "TokenizersBackend",
         "MistralCommonBackend",
         "MissingTokenizer",
     ):
@@ -135,3 +136,14 @@ def test_tokenization_package_imports_transformers_only_through_the_seam():
             ):
                 offenders.append(f"{path}:{node.lineno}")
     assert offenders == []
+
+
+def test_native_asset_provider_skips_non_backend_tokenizers():
+    from transformers.tokenization_python import PythonBackend
+
+    from gptqmodel_torch.tokenization import _hf_assets
+
+    assert _hf_assets._native_provider(PythonBackend) is PythonBackend
+    wrapped = _hf_assets._native_provider(_framework.TokenizersBackend)
+    assert wrapped is not _framework.TokenizersBackend
+    assert wrapped._convert_from_sentencepiece.__func__ is _hf_assets._sentencepiece

@@ -7,8 +7,8 @@ from copy import copy
 import pytest
 from tokenizers import AddedToken, Tokenizer, decoders, models
 from transformers import OpenAIGPTConfig, XGLMConfig
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel_torch.tokenization import owned_delimiter_decode
 

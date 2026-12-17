@@ -5,10 +5,10 @@ from pathlib import Path
 
 from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import decoders
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
 from gptqmodel.models.ports.phi4.tokenization_phi4 import Phi4MMTokenizer
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 from gptqmodel_torch.tokenization import owned_serialized
 

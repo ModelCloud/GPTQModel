@@ -70,7 +70,7 @@ def test_vendored_internvl_ovis_provider_uses_owned_decode(tmp_path, monkeypatch
 
 
 def test_ovis2_5_retains_authoritative_serialized_graph(tmp_path, monkeypatch):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     checkpoint = tmp_path / "checkpoint"
     path = _write_qwen_bpe(checkpoint, "ovis2_5", "Qwen2TokenizerFast", prefix=True)

@@ -39,9 +39,11 @@ def test_declared_tokenizer_class_resolves_to_vendored_class(tmp_path, declared)
     assert cls.__name__ == "Qwen2Tokenizer" and _is_vendored(cls)
 
 
-def test_declared_framework_tokenizer_resolves_to_framework_class(tmp_path):
+def test_declared_fast_tokenizer_resolves_to_package_backend(tmp_path):
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     cls = auto.NativeTokenizer.tokenizer_class(str(_checkpoint(tmp_path, "qwen3", tokenizer_class="PreTrainedTokenizerFast")))
-    assert cls.__module__.startswith("transformers.") and not cls.__module__.startswith("transformers.models.")
+    assert cls is TokenizersBackend
 
 
 def test_declared_pretrainedtokenizer_alias_resolves_like_transformers(tmp_path):

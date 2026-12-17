@@ -90,6 +90,10 @@ def _native_provider(provider):
 
     if not issubclass(provider, TokenizersBackend):
         return provider
+    # Compatibility checks can match a framework tokenizer that is not a
+    # backend; only TokenizersBackend implementations have these converters.
+    if not hasattr(provider, "_convert_from_sentencepiece") or not hasattr(provider, "_convert_from_tiktoken"):
+        return provider
 
     def construct(cls, *args, **kwargs):
         return provider(*args, **kwargs)
@@ -101,7 +105,10 @@ def _native_provider(provider):
         overrides["__init__"] = provider.__init__
     for name, loader in (("_convert_from_sentencepiece", _sentencepiece), ("_convert_from_tiktoken", _rank_file)):
         inherited = getattr(provider, name)
-        if getattr(inherited, "__func__", None) is getattr(TokenizersBackend, name).__func__:
+        func = getattr(inherited, "__func__", None)
+        # The package and framework backends both define the default converter
+        # under the same class name; subclasses that override it keep theirs.
+        if func is not None and getattr(func, "__qualname__", "").startswith(f"TokenizersBackend.{name}"):
             overrides[name] = classmethod(loader)
     return type(provider.__name__, (provider,), overrides)
 

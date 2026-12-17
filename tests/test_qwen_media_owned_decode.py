@@ -58,7 +58,7 @@ def test_released_qwen_media_aliases_use_owned_decode(tmp_path, monkeypatch, mod
 
 
 def test_qwen2_5_vl_retains_authoritative_serialized_graph(tmp_path, monkeypatch):
-    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     path = _write_qwen_bpe(tmp_path / "tokenizer", "qwen2_5_vl", "Qwen2TokenizerFast", prefix=True)
 

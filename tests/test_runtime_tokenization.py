@@ -17,7 +17,7 @@ from transformers import (
 )
 
 from gptqmodel.models.ports import runtime
-from gptqmodel.models.ports.runtime import tokenization_base
+from gptqmodel.models.ports.runtime import tokenization_base, tokenization_tokenizers
 
 
 def test_tokenization_aliases_match_the_framework():
@@ -36,8 +36,13 @@ def test_tokenization_seams_preserve_framework_identity():
     assert runtime.PreTrainedTokenizerBase is tokenization_base.PreTrainedTokenizerBase
     assert runtime.PreTrainedTokenizerBase is not tokenization_utils_base.PreTrainedTokenizerBase
     assert issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.PreTrainedTokenizerBase)
-    assert runtime.TokenizersBackend is tokenization_utils_tokenizers.TokenizersBackend
-    assert runtime.PreTrainedTokenizerFast is tokenization_utils_tokenizers.PreTrainedTokenizerFast
+    assert runtime.TokenizersBackend is not tokenization_utils_tokenizers.TokenizersBackend
+    assert issubclass(runtime.TokenizersBackend, tokenization_base.PreTrainedTokenizerBase)
+    assert issubclass(runtime.TokenizersBackend, tokenization_utils_base.PreTrainedTokenizerBase)
+    assert issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.TokenizersBackend)
+    assert runtime.PreTrainedTokenizerFast is runtime.TokenizersBackend
+    assert issubclass(runtime.TokenizersBackend, tokenization_tokenizers.TokenizersBackend)
+    assert runtime.TokenizersBackend is not tokenization_tokenizers.TokenizersBackend
     assert runtime.PythonBackend is not tokenization_python.PythonBackend
     assert runtime.PreTrainedTokenizer is runtime.PythonBackend
     assert runtime.PythonBackend.__module__ == "gptqmodel.models.ports.runtime.tokenization_python"
@@ -178,6 +183,35 @@ def test_tokenization_base_does_not_import_transformers():
         if isinstance(node, ast.Import):
             for alias in node.names:
                 assert not alias.name.startswith("transformers"), alias.name
+
+
+def test_tokenization_tokenizers_does_not_import_transformers():
+    tree = ast.parse(Path(tokenization_tokenizers.__file__).read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("transformers"):
+            raise AssertionError(f"tokenization_tokenizers imports {node.module}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("transformers"), alias.name
+
+
+def test_package_fast_backend_passes_framework_tokenizer_checks():
+    backend = Tokenizer(models.WordLevel({"hello": 1, "world": 2, "[UNK]": 0}, unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    ours = runtime.TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]")
+    theirs = tokenization_utils_tokenizers.TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]")
+
+    class CustomBackend(runtime.TokenizersBackend):
+        pass
+
+    assert isinstance(ours, tokenization_utils_base.PreTrainedTokenizerBase)
+    assert isinstance(ours, runtime.TokenizersBackend)
+    assert isinstance(ours, runtime.PreTrainedTokenizerBase)
+    assert isinstance(theirs, runtime.TokenizersBackend)
+    assert isinstance(theirs, runtime.PreTrainedTokenizerBase)
+    assert not isinstance(ours, CustomBackend)
+    assert not isinstance(theirs, CustomBackend)
+    assert not issubclass(runtime.PythonBackend, runtime.TokenizersBackend)
 
 
 def test_owned_batch_encoding_and_prepend_scheme_are_package_owned():

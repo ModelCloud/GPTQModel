@@ -929,12 +929,22 @@ class _PreTrainedTokenizerBaseMeta(type):
     def __instancecheck__(cls, instance):
         if super().__instancecheck__(instance):
             return True
-        return bool(_COMPATIBLE_TOKENIZER_BASES) and isinstance(instance, _COMPATIBLE_TOKENIZER_BASES)
+        checker = cls.__dict__.get("__compat_instance_check__")
+        if checker is not None:
+            return bool(checker(instance))
+        if cls.__dict__.get("__compat_framework_base__"):
+            return bool(_COMPATIBLE_TOKENIZER_BASES) and isinstance(instance, _COMPATIBLE_TOKENIZER_BASES)
+        return False
 
     def __subclasscheck__(cls, subclass):
         if super().__subclasscheck__(subclass):
             return True
-        return bool(_COMPATIBLE_TOKENIZER_BASES) and issubclass(subclass, _COMPATIBLE_TOKENIZER_BASES)
+        checker = cls.__dict__.get("__compat_subclass_check__")
+        if checker is not None:
+            return bool(checker(subclass))
+        if cls.__dict__.get("__compat_framework_base__"):
+            return bool(_COMPATIBLE_TOKENIZER_BASES) and issubclass(subclass, _COMPATIBLE_TOKENIZER_BASES)
+        return False
 
 
 @add_end_docstrings(INIT_TOKENIZER_DOCSTRING)
@@ -942,6 +952,8 @@ class PreTrainedTokenizerBase(PushToHubMixin, metaclass=_PreTrainedTokenizerBase
     """
     Base class for all tokenizer backends.
     """
+
+    __compat_framework_base__ = True
 
     vocab_files_names: dict[str, str] = {}
     pretrained_vocab_files_map: dict[str, dict[str, str]] = {}
