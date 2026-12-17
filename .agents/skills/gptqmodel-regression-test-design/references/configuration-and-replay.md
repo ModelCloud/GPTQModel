@@ -1,6 +1,24 @@
 <!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
 SPDX-License-Identifier: Apache-2.0 -->
 
+## Inherited quantizer options
+
+Derive the cases from what each solver and packed runtime can represent.
+Enumerate sibling configs independently of the validator. A missing rule
+otherwise removes its own test.
+
+- Request an unsupported value twice, first globally and then only in one
+  `dynamic` entry with a valid global default. Require construction to
+  reject each before calibration and identify the offending option or layer.
+  Use `sym=False` for [QQQ](../../../../tests/test_qqq_config.py) and
+  [Paro](../../../../tests/test_paro.py). Keep a symmetric control.
+- For a historically ignored option, also inject the old metadata directly
+  into a checkpoint payload. For `static_groups=True` on Tetra, LLVQ and
+  FITQ, check that `QuantizeConfig.from_quant_config` restores the default
+  and drops the dynamic override. Check that GPTQ still accepts both forms.
+  Extend the [option matrix](../../../../tests/test_config_unapplied_options_5583.py).
+  Apply this cleanup only to fields that never affected the stored weights.
+
 ## Configuration reaches the actual consumer
 
 Test non-default values through the public API, resolution, actual dispatch,
