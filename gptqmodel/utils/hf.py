@@ -5,7 +5,6 @@
 
 import json
 import os
-import threading
 import warnings
 from collections import Counter
 from contextlib import contextmanager
@@ -41,7 +40,6 @@ from .hub import cached_file
 
 
 __all__ = [
-    "no_init_weights",  # noqa: F822 - resolved lazily by module __getattr__
     "suspend_hf_weight_init",
     "assert_loaded_model_state",
     "get_hf_config_dtype",
@@ -223,69 +221,18 @@ def normalize_torch_dtype_kwarg(
     return current_dtype
 
 
-_HF_INIT_LOCK = threading.RLock()
-_HF_INIT_DEPTH = 0
-_HF_INIT_SUSPENSION = None
-
-
-def _install_init_suspension():
-    """Enter transformers' public ``no_init_weights`` guard for the outer scope.
-
-    GPT-QModel never replaces torch or transformers callables itself.
-    ``no_init_weights`` is transformers' own framework context: it silences the
-    ``torch.nn.init`` initializers and ``PreTrainedModel.init_weights`` and
-    restores them on exit. It is not re-entrant across threads, so it is kept
-    entered for the whole outermost scope: re-entering it per caller is what
-    makes overlapping entries lose the originals.
-
-    When Transformers is not installed there is no framework initializer to
-    suspend, so the scope is a no-op and package-owned models keep their normal
-    initialization.
-    """
-
-    try:
-        from transformers.initialization import no_init_weights
-    except ImportError:
-        return None
-
-    no_init = no_init_weights()
-    no_init.__enter__()
-    return no_init
-
-
-def _restore_init_suspension(no_init):
-    if no_init is not None:
-        no_init.__exit__(None, None, None)
-
-
 @contextmanager
 def suspend_hf_weight_init():
-    """Disable HF/torch parameter init until the last overlapping entry exits.
+    """Compatibility scope for model construction.
 
-    ``transformers``' ``no_init_weights`` swaps process-wide initializers and
-    ``PreTrainedModel.init_weights`` for the duration of its scope, so
-    overlapping entries are reference counted: the first entry enters it, later
-    entries only increment the depth, and the last exit leaves it. Without the
-    count the first caller to leave restored the real initializers while
-    another thread was still building its model, and the second exit then
-    restored the no-op stubs, disabling weight init for the rest of the process
-    (issue #4129).
+    GPT-QModel does not patch ``torch.nn.init`` or the Transformers model base
+    to suppress initialization. Package-owned construction uses meta devices or
+    per-parameter ``_is_hf_initialized`` guards, and framework loaders apply
+    their own construction context. This scope remains re-entrant and leaves
+    process-wide torch/Transformers state untouched.
     """
 
-    global _HF_INIT_DEPTH, _HF_INIT_SUSPENSION
-
-    with _HF_INIT_LOCK:
-        if _HF_INIT_DEPTH == 0:
-            _HF_INIT_SUSPENSION = _install_init_suspension()
-        _HF_INIT_DEPTH += 1
-    try:
-        yield
-    finally:
-        with _HF_INIT_LOCK:
-            _HF_INIT_DEPTH -= 1
-            if _HF_INIT_DEPTH == 0:
-                originals, _HF_INIT_SUSPENSION = _HF_INIT_SUSPENSION, None
-                _restore_init_suspension(originals)
+    yield
 
 
 _KEEP_IN_FP32_ATTRS = ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict")
@@ -1760,12 +1707,3 @@ def build_shell_model(
         )
 
     return shell
-
-
-def __getattr__(name):
-    if name == "no_init_weights":
-        from transformers.initialization import no_init_weights
-
-        globals()[name] = no_init_weights
-        return no_init_weights
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
