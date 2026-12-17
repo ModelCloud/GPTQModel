@@ -530,10 +530,115 @@ def dequantize(
     return _dequantize_gguf_tensor_numpy(np.asarray(data), resolved_qtype)
 
 
+_DENSE_LAYER_SUFFIX = {
+    "self_attn.q": "attn_q",
+    "self_attn.k": "attn_k",
+    "self_attn.v": "attn_v",
+    "self_attn.out": "attn_output",
+    "self_attn.q_norm": "attn_q_norm",
+    "self_attn.k_norm": "attn_k_norm",
+    "mlp.gate": "ffn_gate",
+    "mlp.up": "ffn_up",
+    "mlp.down": "ffn_down",
+    "mlp.router": "ffn_gate_inp",
+    "mlp.shared_expert.gate": "ffn_gate_shexp",
+    "mlp.shared_expert.up": "ffn_up_shexp",
+    "mlp.shared_expert.down": "ffn_down_shexp",
+    "input_layernorm": "attn_norm",
+    "post_attention_layernorm": "ffn_norm",
+}
+_QWEN35_LAYER_SUFFIX = {
+    **_DENSE_LAYER_SUFFIX,
+    "post_attention_layernorm": "post_attention_norm",
+}
+_GPT_OSS_LAYER_SUFFIX = dict(_QWEN35_LAYER_SUFFIX)
+_LFM2_LAYER_SUFFIX = {
+    **_DENSE_LAYER_SUFFIX,
+    "operator_norm": "attn_norm",
+    "ffn_norm": "ffn_norm",
+    "conv.in_proj": "shortconv.in_proj",
+    "conv.out_proj": "shortconv.out_proj",
+    "conv.conv": "shortconv.conv",
+}
+_MAMBA_LAYER_SUFFIX = {
+    "norm": "attn_norm",
+    "mixer.in_proj": "ssm_in",
+    "mixer.out_proj": "ssm_out",
+    "mixer.x_proj": "ssm_x",
+    "mixer.dt_proj": "ssm_dt",
+    "mixer.conv1d": "ssm_conv1d",
+    "mixer.A_log": "ssm_a",
+    "mixer.D": "ssm_d",
+}
+_MAMBA_DIRECT_NAME = {
+    "backbone.embeddings": "token_embd",
+    "backbone.final_layernorm": "output_norm",
+    "lm_head": "output",
+}
+_LFM2_DIRECT_NAME = {
+    "model.token_embedding": "token_embd",
+    "model.embedding_norm": "token_embd_norm",
+    "lm_head": "output",
+}
+_QWEN35_LINEAR_ATTN_SUFFIX = {
+    "A_log": "ssm_a",
+    "dt_bias": "ssm_dt.bias",
+    "in_proj_a": "ssm_alpha",
+    "in_proj_b": "ssm_beta",
+    "in_proj_z": "attn_gate",
+    "in_proj_qkv": "attn_qkv",
+    "conv1d": "ssm_conv1d",
+    "norm": "ssm_norm",
+    "out_proj": "ssm_out",
+}
+_LAYER_SUFFIX_MAPS = {
+    "qwen2_moe": _DENSE_LAYER_SUFFIX,
+    "qwen3_moe": _DENSE_LAYER_SUFFIX,
+    "minimax_m2": _DENSE_LAYER_SUFFIX,
+    "deci": _DENSE_LAYER_SUFFIX,
+    "nemotron": _DENSE_LAYER_SUFFIX,
+    "qwen3_5": _QWEN35_LAYER_SUFFIX,
+    "qwen3_5_moe": _QWEN35_LAYER_SUFFIX,
+    "gpt_oss": _GPT_OSS_LAYER_SUFFIX,
+}
+_ARCH_ALIASES = {
+    "qwen2moe": "qwen2_moe",
+    "qwen3moe": "qwen3_moe",
+    "gpt-oss": "gpt_oss",
+    "minimax-m2": "minimax_m2",
+    "qwen35": "qwen3_5",
+    "qwen35moe": "qwen3_5_moe",
+}
+
+
+def _split_suffix(name):
+    for suffix in (".weight", ".bias"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)], suffix
+    return name, ""
+
+
 class _MinimalTensorNameMap:
     def __init__(self, arch: str, n_blocks: int):
         self.arch = arch
         self.n_blocks = n_blocks
+
+    def _layer_prefixes(self):
+        if self.arch == "mamba":
+            return (("backbone.layers.", _MAMBA_LAYER_SUFFIX),)
+        if self.arch == "lfm2":
+            return (("model.layers.", _LFM2_LAYER_SUFFIX),)
+        suffix_map = _LAYER_SUFFIX_MAPS.get(self.arch)
+        if suffix_map is None:
+            return ()
+        return (("model.layers.", suffix_map),)
+
+    def _direct_map(self):
+        if self.arch == "mamba":
+            return _MAMBA_DIRECT_NAME
+        if self.arch == "lfm2":
+            return _LFM2_DIRECT_NAME
+        return _DENSE_DECODER_DIRECT_NAME_MAP
 
     def _map_prefixed(self, name: str, prefix: str, suffix_map: dict[str, str]):
         if not name.startswith(prefix):
@@ -545,7 +650,11 @@ class _MinimalTensorNameMap:
         return None if mapped is None else f"blk.{layer}.{mapped}"
 
     def get_name(self, hf_name: str):
-        direct = _DENSE_DECODER_DIRECT_NAME_MAP.get(hf_name)
+        special = self._special_name(hf_name)
+        if special is not None:
+            return special
+
+        direct = self._direct_map().get(hf_name)
         if direct is not None:
             return direct
 
@@ -553,6 +662,10 @@ class _MinimalTensorNameMap:
             return self._map_prefixed(hf_name, "transformer.h.", _TRANSFORMER_H_SUFFIX_MAP[self.arch])
         if self.arch in _MODEL_LAYER_SUFFIX_MAP:
             return self._map_prefixed(hf_name, "model.layers.", _MODEL_LAYER_SUFFIX_MAP[self.arch])
+        for prefix, suffix_map in self._layer_prefixes():
+            mapped = self._map_prefixed(hf_name, prefix, suffix_map)
+            if mapped is not None:
+                return mapped
 
         patterns = _TENSOR_NAME_PATTERNS_BY_ARCH.get(self.arch)
         if patterns is None:
@@ -569,9 +682,206 @@ class _MinimalTensorNameMap:
 
         return None
 
+    def _special_name(self, hf_name: str):
+        match = pcre.fullmatch(r"model\.layers\.(\d+)\.linear_attn\.(.+)", hf_name)
+        if match is not None and self.arch in {"qwen3_5", "qwen3_5_moe"}:
+            layer = int(match.group(1))
+            if layer < self.n_blocks:
+                linear = _QWEN35_LINEAR_ATTN_SUFFIX.get(match.group(2))
+                if linear is not None:
+                    return f"blk.{layer}.{linear}"
+        match = pcre.fullmatch(r"model\.layers\.(\d+)\.self_attn\.sinks", hf_name)
+        if match is not None and self.arch == "gpt_oss":
+            layer = int(match.group(1))
+            if layer < self.n_blocks:
+                return f"blk.{layer}.attn_sinks.weight"
+        match = pcre.fullmatch(r"model\.layers\.(\d+)\.mlp\.e_score_correction_bias", hf_name)
+        if match is not None and self.arch == "minimax_m2":
+            layer = int(match.group(1))
+            if layer < self.n_blocks:
+                return f"blk.{layer}.exp_probs_b.bias"
+        return None
+
+    def _part_for(self, base: str, suffix: str):
+        if self.arch in {"qwen3_5", "qwen3_5_moe"}:
+            if suffix == ".weight" and (
+                base == "model.norm"
+                or base.endswith(("input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"))
+            ):
+                return "subtract_one"
+            match = pcre.fullmatch(r"model\.layers\.\d+\.linear_attn\.(.+)", base)
+            if match is not None:
+                tail = match.group(1)
+                if tail == "A_log":
+                    return "qwen35_a_log"
+                if tail == "dt_bias":
+                    return "qwen35_per_head"
+                if tail in {"in_proj_a", "in_proj_b"}:
+                    return "qwen35_per_head"
+                if tail == "in_proj_z":
+                    return "qwen35_per_value"
+                if tail == "in_proj_qkv":
+                    return "qwen35_qkv"
+                if tail == "conv1d" and suffix == ".weight":
+                    return "qwen35_conv"
+                if tail == "out_proj" and suffix == ".weight":
+                    return "qwen35_out"
+            return None
+        if self.arch == "nemotron":
+            if suffix == ".weight" and (
+                base == "model.norm"
+                or base.endswith(("input_layernorm", "post_attention_layernorm"))
+            ):
+                return "subtract_one"
+            return None
+        if self.arch == "mamba":
+            match = pcre.fullmatch(r"backbone\.layers\.\d+\.mixer\.(.+)", base)
+            if match is not None:
+                tail = match.group(1)
+                if tail == "A_log":
+                    return "log_negate"
+                if tail == "conv1d" and suffix == ".weight":
+                    return "unsqueeze1"
+            return None
+        if self.arch == "lfm2":
+            if suffix == ".weight" and pcre.fullmatch(r"model\.layers\.\d+\.conv\.conv", base):
+                return "unsqueeze1"
+            return None
+        return None
+
+    def _special_source_variants(self, base: str, suffix: str):
+        match = pcre.fullmatch(r"model\.layers\.(\d+)\.mlp\.experts\.gate_up_proj", base)
+        if match is not None and suffix == "":
+            layer = int(match.group(1))
+            if layer >= self.n_blocks:
+                return ()
+            if self.arch == "gpt_oss":
+                return (
+                    ((f"blk.{layer}.ffn_gate_up_exps.weight", "gpt_oss_fused_gate_up"),),
+                    (
+                        (f"blk.{layer}.ffn_gate_exps.weight", "gpt_oss_gate"),
+                        (f"blk.{layer}.ffn_up_exps.weight", "gpt_oss_up"),
+                    ),
+                )
+            if self.arch == "qwen3_5_moe":
+                return (
+                    ((f"blk.{layer}.ffn_gate_up_exps.weight", None),),
+                    (
+                        (f"blk.{layer}.ffn_gate_exps.weight", "moe_gate"),
+                        (f"blk.{layer}.ffn_up_exps.weight", "moe_up"),
+                    ),
+                )
+            if self.arch in {"qwen2_moe", "qwen3_moe", "minimax_m2"}:
+                return (
+                    ((f"blk.{layer}.ffn_gate_up_exps.weight", None),),
+                    (
+                        (f"blk.{layer}.ffn_gate_exps.weight", "moe_gate"),
+                        (f"blk.{layer}.ffn_up_exps.weight", "moe_up"),
+                    ),
+                )
+            return ()
+
+        match = pcre.fullmatch(r"model\.layers\.(\d+)\.mlp\.experts\.gate_up_proj_bias", base)
+        if match is not None and suffix == "" and self.arch == "gpt_oss":
+            layer = int(match.group(1))
+            if layer < self.n_blocks:
+                return (
+                    (
+                        (f"blk.{layer}.ffn_gate_exps.bias", "gpt_oss_gate_bias"),
+                        (f"blk.{layer}.ffn_up_exps.bias", "gpt_oss_up_bias"),
+                    ),
+                )
+            return ()
+
+        match = pcre.fullmatch(r"(model\.layers\.(\d+))\.mlp\.experts\.down", base)
+        if match is not None and suffix == "":
+            layer = int(match.group(2))
+            if layer < self.n_blocks and self.arch in {
+                "qwen2_moe", "qwen3_moe", "qwen3_5_moe", "minimax_m2", "gpt_oss",
+            }:
+                part = "gpt_oss_down" if self.arch == "gpt_oss" else None
+                return (((f"blk.{layer}.ffn_down_exps.weight", part),),)
+            return ()
+
+        match = pcre.fullmatch(r"(model\.layers\.(\d+))\.mlp\.experts\.down_proj_bias", base)
+        if match is not None and suffix == "" and self.arch == "gpt_oss":
+            layer = int(match.group(2))
+            if layer < self.n_blocks:
+                return (((f"blk.{layer}.ffn_down_exps.bias", None),),)
+            return ()
+
+        match = pcre.fullmatch(
+            r"model\.layers\.(\d+)\.mlp\.shared_expert_gate", base
+        )
+        if match is not None and suffix == ".weight" and self.arch in {"qwen2_moe", "qwen3_5_moe"}:
+            layer = int(match.group(1))
+            if layer < self.n_blocks:
+                return (((f"blk.{layer}.ffn_gate_inp_shexp.weight", "expand0"),),)
+            return ()
+
+        match = pcre.fullmatch(
+            r"model\.layers\.(\d+)\.linear_attn\.(.+)", base
+        )
+        if match is not None and self.arch in {"qwen3_5", "qwen3_5_moe"}:
+            layer = int(match.group(1))
+            tail = match.group(2)
+            if layer >= self.n_blocks:
+                return ()
+            if tail == "A_log" and suffix == "":
+                return (((f"blk.{layer}.ssm_a", "qwen35_a_log"),),)
+            if tail == "dt_bias" and suffix == "":
+                return (((f"blk.{layer}.ssm_dt.bias", "qwen35_per_head"),),)
+            if tail == "in_proj_a" and suffix == ".weight":
+                return (
+                    ((f"blk.{layer}.ssm_beta_alpha.weight", "qwen35_alpha_from_fused"),),
+                    ((f"blk.{layer}.ssm_alpha.weight", "qwen35_per_head"),),
+                )
+            if tail == "in_proj_b" and suffix == ".weight":
+                return (
+                    ((f"blk.{layer}.ssm_beta_alpha.weight", "qwen35_beta_from_fused"),),
+                    ((f"blk.{layer}.ssm_beta.weight", "qwen35_per_head"),),
+                )
+            if tail == "in_proj_z" and suffix == ".weight":
+                return (
+                    ((f"blk.{layer}.attn_qkv_gate.weight", "qwen35_z_from_fused"),),
+                    ((f"blk.{layer}.attn_gate.weight", "qwen35_per_value"),),
+                )
+            if tail == "in_proj_qkv" and suffix == ".weight":
+                return (
+                    ((f"blk.{layer}.attn_qkv_gate.weight", "qwen35_qkv_from_fused"),),
+                    ((f"blk.{layer}.attn_qkv.weight", "qwen35_qkv"),),
+                )
+            if tail == "conv1d" and suffix == ".weight":
+                return (((f"blk.{layer}.ssm_conv1d.weight", "qwen35_conv"),),)
+            if tail == "norm" and suffix == ".weight":
+                return (((f"blk.{layer}.ssm_norm.weight", None),),)
+            if tail == "out_proj" and suffix == ".weight":
+                return (((f"blk.{layer}.ssm_out.weight", "qwen35_out"),),)
+            return ()
+        return None
+
+    def get_source_variants(self, hf_name: str):
+        base, suffix = _split_suffix(hf_name)
+        special = self._special_source_variants(base, suffix)
+        if special is not None:
+            return special
+        gguf_base = self.get_name(base)
+        if gguf_base is None:
+            return ()
+        if suffix and not gguf_base.endswith((".weight", ".bias")):
+            gguf_name = gguf_base + suffix
+        else:
+            gguf_name = gguf_base
+        return (((gguf_name, self._part_for(base, suffix)),),)
+
+    def get_sources(self, hf_name: str):
+        variants = self.get_source_variants(hf_name)
+        return variants[0] if variants else ()
+
 
 def get_tensor_name_map(arch, n_blocks: int):
-    return _MinimalTensorNameMap(str(arch), int(n_blocks))
+    arch = _ARCH_ALIASES.get(str(arch), str(arch))
+    return _MinimalTensorNameMap(arch, int(n_blocks))
 
 
 class ReaderField(NamedTuple):
