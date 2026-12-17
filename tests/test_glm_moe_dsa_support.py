@@ -6,14 +6,12 @@ import pytest
 import torch
 from safetensors.torch import save_file
 from transformers.masking_utils import create_compression_mask
-from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
-from transformers.models.glm_moe_dsa.modeling_glm_moe_dsa import (
-    GlmMoeDsaForCausalLM,
-)
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.glm_moe_dsa import GlmMoeDsaQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.models.ports.native.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
+from gptqmodel.models.ports.native.glm_moe_dsa.modeling_glm_moe_dsa import GlmMoeDsaForCausalLM
 from gptqmodel.utils.exl3_router_candidates import learned_router_ranked_choices
 from gptqmodel.weight_loader.source import CheckpointSource, materialize_submodule_from_source
 from gptqmodel_torch.defusing import convert_model
@@ -143,13 +141,15 @@ def test_glm_moe_dsa_module_tree_expands_dense_and_sparse_paths():
     assert "self_attn.kv_a_proj_with_mqa" in flat_modules
     assert "self_attn.indexer.wk" in flat_modules
     assert "self_attn.indexer.wq_b" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.0.up_proj" in flat_modules
-    assert "mlp.experts.0.down_proj" in flat_modules
-    assert "mlp.shared_experts.gate_proj" in flat_modules
-    assert "mlp.shared_experts.up_proj" in flat_modules
-    assert "mlp.shared_experts.down_proj" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.0.up" in flat_modules
+    assert "mlp.experts.0.down" in flat_modules
+    assert "mlp.shared_experts.gate" in flat_modules
+    assert "mlp.shared_experts.up" in flat_modules
+    assert "mlp.shared_experts.down" in flat_modules
 
 
 def test_glm_moe_dsa_preserves_checkpoint_only_mtp_and_opts_into_recovery():
@@ -170,20 +170,20 @@ def test_glm_moe_dsa_tiny_model_matches_definition():
     assert hasattr(dense_layer.self_attn, "kv_a_proj_with_mqa")
     assert hasattr(dense_layer.self_attn.indexer, "wk")
     assert hasattr(dense_layer.self_attn.indexer, "wq_b")
-    assert hasattr(dense_layer.mlp, "gate_proj")
-    assert hasattr(dense_layer.mlp, "up_proj")
-    assert hasattr(dense_layer.mlp, "down_proj")
+    assert hasattr(dense_layer.mlp, "gate")
+    assert hasattr(dense_layer.mlp, "up")
+    assert hasattr(dense_layer.mlp, "down")
     assert not hasattr(dense_layer.mlp, "experts")
 
-    assert hasattr(moe_layer.mlp, "gate")
+    assert hasattr(moe_layer.mlp, "router")
     assert hasattr(moe_layer.mlp, "experts")
     assert hasattr(moe_layer.mlp, "shared_experts")
     assert len([name for name, _ in moe_layer.mlp.experts.named_children() if name.isdigit()]) == model.config.n_routed_experts
 
     expert0 = getattr(moe_layer.mlp.experts, "0")
-    assert hasattr(expert0, "gate_proj")
-    assert hasattr(expert0, "up_proj")
-    assert hasattr(expert0, "down_proj")
+    assert hasattr(expert0, "gate")
+    assert hasattr(expert0, "up")
+    assert hasattr(expert0, "down")
 
 
 @pytest.mark.parametrize("schedule", [None, ["sparse", "dense", "dense", "sparse"]])
@@ -195,7 +195,7 @@ def test_glm_moe_dsa_binds_exact_router_recovery_ranking(schedule):
     model_def = GlmMoeDsaQModel.__new__(GlmMoeDsaQModel)
     assert model_def.after_model_load(model) is model
 
-    router = model.model.layers[3].mlp.gate
+    router = model.model.layers[3].mlp.router
     hidden = torch.randn(11, config.hidden_size)
     with torch.no_grad():
         logits, _weights, indices = router(hidden)

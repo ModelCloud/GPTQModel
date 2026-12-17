@@ -231,9 +231,11 @@ def test_vendored_classes_are_defused_like_transformers(family):
     native_only_forwards = _assert_defused_layout(native, vendored, family)
     assert not any(name.endswith("gate_up_proj") for name, _ in vendored.named_parameters())
     # Compare instance forwards after accounting for the oracle's split MLPs.
-    native_forwards = {name for name, module in native.named_modules() if "forward" in vars(module)}
+    native_forwards = {
+        canonical_name(name) for name, module in native.named_modules() if "forward" in vars(module)
+    }
     assert native_only_forwards <= native_forwards
-    assert {name for name, module in vendored.named_modules() if "forward" in vars(module)} == (
+    assert {canonical_name(name) for name, module in vendored.named_modules() if "forward" in vars(module)} == (
         native_forwards - native_only_forwards
     )
     for name, module in vendored.named_modules():
@@ -244,9 +246,12 @@ def test_vendored_classes_are_defused_like_transformers(family):
             original = vendored_classes[name]
             assert issubclass(type(module), original), name
             assert (type(module).__module__, type(module).__name__) == (original.__module__, original.__name__), name
+    vendored_modules = _canonical_modules(vendored)
     for name, module in native.named_modules():
         if hasattr(type(module), "__getitem__"):
-            assert hasattr(type(vendored.get_submodule(name)), "__getitem__"), name
+            canonical = canonical_name(name)
+            assert canonical in vendored_modules, name
+            assert hasattr(type(vendored_modules[canonical]), "__getitem__"), name
 
     if family in FORWARD_UNAVAILABLE:
         return
@@ -268,7 +273,7 @@ def test_glm4v_construction_time_replacement_matches_defuser_block():
     hidden = torch.randn(2, 3, vendored.config.text_config.hidden_size)
     replacement = LinearGlm4vTextMLP(vendored.config.text_config).eval()
     gate, up = mlp.gate_up_proj.weight.detach().chunk(2, dim=0)
-    replacement.load_state_dict({"gate_proj.weight": gate, "up_proj.weight": up, "down_proj.weight": mlp.down_proj.weight})
+    replacement.load_state_dict({"gate.weight": gate, "up.weight": up, "down.weight": mlp.down.weight})
 
     _convert_model_with_defuser(_Definition, vendored, cleanup_original=True)
 
@@ -299,25 +304,26 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
     model = loaded.model.eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.")
     names = [name for name, _ in model.named_parameters()]
-    assert any(".experts.0.gate_proj.weight" in name for name in names)
+    assert any(".experts.0.gate.weight" in name for name in names)
     assert not any(name.endswith(("experts.gate_up_proj", "experts.down_proj")) for name in names)
 
     # Every native (fused) expert tensor equals the per-expert split.
     native_state = reloaded_native.state_dict()
     state = model.state_dict()
+    state_by_canonical = {canonical_name(key): value for key, value in state.items()}
     for key, tensor in native_state.items():
         if key.endswith("experts.gate_up_proj"):
             prefix = key[: -len("gate_up_proj")]
             for expert, fused in enumerate(tensor):
                 gate, up = fused.chunk(2, dim=0)
-                assert torch.equal(state[f"{prefix}{expert}.gate_proj.weight"], gate), key
-                assert torch.equal(state[f"{prefix}{expert}.up_proj.weight"], up), key
+                assert torch.equal(state[f"{prefix}{expert}.gate.weight"], gate), key
+                assert torch.equal(state[f"{prefix}{expert}.up.weight"], up), key
         elif key.endswith("experts.down_proj"):
             prefix = key[: -len("down_proj")]
             for expert, weight in enumerate(tensor):
-                assert torch.equal(state[f"{prefix}{expert}.down_proj.weight"], weight), key
+                assert torch.equal(state[f"{prefix}{expert}.down.weight"], weight), key
         else:
-            assert torch.equal(state[key], tensor), key
+            assert torch.equal(state_by_canonical[canonical_name(key)], tensor), key
 
     # Oracle: the native class given Defuser's own treatment, on the same attention backend.
     defuser.convert_model(reloaded_native, cleanup_original=True)
