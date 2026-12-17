@@ -524,6 +524,26 @@ def test_native_pack_block_preserves_affine_tie_rounding():
     assert torch.equal(qweight[0] & 15, expected[rows])
 
 
+@pytest.mark.parametrize("group", [0, 1, 2**32, -(2**32), 2**63 - 1])
+def test_native_pack_block_validates_group_index_before_narrowing(group):
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    weight = torch.ones((32, 32), dtype=torch.float32)
+    scales = torch.ones((1, 32), dtype=torch.float32)
+    zeros = torch.zeros((1, 32), dtype=torch.int32)
+    g_idx = torch.full((32,), group, dtype=torch.int64)
+
+    if group == 0:
+        pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+        return
+
+    with pytest.raises(RuntimeError, match=r"g_idx\[0\]=.*out of range for groups=1"):
+        pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+
+
 def test_paro_runtime_dtype_does_not_mutate_checkpoint_metadata():
     from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 
