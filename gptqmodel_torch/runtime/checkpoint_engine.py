@@ -1,0 +1,831 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Package-owned checkpoint conversion engine.
+
+Ports describe released-checkpoint renames and tensor reshapes with
+``WeightRenaming``, ``PrefixChange`` and ``WeightConverter``. This module
+applies those transforms while materializing a state dict into a model. The
+conversion mapping tables live in ``.conversion_mapping``. Classification here
+stays duck-typed so framework transform instances also work.
+"""
+
+from __future__ import annotations
+
+import os
+import traceback
+from collections import defaultdict
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any
+
+import pcre
+import torch
+
+from .conversion_ops import ConversionOps
+from .conversion_utils import build_glob_alternation, dot_natural_key
+from .logging import get_logger
+from .sharding import DtensorShardOperation, _dtensor_from_local_like
+
+
+logger = get_logger(__name__)
+
+GLOBAL_WORKERS = min(4, os.cpu_count() or 4)
+
+
+@dataclass
+class LoadStateDictInfo:
+    """Mutable container for state-dict loading results and diagnostics."""
+
+    missing_keys: set[str]
+    unexpected_keys: set[str]
+    mismatched_keys: set[tuple[str, tuple[int], tuple[int]]]
+    error_msgs: list[str]
+    conversion_errors: dict[str, str]
+    skipped_pp_keys: set[str]
+
+    def missing_and_mismatched(self):
+        return self.missing_keys | {key[0] for key in self.mismatched_keys}
+
+    def to_dict(self):
+        return {
+            "missing_keys": self.missing_keys,
+            "unexpected_keys": self.unexpected_keys,
+            "mismatched_keys": self.mismatched_keys,
+            "error_msgs": self.error_msgs,
+        }
+
+
+def is_weight_converter(transform) -> bool:
+    """Whether ``transform`` fans checkpoint tensors in or out."""
+    return hasattr(transform, "operations") and hasattr(transform, "source_patterns")
+
+
+def is_weight_renaming(transform) -> bool:
+    """Whether ``transform`` only renames keys."""
+    return not is_weight_converter(transform) and hasattr(transform, "rename_source_key")
+
+
+def is_prefix_change(transform) -> bool:
+    return hasattr(transform, "prefix_to_add") or hasattr(transform, "prefix_to_remove")
+
+
+def _is_env_variable_true(name: str) -> bool:
+    return os.getenv(name, "false").lower() in ("true", "1", "y", "yes", "on")
+
+
+def _expand_device_map(device_map: dict | None, param_names: list[str]) -> dict:
+    if device_map is None:
+        return dict.fromkeys(param_names, "cpu")
+
+    keys = sorted(device_map.keys(), key=lambda key: (key.count("."), len(key)), reverse=True)
+    device_map_regex = pcre.compile("|".join(f"({key})" for key in keys)) if keys else None
+    expanded = {}
+    for param in param_names:
+        device_match = device_map_regex.match(param) if device_map_regex is not None else None
+        expanded[param] = device_map[device_match.group()] if device_match else device_map.get("", "cpu")
+    return expanded
+
+
+def _get_device(device_map: dict | None, param_name: str, valid_torch_device: bool = False):
+    device = _expand_device_map(device_map, [param_name])[param_name]
+    if valid_torch_device and device == "disk":
+        return "cpu"
+    return device
+
+
+def _is_dtensor(tensor) -> bool:
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        return False
+    return isinstance(tensor, DTensor)
+
+
+def _process_target_pattern(pattern: str) -> tuple[str, str | None]:
+    pattern = pattern.removeprefix("^")
+    pattern = pcre.sub(r"\(\?.+?\)?\)", "", pattern)
+    capturing_group_match = pcre.search(r"\(.+?\)", pattern)
+    captured_group = None
+    if capturing_group_match:
+        captured_group = capturing_group_match.group(0)
+        pattern = pattern.replace(captured_group, r"\1", 1)
+    pattern = pattern.replace(r"\.", ".")
+    return pattern, captured_group
+
+
+def _process_source_pattern(source_pattern: str, target_pattern: str) -> str:
+    if target_pattern.startswith("^"):
+        source_pattern = f"^{source_pattern}" if not source_pattern.startswith("^") else source_pattern
+    return source_pattern
+
+
+class WeightTransform:
+    __slots__ = (
+        "source_patterns",
+        "target_patterns",
+        "compiled_sources",
+        "distributed_operation",
+        "quantization_operation",
+        "collected_tensors",
+        "layer_targets",
+        "_original_source_patterns",
+        "_original_target_patterns",
+        "_was_used",
+        "scope_prefix",
+        "base_model_prefix",
+    )
+
+    def __init__(self, source_patterns: str | list[str], target_patterns: str | list[str]):
+        self.source_patterns = source_patterns
+        self.target_patterns = target_patterns
+        self._original_source_patterns = list(self.source_patterns)
+        self._original_target_patterns = list(self.target_patterns)
+
+        self.distributed_operation: Any = None
+        self.quantization_operation: ConversionOps | None = None
+        self.collected_tensors: dict[str, list[Future]] = defaultdict(list)
+        self.layer_targets: dict[str, set[str]] = defaultdict(set)
+        self._was_used = False
+        self.scope_prefix: str | None = None
+        self.base_model_prefix: str | None = None
+
+        target_capturing_groups: list[str] = []
+        for i, pattern in enumerate(self.target_patterns):
+            self.target_patterns[i], captured_group = _process_target_pattern(pattern)
+            if captured_group is not None:
+                target_capturing_groups.append(captured_group)
+
+        unique_capturing_groups = set(target_capturing_groups)
+        if len(unique_capturing_groups) > 1:
+            raise ValueError(
+                f"Multiple different capturing groups found in target_patterns: {unique_capturing_groups}. "
+                f"All target patterns must use the same capturing group pattern."
+            )
+        unique_capturing_group = unique_capturing_groups.pop() if unique_capturing_groups else None
+
+        for i, pattern in enumerate(self.source_patterns):
+            if r"\1" in pattern:
+                if unique_capturing_group is None:
+                    raise ValueError(
+                        f"Source pattern '{pattern}' contains \\1 backreference, but no capturing groups "
+                        f"found in target_patterns."
+                    )
+                pattern = pattern.replace(r"\1", unique_capturing_group, 1)
+            if len(self.source_patterns) == len(self.target_patterns):
+                pattern = _process_source_pattern(pattern, self._original_target_patterns[i])
+            self.source_patterns[i] = pattern
+
+        branches = []
+        for i, source_pattern in sorted(enumerate(self.source_patterns), key=lambda item: -len(item[1])):
+            group_name = f"g{i}"
+            pattern = source_pattern.replace("*.", r".*\.")
+            if pcre.search(r"[a-zA-Z0-9]$", pattern):
+                pattern += r"(?!\w)"
+            branches.append(f"(?P<{group_name}>{pattern})")
+        self.compiled_sources = pcre.compile("|".join(branches))
+
+    def __repr__(self):
+        return (
+            f"{self.__class__.__name__}(source_patterns={self.source_patterns}, "
+            f"target_patterns={self.target_patterns})"
+        )
+
+    def __setattr__(self, name, value):
+        if name in ("source_patterns", "target_patterns"):
+            if hasattr(self, name):
+                raise ValueError(f"Cannot assign to field {name}, you should create a new instance")
+            if isinstance(value, str):
+                value = [value]
+            else:
+                value = list(value)
+        object.__setattr__(self, name, value)
+
+    def add_tensor(self, target_key: str, source_key: str, source_pattern: str, future):
+        self.collected_tensors[source_pattern].append(future)
+        self.layer_targets[target_key].add(source_key)
+
+    def _scoped_match(self, source_key: str):
+        key_to_match = source_key
+        prefix = None
+        if self.scope_prefix is not None:
+            scope_prefix = f"{self.scope_prefix}." if self.scope_prefix != "" else ""
+            base_model_prefix = f"{self.base_model_prefix}." if self.base_model_prefix != "" else ""
+            if source_key.startswith(base_model_prefix + scope_prefix):
+                prefix = base_model_prefix + scope_prefix
+            elif source_key.startswith(scope_prefix):
+                prefix = scope_prefix
+            else:
+                return None
+            key_to_match = source_key.removeprefix(prefix)
+
+        match_object = self.compiled_sources.search(key_to_match)
+        if match_object is None:
+            return None
+        return (prefix, key_to_match, match_object)
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        matched = self._scoped_match(source_key)
+        if matched is None:
+            return source_key, None
+
+        prefix_dot, key_to_match, match_object = matched
+        self._was_used = True
+
+        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        source_pattern_that_matched = self.source_patterns[int(matching_group_name[1:])]
+        replacement = self.target_patterns[0]
+        if r"\1" in replacement:
+            replaced_group_idx = self.compiled_sources.groupindex[matching_group_name] + 1
+            replacement = replacement.replace(r"\1", match_object.group(replaced_group_idx))
+
+        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
+        if prefix_dot is not None:
+            renamed_key = prefix_dot + renamed_key
+        return renamed_key, source_pattern_that_matched
+
+    def reverse_transform(self) -> WeightTransform:
+        if self.quantization_operation is not None:
+            raise ValueError("Cannot reverse the transform with TP or quantization")
+
+        kwargs = {}
+        if hasattr(self, "operations"):
+            kwargs["operations"] = [op.reverse_op for op in self.operations[::-1]]
+        return self.copy(self._original_target_patterns, self._original_source_patterns, **kwargs)
+
+    def copy(self, source_patterns, target_patterns, **kwargs) -> WeightTransform:
+        copy = self.__class__(source_patterns=source_patterns, target_patterns=target_patterns, **kwargs)
+        copy.scope_prefix, copy.base_model_prefix = self.scope_prefix, self.base_model_prefix
+        return copy
+
+    def materialize_tensors(self) -> dict[str, list[torch.Tensor]]:
+        collected_tensors = {}
+        for key in list(self.collected_tensors.keys()):
+            tensors = self.collected_tensors.pop(key)
+            if isinstance(tensors[0], Future):
+                tensors = [future.result() for future in tensors if future.result() is not None]
+            elif callable(tensors[0]):
+                tensors = [func() for func in tensors]
+                tensors = [tensor for tensor in tensors if tensor is not None]
+            collected_tensors[key] = tensors
+        return collected_tensors
+
+    def was_used(self) -> bool:
+        return self._was_used
+
+
+class WeightRenaming(WeightTransform):
+    __slots__ = ()
+
+    def convert(self, layer_name: str, model=None, config=None, hf_quantizer=None, loading_info=None):
+        collected_tensors = self.materialize_tensors()
+        target_key = self.target_patterns[0]
+        collected_tensors = {target_key: collected_tensors[self.source_patterns[0]]}
+
+        if hf_quantizer is not None and self.quantization_operation is not None:
+            with log_conversion_errors(
+                layer_name, loading_info, (len(collected_tensors), layer_name), self.quantization_operation
+            ):
+                collected_tensors = self.quantization_operation.convert(
+                    collected_tensors,
+                    source_patterns=self.source_patterns,
+                    target_patterns=self.target_patterns,
+                    full_layer_name=target_key,
+                    model=model,
+                    config=config,
+                    missing_keys=loading_info.missing_keys if loading_info else None,
+                )
+        return collected_tensors
+
+
+class PrefixChange(WeightRenaming):
+    __slots__ = ("prefix_to_add", "prefix_to_remove", "model_prefix")
+
+    def __init__(
+        self, prefix_to_add: str | None = None, prefix_to_remove: str | None = None, model_prefix: str | None = None
+    ):
+        if (prefix_to_add is None) ^ (prefix_to_remove is not None):
+            raise ValueError("You must provide only one of `prefix_to_add` and `prefix_to_remove`")
+
+        self.prefix_to_add = prefix_to_add
+        self.prefix_to_remove = prefix_to_remove
+        self.model_prefix = "" if model_prefix is None else model_prefix
+        prefix = rf"{self.model_prefix}\." if self.model_prefix != "" else ""
+
+        if prefix_to_add is not None:
+            super().__init__(
+                source_patterns=rf"^{prefix}(?:(?!{prefix_to_add}\.))(.+)",
+                target_patterns=rf"{prefix}{prefix_to_add}\.\1",
+            )
+        else:
+            super().__init__(
+                source_patterns=rf"^{prefix}{prefix_to_remove}\.(.+)",
+                target_patterns=rf"{prefix}\1",
+            )
+
+    def reverse_transform(self) -> WeightTransform:
+        if self.quantization_operation is not None:
+            raise ValueError("Cannot reverse the transform with TP or quantization")
+        result = PrefixChange(
+            prefix_to_add=self.prefix_to_remove,
+            prefix_to_remove=self.prefix_to_add,
+            model_prefix=self.model_prefix,
+        )
+        result.scope_prefix = self.scope_prefix
+        result.base_model_prefix = self.base_model_prefix
+        return result
+
+
+class GroupWeightRename(WeightRenaming):
+    """Apply paired renames activated by the first ("guard") source pattern."""
+
+    __slots__ = ("_active",)
+
+    def __init__(self, source_patterns: list[str], target_patterns: list[str]):
+        if len(source_patterns) != len(target_patterns):
+            raise ValueError(
+                "GroupWeightRename requires N:N length matching, but found "
+                f"len(source_patterns)={len(source_patterns)} != len(target_patterns)={len(target_patterns)}"
+            )
+        super().__init__(source_patterns=source_patterns, target_patterns=target_patterns)
+        self._active = None
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        matched = self._scoped_match(source_key)
+        if matched is None:
+            return source_key, None
+
+        prefix_dot, key_to_match, match_object = matched
+        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        group_index = int(matching_group_name[1:])
+
+        if group_index == 0:
+            self._active = True
+        elif not self._active:
+            return source_key, None
+
+        self._was_used = True
+        replacement = self.target_patterns[group_index]
+        if pcre.search(r"\\\d", replacement):
+            group_start = self.compiled_sources.groupindex[matching_group_name]
+            replacement = pcre.sub(
+                r"\\(\d+)",
+                lambda match: match_object.group(group_start + int(match.group(1))),
+                replacement,
+            )
+        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
+        if prefix_dot is not None:
+            renamed_key = prefix_dot + renamed_key
+        return renamed_key, self.source_patterns[group_index]
+
+    def reverse_transform(self) -> GroupWeightRename:
+        pairs = sorted(zip(self._original_target_patterns, self._original_source_patterns))
+        reversed_srcs = [pair[0] for pair in pairs]
+        reversed_tgts = [pair[1] for pair in pairs]
+        result = GroupWeightRename(source_patterns=reversed_srcs, target_patterns=reversed_tgts)
+        result.scope_prefix = self.scope_prefix
+        result.base_model_prefix = self.base_model_prefix
+        return result
+
+
+class Inkling2IndexOffsetWeightRename(WeightRenaming):
+    """Rename with a captured index shifted by ``offset``."""
+
+    __slots__ = ("offset",)
+
+    def __init__(self, source_patterns: str | list[str], target_patterns: str | list[str], offset: int):
+        self.offset = offset
+        super().__init__(source_patterns=source_patterns, target_patterns=target_patterns)
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        matched = self._scoped_match(source_key)
+        if matched is None:
+            return source_key, None
+
+        prefix_dot, key_to_match, match_object = matched
+        self._was_used = True
+        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        index = int(match_object.group(self.compiled_sources.groupindex[matching_group_name] + 1))
+        replacement = self.target_patterns[0].replace(r"\1", str(index + self.offset))
+        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
+        if prefix_dot is not None:
+            renamed_key = prefix_dot + renamed_key
+        return renamed_key, self.source_patterns[int(matching_group_name[1:])]
+
+    def reverse_transform(self) -> Inkling2IndexOffsetWeightRename:
+        return self.copy(self._original_target_patterns, self._original_source_patterns, offset=-self.offset)
+
+
+class LayerPairCollapse(WeightRenaming):
+    """Collapse two-block attention/mlp layer checkpoints into single layers."""
+
+    __slots__ = ()
+    pattern = pcre.compile(r"layers\.(\d+)\.(mixer|attn_alpha|mlp_alpha)(?=\.|$)")
+
+    def __init__(self):
+        super().__init__(source_patterns=r"layers\.(\d+)", target_patterns=r"layers.\1")
+
+    def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        match = self.pattern.search(source_key)
+        if match is None:
+            return source_key, None
+        self._was_used = True
+        index, name = int(match[1]), match[2]
+        name = {"attn_alpha": "lambda_1", "mlp_alpha": "lambda_2"}.get(name, ("self_attn", "mlp")[index % 2])
+        renamed = f"layers.{index // 2}.{name}"
+        return source_key[: match.start()] + renamed + source_key[match.end() :], self.source_patterns[0]
+
+    def reverse_transform(self) -> WeightTransform:
+        return self
+
+
+class WeightConverter(WeightTransform):
+    __slots__ = ("operations", "force_cpu")
+
+    def __init__(
+        self,
+        source_patterns: str | list[str],
+        target_patterns: str | list[str],
+        operations: list[ConversionOps],
+        force_cpu: bool = False,
+    ):
+        super().__init__(source_patterns, target_patterns)
+        self.operations = operations
+        self.force_cpu = force_cpu
+
+        if bool(len(self.source_patterns) - 1) + bool(len(self.target_patterns) - 1) >= 2:
+            if not any(op.supports_many_to_many for op in self.operations):
+                raise ValueError(
+                    f"source keys={self.source_patterns}, target_patterns={self.target_patterns} but you can only "
+                    f"have one to many, one to one or many to one."
+                )
+        if not self.operations:
+            raise ValueError("WeightConverter requires at least one operation.")
+
+    def copy(self, source_patterns, target_patterns, **kwargs) -> WeightConverter:
+        kwargs.setdefault("force_cpu", self.force_cpu)
+        return super().copy(source_patterns, target_patterns, **kwargs)
+
+    def convert(self, layer_name: str, model=None, config=None, hf_quantizer=None, loading_info=None):
+        collected_tensors = self.materialize_tensors()
+
+        for op in self.operations:
+            with log_conversion_errors(layer_name, loading_info, (len(collected_tensors), layer_name), op):
+                collected_tensors = op.convert(
+                    collected_tensors,
+                    source_patterns=self.source_patterns,
+                    target_patterns=self.target_patterns,
+                    full_layer_name=layer_name,
+                    model=model,
+                    config=config,
+                    missing_keys=loading_info.missing_keys if loading_info else None,
+                )
+
+        full_name = layer_name
+        if "*." in layer_name:
+            full_name = layer_name.replace("*.", "0.")
+
+        try:
+            prefix, _, suffix = next(full_name.partition(k) for k in collected_tensors.keys() if k in full_name)
+            collected_tensors = {prefix + k + suffix: v for k, v in collected_tensors.items()}
+        except StopIteration:
+            pass
+
+        if hf_quantizer is not None and self.quantization_operation is not None:
+            with log_conversion_errors(
+                layer_name, loading_info, (len(collected_tensors), layer_name), self.quantization_operation
+            ):
+                collected_tensors = self.quantization_operation.convert(
+                    collected_tensors,
+                    source_patterns=self.source_patterns,
+                    target_patterns=self.target_patterns,
+                    full_layer_name=layer_name,
+                    config=config,
+                    model=model,
+                    missing_keys=loading_info.missing_keys if loading_info else None,
+                )
+        return collected_tensors
+
+
+def _materialize_copy(tensor: torch.Tensor, device=None, dtype=None) -> torch.Tensor:
+    tensor = tensor[...]
+    if dtype is not None or device is not None:
+        tensor = tensor.to(device=device, dtype=dtype)
+    return tensor
+
+
+def spawn_materialize(thread_pool, tensor, device=None, dtype=None, sharding_op=None, tensor_idx=None):
+    def _job():
+        if sharding_op is not None:
+            return sharding_op.shard_tensor(tensor, tensor_idx=tensor_idx, device=device, dtype=dtype)
+        return _materialize_copy(tensor, device, dtype)
+
+    if thread_pool is not None:
+        return thread_pool.submit(_job)
+    return _job
+
+
+@contextmanager
+def log_conversion_errors(first_target_key: str, loading_info, extras=None, op=None):
+    try:
+        yield
+    except Exception as e:
+        if loading_info is None:
+            raise
+
+        def _format_op_name(curr_op):
+            if curr_op is None:
+                return None
+            if isinstance(curr_op, (list, tuple, set)):
+                names = [o.__class__.__name__ for o in curr_op if o is not None]
+                return ", ".join(names) if names else None
+            return curr_op.__class__.__name__
+
+        op_name = _format_op_name(op)
+        tb_str = "".join(traceback.format_exception(type(e), e, e.__traceback__))
+        if isinstance(extras, tuple) and len(extras) == 2:
+            length, target_keys = extras
+            descriptor = f"{op_name} " if op_name else ""
+            loading_info.conversion_errors[first_target_key] = (
+                f"{tb_str}{e}\nError: {descriptor}on tensors destined for {target_keys}. Ckpt contains: {length}"
+            )
+        elif isinstance(extras, str):
+            suffix = f" via {op_name}" if op_name else ""
+            loading_info.conversion_errors[first_target_key] = (
+                f"{tb_str}{e}\nError{suffix} when processing parameter {extras}"
+            )
+        elif extras is None and op_name:
+            loading_info.conversion_errors[first_target_key] = f"{op_name}: {e}"
+        else:
+            loading_info.conversion_errors[first_target_key] = f"{extras} |Error: {e}"
+        raise SkipParameters()
+
+
+class SkipParameters(Exception):
+    pass
+
+
+@torch.no_grad()
+def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loading_info, hf_quantizer):
+    module_path, _, param_name = target_name.rpartition(".")
+    module_obj = model.get_submodule(module_path) if module_path else model
+
+    if param_name == torch.nn.modules.module._EXTRA_STATE_KEY_SUFFIX:
+        module_obj.set_extra_state(param_value)
+        loading_info.missing_keys.discard(target_name)
+        return
+
+    ref = getattr(module_obj, param_name)
+    if ref is None:
+        loading_info.unexpected_keys.add(target_name)
+    else:
+        if not isinstance(param_value, torch.nn.Parameter) and not _is_dtensor(ref):
+            if param_name not in module_obj._buffers:
+                param_value = torch.nn.Parameter(param_value, requires_grad=param_value.is_floating_point())
+
+        loading_info.missing_keys.discard(target_name)
+        expected_shape = ref._local_tensor.shape if _is_dtensor(ref) else ref.shape
+
+        if (
+            ref is not None
+            and param_value.shape != expected_shape
+            and (hf_quantizer is None or not hf_quantizer.param_needs_quantization(model, target_name))
+        ):
+            loading_info.mismatched_keys.add((target_name, param_value.shape, expected_shape))
+        else:
+            if _is_dtensor(ref):
+                local_param = param_value.detach() if isinstance(param_value, torch.nn.Parameter) else param_value
+                dtensor_param = _dtensor_from_local_like(local_param, ref)
+                param_value = torch.nn.Parameter(
+                    dtensor_param, requires_grad=ref.requires_grad and dtensor_param.is_floating_point()
+                )
+            param_value._is_hf_initialized = True
+            setattr(module_obj, param_name, param_value)
+
+
+def offload_and_maybe_resave_param(
+    target_name: str, param, loading_info, disk_offload_folder, disk_offload_index, applied_ops
+) -> dict:
+    loading_info.missing_keys.discard(target_name)
+    if target_name not in disk_offload_index or is_weight_converter(applied_ops):
+        from ..weight_store import offload_weight
+
+        if disk_offload_folder is None:
+            raise ValueError(
+                "The current `device_map` had weights offloaded to the disk, which needed to be re-saved. "
+                "Please provide an `offload_folder` for them."
+            )
+        disk_offload_index = offload_weight(param, target_name, disk_offload_folder, disk_offload_index)
+    return disk_offload_index
+
+
+def rename_source_key(
+    source_key: str,
+    weight_renamings: list,
+    weight_converters: list,
+    base_model_prefix: str | None = None,
+    meta_state_dict: dict | None = None,
+    reverse: bool = False,
+) -> tuple[str, str | None]:
+    from .conversion_utils import apply_converters, apply_renamings
+
+    if not reverse:
+        renamed_key = apply_renamings(source_key, weight_renamings)
+        renamed_key, converter_source_pattern = apply_converters(renamed_key, weight_converters)
+    else:
+        renamed_key, converter_source_pattern = apply_converters(source_key, weight_converters)
+        renamed_key = apply_renamings(renamed_key, weight_renamings)
+
+    if base_model_prefix is not None and meta_state_dict is not None:
+        pattern = rf"^{base_model_prefix}."
+        if (
+            renamed_key.startswith(base_model_prefix)
+            and meta_state_dict.get(pcre.sub(pattern, "", renamed_key, count=1)) is not None
+        ):
+            renamed_key = pcre.sub(pattern, "", renamed_key, count=1)
+        elif meta_state_dict.get(f"{base_model_prefix}.{renamed_key}") is not None:
+            renamed_key = f"{base_model_prefix}.{renamed_key}"
+
+    return renamed_key, converter_source_pattern
+
+
+def _add_unmatched_checkpoint_key(key: str, model, loading_info) -> None:
+    stage = getattr(model, "_pp_stage", None)
+    if stage is None:
+        loading_info.unexpected_keys.add(key)
+        return
+
+    base_model = getattr(model, model.base_model_prefix)
+    owner_rank = stage.find_rank_for_key(key, len(base_model.layers), model.base_model_prefix)
+    if owner_rank is not None and owner_rank != stage.pp_rank:
+        loading_info.skipped_pp_keys.add(key)
+    else:
+        loading_info.unexpected_keys.add(key)
+
+
+def convert_and_load_state_dict_in_model(model, state_dict, load_config, disk_offload_index=None):
+    """Load ``state_dict`` into ``model`` applying ``load_config.weight_mapping``."""
+    base_model_prefix = model.base_model_prefix
+    device_map = load_config.device_map or {"": "cpu"}
+    hf_quantizer = load_config.hf_quantizer
+    dtype = load_config.dtype
+    disk_offload_folder = load_config.disk_offload_folder
+    offload_buffers = load_config.offload_buffers
+    dtype_plan = load_config.dtype_plan or {}
+    weight_mapping = load_config.weight_mapping or []
+    meta_model_state_dict = model.state_dict()
+    model_buffers = {k for k, _ in model.named_buffers()}
+
+    loading_info = LoadStateDictInfo(
+        missing_keys=set(meta_model_state_dict.keys()),
+        unexpected_keys=set(),
+        mismatched_keys=set(),
+        conversion_errors={},
+        error_msgs=[],
+        skipped_pp_keys=set(),
+    )
+
+    has_on_the_fly_quantization = hf_quantizer is not None and not hf_quantizer.pre_quantized
+    if (
+        _is_env_variable_true("HF_DEACTIVATE_ASYNC_LOAD")
+        or "disk" in device_map.values()
+        or has_on_the_fly_quantization
+    ):
+        thread_pool = None
+    else:
+        thread_pool = ThreadPoolExecutor(max_workers=GLOBAL_WORKERS)
+
+    renamings = [entry for entry in weight_mapping if is_weight_renaming(entry)]
+    converters = [entry for entry in weight_mapping if is_weight_converter(entry)]
+    param_name_to_load: dict = {}
+
+    dtype_policy_alt = dtype_policy_by_group_name = None
+    if dtype_plan != {}:
+        dtype_policy_alt, dtype_policy_by_group_name, _ = build_glob_alternation(list(dtype_plan.keys()))
+
+    pattern_to_converter = {k: converter for converter in converters for k in converter.source_patterns}
+
+    state_dict = sorted(state_dict.items(), key=lambda kv: dot_natural_key(kv[0]))
+    for original_key, tensor in state_dict:
+        renamed_key, source_pattern = rename_source_key(
+            original_key, renamings, converters, base_model_prefix, meta_model_state_dict
+        )
+        if renamed_key not in meta_model_state_dict and original_key in meta_model_state_dict:
+            renamed_key, source_pattern = rename_source_key(
+                original_key, [], [], base_model_prefix=base_model_prefix, meta_state_dict=meta_model_state_dict
+            )
+
+        if renamed_key in meta_model_state_dict:
+            empty_param = meta_model_state_dict.get(renamed_key)
+            if source_pattern is not None:
+                new_converter = deepcopy(pattern_to_converter[source_pattern])
+                mapping = param_name_to_load.setdefault(renamed_key, new_converter)
+            else:
+                mapping = param_name_to_load.setdefault(renamed_key, WeightRenaming(original_key, renamed_key))
+                source_pattern = original_key
+
+            needs_quantization = (
+                hf_quantizer
+                and not hf_quantizer.pre_quantized
+                and hf_quantizer.param_needs_quantization(model, renamed_key)
+            )
+            if needs_quantization:
+                mapping.quantization_operation = hf_quantizer.get_quantize_ops()
+
+            _dtype = dtype
+            if dtype_plan != {} and dtype_policy_alt.search(renamed_key):
+                matched_dtype_pattern = dtype_policy_alt.search(renamed_key)
+                if matched_dtype_pattern is not None:
+                    _dtype = dtype_plan[dtype_policy_by_group_name[matched_dtype_pattern.lastgroup]]
+            elif empty_param is not None and empty_param.dtype != _dtype and not needs_quantization:
+                _dtype = empty_param.dtype
+            if hf_quantizer and hf_quantizer.pre_quantized:
+                _dtype = hf_quantizer.get_new_dtype(mapping, tensor, _dtype)
+
+            tensor_idx = (
+                len(mapping.collected_tensors.get(source_pattern, []))
+                if is_weight_converter(mapping)
+                else None
+            )
+
+            param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
+            sharding_op = None
+            if _is_dtensor(empty_param):
+                sharding_op = DtensorShardOperation(empty_param)
+
+            if sharding_op is None and is_weight_converter(mapping) and getattr(mapping, "force_cpu", False):
+                param_device = "cpu"
+
+            future_or_tensor = spawn_materialize(
+                thread_pool,
+                tensor,
+                param_device,
+                _dtype,
+                sharding_op=sharding_op,
+                tensor_idx=tensor_idx,
+            )
+
+            mapping.add_tensor(renamed_key, original_key, source_pattern, future_or_tensor)
+        elif source_pattern is not None:
+            mapping = pattern_to_converter[source_pattern]
+            for k in mapping.target_patterns:
+                _add_unmatched_checkpoint_key(
+                    renamed_key.replace(mapping.target_patterns[0], k),
+                    model,
+                    loading_info,
+                )
+        else:
+            _add_unmatched_checkpoint_key(renamed_key, model, loading_info)
+
+    try:
+        for first_param_name, mapping in param_name_to_load.items():
+            try:
+                realized_value = mapping.convert(
+                    first_param_name,
+                    model=model,
+                    config=model.config,
+                    hf_quantizer=hf_quantizer,
+                    loading_info=loading_info,
+                )
+                for target_name, param in realized_value.items():
+                    param = param[0] if isinstance(param, list) else param
+                    param_device = _get_device(device_map, target_name)
+                    if getattr(mapping, "force_cpu", False) and param_device != "disk":
+                        param = param.to(param_device)
+                    if param_device == "disk" and (target_name not in model_buffers or offload_buffers):
+                        disk_offload_index = offload_and_maybe_resave_param(
+                            target_name, param, loading_info, disk_offload_folder, disk_offload_index, mapping
+                        )
+                    else:
+                        set_param_for_module(model, target_name, param, loading_info, hf_quantizer)
+                del realized_value
+            except SkipParameters:
+                continue
+    finally:
+        if thread_pool is not None:
+            thread_pool.shutdown(wait=False, cancel_futures=True)
+
+    model_specific_conversions = [conversion for conversion in weight_mapping if conversion.was_used()]
+    model._weight_conversions = model_specific_conversions
+
+    return loading_info, disk_offload_index
+
+
+__all__ = [
+    "GLOBAL_WORKERS",
+    "GroupWeightRename",
+    "Inkling2IndexOffsetWeightRename",
+    "LayerPairCollapse",
+    "LoadStateDictInfo",
+    "PrefixChange",
+    "SkipParameters",
+    "WeightConverter",
+    "WeightRenaming",
+    "WeightTransform",
+    "convert_and_load_state_dict_in_model",
+    "is_prefix_change",
+    "is_weight_converter",
+    "is_weight_renaming",
+    "rename_source_key",
+]

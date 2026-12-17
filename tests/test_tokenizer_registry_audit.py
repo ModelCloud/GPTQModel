@@ -68,6 +68,8 @@ def test_mapped_package_tokenizers_resolve_without_transformers():
 
         sys.meta_path.insert(0, BlockTransformers())
 
+        import gptqmodel  # noqa: F401 - registers the package tokenizer resolver
+
         from gptqmodel_torch.tokenization._tokenizer_classes import package_tokenizer_class_from_name
 
         for name in json.loads(sys.argv[1]):

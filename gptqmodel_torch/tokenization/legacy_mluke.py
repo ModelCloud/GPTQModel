@@ -14,17 +14,13 @@ import numpy as np
 from tokenizers import Tokenizer, decoders, normalizers, pre_tokenizers
 from tokenizers.models import Unigram
 
-from gptqmodel.models.ports.runtime import (
+from ..runtime.generic import PaddingStrategy, TensorType, TruncationStrategy, is_torch_tensor, to_py_obj
+from ..runtime.tokenization import (
     AddedToken,
     BatchEncoding,
     EncodedInput,
-    PaddingStrategy,
-    TensorType,
     TextInput,
     TextInputPair,
-    TruncationStrategy,
-    is_torch_tensor,
-    to_py_obj,
 )
 
 from ._framework import TokenizersBackend

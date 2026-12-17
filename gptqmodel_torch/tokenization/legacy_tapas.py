@@ -31,9 +31,10 @@ from typing import Union
 import numpy as np
 import pcre
 
-from gptqmodel.models.ports.runtime import ExplicitEnum, PaddingStrategy, TensorType, logging
-from gptqmodel.models.ports.runtime.decorators import add_end_docstrings
-from gptqmodel.models.ports.runtime.tokenization_base import (
+from ..runtime import logging
+from ..runtime.decorators import add_end_docstrings
+from ..runtime.generic import ExplicitEnum, PaddingStrategy, TensorType
+from ..runtime.tokenization_base import (
     ENCODE_KWARGS_DOCSTRING,
     VERY_LARGE_INTEGER,
     BatchEncoding,
@@ -41,7 +42,7 @@ from gptqmodel.models.ports.runtime.tokenization_base import (
     PreTokenizedInput,
     TextInput,
 )
-from gptqmodel.models.ports.runtime.tokenization_python import (
+from ..runtime.tokenization_python import (
     Trie,
     _is_control,
     _is_punctuation,

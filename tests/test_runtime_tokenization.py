@@ -45,7 +45,7 @@ def test_tokenization_seams_preserve_framework_identity():
     assert runtime.TokenizersBackend is not tokenization_tokenizers.TokenizersBackend
     assert runtime.PythonBackend is not tokenization_python.PythonBackend
     assert runtime.PreTrainedTokenizer is runtime.PythonBackend
-    assert runtime.PythonBackend.__module__ == "gptqmodel.models.ports.runtime.tokenization_python"
+    assert runtime.PythonBackend.__module__ == "gptqmodel_torch.runtime.tokenization_python"
     assert issubclass(runtime.PythonBackend, runtime.PreTrainedTokenizerBase)
     assert issubclass(tokenization_python.PythonBackend, runtime.PythonBackend)
     assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.PythonBackend)

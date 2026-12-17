@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any, Union
 import numpy as np
 from tokenizers import AddedToken
 
-from gptqmodel.models.ports.runtime import ModelOutput, to_py_obj
+from ..runtime.generic import to_py_obj
+from ..runtime.model_output import ModelOutput
 
 from ._framework import PythonBackend
 

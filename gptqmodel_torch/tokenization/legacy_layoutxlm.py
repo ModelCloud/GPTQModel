@@ -15,15 +15,13 @@ from tokenizers import (
 )
 from tokenizers.models import Unigram
 
-from gptqmodel.models.ports.runtime import (
+from ..runtime.generic import PaddingStrategy, TensorType, TruncationStrategy
+from ..runtime.tokenization import (
     BatchEncoding,
     EncodedInput,
-    PaddingStrategy,
     PreTokenizedInput,
-    TensorType,
     TextInput,
     TextInputPair,
-    TruncationStrategy,
 )
 
 from ._framework import TokenizersBackend, _get_prepend_scheme

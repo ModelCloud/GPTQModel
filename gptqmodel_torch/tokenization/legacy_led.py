@@ -4,9 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """LED tokenizer backed by the package RoBERTa tokenizer."""
 
-from gptqmodel.models.ports.native.roberta.tokenization_roberta import (
-    RobertaTokenizer,
-)
+from .legacy_roberta import RobertaTokenizer
 
 
 class LEDTokenizer(RobertaTokenizer):

@@ -263,8 +263,8 @@ MODEL_CONFIG = {
 
 def get_checkpoint_conversion_mapping(model_type):
     """Return fresh checkpoint rules from the package-owned conversion table."""
-    from gptqmodel.models.ports.runtime.checkpoint_engine import WeightConverter, WeightRenaming
-    from gptqmodel.models.ports.runtime.conversion_mapping import (
+    from gptqmodel_torch.runtime.checkpoint_engine import WeightConverter, WeightRenaming
+    from gptqmodel_torch.runtime.conversion_mapping import (
         get_checkpoint_conversion_mapping as get_package_mapping,
     )
 

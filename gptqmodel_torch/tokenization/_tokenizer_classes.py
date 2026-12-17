@@ -11,6 +11,47 @@ tokenizer classes without importing the framework's auto tokenizer module.
 from __future__ import annotations
 
 
+_TOKENIZER_CLASS_RESOLVERS = []
+
+_LEAF_TOKENIZER_CLASSES = {
+    "PreTrainedTokenizerBase": ("gptqmodel_torch.runtime.tokenization", "PreTrainedTokenizerBase"),
+    "PreTrainedTokenizer": ("gptqmodel_torch.runtime.tokenization", "PreTrainedTokenizer"),
+    "PythonBackend": ("gptqmodel_torch.runtime.tokenization", "PythonBackend"),
+    "TokenizersBackend": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
+    "PreTrainedTokenizerFast": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
+    "LlamaTokenizer": ("gptqmodel_torch.tokenization.legacy_llama", "LlamaTokenizer"),
+    "LlamaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_llama", "LlamaTokenizer"),
+    "GemmaTokenizer": ("gptqmodel_torch.tokenization.legacy_gemma", "GemmaTokenizer"),
+    "GPT2Tokenizer": ("gptqmodel_torch.tokenization.legacy_gpt2", "GPT2Tokenizer"),
+    "RobertaTokenizer": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
+    "RobertaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
+}
+
+
+def register_tokenizer_class_resolver(resolver):
+    """Register a callable resolving package class names from the upper layer."""
+
+    if resolver not in _TOKENIZER_CLASS_RESOLVERS:
+        _TOKENIZER_CLASS_RESOLVERS.append(resolver)
+
+
+def _resolve_registered_tokenizer_class(name: str):
+    for resolver in _TOKENIZER_CLASS_RESOLVERS:
+        value = resolver(name)
+        if isinstance(value, type):
+            return value
+    return None
+
+
+def _leaf_tokenizer_class(name: str):
+    entry = _LEAF_TOKENIZER_CLASSES.get(name)
+    if entry is None:
+        return None
+    from importlib import import_module
+
+    return getattr(import_module(entry[0]), entry[1])
+
+
 def _canonical_tokenizer_name(name: str) -> str:
     if name in {"BloomTokenizer", "BloomTokenizerFast"}:
         return "TokenizersBackend"
@@ -22,19 +63,18 @@ def package_tokenizer_class_from_name(name: str):
     if not isinstance(name, str) or not name:
         return None
     name = _canonical_tokenizer_name(name)
-    # Imported lazily: the native auto registry imports the package runtime,
-    # which must not be pulled in while this registry module is being defined.
-    from gptqmodel.models.ports.native.auto import _by_name
-
     from gptqmodel_torch.tokenization.legacy import legacy_tokenizer_class
 
     for candidate in dict.fromkeys(
         (name, name.removesuffix("Fast"), name + "Fast")
     ):
-        value = _by_name(candidate)
+        value = _resolve_registered_tokenizer_class(candidate)
         if isinstance(value, type):
             return value
         value = legacy_tokenizer_class(candidate)
+        if isinstance(value, type):
+            return value
+        value = _leaf_tokenizer_class(candidate)
         if isinstance(value, type):
             return value
     return None

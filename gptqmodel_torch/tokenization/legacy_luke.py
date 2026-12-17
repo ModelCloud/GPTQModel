@@ -13,18 +13,14 @@ import numpy as np
 from tokenizers import Tokenizer, decoders, pre_tokenizers, processors
 from tokenizers.models import BPE
 
-from gptqmodel.models.ports.runtime import (
+from ..runtime.generic import PaddingStrategy, TensorType, TruncationStrategy, is_torch_tensor, to_py_obj
+from ..runtime.tokenization import (
     AddedToken,
     BatchEncoding,
     EncodedInput,
-    PaddingStrategy,
     PreTrainedTokenizer,
-    TensorType,
     TextInput,
     TextInputPair,
-    TruncationStrategy,
-    is_torch_tensor,
-    to_py_obj,
 )
 
 from ._framework import TokenizersBackend

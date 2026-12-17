@@ -21,7 +21,7 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         metadata_path, = [name for name in files if name.endswith(".dist-info/METADATA")]
         metadata = BytesParser().parsebytes(archive.read(metadata_path))
         assert metadata["Name"] == "gptqmodel-torch"
-        assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel/version.py"))["__version__"]
+        assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel_torch/version.py"))["__version__"]
         expected_base_names = {
             "torch", "datashoal", "packaging", "pypcre", "logbar", "tqdm",
             "tokenicer", "tokenizers",

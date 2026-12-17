@@ -16,9 +16,17 @@ from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+from gptqmodel_torch.tokenization._framework import register_auto_classes as _register_auto_classes
+from gptqmodel_torch.tokenization._hf_assets import (
+    register_owned_providers as _register_owned_providers,
+)
+from gptqmodel_torch.tokenization._tokenizer_classes import (
+    register_tokenizer_class_resolver as _register_tokenizer_class_resolver,
+)
 
 from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
+from ...owned_serialized_providers import OWNED_PROVIDERS as _OWNED_PROVIDERS
 from ...runtime import PreTrainedConfig, config_format_version
 from ...runtime import SubConfigSpec as _FrameworkSubConfigSpec
 from ...runtime.framework import known_tokenizer_class_names, resolve_framework_class
@@ -879,6 +887,10 @@ class NativeProcessor:
         return processor_class.from_args_and_dict(arguments, processor_dict, **extra)
 
 
+_register_tokenizer_class_resolver(_by_name)
+_register_owned_providers(_OWNED_PROVIDERS)
+
+
 __all__ = [
     "NativePreTrainedModel",
     "NativeConfig",
@@ -905,3 +917,9 @@ __all__ = [
     "causal_lm_class_name",
     "get_tokenizer_config",
 ]
+
+_register_auto_classes(
+    auto_config=AutoConfig,
+    native_tokenizer=NativeTokenizer,
+    auto_classes=tuple(__all__),
+)

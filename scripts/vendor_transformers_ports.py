@@ -210,7 +210,10 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "dense_mlp.py",
     "ernie4_5_vl_moe/checkpoint.py",
     "expert_forward.py",
+    "gemma/tokenization_gemma.py",
+    "gpt2/tokenization_gpt2.py",
     "liquid_config.py",
+    "llama/tokenization_llama.py",
     "mamba_scan.py",
     "mlp_schedule.py",
     "phi4_multimodal/audio_encoder.py",
@@ -222,6 +225,7 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "qwen3_omni_moe/code2wav.py",
     "qwen3_omni_moe/talker.py",
     "qwen3_omni_moe/thinker.py",
+    "roberta/tokenization_roberta.py",
 }
 SRC = MODELS = DEST = None
 
@@ -957,6 +961,16 @@ def registry(families):
     return tables
 
 
+_LEAF_OWNED_TOKENIZERS = {
+    "GPT2Tokenizer": "gpt2",
+    "GemmaTokenizer": "gemma",
+    "LlamaTokenizer": "llama",
+    "LlamaTokenizerFast": "llama",
+    "RobertaTokenizer": "roberta",
+    "RobertaTokenizerFast": "roberta",
+}
+
+
 def tokenizer_selection(families):
     """Data Transformers 5.26 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
 
@@ -977,6 +991,10 @@ def tokenizer_selection(families):
                 if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__all__" for t in node.targets):
                     for name in ast.literal_eval(node.value):
                         classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.{path.stem}")
+    # These tokenizers live in the leaf package; the native modules are thin
+    # hand-written compatibility shims that keep the historical class paths.
+    for name, family in _LEAF_OWNED_TOKENIZERS.items():
+        classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.tokenization_{family}")
     auto = import_module("transformers.models.auto.tokenization_auto")
     return {
         "TOKENIZER_CLASSES": dict(sorted(classes.items())),

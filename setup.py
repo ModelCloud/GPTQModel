@@ -69,7 +69,7 @@ def _stamp_build_commit() -> None:
 
 def _package_version() -> str:
     version_vars: dict[str, str] = {}
-    exec((_ROOT / "gptqmodel" / "version.py").read_text(encoding="utf-8"), {}, version_vars)
+    exec((_ROOT / "gptqmodel_torch" / "version.py").read_text(encoding="utf-8"), {}, version_vars)
     return version_vars["__version__"]
 
 

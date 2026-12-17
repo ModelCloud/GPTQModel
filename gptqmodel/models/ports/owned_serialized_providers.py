@@ -8,6 +8,7 @@ single-string ``encode()`` calls through TokeNicer's native saved graph and
 falls back to the provider whenever the graph cannot be verified.
 """
 
+from gptqmodel_torch.tokenization._hf_assets import register_owned_providers
 from gptqmodel_torch.tokenization.saved_graph_encode import SavedGraphEncodeMixin
 
 from .native.clip.tokenization_clip import CLIPTokenizer as _CLIPTokenizer
@@ -52,6 +53,8 @@ OWNED_PROVIDERS = {
     _RobertaTokenizer: RobertaTokenizer,
     _Siglip2Tokenizer: Siglip2Tokenizer,
 }
+
+register_owned_providers(OWNED_PROVIDERS)
 
 __all__ = [
     "CLIPTokenizer",

@@ -367,10 +367,6 @@
   "sha256": "b1865eff3c48a576a8b5944c0c77ea762943d917bf6e1823e89811feb97331b2",
   "status": "patched"
  },
- "gemma/tokenization_gemma.py": {
-  "sha256": "06bbf840d91b4cbdac3386877140d891e362465297d6289aafc7d25f5bb27a5a",
-  "status": "verbatim"
- },
  "gemma2/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -634,10 +630,6 @@
  "gpt2/configuration_gpt2.py": {
   "sha256": "aad2c2ebe917fca7335a6cbb3b96b394bdaf43016441cdcd1519eff3826b3054",
   "status": "patched"
- },
- "gpt2/tokenization_gpt2.py": {
-  "sha256": "186fc310c6d21e777ff2ef9375bff001b1cf9f19205a202b23847ddb2be31510",
-  "status": "verbatim"
  },
  "gpt_bigcode/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -942,10 +934,6 @@
  "llama/configuration_llama.py": {
   "sha256": "ade1c2a15a695a043d3f6c6fb126075ef6129e45d73d55589afc5d6bb5cb688c",
   "status": "patched"
- },
- "llama/tokenization_llama.py": {
-  "sha256": "d8ea0ecec86f1fb1fb214624024f2d9fab31c98fc43f40fce652fbdac156c0a2",
-  "status": "verbatim"
  },
  "llama4/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
@@ -1514,10 +1502,6 @@
  "roberta/configuration_roberta.py": {
   "sha256": "f91c21493e8cdbfbd52f20545a3e00935305d8a33cea152837c9cdc971d41514",
   "status": "patched"
- },
- "roberta/tokenization_roberta.py": {
-  "sha256": "488875ca1cd9a055eb88bbe40555bc06122ff1192c14c607184b10b820783e73",
-  "status": "verbatim"
  },
  "seed_oss/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",

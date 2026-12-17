@@ -11,7 +11,7 @@ from pathlib import Path
 from shutil import copyfile
 from typing import Any
 
-from gptqmodel.models.ports.runtime.import_utils import requires
+from ..runtime.import_utils import requires
 
 from ._framework import PythonBackend
 from .engines import SentencePieceProcessor
