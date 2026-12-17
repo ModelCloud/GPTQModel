@@ -70,7 +70,6 @@ from ..utils.hf import (
     load_model_config,
     resolve_trust_remote_code,
     sanitize_generation_config_file,
-    suspend_hf_weight_init,
 )
 from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
@@ -3187,7 +3186,7 @@ def ModelWriter(cls):
         )
         model_dtype = get_hf_config_dtype(config)
 
-        with model_load_lock(), suspend_hf_weight_init():
+        with model_load_lock():
             # Only transformers' ``local_torch_dtype`` window mutates the
             # process-global default dtype, and that window holds the writer
             # itself (#5304); compiled forwards may overlap the rest of the

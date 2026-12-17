@@ -32,7 +32,7 @@ _PRELUDE = textwrap.dedent(
     from gptqmodel import GPTQModel
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.quantization import QuantizeConfig
-    from gptqmodel.utils.hf import load_model_config, suspend_hf_weight_init
+    from gptqmodel.utils.hf import load_model_config
 
     def create_tiny_llama_checkpoint(checkpoint):
         checkpoint = Path(checkpoint)
@@ -101,20 +101,22 @@ _LOAD_BODY = textwrap.dedent(
     """
 )
 
-_SUSPEND_BODY = textwrap.dedent(
+_CONSTRUCTION_BODY = textwrap.dedent(
     """
+    import gptqmodel.utils.hf as hf_module
+
+    assert "suspend_hf_weight_init" not in vars(hf_module)
     init_normal = torch.nn.init.normal_
-    with suspend_hf_weight_init():
-        with suspend_hf_weight_init():
-            assert torch.nn.init.normal_ is init_normal
-            tensor = torch.zeros(8)
-            torch.nn.init.normal_(tensor)
-            assert tensor.abs().sum() > 0
+    linear = torch.nn.Linear(8, 8)
     assert torch.nn.init.normal_ is init_normal
+    assert torch.isfinite(linear.weight).all()
+    tensor = torch.zeros(8)
+    torch.nn.init.normal_(tensor)
+    assert tensor.abs().sum() > 0
     assert not any(
         name == "transformers" or name.startswith("transformers.") for name in sys.modules
     )
-    print("WITHOUT_TRANSFORMERS_SUSPEND_OK")
+    print("WITHOUT_TRANSFORMERS_CONSTRUCTION_OK")
     """
 )
 
@@ -165,8 +167,10 @@ def test_package_owned_model_loads_without_transformers(tmp_path):
     _run_without_transformers(_LOAD_BODY, tmp_path, "WITHOUT_TRANSFORMERS_LOAD_OK")
 
 
-def test_suspend_hf_weight_init_is_noop_without_transformers(tmp_path):
-    _run_without_transformers(_SUSPEND_BODY, tmp_path, "WITHOUT_TRANSFORMERS_SUSPEND_OK")
+def test_construction_without_transformers_leaves_torch_init_untouched(tmp_path):
+    _run_without_transformers(
+        _CONSTRUCTION_BODY, tmp_path, "WITHOUT_TRANSFORMERS_CONSTRUCTION_OK"
+    )
 
 
 def test_package_owned_model_quantizes_without_transformers(tmp_path):
