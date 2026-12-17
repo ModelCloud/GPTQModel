@@ -13,6 +13,10 @@ _PROVIDERS = {
     "ernie": ("legacy_bert", "BertTokenizer", "vocab.txt"),
     "roformer": ("legacy_bert", "RoFormerTokenizer", "vocab.txt"),
     "roc_bert": ("legacy_bert", "RoCBertTokenizer", "word_pronunciation.json"),
+    "albert": ("legacy_albert", "AlbertTokenizer", "spiece.model"),
+    "deberta": ("legacy_deberta", "DebertaTokenizer", "vocab.json"),
+    "deberta-v2": ("legacy_deberta", "DebertaV2Tokenizer", "spm.model"),
+    "mpnet": ("legacy_mpnet", "MPNetTokenizer", "vocab.txt"),
     "bert-generation": ("legacy_bert", "BertGenerationTokenizer", "spiece.model"),
     "big_bird": ("legacy_bert", "BigBirdTokenizer", "spiece.model"),
     "ctrl": ("legacy_bpe", "CTRLTokenizer", "merges.txt"),
@@ -49,7 +53,10 @@ _PROVIDERS = {
 }
 _BY_CLASS = {entry[1]: entry for entry in _PROVIDERS.values()}
 _SERIALIZED_TOKENIZER_MODULES = frozenset({
+    "legacy_albert",
+    "legacy_deberta",
     "legacy_bert",
+    "legacy_mpnet",
     "legacy_xlm_roberta",
     "legacy_camembert",
     "legacy_mbart",
