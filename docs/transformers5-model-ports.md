@@ -1,6 +1,6 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel components and Transformers framework APIs.
+GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components and only the remaining Transformers compatibility seams.
 When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
@@ -71,8 +71,8 @@ flowchart TD
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy, including version-selected files from the same snapshot. GGUF metadata for Llama, Qwen2 and Phi3 uses GPT-QModel's lightweight GGUF reader; other GGUF architectures retain the framework fallback. |
-| Construct a typed config from standard JSON | The framework resolved the file and called `PreTrainedConfig.from_dict`. | GPT-QModel reads the selected metadata, applies constructor overrides, and instantiates the family config through its package-owned `from_dict`. The framework config base remains for model-construction compatibility, while compatibility-only files retain the framework reader. |
+| Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy, including version-selected files from the same snapshot. GGUF metadata is read by GPT-QModel's package-owned GGUF reader for all supported GGUF architectures; unsupported architectures raise `NotImplementedError`. |
+| Construct a typed config from standard JSON | The framework resolved the file and called `PreTrainedConfig.from_dict`. | GPT-QModel reads the selected metadata, applies constructor overrides, and instantiates the family config through its package-owned `from_dict`. Framework config instances remain accepted at the compatibility boundary, and unsupported-model probes retain the framework reader. |
 | Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
@@ -108,13 +108,19 @@ its usual fold assumes the dense targets execute their module forwards.
   Each new family uses an independent GPT-QModel implementation. The original
   configuration, checkpoint tensors, and reference implementation specify its
   math and checkpoint contract.
-- **Framework infrastructure only.** Ports may import Transformers' framework
-  layer (`PreTrainedModel`, configs, `cache_utils`, `masking_utils`, the
-  attention-function registry, RoPE utilities, `GradientCheckpointingLayer`,
-  `GenerationMixin`, outputs, processing/tokenization base classes, utils).
-  The guarded weight initializers live in
+- **Package-owned runtime, framework seams only.** Ports import modeling
+  primitives from `gptqmodel/models/ports/runtime`: the model base, configs,
+  cache classes, mask builders, attention registry, RoPE config helpers,
+  output dataclasses, generation decode loop/config, and processor/tokenizer
+  bases. Remaining Transformers imports are compatibility seams (framework
+  continuous batching, the framework tokenizer base, framework
+  config/processor `isinstance` interoperability, and unsupported-model
+  probes), listed in
+  [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts)
+  and pinned by `tests/test_transformers_dependency_inventory.py`. The guarded
+  weight initializers live in
   `gptqmodel/models/ports/runtime/initialization.py`, not in the framework.
-  They never import `transformers.models.*`.
+  Ports never import `transformers.models.*`.
 - **No backward compatibility.** Ports are written to the 5.26 conventions:
   no `cache_position`, no tuple or legacy caches, no `rope_scaling` reads, no
   `return_dict` tuple plumbing, no version checks or import fallbacks for

@@ -4,10 +4,10 @@
 
 Adapted from ``transformers.cache_utils`` (Apache-2.0, Copyright The
 HuggingFace Team). Ports must accept both package cache instances and
-framework cache instances (``GenerationMixin`` constructs the latter), so
-package cache classes use a compatibility metaclass that treats framework
-``transformers.cache_utils`` classes with the same name as the corresponding
-package class.
+framework cache instances (framework generation and continuous batching still
+construct the latter), so package cache classes use a compatibility metaclass
+that treats framework ``transformers.cache_utils`` classes with the same name
+as the corresponding package class.
 """
 
 from __future__ import annotations

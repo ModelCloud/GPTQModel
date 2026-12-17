@@ -119,8 +119,9 @@ the per-channel allocation is not.
 
 ## Supported ports
 
-The cache replaces every full-attention `DynamicLayer` of a
-`transformers.cache_utils.DynamicCache`. A port is supported when it uses that
+The cache replaces every full-attention `DynamicLayer` of a package
+`runtime.cache.DynamicCache` (which also accepts framework cache instances
+through its compatibility metaclass). A port is supported when it uses that
 dynamic cache for softmax attention and its attention head dimension is a power
 of two of at least 8.
 

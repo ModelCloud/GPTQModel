@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Seam for the checkpoint conversion primitives.
+"""Package-owned checkpoint conversion primitives.
 
 Ports describe released-checkpoint key renames and tensor reshapes with these
 classes. The tensor operations, transform wrappers, state-dict loading engine
-and conversion mapping tables are package-owned.
+and conversion mapping tables are package-owned in the sibling modules.
 """
 
 from .checkpoint_engine import (

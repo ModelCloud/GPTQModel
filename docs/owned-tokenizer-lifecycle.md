@@ -12,7 +12,7 @@ package-owned class. Checkpoint `auto_map`, `trust_remote_code` and
 owned class retain the selected model config and disable checkpoint Python
 when the model has a local loader.
 
-Reusable tokenization machinery lives upstream in TokeNicer 0.1.12.
+Reusable tokenization machinery lives upstream in TokeNicer 0.1.14.
 `tokenicer.runtime` owns the verified saved-graph encoder and the native
 ByteLevel, ByteFallback, Fuse, delimiter and Qwen decode state.
 `tokenicer.legacy_bpe` owns end-of-word pair-ranked BPE and native decode
@@ -27,9 +27,12 @@ owns saved-graph profile qualification, versioned graph selection, legacy
 Metaspace cache preparation and ByteLevel BPE binding. `tokenicer.metadata`
 owns special-token override precedence, `tokenicer.chat` owns raw chat-result
 rendering and the `compile_template` alias, and `tokenicer.bytelevel` owns the
-ByteLevel tables and mixed added-token decoder. The GPT-QModel modules in
+ByteLevel tables and mixed added-token decoder. Package-owned tokenizer bases
+and converters live in `gptqmodel.models.ports.runtime`
+(`tokenization_base`, `tokenization_python`, `tokenization_tokenizers`,
+`tokenization_converters`, and `tokenization_integrations`). The modules in
 `gptqmodel_torch.tokenization` are Transformers adapters and compatibility
-re-exports over those APIs.
+re-exports over those runtime classes and the TokeNicer APIs.
 
 Preloading reads tokenizer JSON as data and preserves asset-selection kwargs
 and explicit caller overrides. The shared tokenizer implementation owns

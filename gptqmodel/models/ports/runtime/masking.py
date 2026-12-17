@@ -4,9 +4,10 @@
 
 Each ``create_*`` helper turns a cache, an attention mask and the layer pattern
 into the additive/boolean mask a backend consumes. The functions are pure
-tensor math; the cache classes remain framework-owned, while
-``PagedAttentionCache`` is package-owned and accepts framework instances
-through its compatibility metaclass.
+tensor math; the cache classes are package-owned in :mod:`runtime.cache`, and
+``PagedAttentionCache`` is package-owned in
+:mod:`runtime.paged_attention_cache`. Both accept framework instances through
+their compatibility metaclasses.
 
 Adapted from ``transformers.masking_utils`` (Apache-2.0, Copyright 2025 The
 HuggingFace Inc. team) so modeling code does not import the framework for mask

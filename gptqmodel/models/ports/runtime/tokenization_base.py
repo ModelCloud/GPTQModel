@@ -4,9 +4,9 @@
 
 ``BatchEncoding``, ``PreTrainedTokenizerBase`` and their helpers are adapted
 from ``transformers.tokenization_utils_base`` (Apache-2.0, Copyright 2020 The
-HuggingFace Inc. team). Framework tokenizer backends still inherit the
-framework base until they are ported; package call sites accept both through
-``is_tokenizer_base``.
+HuggingFace Inc. team). Package tokenizer backends inherit this base; package
+call sites accept both package and framework tokenizers through
+``is_tokenizer_base`` and the compatibility metaclass.
 """
 
 from __future__ import annotations

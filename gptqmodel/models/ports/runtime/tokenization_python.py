@@ -4,7 +4,9 @@
 
 ``Trie``, ``ExtensionsTrie`` and ``PythonBackend`` are adapted from
 ``transformers.tokenization_python`` (Apache-2.0, Copyright 2020 The HuggingFace
-Inc. team). Fast tokenizers use the framework ``TokenizersBackend`` seam.
+Inc. team). Fast tokenizers are package-owned in
+:mod:`runtime.tokenization_tokenizers` and exposed through
+:mod:`runtime.tokenization`.
 """
 
 from __future__ import annotations
