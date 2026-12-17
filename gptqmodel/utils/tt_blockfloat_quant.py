@@ -2099,6 +2099,9 @@ def save_blockfloat_model(
     bits_per_layer: dict = {}
     default_bits = _default_bits(bits)
     tied = bool(getattr(model.config, "tie_word_embeddings", False))
+    from ..nn_modules.qlinear.tt_blockfloat import tied_output_head_weight_names
+
+    tied_head_weights = tied_output_head_weight_names(model)
 
     embedding_path = _input_embedding_path(model)
     prefixes = _quantized_prefixes(model, embedding_path)
@@ -2160,7 +2163,7 @@ def save_blockfloat_model(
     # Packed owners already supplied their complete storage above.
     quantized = set(bits_per_layer)
     for name, tensor in model.state_dict().items():
-        if name.endswith("lm_head.weight") and tied:
+        if name in tied_head_weights:
             continue
         if name in tensors:
             continue
@@ -2502,7 +2505,10 @@ def build_blockfloat_model(
 
     from ..models.auto import MODEL_MAP
     from ..models.ports.native.auto import MODEL_FOR_CAUSAL_LM_MAPPING, NativeConfig
-    from ..nn_modules.qlinear.tt_blockfloat import swap_blockfloat_modules
+    from ..nn_modules.qlinear.tt_blockfloat import (
+        swap_blockfloat_modules,
+        tied_output_head_weight_names,
+    )
 
     # Read the index first: a directory with no standard HF weight files is not a
     # checkpoint at all, and saying so is more useful than a config parse error.
@@ -2572,9 +2578,9 @@ def build_blockfloat_model(
     # checkpoint-owned dense slots before the ordinary copy/shape checks.
     _materialize_dense_blockfloat_slots(model, state)
     missing, unexpected = model.load_state_dict(state, strict=False)
-    tied = bool(getattr(config, "tie_word_embeddings", False))
+    tied_head_weights = tied_output_head_weight_names(model)
     unexpected = [
-        name for name in unexpected if not (name.endswith("lm_head.weight") and tied)
+        name for name in unexpected if name not in tied_head_weights
     ]
     if unexpected:
         raise ValueError(
@@ -2582,7 +2588,7 @@ def build_blockfloat_model(
             f"{sorted(unexpected)[:5]}"
         )
     required = [
-        name for name in missing if not (name.endswith("lm_head.weight") and tied)
+        name for name in missing if name not in tied_head_weights
     ]
     if required:
         raise ValueError(
