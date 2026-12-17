@@ -176,6 +176,34 @@ def test_kl_divergence_keeps_infinite_divergence_for_missing_candidate_mass():
     assert kl_divergence(reference, candidate) == math.inf
 
 
+def test_kl_divergence_keeps_infinite_divergence_when_reference_mass_underflows():
+    # exp(-110) is ~1.69e-48: strictly positive, but zero in FP32. The
+    # reference still assigns mass to the token the candidate assigns zero,
+    # so the divergence is infinite rather than zero (#10258).
+    reference = torch.tensor([[[0.0, -110.0]]])
+    candidate = torch.tensor([[[0.0, -float("inf")]]])
+
+    assert kl_divergence(reference, candidate) == math.inf
+    assert kl_divergence_sum(reference, candidate) == (math.inf, 1)
+
+
+def test_kl_divergence_propagates_invalid_distributions():
+    # A NaN logit makes log_softmax NaN; dropping zero/NaN reference mass used
+    # to turn that invalid distribution into a finite zero divergence (#10258).
+    reference = torch.tensor([[[float("nan"), 0.0]]])
+    candidate = torch.tensor([[[0.0, 0.0]]])
+    assert math.isnan(kl_divergence(reference, candidate))
+
+    reference = torch.tensor([[[0.0, 0.0]]])
+    candidate = torch.tensor([[[float("nan"), 0.0]]])
+    assert math.isnan(kl_divergence(reference, candidate))
+
+    # Exact-zero reference mass still contributes zero when both sides mask
+    # the same token, even though its log probability is -inf.
+    masked = torch.tensor([[[0.0, -float("inf")]]])
+    assert kl_divergence(masked, masked) == 0.0
+
+
 def test_negative_log_likelihood_matches_cross_entropy():
     logits = _logits()
     ids = torch.randint(0, logits.shape[-1], (2, 5), generator=torch.Generator().manual_seed(1))
