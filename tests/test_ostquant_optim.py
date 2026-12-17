@@ -144,3 +144,29 @@ def test_kl_top_loss_ignores_padding_only_batches():
     assert loss.item() == 0.0
     loss.backward()
     assert student.grad is not None
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_kl_top_loss_fully_masked_ignores_overflowing_bf16_logits(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("GPU runtime unavailable")
+
+    sentinel = -torch.finfo(torch.bfloat16).max
+    student = torch.full(
+        (1, 2, 4),
+        sentinel,
+        dtype=torch.bfloat16,
+        device=device,
+        requires_grad=True,
+    )
+    teacher = torch.full_like(student.detach(), sentinel)
+    mask = torch.zeros(1, 2, dtype=torch.bool, device=device)
+
+    loss = kl_top_loss(student, teacher, mask, top_k=4)
+
+    assert loss.dtype == torch.float32
+    assert loss.item() == 0.0
+    assert loss.grad_fn is not None
+    loss.backward()
+    assert student.grad is not None
+    assert torch.equal(student.grad, torch.zeros_like(student))
