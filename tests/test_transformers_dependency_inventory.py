@@ -11,6 +11,8 @@ removal must update the allowlist in the same commit.
 import ast
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 
 _ROOTS = ("gptqmodel", "gptqmodel_torch", "gptqmodel_nfx")
 _NATIVE_PREFIX = "gptqmodel/models/ports/native/"
@@ -201,3 +203,30 @@ def test_defusing_conversion_mapping_uses_package_transforms():
         mapping = get_checkpoint_conversion_mapping(model_type)
         assert mapping
         assert all(isinstance(transform, (WeightConverter, WeightRenaming)) for transform in mapping)
+
+
+def test_model_definitions_do_not_require_transformers():
+    offenders = []
+    for path in sorted(Path("gptqmodel/models/definitions").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            else:
+                continue
+            if not any(
+                isinstance(target, ast.Name) and target.id == "require_pkgs"
+                for target in targets
+            ):
+                continue
+            if node.value is None:
+                continue
+            for value in ast.walk(node.value):
+                if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+                    continue
+                if Requirement(value.value).name.lower() == "transformers":
+                    offenders.append(f"{path.as_posix()}:{node.lineno}")
+                    break
+    assert not offenders, f"Model definitions require Transformers at runtime: {offenders}"

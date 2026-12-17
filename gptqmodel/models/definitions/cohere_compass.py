@@ -43,7 +43,6 @@ class CohereCompassQModel(BaseQModel):
     conversation_calibration = True
     chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
-    require_pkgs = ["transformers>=5.16.0.dev0"]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
