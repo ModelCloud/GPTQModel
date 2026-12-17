@@ -219,7 +219,6 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
-    require_pkgs = ["transformers>=5.16.0"]
     require_load_processor = True
     layer_modules_strict = False
 

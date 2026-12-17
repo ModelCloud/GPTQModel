@@ -45,7 +45,7 @@ def test_cohere_compass_module_tree_matches_parallel_residual_decoder():
     ]
     assert CohereCompassQModel.require_load_processor is True
     assert CohereCompassQModel.require_trust_remote_code is False
-    assert CohereCompassQModel.require_pkgs == ["transformers>=5.16.0.dev0"]
+    assert CohereCompassQModel.require_pkgs is None
     assert CohereCompassQModel.pre_lm_head_norm_module == "model.language_model.norm"
     assert CohereCompassQModel.rotary_embedding == "model.language_model.rotary_emb"
     assert CohereCompassQModel.awq_preserve_explicit_position_embeddings is True
