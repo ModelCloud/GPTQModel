@@ -546,6 +546,34 @@ def test_native_quantize_tiles_memory_layout(codebook):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.cuda
+@pytest.mark.parametrize("codebook", ["mcg", "mul1"])
+def test_exl3_2bit_compact_launch_on_64k_optin(codebook):
+    """K=2 selects the compact kernel on a 64 KiB LDS device and must launch."""
+    if not torch.cuda.is_available():
+        pytest.skip("EXL3 native quantization requires CUDA/HIP")
+    if torch.version.hip is None:
+        pytest.skip("static LDS from __syncthreads_or lowering is HIP-specific")
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    limit = getattr(props, "shared_memory_per_block_optin", props.shared_memory_per_block)
+    if not 65536 <= limit < 66240:
+        pytest.skip(f"compact K=2 path requires 65536 <= optin < 66240; device supports {limit} B")
+
+    from gptqmodel.exllamav3.ext import exllamav3_ext
+
+    source = torch.randn((2, 256), generator=torch.Generator().manual_seed(10179)).cuda()
+    output = torch.empty_like(source)
+    indices = torch.empty_like(source, dtype=torch.int16)
+    costs = torch.empty((2, 2, 16384), device="cuda", dtype=torch.float16)
+    history = torch.empty((2, 256, 8192), device="cuda", dtype=torch.uint8)
+    exllamav3_ext.quantize_tiles(
+        source, output, indices, costs, history, 2, codebook == "mcg", codebook == "mul1"
+    )
+    torch.cuda.synchronize()
+    assert torch.isfinite(output).all()
+    assert indices.shape == source.shape
+
+
 @pytest.mark.parametrize("codebook", ["3inst", "mcg", "mul1"])
 def test_native_quantize_tiles_k1_torch_oracle(codebook):
     """Validate K=1 against the independent Torch oracle on devices with >= 131776 B SMEM."""
