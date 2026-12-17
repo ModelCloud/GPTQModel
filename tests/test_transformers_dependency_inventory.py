@@ -14,6 +14,7 @@ from pathlib import Path
 
 _ROOTS = ("gptqmodel", "gptqmodel_torch", "gptqmodel_nfx")
 _NATIVE_PREFIX = "gptqmodel/models/ports/native/"
+_NATIVE_REGISTRY = Path("gptqmodel/models/ports/native/auto/_registry.py")
 
 _REMAINING_IMPORTS = {
     "gptqmodel/_accelerate_isolation.py": {
@@ -21,6 +22,9 @@ _REMAINING_IMPORTS = {
         "transformers.modeling_utils",
         "transformers.utils",
         "transformers.utils.import_utils",
+    },
+    "gptqmodel/models/base.py": {
+        "transformers",
     },
     "gptqmodel/utils/hf.py": {
         "transformers",
@@ -32,7 +36,80 @@ _REMAINING_IMPORTS = {
     "gptqmodel/utils/torch.py": {
         "transformers",
     },
+    "gptqmodel_torch/tokenization/_framework.py": {
+        "transformers",
+    },
+    "gptqmodel_torch/tokenization/_tokenizer_classes.py": {
+        "transformers",
+    },
 }
+
+
+def _is_transformers_module(name):
+    return isinstance(name, str) and (name == "transformers" or name.startswith("transformers."))
+
+
+def _call_name(node):
+    """Return the imported module name passed to an import call, if literal."""
+    arguments = list(node.args)
+    if not arguments:
+        for keyword in node.keywords:
+            if keyword.arg == "name":
+                arguments = [keyword.value]
+                break
+    if not arguments:
+        return None
+    argument = arguments[0]
+    if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+        return argument.value
+    return None
+
+
+def _transformers_imports_in_tree(tree):
+    found = set()
+    importlib_aliases = set()
+    import_module_aliases = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_transformers_module(alias.name):
+                    found.add(alias.name)
+                if alias.name == "importlib":
+                    importlib_aliases.add(alias.asname or "importlib")
+                elif alias.name.startswith("importlib.") and alias.asname is None:
+                    importlib_aliases.add("importlib")
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module and _is_transformers_module(node.module):
+                found.add(node.module)
+            if node.level == 0 and node.module == "importlib":
+                for alias in node.names:
+                    if alias.name == "import_module":
+                        import_module_aliases.add(alias.asname or "import_module")
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        is_import_module = (
+            isinstance(function, ast.Name) and function.id in import_module_aliases
+        ) or (
+            isinstance(function, ast.Attribute)
+            and function.attr == "import_module"
+            and isinstance(function.value, ast.Name)
+            and function.value.id in importlib_aliases
+        )
+        is_dunder_import = isinstance(function, ast.Name) and function.id == "__import__"
+        if not (is_import_module or is_dunder_import):
+            continue
+        module_name = _call_name(node)
+        if _is_transformers_module(module_name):
+            found.add(module_name)
+    return found
+
+
+def _transformers_imports_from_source(source):
+    return _transformers_imports_in_tree(ast.parse(source))
 
 
 def _transformers_imports():
@@ -42,16 +119,7 @@ def _transformers_imports():
             relative = path.as_posix()
             if relative.startswith(_NATIVE_PREFIX):
                 continue
-            tree = ast.parse(path.read_text())
-            modules = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name == "transformers" or alias.name.startswith("transformers."):
-                            modules.add(alias.name)
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    if node.module == "transformers" or node.module.startswith("transformers."):
-                        modules.add(node.module)
+            modules = _transformers_imports_from_source(path.read_text())
             if modules:
                 found[relative] = modules
     return found
@@ -68,6 +136,46 @@ def test_transformers_imports_match_the_removal_inventory():
     }
     assert not added, f"New Transformers imports outside the vendored ports: {added}"
     assert not stale, f"Stale inventory entries; remove them from _REMAINING_IMPORTS: {stale}"
+
+
+def test_transformers_import_detector_catches_static_and_dynamic_forms():
+    cases = {
+        "import transformers": {"transformers"},
+        "from transformers.utils import logging": {"transformers.utils"},
+        'import importlib\nimportlib.import_module("transformers.models.auto")': {"transformers.models.auto"},
+        'import importlib as loader\nloader.import_module("transformers")': {"transformers"},
+        'from importlib import import_module\nimport_module("transformers.utils")': {"transformers.utils"},
+        'from importlib import import_module as load\nload(name="transformers")': {"transformers"},
+        '__import__("transformers.models.auto.tokenization_auto")': {"transformers.models.auto.tokenization_auto"},
+    }
+    for source, expected in cases.items():
+        assert _transformers_imports_from_source(source) == expected, source
+
+    ignored = """
+import importlib
+import importlib.util
+from importlib import import_module
+
+importlib.import_module("torch")
+import_module("numpy")
+__import__("safetensors")
+importlib.util.find_spec("transformers")
+"""
+    assert _transformers_imports_from_source(ignored) == set()
+
+
+def test_native_registry_names_only_package_owned_modules():
+    tree = ast.parse(_NATIVE_REGISTRY.read_text(encoding="utf-8"))
+    offenders = sorted(
+        {
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _is_transformers_module(node.value)
+        }
+    )
+    assert not offenders, f"_registry.py names framework modules: {offenders}"
 
 
 def test_defusing_conversion_mapping_uses_package_transforms():

@@ -2919,11 +2919,11 @@ TOKENIZER = {
         "Qwen2Tokenizer"
     ],
     "ernie4_5": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "ernie4_5_moe": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "falcon_mamba": [
@@ -2955,35 +2955,35 @@ TOKENIZER = {
         "GemmaTokenizer"
     ],
     "glm": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "glm4": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "glm4_moe": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "glm4_moe_lite": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "glm4v": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "glm4v_moe": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "glmasr": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "got_ocr2": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "gpt2": [
@@ -2991,7 +2991,7 @@ TOKENIZER = {
         "GPT2Tokenizer"
     ],
     "gpt_bigcode": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "gpt_neo": [
@@ -3007,15 +3007,15 @@ TOKENIZER = {
         "GPT2Tokenizer"
     ],
     "granite": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "granitemoe": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "granitemoehybrid": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "hunyuan_vl": [
@@ -3031,51 +3031,51 @@ TOKENIZER = {
         "Qwen2Tokenizer"
     ],
     "jamba": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "kimi_k25": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "kimi_linear": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "llava": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "mimo_v2_flash": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "minicpm3": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "minicpmv4_6": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "minimax_m2": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "ministral3": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "mistral": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "mistral3": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "mixtral": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "mpt": [
@@ -3087,15 +3087,15 @@ TOKENIZER = {
         "GPTNeoXTokenizer"
     ],
     "olmo2": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "olmo3": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "olmo_hybrid": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "olmoe": [
@@ -3127,15 +3127,15 @@ TOKENIZER = {
         "GPT2Tokenizer"
     ],
     "phi3": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "phimoe": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "pixtral": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "qwen2": [
@@ -3219,11 +3219,11 @@ TOKENIZER = {
         "Siglip2Tokenizer"
     ],
     "smolvlm": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "stablelm": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "starcoder2": [
@@ -3231,7 +3231,7 @@ TOKENIZER = {
         "GPT2Tokenizer"
     ],
     "voxtral": [
-        "transformers.tokenization_utils_tokenizers",
+        "gptqmodel.models.ports.runtime.tokenization",
         "TokenizersBackend"
     ],
     "whisper": [
