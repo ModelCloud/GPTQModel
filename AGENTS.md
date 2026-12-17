@@ -115,8 +115,9 @@ changed instructions or examples.
   Python requires both the bypass and explicit `trust_remote_code=True`.
   A definition-owned `LocalModelLoader` takes precedence over both.
   Remove behaviour switches in code you touch; report others in the PR.
-- **Transformers 5.26 ABI only; every model is ported.** GPT-QModel
-  quantizes, infers and trains only on the Transformers 5.26 ABI, with minimum dependency
+- **Transformers 5.26 ABI only; every model is ported.** GPT-QModel targets the
+  Transformers 5.26 ABI, but Transformers is an optional test/parity dependency
+  (`requirements/test.txt`), not a runtime dependency. When installed it must be
   `transformers>=5.26.0`; moving to another minor means re-vendoring the
   native ports and passing parity (docs/transformers5-model-ports.md), never
   just changing the requirement. Every
