@@ -744,6 +744,47 @@ class TTBlockfloatTiedHead(nn.Module):
         return None
 
 
+def output_head_path(model: nn.Module) -> Optional[str]:
+    """Return the registered path of the model's output projection.
+
+    BioGPT and GPT-NeoX Japanese expose their head through a read-only
+    ``lm_head`` property that aliases ``output_projection`` / ``embed_out``.
+    Writing to ``model.lm_head`` would register a shadowed module and leave the
+    real head in use, so resolve the registered module returned by
+    ``get_output_embeddings()`` (or the ``lm_head`` property) instead.
+    """
+
+    getter = getattr(model, "get_output_embeddings", None)
+    head = getter() if callable(getter) else None
+    if not isinstance(head, nn.Module):
+        head = getattr(model, "lm_head", None)
+    if not isinstance(head, nn.Module):
+        return None
+    return next((name for name, module in model.named_modules() if module is head), None)
+
+
+def _output_head_is_tied(model: nn.Module, head_path: Optional[str] = None) -> bool:
+    config = getattr(model, "config", None)
+    if config is None or not bool(getattr(config, "tie_word_embeddings", False)):
+        return False
+    head_path = head_path or output_head_path(model)
+    if head_path is None:
+        return False
+    from ...utils.tied_weights import lm_head_is_tied
+
+    verdict = lm_head_is_tied(model, head_path)
+    return True if verdict is None else bool(verdict)
+
+
+def tied_output_head_weight_names(model: nn.Module) -> set[str]:
+    """State-dict weight keys that duplicate a tied input embedding."""
+
+    if not _output_head_is_tied(model):
+        return set()
+    head_path = output_head_path(model)
+    return {f"{head_path}.weight"} if head_path is not None else set()
+
+
 def swap_blockfloat_modules(
     model: nn.Module,
     *,
@@ -836,9 +877,17 @@ def swap_blockfloat_modules(
         restored[prefix] = [int(replacement.out_features), int(replacement.in_features)]
 
     # A tied head must follow the embedding it shares, or it keeps a stale dense
-    # copy of the table.
-    if packed_input_embedding is not None and getattr(model, "lm_head", None) is not None:
-        model.lm_head = TTBlockfloatTiedHead(packed_input_embedding, name="lm_head")
+    # copy of the table. Install it at the registered output-head path rather
+    # than assuming ``model.lm_head`` is a writable attribute: BioGPT and
+    # GPT-NeoX Japanese expose their head through a read-only ``lm_head``
+    # property, so assigning ``model.lm_head`` would only add a shadowed module.
+    head_path = output_head_path(model) if packed_input_embedding is not None else None
+    if head_path is not None and _output_head_is_tied(model, head_path):
+        head = model.get_submodule(head_path)
+        if head is not input_embedding and head is not packed_input_embedding:
+            parent_name, _, attr = head_path.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, attr, TTBlockfloatTiedHead(packed_input_embedding, name=head_path))
 
     return restored
 
@@ -849,7 +898,9 @@ __all__ = [
     "TTBlockfloatEmbedding",
     "TTBlockfloatLinear",
     "TTBlockfloatTiedHead",
+    "output_head_path",
     "packed_code_bytes",
     "stored_shape",
     "swap_blockfloat_modules",
+    "tied_output_head_weight_names",
 ]
