@@ -82,10 +82,10 @@ def packed(request, tmp_path_factory):
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
 )
-def test_nemotron_h_checkpoint(packed, device, tmp_path):
-    cfg = json.loads((packed / "config.json").read_text())
+def test_nemotron_h_checkpoint(packed, request, device, tmp_path):
     # FP16 GEMM and attention reduction differences accumulate through the full 52-block pattern.
-    compare_hybrid_checkpoint(packed, device, tmp_path, atol=2e-3 if "hybrid_override_pattern" in cfg else 1e-3)
+    atol = 2e-3 if request.node.callspec.params["packed"] == "released_pattern" else 1e-3
+    compare_hybrid_checkpoint(packed, device, tmp_path, atol=atol)
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])

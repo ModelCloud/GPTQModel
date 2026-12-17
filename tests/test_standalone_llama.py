@@ -67,13 +67,11 @@ def released_state_dict(target, weights):
     return {name: weights[key] for name, key in released_key_map(target, weights).items()}
 
 
-def _worker(mode, checkpoint, device, destination):
-    subprocess.run(
-        [sys.executable, "-m", "tests.test_standalone_llama", mode, str(checkpoint), device, str(destination)],
-        cwd=_ROOT,
-        check=True,
-        timeout=180,
-    )
+def _worker(mode, checkpoint, device, destination, *, state_atol=None):
+    command = [sys.executable, "-m", "tests.test_standalone_llama", mode, str(checkpoint), device, str(destination)]
+    if state_atol is not None:
+        command.append(repr(state_atol))
+    subprocess.run(command, cwd=_ROOT, check=True, timeout=180)
 
 
 def _run_workers(tasks):
@@ -223,7 +221,7 @@ def _block_model_dependencies():
 
 
 @torch.inference_mode()
-def _run(mode, checkpoint, device, destination):
+def _run(mode, checkpoint, device, destination, state_atol=None):
     from safetensors.torch import save_file
 
     torch.set_num_threads(1)
@@ -401,6 +399,8 @@ def _run(mode, checkpoint, device, destination):
             if family == "nemotron_h" and device == "cpu" and model.dtype == torch.float16:
                 # Match the dispatcher's one-token partitions when checking page storage.
                 state_tolerance = {"reference_chunk_size": 1, "atol": 0, "rtol": 0}
+            elif state_atol is not None:
+                state_tolerance["atol"] = state_atol
             compare_request_state(model, device, **state_tolerance)
     if family == "roc_bert":
         from tests.test_standalone_bert import conditioned_rocbert_probe
@@ -553,5 +553,5 @@ def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3, rtol=2e-3):
 
 
 if __name__ == "__main__":
-    mode, checkpoint, device, destination = sys.argv[1:]
-    _run(mode, Path(checkpoint), device, Path(destination))
+    mode, checkpoint, device, destination, *state_atol = sys.argv[1:]
+    _run(mode, Path(checkpoint), device, Path(destination), float(state_atol[0]) if state_atol else None)

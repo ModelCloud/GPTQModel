@@ -109,8 +109,8 @@ def _vision_oracle(model, pixels, grid, positions):
             t -= take
     for i in range(c.num_hidden_layers):
         base = f"encoder.layers.{i}."
-        h = norm(x, base + "layer_norm1")
-        q, k, v = linear(h, base + "self_attn.qkv").reshape(1, -1, 3, c.num_attention_heads, dim).permute(2, 0, 3, 1, 4)
+        h = norm(x, base + "input_layernorm")
+        q, k, v = linear(h, base + "self_attn.fused_qkv").reshape(1, -1, 3, c.num_attention_heads, dim).permute(2, 0, 3, 1, 4)
 
         def rope(tensor):
             original = tensor.dtype
@@ -130,8 +130,8 @@ def _vision_oracle(model, pixels, grid, positions):
             offset += length
         h = torch.cat(outputs, 2).transpose(1, 2).reshape_as(x)
         x = x + linear(h, base + "self_attn.proj")
-        h = norm(x, base + "layer_norm2")
-        x = x + linear(F.gelu(linear(h, base + "mlp.fc1")), base + "mlp.fc2")
+        h = norm(x, base + "post_attention_layernorm")
+        x = x + linear(F.gelu(linear(h, base + "mlp.up")), base + "mlp.down")
     if c.use_head:
         x = norm(x, "layernorm_post")
     h = F.layer_norm(x, (c.hidden_size,), w[prefix + "merger.ln_q.weight"],
@@ -181,19 +181,35 @@ def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, 
         torch.testing.assert_close(loaded.model(**inputs).logits, model(**inputs).logits)
 
 
+def _native_qwen3_oracle(model, dtype=None):
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    config = Qwen3Config.from_dict(copy.deepcopy(model.config.text_config.to_dict()))
+    native = Qwen3ForCausalLM(config).eval()
+    if dtype is not None:
+        native = native.to(dtype)
+    llm = model.model.language_model
+    state = {
+        default_checkpoint_leaf(default_checkpoint_attention_key(name), llm): tensor
+        for name, tensor in llm.state_dict().items()
+    }
+    native.model.load_state_dict(state)
+    native.lm_head.load_state_dict(model.lm_head.state_dict())
+    return native
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("heads,bias", [(4, False), (2, True), (1, False)])
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 def test_multimodal_native_decoder_cache_and_safetensors(tmp_path, dtype, heads, bias, attention):
-    from transformers import Qwen3ForCausalLM
-
     model = _model(text={"num_key_value_heads": heads, "attention_bias": bias,
                          "attn_implementation": attention}, vision={"attn_implementation": attention}).to(dtype)
     inputs = _image_inputs(model, frames=2)
     ids = inputs["input_ids"]
-    native = Qwen3ForCausalLM(copy.deepcopy(model.config.text_config)).eval().to(dtype)
-    native.model.load_state_dict(model.model.language_model.state_dict())
-    native.lm_head.load_state_dict(model.lm_head.state_dict())
+    native = _native_qwen3_oracle(model, dtype)
     tolerance = 4e-6 if dtype == torch.float32 else .005
     with torch.inference_mode():
         vision = _vision_oracle(model, inputs["pixel_values"], inputs["image_grid_thw"], inputs["patch_positions"])
@@ -254,8 +270,6 @@ def test_image_video_generation_causality_and_bad_visual_retry():
 
 
 def test_ragged_image_batch_beam_generation_matches_native_decoder(tmp_path):
-    from transformers import Qwen3ForCausalLM
-
     _processor_assets(tmp_path)
     processor = MageVLProcessor.from_pretrained(tmp_path)
     processor.tokenizer.padding_side = "left"
@@ -264,9 +278,7 @@ def test_ragged_image_batch_beam_generation_matches_native_decoder(tmp_path):
     text = ["4 <|vision_start|><|image_pad|><|vision_end|> 9", "<|vision_start|><|image_pad|><|vision_end|> 7"]
     inputs = processor(text=text, images=images, padding=True)
     model = _model()
-    native = Qwen3ForCausalLM(copy.deepcopy(model.config.text_config)).eval()
-    native.model.load_state_dict(model.model.language_model.state_dict())
-    native.lm_head.load_state_dict(model.lm_head.state_dict())
+    native = _native_qwen3_oracle(model)
     with torch.no_grad():
         embeds = native.get_input_embeddings()(inputs["input_ids"])
         vision = _vision_oracle(model, inputs["pixel_values"], inputs["image_grid_thw"], inputs["patch_positions"])
@@ -319,7 +331,7 @@ def test_vision_outputs_are_recorded_and_gradient_checkpointing_matches():
     checkpointed = visual(*args).last_hidden_state
     checkpointed.sum().backward()
     torch.testing.assert_close(checkpointed.detach(), baseline.last_hidden_state)
-    assert visual.encoder.layers[0].self_attn.qkv.weight.grad is not None
+    assert visual.encoder.layers[0].self_attn.fused_qkv.weight.grad is not None
 
 
 @pytest.mark.parametrize("norm,head,position", [("layer_norm", False, False), ("rms_norm", True, True)])
@@ -509,7 +521,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     features = {name: torch.zeros(1, module.in_features) for name, module in layer0.named_modules()
                 if isinstance(module, torch.nn.Linear)}
     sources = {id(node["prev_op"]) for node in wrapper.awq_get_modules_for_scaling(layer0, features, {})}
-    assert {id(layer0.input_layernorm), id(layer0.post_attention_layernorm), id(layer0.mlp.up_proj)} <= sources
+    assert {id(layer0.input_layernorm), id(layer0.post_attention_layernorm), id(layer0.mlp.up)} <= sources
     dense = {k: v.to(torch.float16) for k, v in model.state_dict().items() if k.startswith("model.visual.")}
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
     calibration = [[{"role": "user", "content": [{"type": "image", "image": image},
