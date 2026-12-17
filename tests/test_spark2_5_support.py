@@ -39,10 +39,10 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
     assert Spark2_5QModel.pre_lm_head_norm_module == "model.norm"
     assert Spark2_5QModel.rotary_embedding is None
     assert layer_modules == [
-        ["self_attn.qkv"],
-        ["self_attn.out_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_modules = {module for block in Spark2_5QModel.full_layer_modules(model_config=config) for module in block}
@@ -57,9 +57,9 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
         model_config=config,
         quantize_config=SimpleNamespace(dynamic=None),
     )
-    assert plan.group_for("mlp.gate_proj").modules == (
-        "mlp.gate_proj",
-        "mlp.up_proj",
+    assert plan.group_for("mlp.gate").modules == (
+        "mlp.gate",
+        "mlp.up",
     )
 
 
@@ -81,9 +81,9 @@ def test_spark2_5_current_native_masks_and_hybrid_cache_repeated_load(tmp_path, 
 
 def test_spark2_5_dense_gate_uses_real_weight_without_remote_hook():
     model = tiny_model().bfloat16()
-    weight = model.model.layers[0].mlp.gate_proj.weight
+    weight = model.model.layers[0].mlp.gate.weight
     assert Spark2_5QModel.after_model_load(Spark2_5QModel, model, False) is model
-    assert model.model.layers[0].mlp.gate_proj.weight is weight
+    assert model.model.layers[0].mlp.gate.weight is weight
     assert weight.shape == (48, 32)
     with torch.inference_mode():
         assert model(torch.tensor([[3, 4, 5]])).logits.isfinite().all()

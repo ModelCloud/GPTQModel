@@ -51,7 +51,7 @@ def _tiny_v4_config() -> DeepseekV4Config:
     ("runtime", "checkpoint"),
     (
         (
-            "model.layers.4.mlp.experts.7.gate_proj",
+            "model.layers.4.mlp.experts.7.gate",
             "layers.4.ffn.experts.7.w1",
         ),
     ),
@@ -85,10 +85,10 @@ def test_deepseek_v4_module_tree_matches_v4_attention_and_fused_experts():
     assert "self_attn.o_b_proj" in flat_modules
     # grouped projection must stay native and should not be part of quant blocks
     assert "self_attn.o_a_proj" not in flat_modules
-    assert "mlp.experts.99.gate_proj" in flat_modules
-    assert "mlp.experts.99.up_proj" in flat_modules
-    assert "mlp.experts.99.down_proj" in flat_modules
-    assert "mlp.shared_experts.gate_proj" in flat_modules
+    assert "mlp.experts.99.gate" in flat_modules
+    assert "mlp.experts.99.up" in flat_modules
+    assert "mlp.experts.99.down" in flat_modules
+    assert "mlp.shared_experts.gate" in flat_modules
 
 
 def test_deepseek_v4_preserves_integrated_mtp_namespace() -> None:
@@ -833,15 +833,15 @@ class _HashRouter(_LearnedRouter):
 
 
 class _Mlp(nn.Module):
-    def __init__(self, gate: nn.Module) -> None:
+    def __init__(self, router: nn.Module) -> None:
         super().__init__()
-        self.gate = gate
+        self.router = router
 
 
 class _Layer(nn.Module):
-    def __init__(self, gate: nn.Module) -> None:
+    def __init__(self, router: nn.Module) -> None:
         super().__init__()
-        self.mlp = _Mlp(gate)
+        self.mlp = _Mlp(router)
 
 
 class _RouterModel(nn.Module):
@@ -860,7 +860,7 @@ def test_deepseek_v4_router_patch_uses_fp32_without_promoting_stored_weights() -
     assert patch_deepseek_v4_router_precision(model) == 2
     hidden = torch.tensor([[1.0, 0.5, -0.25, 2.0]], dtype=torch.bfloat16)
 
-    learned = model.model.layers[1].mlp.gate
+    learned = model.model.layers[1].mlp.router
     logits, weights, indices = learned(hidden)
     expected_logits = F.linear(hidden.float(), learned.weight.float())
     expected_scores = learned.score_fn(expected_logits)
@@ -879,7 +879,7 @@ def test_deepseek_v4_router_patch_uses_fp32_without_promoting_stored_weights() -
     assert logits.dtype is torch.float32
     assert weights.dtype is torch.float32
 
-    hashed = model.model.layers[0].mlp.gate
+    hashed = model.model.layers[0].mlp.router
     _, hash_weights, hash_indices = hashed(hidden, torch.tensor([[1]]))
     assert hash_indices.tolist() == [[1, 0]]
     assert hash_weights.dtype is torch.float32
@@ -906,7 +906,7 @@ def test_deepseek_v4_after_load_preserves_source_fp32_and_requires_router_covera
         assert layer.ffn_hc.scale.dtype is torch.float32
         assert layer.self_attn.sinks.dtype is torch.float32
 
-    model.model.layers[-1].mlp.gate = nn.Identity()
+    model.model.layers[-1].mlp.router = nn.Identity()
     try:
         DeepSeekV4QModel.after_model_load(harness, model)
     except RuntimeError as exc:
@@ -1073,7 +1073,7 @@ def test_deepseek_v4_source_layout_keys_convert_to_runtime_names(tmp_path):
     )
     assert converter("model.layers.0.attn_norm.weight") == "model.layers.0.input_layernorm.weight"
     assert converter("model.layers.0.ffn.gate.bias") == (
-        "model.layers.0.mlp.gate.e_score_correction_bias"
+        "model.layers.0.mlp.router.e_score_correction_bias"
     )
     assert converter("head.weight") == "lm_head.weight"
 

@@ -28,6 +28,8 @@ from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.model import find_modules
 from gptqmodel.utils.security import BYPASS_ENV
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
 # Every tensor of a full-attention layer (`layer_types[i] == "full_attention"`).
@@ -142,13 +144,13 @@ def test_sensenova_loop_quantizes_only_decoder_projections():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z"],
         ["linear_attn.out_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     # `in_proj_b` / `in_proj_a` gate the delta-rule recurrence; quantizing them
     # would change the recurrent state, so they stay dense like Qwen3.5's.
@@ -164,11 +166,15 @@ def test_sensenova_loop_tree_never_declares_the_mhc_routers():
     # Both physical layer kinds are described, so a linear-attention layer is
     # still fully quantized even though it has no `self_attn` projections.
     assert "linear_attn:!" in declared
-    assert "self_attn.q_proj" in declared
+    assert "self_attn.q" in declared
 
 
 def test_sensenova_loop_declared_paths_exist_in_the_published_checkpoint():
     declared = sorted({_strip_flags(entry) for entry in _declared_entries(SenseNovaLoopQModel)})
+    canonical_checkpoint_suffixes = {
+        canonicalize_checkpoint_leaf(canonicalize_attention_key(suffix))
+        for suffix in CHECKPOINT_LAYER_SUFFIXES
+    }
     parents = {
         path
         for path in declared
@@ -180,7 +186,8 @@ def test_sensenova_loop_declared_paths_exist_in_the_published_checkpoint():
         if path in parents:
             # A parent entry such as `linear_attn:!` groups its own children.
             continue
-        assert f"{path}.weight" in CHECKPOINT_LAYER_SUFFIXES, path
+        canonical_path = canonicalize_checkpoint_leaf(canonicalize_attention_key(path))
+        assert f"{canonical_path}.weight" in canonical_checkpoint_suffixes, path
 
 
 class _FakeMHCRouter(nn.Module):

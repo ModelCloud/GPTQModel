@@ -89,12 +89,15 @@ def test_composite_remains_exact_native_class():
 
 @pytest.mark.parametrize("kv_heads", [1, 4])
 def test_text_exact_native_state_schema_and_hidden_output(kv_heads):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     model = Qwen2_5_VLQModel.loader.from_config(text_config(kv_heads), attn_implementation="eager").eval()
     ids = torch.tensor([[1, 4, 9, 3], [1, 8, 5, 7]])
     with torch.no_grad():
         native = OracleTextModel._from_config(oracle(model.config), attn_implementation="eager").eval()
-        native.load_state_dict(model.state_dict())
-        assert set(model.state_dict()) == set(native.state_dict())
+        native_state = {canonicalize_checkpoint_key(key): value for key, value in native.state_dict().items()}
+        model.load_state_dict(native_state, strict=True)
+        assert set(model.state_dict()) == set(native_state)
         assert not any(key.startswith("model.") or "lm_head" in key for key in model.state_dict())
         expected = native(ids).last_hidden_state
         actual = model(ids).last_hidden_state
@@ -140,6 +143,8 @@ def save_processor(path):
     (torch.float32, "eager", False), (torch.bfloat16, "sdpa", True), (torch.float16, "eager", True),
 ])
 def test_text_matches_native_composite_decoder_hidden_states_and_cache(dtype, implementation, sliding):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     config = composite_config()
     config.text_config.use_sliding_window = sliding
     config.text_config.sliding_window = 3 if sliding else None
@@ -153,7 +158,10 @@ def test_text_matches_native_composite_decoder_hidden_states_and_cache(dtype, im
         oracle(config), dtype=dtype, attn_implementation=implementation
     ).eval()
     native = native.model.language_model
-    native.load_state_dict(text.state_dict())
+    text.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in native.state_dict().items()},
+        strict=True,
+    )
     ids = torch.tensor([[0, 1, 5, 8, 7], [1, 6, 4, 9, 3]])
     mask = (ids != 0).long()
     positions = mask.cumsum(-1) - 1
@@ -324,10 +332,15 @@ def test_text_native_outputs_and_input_embedding_equivalence():
 
 @pytest.mark.parametrize("beams", [1, 3])
 def test_native_composite_media_forward_and_generation_unchanged(beams):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     config = composite_config()
     model = Qwen2_5_VLQModel.loader.from_config(config, attn_implementation="eager").eval()
     native = OracleComposite._from_config(oracle(config), attn_implementation="eager").eval()
-    native.load_state_dict(model.state_dict())
+    model.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in native.state_dict().items()},
+        strict=True,
+    )
     # One image and one two-frame video, each producing one merged patch.
     ids = torch.tensor([[1, 62, 60, 63, 4, 62, 61, 63, 5]])
     arguments = {
@@ -492,7 +505,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
     excluded = {
         key: value.detach().clone()
         for key, value in dense.state_dict().items()
-        if any(token in key for token in ("embed_tokens", "norm", "lm_head"))
+        if any(token in key for token in ("token_embedding", "embed_tokens", "norm", "lm_head"))
     }
     del dense
     assert wrapped.extract_layers_node() == ["layers"]
@@ -505,13 +518,13 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
         f"layers.{index}.{projection}"
         for index in range(2)
         for projection in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
     for key, value in excluded.items():
@@ -592,12 +605,12 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
 
     # The exact predicate transformers' `replace_with_awq_linear` uses.
     for name in (
-        "model.visual.blocks.0.attn.qkv",
-        "model.visual.blocks.0.mlp.gate_proj",
+        "model.visual.blocks.0.self_attn.fused_qkv",
+        "model.visual.blocks.0.mlp.up",
         "model.visual.merger.mlp.0",
     ):
         assert not should_convert_module(name, declared), name
-    assert should_convert_module("model.language_model.layers.0.mlp.gate_proj", declared)
+    assert should_convert_module("model.language_model.layers.0.mlp.gate", declared)
 
     # Tie the metadata to the published tensors: the tower kept dense weights
     # while the decoder projections were packed.
@@ -622,8 +635,8 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     reloaded = GPTQModel.load(
         str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
     )
-    assert type(reloaded.model.model.visual.blocks[0].mlp.gate_proj) is torch.nn.Linear
-    assert type(reloaded.model.model.language_model.layers[0].mlp.gate_proj) is not torch.nn.Linear
+    assert type(reloaded.model.model.visual.blocks[0].mlp.gate) is torch.nn.Linear
+    assert type(reloaded.model.model.language_model.layers[0].mlp.gate) is not torch.nn.Linear
     resaved = tmp_path / "resaved"
     reloaded.save(str(resaved))
     resaved_payload = json.loads((resaved / "config.json").read_text())["quantization_config"]

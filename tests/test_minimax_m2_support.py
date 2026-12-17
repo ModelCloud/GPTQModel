@@ -28,8 +28,8 @@ def test_minimax_m2_module_tree_targets_defused_expert_projections():
 
     assert "block_sparse_moe" not in tree
     assert moe_tree["e_score_correction_bias"] == ("e_score_correction_bias:!",)
-    assert moe_tree["gate"] == ("gate:!",)
-    assert moe_tree["experts"]["#"] == ("gate_proj:0", "up_proj:0", "down_proj:1")
+    assert moe_tree["router"] == ("router:!",)
+    assert moe_tree["experts"]["#"] == ("gate:0", "up:0", "down:1")
     assert isinstance(MiniMaxM2GPTQ.moe_lifecycle_hooks, GateUpDownMoELifecycleHooks)
 
 
@@ -40,14 +40,14 @@ def test_minimax_m2_simple_layer_modules_cover_expert_projections():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    # The router gate is a non-Linear module marked with `:!`.
-    assert "mlp.gate" not in flat_modules
+    # The router is a non-Linear module marked with `:!`.
+    assert "mlp.router" not in flat_modules
     for expert in (0, 1):
-        assert f"mlp.experts.{expert}.gate_proj" in flat_modules
-        assert f"mlp.experts.{expert}.up_proj" in flat_modules
+        assert f"mlp.experts.{expert}.gate" in flat_modules
+        assert f"mlp.experts.{expert}.up" in flat_modules
 
     # Only the down projection is part of the second (out) projection group.
-    assert any("mlp.experts.0.down_proj" in block for block in layer_modules)
+    assert any("mlp.experts.0.down" in block for block in layer_modules)
     assert not any("block_sparse_moe" in name for name in flat_modules)
     assert not any(name.endswith((".w1", ".w2", ".w3")) for name in flat_modules)
 
@@ -67,16 +67,16 @@ def test_minimax_original_targets_full_and_linear_attention():
     flat_modules = {name for block in layer_modules for name in block}
 
     # Full-attention layers.
-    for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"):
+    for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"):
         assert name in flat_modules
     # Linear-attention layers.
-    for name in ("self_attn.qkv_proj", "self_attn.out_proj", "self_attn.output_gate"):
+    for name in ("self_attn.fused_qkv", "self_attn.out", "self_attn.output_gate"):
         assert name in flat_modules
     # Routed experts (defused by Defuser).
     for expert in (0, 1):
-        for proj in ("gate_proj", "up_proj", "down_proj"):
+        for proj in ("gate", "up", "down"):
             assert f"mlp.experts.{expert}.{proj}" in flat_modules
-    assert "mlp.gate" not in flat_modules
+    assert "mlp.router" not in flat_modules
     assert not any("block_sparse_moe" in name for name in flat_modules)
 
     assert MiniMaxQModel.layer_modules_strict is False

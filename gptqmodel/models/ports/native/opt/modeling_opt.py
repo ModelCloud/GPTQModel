@@ -222,6 +222,12 @@ class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.word_embed_proj_dim, config.vocab, bias=False)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.model.set_input_embeddings(value)
+
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(

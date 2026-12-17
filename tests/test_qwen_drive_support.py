@@ -88,9 +88,9 @@ def test_qwen_drive_definition_contract_and_module_tree():
     blocks = QwenDriveQModel.simple_layer_modules(model_config=tiny_config(), quantize_config=QuantizeConfig())
     flat = {name for block in blocks for name in block}
     assert {
-        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
         "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj",
-        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+        "mlp.gate", "mlp.up", "mlp.down",
     } <= flat
     assert {
         "self_attn.q_norm", "self_attn.k_norm", "linear_attn", "linear_attn.norm", "linear_attn.conv1d",

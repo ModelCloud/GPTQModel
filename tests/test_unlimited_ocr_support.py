@@ -46,10 +46,10 @@ def test_unlimited_ocr_module_tree_expands_mha_and_moe_paths():
     assert UnlimitedOCRQModel.modality == [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     assert UnlimitedOCRQModel.pre_lm_head_norm_module == "model.language_model.norm"
     assert UnlimitedOCRQModel.extract_layers_node() == ["model.language_model.layers"]
-    for projection in ("q_proj", "k_proj", "v_proj", "o_proj"):
+    for projection in ("q", "k", "v", "out"):
         assert f"self_attn.{projection}" in flat
     for prefix in ("mlp", "mlp.shared_experts", "mlp.experts.0", "mlp.experts.3"):
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             assert f"{prefix}.{projection}" in flat
 
 
@@ -84,7 +84,7 @@ def test_unlimited_ocr_keeps_multimodal_modules_in_base_dtype(native_wrapper):
     assert set(UnlimitedOCRQModel.get_base_modules(native_wrapper.model)) == {
         "model.vision_tower",
         "model.multi_modal_projector",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
     }
@@ -93,7 +93,7 @@ def test_unlimited_ocr_keeps_multimodal_modules_in_base_dtype(native_wrapper):
 
 def test_unlimited_ocr_prepares_native_image_layout_and_retries(tmp_path):
     source_fixture(tmp_path, released_vocab=True)
-    wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float32, backend=BACKEND.TORCH, device="cpu")
     image = Image.fromarray(torch.arange(32 * 32 * 3).remainder(256).byte().reshape(32, 32, 3).numpy())
     with pytest.raises(ValueError, match="exactly one"):
         wrapper.prepare_dataset([{"image": image, "text": "No image placeholder"}])

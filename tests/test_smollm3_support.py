@@ -20,10 +20,10 @@ def test_smollm3_quantization_groups_match_runtime_projection_order():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
 

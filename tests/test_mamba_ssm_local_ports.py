@@ -10,6 +10,8 @@ from gptqmodel.models.definitions.mamba_ssm import Mamba2QModel, MambaQModel
 
 @pytest.mark.parametrize("model_type,definition", [("mamba", MambaQModel), ("mamba2", Mamba2QModel), ("bamba", BambaQModel)])
 def test_selective_decoder_checkpoint_prefill_and_cached_decode(tmp_path, model_type, definition):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     parameters = {"num_heads": 4, "n_groups": 2, "head_dim": 16, "chunk_size": 4} if model_type == "mamba2" else {}
     if model_type == "bamba":
         parameters.update(intermediate_size=64, num_attention_heads=4, num_key_value_heads=2, attn_layer_indices=[1],
@@ -19,9 +21,10 @@ def test_selective_decoder_checkpoint_prefill_and_cached_decode(tmp_path, model_
     oracle = AutoModelForCausalLM.from_config(config).eval()
     oracle.save_pretrained(tmp_path)
     local = definition.loader.from_pretrained(tmp_path).eval()
-    assert set(local.state_dict()) == set(oracle.state_dict())
+    oracle_state = {canonicalize_checkpoint_key(name): value for name, value in oracle.state_dict().items()}
+    assert set(local.state_dict()) == set(oracle_state)
     for name, value in local.state_dict().items():
-        torch.testing.assert_close(value, oracle.state_dict()[name], msg=name)
+        torch.testing.assert_close(value, oracle_state[name], msg=name)
     prompt = torch.tensor([[2, 5, 3, 7, 1], [0, 0, 5, 6, 1]])
     mask = prompt.ne(0).long()
     with torch.inference_mode():

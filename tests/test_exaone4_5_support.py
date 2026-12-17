@@ -44,13 +44,13 @@ def test_exaone4_5_module_tree_targets_language_model_only():
     assert Exaone4_5QModel.pre_lm_head_norm_module == "model.language_model.norm"
     assert Exaone4_5QModel.out_of_model_tensors == {"prefixes": ["mtp"]}
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     } <= flat_modules
     assert "self_attn.q_norm" not in flat_modules
     assert "self_attn.k_norm" not in flat_modules

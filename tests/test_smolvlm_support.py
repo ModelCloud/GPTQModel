@@ -7,12 +7,14 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
-from transformers import AutoConfig, SmolVLMConfig, SmolVLMForConditionalGeneration
+from transformers import AutoConfig
 
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.smolvlm import SmolVLMQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.models.ports.native.smolvlm.configuration_smolvlm import SmolVLMConfig
+from gptqmodel.models.ports.native.smolvlm.modeling_smolvlm import SmolVLMForConditionalGeneration
 
 
 def _tiny_smolvlm():
@@ -74,10 +76,10 @@ def test_smolvlm_module_tree_covers_decoder_paths():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_modules = {name for block in SmolVLMQModel.full_layer_modules(config) for name in block}
@@ -98,7 +100,7 @@ def test_smolvlm_base_modules_include_vision_stack_and_text_endpoints():
 
     assert "model.vision_model" in base_modules
     assert "model.connector" in base_modules
-    assert "model.text_model.embed_tokens" in base_modules
+    assert "model.text_model.token_embedding" in base_modules
     assert "model.text_model.norm" in base_modules
     assert "model.text_model.rotary_emb" in base_modules
     assert "model.text_model.layers" not in base_modules
@@ -130,7 +132,7 @@ def _fake_smolvlm_qmodel():
     model = nn.Module()
     model.model = nn.Module()
     text_model = nn.Module()
-    text_model.embed_tokens = nn.Embedding(4, 4)
+    text_model.token_embedding = nn.Embedding(4, 4)
     text_model.norm = nn.LayerNorm(4)
     text_model.rotary_emb = nn.Linear(4, 4)
     model.model.text_model = text_model
@@ -159,7 +161,7 @@ def test_smolvlm_pre_quantize_hook_materializes_base_modules():
     qmodel.pre_quantize_generate_hook_start()
 
     assert materialized == [
-        (model.model.text_model.embed_tokens, torch.device("cpu")),
+        (model.model.text_model.token_embedding, torch.device("cpu")),
         (model.model.text_model.norm, torch.device("cpu")),
         (model.model.text_model.rotary_emb, torch.device("cpu")),
         (model.model.vision_model, torch.device("cpu")),
@@ -185,7 +187,7 @@ def test_smolvlm_pre_quantize_hook_end_offloads_base_modules(monkeypatch):
 
     text_model = model.model.text_model
     assert offloaded == [
-        (text_model, text_model.embed_tokens, "/tmp/smolvlm-offload"),
+        (text_model, text_model.token_embedding, "/tmp/smolvlm-offload"),
         (text_model, text_model.norm, "/tmp/smolvlm-offload"),
         (text_model, text_model.rotary_emb, "/tmp/smolvlm-offload"),
         (model.model, model.model.vision_model, "/tmp/smolvlm-offload"),

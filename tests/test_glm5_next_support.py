@@ -19,19 +19,19 @@ def test_routed_expert_pattern_includes_target_and_checkpoint_mtp_only():
 
     pattern = pcre.compile(GLM5_NEXT_ROUTED_EXPERT_PATTERN)
     assert pattern.fullmatch(
-        "model.language_model.layers.3.mlp.experts.0.gate_proj"
+        "model.language_model.layers.3.mlp.experts.0.gate"
     )
     assert pattern.fullmatch(
-        "model.language_model.layers.45.mlp.experts.287.down_proj"
+        "model.language_model.layers.45.mlp.experts.287.down"
     )
     assert not pattern.fullmatch(
-        "model.language_model.layers.2.mlp.experts.0.gate_proj"
+        "model.language_model.layers.2.mlp.experts.0.gate"
     )
     assert not pattern.fullmatch(
-        "model.language_model.layers.46.mlp.experts.0.gate_proj"
+        "model.language_model.layers.46.mlp.experts.0.gate"
     )
     assert not pattern.fullmatch(
-        "model.language_model.layers.3.mlp.shared_experts.gate_proj"
+        "model.language_model.layers.3.mlp.shared_experts.gate"
     )
 
 

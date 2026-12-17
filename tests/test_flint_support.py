@@ -57,6 +57,6 @@ def test_flint_defuser_splits_stacked_experts_and_preserves_forward():
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
 
     modules = find_modules(model)
-    assert "model.layers.1.mlp.experts.0.gate_proj" in modules
-    assert "model.layers.1.mlp.experts.0.up_proj" in modules
-    assert "model.layers.1.mlp.experts.0.down_proj" in modules
+    assert "model.layers.1.mlp.experts.0.gate" in modules
+    assert "model.layers.1.mlp.experts.0.up" in modules
+    assert "model.layers.1.mlp.experts.0.down" in modules

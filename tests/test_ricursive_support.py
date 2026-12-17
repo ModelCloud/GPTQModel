@@ -21,14 +21,14 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 # Modules the definition must quantize in every decoder layer.
 _QUANTIZED_PER_LAYER = (
-    "self_attn.q_proj",
-    "self_attn.k_proj",
+    "self_attn.q",
+    "self_attn.k",
     "self_attn.g_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "self_attn.v",
+    "self_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 )
 
 # Modules the definition must leave dense (norms + the value-residual scalar).
@@ -74,16 +74,16 @@ def test_ricursive_module_tree_covers_perinorm_and_gated_attention():
     # Gated attention: q/k/g read the input norm, but g_proj's sigmoid gate is
     # applied to the attention output, so it may not be `o_proj`'s fold source.
     assert "g_proj:0:in=x:nosrc" in attn
-    for name in ("q_proj:0:q:in=x", "k_proj:0:k:in=x", "v_proj:1:v", "o_proj:2:o"):
+    for name in ("q:0:q:in=x", "k:0:k:in=x", "v:1:v", "out:2:o"):
         assert name in attn
     # `use_valres` makes v_proj read a lerp of the value residual and the norm
     # output, so it must be its own stage and must not carry the `in=x` tag
     # that groups q/k/g onto one Hessian.
-    assert not any(token.startswith("v_proj:") and "in=" in token for token in attn)
+    assert not any(token.startswith("v:") and "in=" in token for token in attn)
     # The lerp means no single v_proj scale can compensate an input-norm fold.
     assert "input_layernorm:!:norm:nosrc" in layer["input_layernorm"]
 
-    assert layer["mlp"] == ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down")
+    assert layer["mlp"] == ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down")
 
 
 def test_ricursive_simple_layer_modules_quantize_eight_projects_per_layer():
@@ -126,12 +126,12 @@ def test_ricursive_shared_input_plan_excludes_value_residual_projection():
     )
 
     groups = {frozenset(group.modules) for group in plan.groups}
-    assert frozenset({"self_attn.q_proj", "self_attn.k_proj", "self_attn.g_proj"}) in groups
-    assert frozenset({"mlp.gate_proj", "mlp.up_proj"}) in groups
+    assert frozenset({"self_attn.q", "self_attn.k", "self_attn.g_proj"}) in groups
+    assert frozenset({"mlp.gate", "mlp.up"}) in groups
     for group in groups:
-        assert not ("self_attn.v_proj" in group and len(group) > 1), group
-        assert not ("self_attn.o_proj" in group and len(group) > 1), group
-        assert not ("mlp.down_proj" in group and len(group) > 1), group
+        assert not ("self_attn.v" in group and len(group) > 1), group
+        assert not ("self_attn.out" in group and len(group) > 1), group
+        assert not ("mlp.down" in group and len(group) > 1), group
 
 
 def test_plan_matches_real_forward_inputs(tmp_path: Path):
@@ -183,10 +183,10 @@ def test_plan_matches_real_forward_inputs(tmp_path: Path):
         for group in plan.shared_groups:
             assert group.explicit, group
 
-        assert plan.shares_input("self_attn.q_proj", "self_attn.k_proj")
-        assert plan.shares_input("self_attn.q_proj", "self_attn.g_proj")
-        assert not plan.shares_input("self_attn.q_proj", "self_attn.v_proj")
-        assert not plan.shares_input("self_attn.q_proj", "self_attn.o_proj")
+        assert plan.shares_input("self_attn.q", "self_attn.k")
+        assert plan.shares_input("self_attn.q", "self_attn.g_proj")
+        assert not plan.shares_input("self_attn.q", "self_attn.v")
+        assert not plan.shares_input("self_attn.q", "self_attn.out")
 
 
 def _build_tokenizer(model_dir: Path) -> None:
@@ -293,7 +293,7 @@ def test_config_owned_chunked_mlp_is_bit_identical():
     x = torch.randn(3, 200, 128, dtype=torch.bfloat16)
     reference = unchunked(x)
     rows = []
-    hook = mlp.gate_proj.register_forward_pre_hook(lambda module, args: rows.append(args[0].shape[0]))
+    hook = mlp.gate.register_forward_pre_hook(lambda module, args: rows.append(args[0].shape[0]))
     try:
         assert torch.equal(mlp(x), reference)
     finally:

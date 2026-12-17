@@ -37,7 +37,7 @@ class _FakeAudioEncoder(nn.Module):
     def __init__(self):
         super().__init__()
         self.input_local_transformer = nn.Module()
-        self.input_local_transformer.embed_tokens = nn.Embedding(16, 8)
+        self.input_local_transformer.token_embedding = nn.Embedding(16, 8)
 
 
 def test_mimo_v2_model_type_selects_definition(monkeypatch):
@@ -76,18 +76,16 @@ def test_mimo_v2_module_tree_expands_fused_attention_dense_mlp_and_moe_paths():
     assert MimoV2QModel.layer_modules_strict is False
     assert MimoV2QModel.pre_lm_head_norm_module == "model.norm"
     assert MimoV2QModel.rotary_embedding == "model.rotary_emb"
-    assert "self_attn.qkv_proj" in flat_modules
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.0.up_proj" in flat_modules
-    assert "mlp.experts.0.down_proj" in flat_modules
-    assert "mlp.gate" not in flat_modules
+    assert "self_attn.fused_qkv" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    for projection in ("gate", "up", "down"):
+        assert f"mlp.experts.0.{projection}" in flat_modules
+    assert "mlp.router" not in flat_modules
 
 
 def test_mimo_v2_drops_visual_merger_biases_when_checkpoint_omits_them(tmp_path):
@@ -151,7 +149,7 @@ def test_mimo_v2_drops_audio_input_embedding_when_checkpoint_omits_it(tmp_path):
 
     MimoV2QModel._drop_checkpoint_omitted_audio_tensors(model, str(tmp_path))
 
-    assert model.audio_encoder.input_local_transformer.embed_tokens.weight is None
+    assert model.audio_encoder.input_local_transformer.token_embedding.weight is None
 
 
 def test_mimo_v2_keeps_audio_input_embedding_when_checkpoint_has_it(tmp_path):
@@ -159,11 +157,11 @@ def test_mimo_v2_keeps_audio_input_embedding_when_checkpoint_has_it(tmp_path):
     index = {
         "metadata": {},
         "weight_map": {
-            "audio_encoder.input_local_transformer.embed_tokens.weight": "model.safetensors",
+            "audio_encoder.input_local_transformer.token_embedding.weight": "model.safetensors",
         },
     }
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index), encoding="utf-8")
 
     MimoV2QModel._drop_checkpoint_omitted_audio_tensors(model, str(tmp_path))
 
-    assert model.audio_encoder.input_local_transformer.embed_tokens.weight is not None
+    assert model.audio_encoder.input_local_transformer.token_embedding.weight is not None

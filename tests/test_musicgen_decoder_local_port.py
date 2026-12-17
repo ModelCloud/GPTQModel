@@ -139,6 +139,12 @@ def test_extract_decoder_from_composite_archive(tmp_path, family, sharded):
     local = port.from_pretrained(dst)
 
     reference_state = _canonical_state(reference)
+    if family == "moshi":
+        from gptqmodel.models.definitions.moshi import MoshiQModel
+
+        reference_state = {
+            MoshiQModel.checkpoint_key_for_load(name): value for name, value in reference_state.items()
+        }
     local.load_state_dict(reference_state, strict=True)
     assert set(local.state_dict()) == set(reference_state)
     for name, value in reference_state.items():

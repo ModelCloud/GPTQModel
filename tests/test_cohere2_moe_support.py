@@ -24,18 +24,18 @@ def test_cohere2_moe_module_tree_expands_dense_and_sparse_moe_paths():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert Cohere2MoeQModel.layer_modules_strict is False
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
     assert "post_attention_layernorm" not in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.2.down_proj" in flat_modules
-    assert "mlp.gate" not in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.2.down" in flat_modules
+    assert "mlp.router" not in flat_modules
 
 
 def test_cohere2_moe_consumes_defuser_for_fused_expert_conversion():
@@ -67,9 +67,9 @@ def test_cohere2_moe_consumes_defuser_for_fused_expert_conversion():
     experts = model.model.layers[1].mlp.experts
     assert not hasattr(experts, "gate_up_proj")
     assert hasattr(experts, "0")
-    assert hasattr(experts[0], "gate_proj")
-    assert hasattr(experts[0], "up_proj")
-    assert hasattr(experts[0], "down_proj")
+    assert hasattr(experts[0], "gate")
+    assert hasattr(experts[0], "up")
+    assert hasattr(experts[0], "down")
 
 
 def test_cohere2_moe_folds_legacy_rope_scaling_at_parse_time():

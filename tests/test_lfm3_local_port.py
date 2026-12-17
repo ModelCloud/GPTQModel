@@ -64,7 +64,7 @@ def test_native_definition_does_not_require_checkpoint_code():
 
 
 def test_awq_search_uses_only_verified_hybrid_norms():
-    model = Lfm3ForCausalLM(tiny_config()).eval()
+    model = VendoredLfm3ForCausalLM(tiny_config()).eval()
     wrapper = shell(model)
     for layer in model.model.layers:
         features = {name: torch.randn(2, 5, module.in_features)
@@ -378,6 +378,10 @@ def test_public_native_load_failure_then_retry_does_not_execute_checkpoint_code(
     assert not marker.exists()
     save_file(state, checkpoint, metadata={"format": "pt"})
     retried = GPTQModel.load(str(tmp_path), trust_remote_code=True, device="cpu", dtype=torch.float32)
-    for key, tensor in reference.state_dict().items():
-        torch.testing.assert_close(retried.model.state_dict()[key], tensor, rtol=0, atol=0)
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+    runtime_state = retried.model.state_dict()
+    mapping = native_checkpoint_key_mapping(set(runtime_state), set(reference.state_dict()))
+    for name, tensor in reference.state_dict().items():
+        torch.testing.assert_close(runtime_state[mapping.get(name, name)], tensor, rtol=0, atol=0)
     assert not marker.exists()

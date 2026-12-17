@@ -6,7 +6,7 @@ import warnings
 import pytest
 import torch
 from safetensors.torch import load_file
-from transformers.cache_utils import DynamicCache, LinearAttentionLayer
+from transformers.cache_utils import DynamicCache
 
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.ports.bailing_moe.configuration_bailing import BailingConfig
@@ -16,6 +16,7 @@ from gptqmodel.models.ports.bailing_moe.modeling_bailing import (
     LinearAttention,
     RotaryEmbedding,
 )
+from gptqmodel.models.ports.runtime import LinearAttentionLayer
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
 
@@ -52,10 +53,10 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
     torch.manual_seed(731)
     model = BailingForCausalLM(tiny_config(layout)).to(dtype).eval()
     if layout == "mla_alias":
-        assert hasattr(model.model.layers[0].attention, "q_a_proj")
+        assert hasattr(model.model.layers[0].self_attn, "q_a_proj")
     if layout == "legacy_gqa":
-        assert not hasattr(model.model.layers[1].mlp.gate, "expert_bias")
-        assert not hasattr(model.model.layers[0].attention, "query_layernorm")
+        assert not hasattr(model.model.layers[1].mlp.router, "expert_bias")
+        assert not hasattr(model.model.layers[0].self_attn, "query_layernorm")
     ids = torch.tensor([[0, 5, 11, 7, 3], [4, 9, 6, 8, 5]])
     mask = (ids != 0).long()
     with torch.no_grad():
@@ -217,7 +218,9 @@ def test_public_forward_failure_invalidates_advanced_cache_until_reset(layout, b
             if boundary in ("lm_head", "mtp_head"):
                 patch.setattr(functional, "linear", linear)
             elif boundary in ("loss", "mtp_loss"):
-                patch.setattr(model, "loss_function", loss)
+                from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
+
+                patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", loss)
             with pytest.raises(RuntimeError, match=f"injected public {boundary}"):
                 model(
                     ids[:, 3:], attention_mask=mask, labels=ids[:, 3:], past_key_values=cache,
@@ -297,7 +300,7 @@ def test_validation_fails_before_cache_mutation_and_retry_works():
 
 def test_no_optional_cuda_import_is_needed_for_linear_forward():
     model = BailingForCausalLM(tiny_config("hybrid")).eval()
-    assert isinstance(model.model.layers[0].attention, LinearAttention)
+    assert isinstance(model.model.layers[0].self_attn, LinearAttention)
     assert model(torch.tensor([[3, 5]]), use_cache=False).logits.shape == (1, 2, 37)
 
 
@@ -366,19 +369,19 @@ def _checkpoint_oracle(config, weights, ids, mask):
         return torch.cat((rot * angle.cos() + torch.cat((-b, a), -1) * angle.sin(), x[..., dim:]), -1)
 
     def mlp(x, prefix):
-        return linear(functional.silu(linear(x, prefix + ".gate_proj")) * linear(x, prefix + ".up_proj"), prefix + ".down_proj")
+        return linear(functional.silu(linear(x, prefix + ".gate")) * linear(x, prefix + ".up"), prefix + ".down")
 
     batch, length = ids.shape
     heads, dim = config.num_attention_heads, config.head_dim
-    hidden = functional.embedding(ids, weights["model.word_embeddings.weight"])
+    hidden = functional.embedding(ids, weights["model.token_embedding.weight"])
     for layer in range(config.num_hidden_layers):
         prefix = f"model.layers.{layer}"
         x = norm(hidden, prefix + ".input_layernorm")
-        attn = prefix + ".attention"
-        if attn + ".query_key_value.weight" in weights:
+        attn = prefix + ".self_attn"
+        if attn + ".fused_qkv.weight" in weights:
             linear_layer = attn + ".g_proj.weight" in weights
             kvheads = heads if linear_layer else config.num_key_value_heads
-            qkv = linear(x, attn + ".query_key_value").reshape(batch, length, heads + 2 * kvheads, dim)
+            qkv = linear(x, attn + ".fused_qkv").reshape(batch, length, heads + 2 * kvheads, dim)
             q, k, value = (t.transpose(1, 2) for t in qkv.split((heads, kvheads, kvheads), -2))
             if config.use_qk_norm:
                 q, k = norm(q, attn + ".query_layernorm"), norm(k, attn + ".key_layernorm")
@@ -388,7 +391,7 @@ def _checkpoint_oracle(config, weights, ids, mask):
             scale = dim ** -0.5
         else:
             linear_layer = False
-            q = linear(x, attn + ".q_proj") if config.q_lora_rank is None else linear(
+            q = linear(x, attn + ".q") if config.q_lora_rank is None else linear(
                 norm(linear(x, attn + ".q_a_proj"), attn + ".q_a_layernorm", eps=1e-6), attn + ".q_b_proj",
             )
             q = q.reshape(batch, length, heads, config.qk_head_dim).transpose(1, 2)
@@ -417,17 +420,17 @@ def _checkpoint_oracle(config, weights, ids, mask):
         else:
             scores = scores.masked_fill(~(causal[None, None] & mask[:, None, None].bool()), torch.finfo(scores.dtype).min)
             attention = (scores.float().softmax(-1).to(value.dtype) @ value).transpose(1, 2).reshape(batch, length, -1)
-        hidden = hidden + linear(attention, attn + ".dense")
+        hidden = hidden + linear(attention, attn + ".out")
         x = norm(hidden, prefix + ".post_attention_layernorm")
         if layer < config.first_k_dense_replace or config.num_experts is None:
             out = mlp(x, prefix + ".mlp")
         else:
-            legacy = prefix + ".mlp.gate.expert_bias" not in weights
-            logits = linear(x if legacy else x.float(), prefix + ".mlp.gate")
+            legacy = prefix + ".mlp.router.expert_bias" not in weights
+            logits = linear(x if legacy else x.float(), prefix + ".mlp.router")
             scores = logits.float().softmax(-1) if legacy else logits.sigmoid()
             selection = scores
             if not legacy:
-                selection = selection + weights[prefix + ".mlp.gate.expert_bias"]
+                selection = selection + weights[prefix + ".mlp.router.expert_bias"]
                 groups = selection.reshape(batch, length, config.n_group, -1)
                 chosen_groups = groups.topk(2, -1).values.sum(-1).topk(config.topk_group, -1).indices
                 selected_mask = torch.zeros_like(groups[..., 0]).scatter_(-1, chosen_groups, 1).bool()
@@ -490,7 +493,7 @@ def test_native_config_with_retained_checkpoint_metadata_uses_mla(tmp_path):
         setattr(native_config, key, values[key])
     model = BailingMoeQModel.loader.from_config(native_config).eval()
     assert type(model) is BailingForCausalLM
-    assert hasattr(model.model.layers[0].attention, "q_a_proj")
+    assert hasattr(model.model.layers[0].self_attn, "q_a_proj")
     ids = torch.tensor([[3, 5, 8]])
     with torch.no_grad():
         expected = _checkpoint_oracle(model.config, model.state_dict(), ids, torch.ones_like(ids))

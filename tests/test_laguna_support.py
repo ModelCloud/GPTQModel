@@ -25,26 +25,26 @@ def test_laguna_module_tree_expands_dense_attention_and_sparse_moe_paths():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert LagunaQModel.layer_modules_strict is False
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
     # g_proj has a kernel-incompatible width and is excluded from
     # quantization by design (#2983).
     assert "self_attn.g_proj" not in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
-    assert "mlp.shared_experts.gate_proj" in flat_modules
-    assert "mlp.shared_experts.up_proj" in flat_modules
-    assert "mlp.shared_experts.down_proj" in flat_modules
-    assert "mlp.shared_expert.gate_proj" in flat_modules
-    assert "mlp.shared_expert.up_proj" in flat_modules
-    assert "mlp.shared_expert.down_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.2.down_proj" in flat_modules
-    assert "mlp.gate" not in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
+    assert "mlp.shared_experts.gate" in flat_modules
+    assert "mlp.shared_experts.up" in flat_modules
+    assert "mlp.shared_experts.down" in flat_modules
+    assert "mlp.shared_expert.gate" in flat_modules
+    assert "mlp.shared_expert.up" in flat_modules
+    assert "mlp.shared_expert.down" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.2.down" in flat_modules
+    assert "mlp.router" not in flat_modules
 
 
 def test_laguna_consumes_defuser_for_fused_expert_conversion():
@@ -82,9 +82,9 @@ def test_laguna_consumes_defuser_for_fused_expert_conversion():
     experts = model.model.layers[1].mlp.experts
     assert not hasattr(experts, "gate_up_proj")
     assert hasattr(experts, "0")
-    assert hasattr(experts[0], "gate_proj")
-    assert hasattr(experts[0], "up_proj")
-    assert hasattr(experts[0], "down_proj")
+    assert hasattr(experts[0], "gate")
+    assert hasattr(experts[0], "up")
+    assert hasattr(experts[0], "down")
 
 
 

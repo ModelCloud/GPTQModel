@@ -34,18 +34,18 @@ def test_xing4_0_module_tree_covers_mla_dense_and_moe_paths():
     simple_names = {name for block in simple for name in block}
 
     assert {
-        "self_attn.q_proj",
+        "self_attn.q",
         "self_attn.q_a_proj",
         "self_attn.kv_a_proj_with_mqa",
         "self_attn.q_b_proj",
         "self_attn.kv_b_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.2.up_proj",
-        "mlp.shared_experts.down_proj",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+        "mlp.experts.0.gate",
+        "mlp.experts.2.up",
+        "mlp.shared_experts.down",
     } <= simple_names
 
     full_names = {
@@ -56,8 +56,8 @@ def test_xing4_0_module_tree_covers_mla_dense_and_moe_paths():
         "self_attn.q_a_layernorm:!",
         "self_attn.kv_a_layernorm:!",
         "post_attention_layernorm:!",
-        "mlp.gate:!",
-        "mlp.gate.e_score_correction_bias:!",
+        "mlp.router:!",
+        "mlp.router.e_score_correction_bias:!",
         "attn_hc.hc_fn:!",
         "attn_hc.hc_base:!",
         "attn_hc.hc_scale:!",
