@@ -30,10 +30,13 @@ from .logger import setup_logger
 
 log = setup_logger()
 
-# Keep Hugging Face's ``transformers_modules`` cache directory name so refreshed
-# legacy modules share the on-disk cache and importable package with subsequent
-# ``trust_remote_code`` loads. Renaming it would orphan existing caches and
-# break that handoff.
+# This is the shared Hugging Face dynamic-module namespace, not a Transformers
+# import: ``transformers.dynamic_module_utils`` owns the directory name and
+# import prefix under ``HF_MODULES_CACHE``. Keeping it means refreshed modules
+# share the on-disk cache, ``sys.modules`` entries and ``__module__`` paths with
+# subsequent ``trust_remote_code`` loads. Renaming it would orphan existing
+# caches, split module identity between loaders, and break the legacy shim
+# recovery that recognizes ``transformers_modules`` paths.
 _DYNAMIC_MODULE_NAME = "transformers_modules"
 _DYNAMIC_MODULE_LOCK = threading.Lock()
 
