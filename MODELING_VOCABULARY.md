@@ -254,13 +254,19 @@ compatibility metaclass, and when Transformers is loaded,
 package tokenizers. `gptqmodel._accelerate_isolation` still rebinds framework
 Accelerate hooks and is tracked by the dependency inventory.
 
-The only framework imports left are tracked by
-`tests/test_transformers_dependency_inventory.py`:
+Transformers is a test-only dependency (`requirements/test.txt`), not a runtime
+requirement. The only runtime Transformers imports are two guarded seams,
+tracked by `tests/test_transformers_dependency_inventory.py`:
 
 - `gptqmodel/_accelerate_isolation.py` rebinds framework Accelerate hooks
-  within its documented scope.
+  within its documented scope; when Transformers is absent, `install()` is a
+  no-op and `is_installed()` remains false.
 - `gptqmodel/utils/torch.py` installs the model-global-state construction guard
-  when Transformers is loaded.
+  when Transformers is loaded; when it is absent, the installers return without
+  importing or patching it.
+
+No `transformers.models.*` imports remain in `gptqmodel` or `gptqmodel_torch`
+outside the vendored native ports.
 
 Model configs, loaders, processors and tokenizers resolve through package-owned
 ports and registries. `gptqmodel_torch/tokenization` has no lazy

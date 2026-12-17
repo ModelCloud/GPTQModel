@@ -29,9 +29,11 @@ No credentials are needed. For a GPU run, select the device explicitly and pass
    ```bash
    pip install -U pip
    pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-   pip install -r requirements.txt
+   pip install -r requirements.txt -r requirements/test.txt
    pip install -e . --no-build-isolation --no-deps
    ```
+   The fixture below uses Transformers, which is a test-only dependency in
+   `requirements/test.txt`, not a runtime requirement.
 3. Verify `gptqmodel` is importable from the repo root:
    ```bash
    python -c "import gptqmodel; print(gptqmodel.__version__)"

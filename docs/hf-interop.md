@@ -15,8 +15,10 @@ scoped. The exceptions are the pass-through model-global-state construction
 guard (#5304, #5421), which wraps Transformers' construction entry points so
 concurrent builds cannot observe another thread's process-global
 dtype/tie/`apply_patches` window, and the documented Accelerate isolation shim
-([weight-loader.md](weight-loader.md#accelerate-scope)). `tests/test_transformers_unpatched.py` snapshots the
-quantizer registries, the GPTQ/AWQ quantizers, Transformers' GGUF modules,
+([weight-loader.md](weight-loader.md#accelerate-scope)). Both seams are no-ops
+when Transformers is not installed.
+`tests/test_transformers_unpatched.py` snapshots the quantizer registries, the
+GPTQ/AWQ quantizers, Transformers' GGUF modules,
 `PreTrainedModel`, `torch.nn.init` and `safetensors.torch` (plus Optimum and
 OpenVINO when installed) before and after import, native load, port build and
 `GPTQModel.load`, and fails on any difference.
@@ -125,20 +127,25 @@ each retuned module.
 ## 4. Saved config `auto_map`
 
 `resolve_trust_remote_code` (`gptqmodel/utils/hf.py`) turns remote code off for
-model types that the installed Transformers implements natively. The writer
-then does not copy `configuration_*.py` / `modeling_*.py`. A source `auto_map`
-must therefore be removed from the export; otherwise
-`AutoConfig.from_pretrained(out, trust_remote_code=True)` points at files that
-do not exist.
+model types owned by a package definition or the package's native config
+registry. For those types the writer does not copy `configuration_*.py` /
+`modeling_*.py` and removes the source `auto_map`, except that a package-owned
+multimodal/processor port keeps its released `auto_map` and copied Python files
+so external `AutoConfig` can resolve it. An `auto_map` left on an export whose
+Python files were not copied makes
+`AutoConfig.from_pretrained(out, trust_remote_code=True)` point at missing
+files.
 
 ```mermaid
 flowchart TD
-    A["source config.json with auto_map"] --> B{"trust_remote_code copied"}
-    B -->|"yes"| C["copy .py files and keep auto_map"]
-    B -->|"no"| D["drop auto_map from the saved config"]
-    D --> E["AutoConfig loads natively"]
+    A["source config.json with auto_map"] --> B{"package-owned port?"}
+    B -->|"text/config port"| D["drop auto_map; do not copy .py files"]
+    B -->|"multimodal/processor port"| C["keep auto_map and copy .py files"]
+    B -->|"no"| T{"trust_remote_code?"}
+    T -->|"yes"| C
+    T -->|"no"| D
     style D fill:#d1e7dd,stroke:#146c43
-    style E fill:#d1e7dd,stroke:#146c43
+    style C fill:#d1e7dd,stroke:#146c43
 ```
 
 Both save paths apply the rule: `_save_model_configs_without_weights` (normal

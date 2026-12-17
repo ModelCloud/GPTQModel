@@ -1,9 +1,36 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires Python 3.11+ and targets the Transformers 5.26 ABI when Transformers is installed. Transformers is an optional test/parity dependency (`requirements/test.txt`), not a runtime requirement. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components. The only remaining Transformers imports are the scoped Accelerate isolation shim and the construction guard described in [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts).
+GPT-QModel requires Python 3.11+ and targets the Transformers 5.26 ABI when Transformers is installed. Transformers is a test-only dependency (`requirements/test.txt`), not a runtime requirement. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components. The only remaining Transformers imports are the two guarded seams described under [Runtime Transformers dependency](#runtime-transformers-dependency).
 When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
+
+## Runtime Transformers dependency
+
+Transformers is not a runtime dependency. `requirements.txt` does not list it;
+`requirements/test.txt` installs `transformers[chat-template]>=5.26.0` for tests
+and parity checks, and `requirements/tenstorrent-py312.txt` pins
+`transformers==5.26.0` as the Tenstorrent validation-suite parity oracle.
+
+Only two runtime seams import Transformers, and both are no-ops when it is
+absent:
+
+- `gptqmodel/_accelerate_isolation.py` scopes Accelerate isolation around
+  GPT-QModel entry points. Without Transformers, `install()` is a no-op and
+  `is_installed()` remains false.
+- `gptqmodel/utils/torch.py` wraps Transformers' model-global-state construction
+  windows (`local_torch_dtype`, `get_init_context`, `_from_config`,
+  `no_tie_weights` and `apply_patches`) with the package reader/writer lock.
+  Without Transformers, its installers return without importing or patching it.
+
+`tests/test_transformers_dependency_inventory.py` pins these two files as the
+only runtime Transformers imports; no `transformers.models.*` imports remain in
+`gptqmodel` or `gptqmodel_torch` outside the vendored native ports.
+`tests/test_optional_transformers_import.py`,
+`tests/test_no_transformers_model_load.py`, and
+`tests/test_optional_transformers_guards.py` verify `import gptqmodel`, the
+no-op guard seams, package-owned model load/forward, and RTN quantize/save/reload
+with Transformers blocked.
 
 ## SigLIP2 positional interpolation scratch
 
@@ -116,10 +143,11 @@ its usual fold assumes the dense targets execute their module forwards.
   package-owned registries; unsupported model types or processors fail with a
   clear error rather than falling back to framework auto classes. The only
   Transformers imports left are the scoped Accelerate isolation shim and the
-  construction guard, listed in
-  [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts)
-  and pinned by `tests/test_transformers_dependency_inventory.py`. The guarded
-  weight initializers live in
+  construction guard described in
+  [Runtime Transformers dependency](#runtime-transformers-dependency); both are
+  no-ops without Transformers and are pinned by
+  `tests/test_transformers_dependency_inventory.py`. The guarded weight
+  initializers live in
   `gptqmodel/models/ports/runtime/initialization.py`, not in the framework.
   Ports never import `transformers.models.*`.
 - **No backward compatibility.** Ports are written to the 5.26 conventions:

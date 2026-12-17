@@ -10,8 +10,8 @@ description: Independently implement a model in gptqmodel/models/ports on the Tr
 ## The contract
 
 GPT-QModel targets the Transformers 5.26 ABI when Transformers is installed
-(an optional test/parity dependency, `requirements/test.txt`, not a runtime
-requirement; when installed it must be `transformers>=5.26.0`). The vendored
+(a test-only dependency in `requirements/test.txt`, not a runtime requirement;
+when installed it must be `transformers>=5.26.0`). The vendored
 sources are versioned per Transformers minor, so a bump means re-vendoring
 plus parity, see
 docs/transformers5-model-ports.md). Every supported model is selected by its definition's
