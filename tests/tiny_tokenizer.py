@@ -14,7 +14,8 @@ the tiny embedding these fixtures build.
 from __future__ import annotations
 
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
-from transformers import PreTrainedTokenizerFast
+
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 # Lowercase frequency order keeps the probe text encodable even when the
@@ -46,7 +47,7 @@ def write_tiny_tokenizer(path, *, vocab_size: int = 128, texts=None) -> None:
             initial_alphabet=alphabet,
         ),
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=backend,
         pad_token="<pad>",
         unk_token="<unk>",

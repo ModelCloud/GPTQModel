@@ -3,10 +3,10 @@
 """The model-test harness must prefer a definition's package-owned processor.
 
 Several multimodal checkpoints ship a processor that requires checkpoint Python
-(which GPT-QModel never executes) or that has no Hub ``AutoProcessor`` entry.
+(which GPT-QModel never executes) or that has no package-owned processor entry.
 The definition already declares the package-owned equivalent, so loading the
-checkpoint through ``AutoProcessor.from_pretrained`` alone fails even though the
-model itself loads.
+checkpoint through ``NativeProcessor.from_pretrained`` alone fails even though
+the model itself loads.
 """
 
 import model_test
@@ -31,7 +31,7 @@ def test_harness_falls_back_to_auto_processor(monkeypatch):
             raise ValueError("this definition declares no processor")
 
     monkeypatch.setattr(
-        model_test.AutoProcessor,
+        model_test.NativeProcessor,
         "from_pretrained",
         lambda *args, **kwargs: sentinel,
     )

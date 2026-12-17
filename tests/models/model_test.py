@@ -116,18 +116,11 @@ try:
 except BaseException:
     pass
 
-from transformers import AutoProcessor, AutoTokenizer  # noqa: E402
-
-
-try:  # noqa: E402
-    from transformers.utils import is_flash_attn_2_available  # noqa: E402
-except Exception:  # pragma: no cover - availability check
-    def is_flash_attn_2_available():  # type: ignore
-        return False
-
 from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, SinkTokenPolicy  # noqa: E402
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
+from gptqmodel.models.ports.native.auto import NativeProcessor  # noqa: E402
+from gptqmodel.models.ports.runtime import is_flash_attn_2_available  # noqa: E402
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 from gptqmodel.quantization import FORMAT, METHOD  # noqa: E402
 from gptqmodel.quantization.config import (  # noqa: E402
@@ -145,6 +138,7 @@ from gptqmodel.quantization.config import (  # noqa: E402
     WeightOnlyConfig,
     resolve_quant_format,
 )
+from gptqmodel.utils.hf import load_hf_tokenizer  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.model import MODALITY  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
@@ -1542,8 +1536,7 @@ class ModelTest(unittest.TestCase):
 
     @classmethod
     def load_tokenizer(cls, model_id_or_path, trust_remote_code=False):
-        tokenizer = AutoTokenizer.from_pretrained(model_id_or_path, trust_remote_code=trust_remote_code)
-        return tokenizer
+        return load_hf_tokenizer(model_id_or_path, trust_remote_code=trust_remote_code)
 
     @classmethod
     def load_dataset(cls, tokenizer=None, rows: int = 0):
@@ -1730,24 +1723,24 @@ class ModelTest(unittest.TestCase):
 
     @staticmethod
     def _load_declared_processor(loaded_model, model_id_or_path, trust_remote_code=False):
-        """Load the processor the model definition declares, not only the Hub AutoProcessor.
+        """Load the processor the model definition declares, not only the package fallback.
 
         Some checkpoints ship a processor that requires their custom code (which
-        GPT-QModel never executes) or that has no Hub AutoProcessor entry at all.
+        GPT-QModel never executes) or that has no package-owned processor entry at all.
         The model definition already carries the package-owned equivalent, so
-        prefer it and fall back to AutoProcessor for definitions that rely on it.
+        prefer it and fall back to NativeProcessor for definitions that rely on it.
         """
         try:
             processor = loaded_model.load_processor()
         except Exception as exc:
             log.warning(
                 f"Definition-declared processor load failed for `{model_id_or_path}` ({exc}); "
-                "falling back to AutoProcessor.from_pretrained"
+                "falling back to NativeProcessor.from_pretrained"
             )
             processor = None
         if processor is not None:
             return processor
-        return AutoProcessor.from_pretrained(
+        return NativeProcessor.from_pretrained(
             model_id_or_path,
             trust_remote_code=trust_remote_code,
         )
@@ -1848,7 +1841,7 @@ class ModelTest(unittest.TestCase):
 
         self._loaded_model_was_prequantized = bool(is_quantized)
 
-        # Some image-to-text checkpoints do not provide an AutoProcessor implementation.
+        # Some image-to-text checkpoints do not provide a package-owned processor.
         is_ovis_model = model.config.model_type == "ovis"
         need_create_processor = (
             is_image_to_text_model and not is_ovis_model and self.LOAD_PROCESSOR

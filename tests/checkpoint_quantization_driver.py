@@ -12,7 +12,6 @@ def main():
     faulthandler.dump_traceback_later(60)
 
     import torch
-    from transformers import AutoConfig
 
     from gptqmodel import (
         BACKEND,
@@ -23,6 +22,7 @@ def main():
     )
     from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
     from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
+    from gptqmodel.utils.hf import load_model_config
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
@@ -77,7 +77,7 @@ def main():
 
     random.seed(6789)
     np.random.seed(6789)
-    config = AutoConfig.from_pretrained(args.model)
+    config = load_model_config(args.model)
     calibration = [
         {
             "input_ids": torch.randint(3, min(config.vocab_size, 100), (1, 32)),

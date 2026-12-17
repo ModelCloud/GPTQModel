@@ -56,12 +56,11 @@ def run(checkpoint: Path, calibration: Path, output: Path, *, rows: int,
     # calibration pass can never fit on a benchmark it is later evaluated on.
     required_evaluations = evaluated_dataset_configs()
     _, data_manifest = load_calibration_artifact(calibration, required_evaluations=required_evaluations)
-    from transformers import AutoTokenizer
-
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.quantization.activation_calibration import measure_nvfp4_producers
+    from gptqmodel.utils.hf import load_hf_tokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
     fit = _calibration_ids(tokenizer, calibration, rows, sequence_length)
     selection = _calibration_ids(tokenizer, calibration, selection_rows, sequence_length, partition="selection")
     wrapper = GPTQModel.load(str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,

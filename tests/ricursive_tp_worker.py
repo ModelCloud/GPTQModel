@@ -12,7 +12,7 @@ import tempfile
 
 # torchrun puts this script's directory first on sys.path, where
 # `tests/kernels` shadows the installed `kernels` package imported by
-# transformers. Put the repository root first and keep the helper directory
+# the package runtime. Put the repository root first and keep the helper directory
 # available but behind site-packages so the worktree, not an installed copy,
 # supplies `gptqmodel` and `gptqmodel_torch`.
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +30,8 @@ from ricursive_tp_oracle import oracle as partitioned_oracle
 from test_ricursive_modeling_numerics import oracle
 from torch.distributed.device_mesh import init_device_mesh
 from torch.nn.attention import SDPBackend, sdpa_kernel
-from transformers import DynamicCache, StaticCache
+
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 
 
 def main():

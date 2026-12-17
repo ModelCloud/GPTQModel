@@ -16,10 +16,11 @@ from .w4a_gb10_memory import require_w4a_test_headroom
 
 def trace(checkpoint: Path, variant: str, prompt_result: Path, output: Path) -> None:
     require_w4a_test_headroom(require_scope=True)
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM
 
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
+    from gptqmodel.utils.hf import load_hf_tokenizer
 
     if variant == "bf16":
         core = AutoModelForCausalLM.from_pretrained(
@@ -34,7 +35,7 @@ def trace(checkpoint: Path, variant: str, prompt_result: Path, output: Path) -> 
         }[variant]
         core = GPTQModel.load(str(checkpoint), backend=backend, device="cuda:0", dtype=torch.bfloat16).model
     core.eval()
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
     prompt = json.loads(prompt_result.read_text())["tests"][0]["samples"][0]["prompt"]
     ids = tokenizer(prompt, add_special_tokens=False, return_tensors="pt")["input_ids"].to("cuda:0")
     tensors = {"input_ids": ids.cpu()}

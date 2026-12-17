@@ -49,12 +49,11 @@ def _balanced_group_permutation(x: torch.Tensor) -> torch.Tensor:
 def profile(checkpoint: Path, prompt_result: Path, output: Path) -> dict:
     require_w4a_test_headroom(require_scope=True)
 
-    from transformers import AutoTokenizer
-
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear import w4a_activation as activation_module
     from gptqmodel.nn_modules.qlinear import w4a_boundary as boundary_module
     from gptqmodel.nn_modules.qlinear import w4a_llama_stream as stream_module
+    from gptqmodel.utils.hf import load_hf_tokenizer
 
     model = GPTQModel.load(
         str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
@@ -63,7 +62,7 @@ def profile(checkpoint: Path, prompt_result: Path, output: Path) -> dict:
     core = model.model
     core.eval()
     names = {id(module): name for name, module in core.named_modules()}
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
     prompt = json.loads(prompt_result.read_text())["tests"][0]["samples"][0]["prompt"]
     ids = tokenizer(prompt, add_special_tokens=False, return_tensors="pt")["input_ids"].to("cuda:0")
 
