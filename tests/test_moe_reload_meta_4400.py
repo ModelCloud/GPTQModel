@@ -24,7 +24,6 @@ from gptqmodel.models.definitions.olmoe import OlmoeQModel
 from gptqmodel.models.ports.native.olmoe.configuration_olmoe import OlmoeConfig
 from gptqmodel.models.ports.native.olmoe.modeling_olmoe import OlmoeForCausalLM
 from gptqmodel.quantization.config import FORMAT, METHOD
-from gptqmodel.utils.hf import suspend_hf_weight_init
 
 
 class _StopLoad(Exception):
@@ -46,10 +45,8 @@ def _olmoe_config() -> OlmoeConfig:
 
 
 def _tiny_olmoe() -> OlmoeForCausalLM:
-    # Mirror the quantized-load shell: parameters are allocated but never
-    # initialized, so only the storage footprint matters.
-    with suspend_hf_weight_init():
-        return OlmoeForCausalLM(_olmoe_config())
+    # Mirror the quantized-load shell: only parameter storage matters here.
+    return OlmoeForCausalLM(_olmoe_config())
 
 
 def _fused_expert_params(model):

@@ -56,7 +56,7 @@ def test_a_loaded_parameter_is_never_overwritten(name):
 
 
 def test_torch_init_functions_are_snapshotted():
-    # ``no_init_weights`` swaps torch.nn.init process-wide; the snapshot must not follow it.
+    # A process-wide ``torch.nn.init`` swap must not affect the snapshot.
     original = init.TORCH_INIT_FUNCTIONS["normal_"]
     torch.nn.init.normal_ = lambda *args, **kwargs: None
     try:

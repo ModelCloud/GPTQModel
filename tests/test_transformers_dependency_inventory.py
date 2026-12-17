@@ -28,7 +28,6 @@ _REMAINING_IMPORTS = {
     },
     "gptqmodel/utils/hf.py": {
         "transformers",
-        "transformers.initialization",
     },
     "gptqmodel/utils/torch.py": {
         "transformers",
