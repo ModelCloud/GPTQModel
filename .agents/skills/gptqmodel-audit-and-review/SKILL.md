@@ -93,6 +93,15 @@ and link any corresponding repository issues.
   can agree with a setter that created a stray module. Look for a
   [token-ID forward after replacement](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
 
+- For [tied heads](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
+  trace storage and the resolved snapshot through the split, rollback,
+  looper and writer. Look for two distinct parameters sharing bytes.
+- For [inherited quantizer options](../gptqmodel-regression-test-design/references/configuration-and-replay.md#inherited-quantizer-options),
+  check whether a layer override bypasses global validation and how the
+  loader handles previously serialized values.
+- For [scale searches](../gptqmodel-quantization-quality/SKILL.md#scale-candidates-and-checkpoint-storage),
+  check whether every scoring branch excludes a winning fit whose scale
+  fails the packer's storage requirements.
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   check which tokens reach the processor and which mask reaches the layer.
 - For [autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve),
