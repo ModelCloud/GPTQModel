@@ -192,12 +192,11 @@ def train_norms(
     if objective not in {"teacher_hidden", "causal_lm"}:
         raise ValueError(f"Unsupported norm QAT objective: {objective}.")
 
-    from transformers import AutoTokenizer
-    from transformers.models.llama.modeling_llama import LlamaRMSNorm
-
     from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.utils.hf import load_hf_tokenizer
 
     torch.manual_seed(seed)
     random.seed(seed)
@@ -249,7 +248,7 @@ def train_norms(
     replay._round = straight_through_round
     replay.install_w4a_llama_replay(core, qcfg)
 
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids(tokenizer, calibration, rows, sequence_length)
     validation = _calibration_ids(
         tokenizer, calibration, validation_rows, sequence_length, partition="selection",

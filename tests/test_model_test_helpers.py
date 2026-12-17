@@ -470,7 +470,7 @@ def test_quant_model_for_prequantized_vl_forwards_trust_remote_code_to_processor
         processor_calls.append((args, kwargs))
         return processor
 
-    monkeypatch.setattr(model_test_module.AutoProcessor, "from_pretrained", _load_processor)
+    monkeypatch.setattr(model_test_module.NativeProcessor, "from_pretrained", _load_processor)
 
     loaded_model, loaded_tokenizer, loaded_processor = helper.quantModel(
         "/tmp/prequantized-vl",

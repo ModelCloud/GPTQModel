@@ -97,7 +97,7 @@ class TestUnlimitedOCR(ModelTest):
     TRUST_REMOTE_CODE = False
     USE_FLASH_ATTN = False
     # The checkpoint ships `processor_config.json` but no
-    # `preprocessor_config.json`, so the harness-level `AutoProcessor` cannot
+    # `preprocessor_config.json`, so the harness-level `NativeProcessor` cannot
     # load it. `UnlimitedOCRQModel` loads its own processor through
     # `UnlimitedOcrProcessor`, which reads the shipped config.
     LOAD_PROCESSOR = False

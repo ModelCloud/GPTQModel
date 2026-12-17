@@ -45,7 +45,7 @@ class TestLocateAnything(ModelTest):
     # The package-owned port supports CPU eager and SDPA block-diffusion masks.
     USE_FLASH_ATTN = False
     # The checkpoint carries custom `processing_*.py` code. The port owns the
-    # processor, so the harness must not run `AutoProcessor` on the temp
+    # processor, so the harness must not run `NativeProcessor` on the temp
     # checkpoint with `trust_remote_code=False`.
     LOAD_PROCESSOR = False
     EVAL_BATCH_SIZE = 16

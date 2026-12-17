@@ -181,12 +181,11 @@ def train_scales(
             or eval_interval <= 0 or max_preserve_loss_increase < 0):
         raise ValueError("Invalid scale-QAD dimensions or optimization settings.")
 
-    from transformers import AutoTokenizer
-
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
+    from gptqmodel.utils.hf import load_hf_tokenizer
 
     torch.manual_seed(seed)
     random.seed(seed)
@@ -213,7 +212,7 @@ def train_scales(
         for name, module in quantized.items()
     }
 
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids(tokenizer, calibration, rows, sequence_length)
     validation = _calibration_ids(
         tokenizer, calibration, validation_rows, sequence_length, partition="selection",

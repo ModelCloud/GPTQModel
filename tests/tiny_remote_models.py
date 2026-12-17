@@ -19,8 +19,9 @@ from typing import Any, Mapping, Optional
 
 import torch
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
-from transformers import AutoConfig, PreTrainedTokenizerFast
-from transformers.dynamic_module_utils import get_class_from_dynamic_module
+
+from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.remote_code import get_class_from_dynamic_module
 
 
 # Old remote model files import optional runtime kernels at module import time.
@@ -54,7 +55,7 @@ _fixture_module("einops", rearrange=lambda *args, **kwargs: None)
 _ALPHABET = "etaoinshrdlucmfwypvbgkjqxz" + "etaoinshrdlucmfwypvbgkjqxz".upper() + "0123456789.,!? "
 
 
-def build_wordlevel_tokenizer(vocab_size: int = 128) -> PreTrainedTokenizerFast:
+def build_wordlevel_tokenizer(vocab_size: int = 128) -> TokenizersBackend:
     """A reload-safe tiny tokenizer for the fixture checkpoints below.
 
     The name predates #6386. Transformers 5 rebuilds a *saved* ``WordLevel``
@@ -78,7 +79,7 @@ def build_wordlevel_tokenizer(vocab_size: int = 128) -> PreTrainedTokenizerFast:
             initial_alphabet=alphabet,
         ),
     )
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=backend,
         pad_token="<pad>",
         bos_token="<s>",
@@ -145,6 +146,8 @@ def build_tiny_remote_model(
 
     _copy_remote_code(source, target)
 
+    from transformers import AutoConfig
+
     config = AutoConfig.from_pretrained(
         source, trust_remote_code=True, local_files_only=True
     )
@@ -183,13 +186,14 @@ def build_tiny_qwen2_vl(source: str | Path, target: str | Path) -> Path:
 
     import shutil
 
-    from transformers import AutoConfig, Qwen2VLForConditionalGeneration
+    from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig
+    from gptqmodel.models.ports.native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration
 
     source = Path(source)
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
 
-    config = AutoConfig.from_pretrained(source)
+    config = Qwen2VLConfig.from_pretrained(source)
     text = config.text_config
     text.hidden_size = 128
     text.intermediate_size = 256

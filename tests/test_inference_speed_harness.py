@@ -31,10 +31,6 @@ class _FakeTokenizer:
     eos_token_id = 0
     pad_token_id = 0
 
-    @classmethod
-    def from_pretrained(cls, _model_path):
-        return cls()
-
     def __call__(self, prompts, **_kwargs):
         batch = len(prompts)
         return _FakeBatch({"input_ids": torch.zeros((batch, 3), dtype=torch.long)})
@@ -66,7 +62,7 @@ def test_inference_speed_excludes_warmup_from_asserted_throughput(monkeypatch):
 
     monkeypatch.setattr(inference_speed_module, "logger", _FakeLogger())
     monkeypatch.setattr(inference_speed_module, "GPTQModel", _FakeModel)
-    monkeypatch.setattr(inference_speed_module, "AutoTokenizer", _FakeTokenizer)
+    monkeypatch.setattr(inference_speed_module, "load_hf_tokenizer", lambda _path: _FakeTokenizer())
     monkeypatch.setattr(inference_speed_module, "torch_empty_cache", lambda: None)
     monkeypatch.setattr(inference_speed_module.time, "time", lambda: next(timestamps))
 
@@ -99,7 +95,7 @@ def test_inference_speed_pins_bare_cuda_to_current_device(monkeypatch):
 
     monkeypatch.setattr(inference_speed_module, "logger", _FakeLogger())
     monkeypatch.setattr(inference_speed_module, "GPTQModel", _CapturingModel)
-    monkeypatch.setattr(inference_speed_module, "AutoTokenizer", _FakeTokenizer)
+    monkeypatch.setattr(inference_speed_module, "load_hf_tokenizer", lambda _path: _FakeTokenizer())
     monkeypatch.setattr(inference_speed_module, "torch_empty_cache", lambda: None)
     monkeypatch.setattr(inference_speed_module.time, "time", lambda: next(timestamps))
     monkeypatch.setattr(inference_speed_module.torch.cuda, "is_available", lambda: True)

@@ -17,7 +17,6 @@ from pathlib import Path  # noqa: E402
 import torch  # noqa: E402
 from datashoal.hf_compat import load_dataset  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear  # noqa: E402
@@ -26,6 +25,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear  # noqa
 from gptqmodel.nn_modules.qlinear.machete_awq import AwqMacheteLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear  # noqa: E402
 from gptqmodel.quantization import FORMAT, METHOD, QUANT_CONFIG_FILENAME  # noqa: E402
+from gptqmodel.utils.hf import load_hf_tokenizer  # noqa: E402
 
 
 PROMPT = "The capital city of France is named"
@@ -63,7 +63,7 @@ def awq_sample_count() -> int:
 def get_awq_tokenizer():
     global _TOKENIZER
     if _TOKENIZER is None:
-        _TOKENIZER = AutoTokenizer.from_pretrained(PRETRAINED_MODEL_ID, use_fast=True)
+        _TOKENIZER = load_hf_tokenizer(PRETRAINED_MODEL_ID, use_fast=True)
     return _TOKENIZER
 
 
