@@ -357,6 +357,62 @@ def _logits_of(output: Any) -> torch.Tensor:
     return logits
 
 
+def _capture_batch(
+    model: torch.nn.Module,
+    batch: _Batch,
+    *,
+    device: torch.device,
+    needs_nll: bool,
+    positions: int,
+) -> tuple:
+    """Run one forward and return only its host-side captures.
+
+    The forward lives in its own frame so the full logits tensor, and the
+    on-device sampled rows, are released before the next batch starts. Keeping
+    the binding in the batch loop held the previous output alive while the next
+    forward allocated its own, doubling peak logit memory.
+    """
+
+    input_ids = batch.input_ids.to(device)
+    attention_mask = batch.attention_mask.to(device)
+    with torch.no_grad():
+        logits = _logits_of(model(input_ids=input_ids, attention_mask=attention_mask))
+    nll_sum = 0.0
+    tokens = 0
+    if needs_nll:
+        total, count = mean_negative_log_likelihood(
+            logits,
+            input_ids,
+            attention_mask=attention_mask,
+            score_mask=batch.score_mask.to(device),
+        )
+        nll_sum += total
+        tokens += count
+    picked = None
+    positions_count = 0
+    if positions:
+        # Sample each row independently. Using the batch's shortest row as
+        # the cap silently dropped positions from longer peers, so the
+        # sample (and every metric weighting it) changed with `batch`.
+        picked_rows = []
+        for row, length in enumerate(attention_mask.sum(dim=1).tolist()):
+            index = _sample_positions(int(length), positions).to(device)
+            if index.numel() == 0:
+                continue
+            picked_rows.append(logits[row].index_select(0, index))
+        if picked_rows:
+            sampled = torch.cat(picked_rows, dim=0).unsqueeze(0)
+            positions_count = int(sampled.shape[1])
+            # Keep the dtype the model returned. Narrowing to FP16 here
+            # rounded distinct FP32 logits together - hiding a top-token
+            # flip - and turned finite BF16 logits above 65504 into
+            # infinities, so a model compared with itself reported NaN.
+            # The metrics promote to FP32 when they compute, which keeps
+            # the capture lossless without widening the stored sample.
+            picked = sampled.detach().cpu()
+    return nll_sum, tokens, positions_count, picked
+
+
 def _capture(
     model: torch.nn.Module,
     batches: Sequence[_Batch],
@@ -369,39 +425,18 @@ def _capture(
 
     captures = _Captures()
     for batch in batches:
-        input_ids = batch.input_ids.to(device)
-        attention_mask = batch.attention_mask.to(device)
-        with torch.no_grad():
-            logits = _logits_of(model(input_ids=input_ids, attention_mask=attention_mask))
-        if needs_nll:
-            total, count = mean_negative_log_likelihood(
-                logits,
-                input_ids,
-                attention_mask=attention_mask,
-                score_mask=batch.score_mask.to(device),
-            )
-            captures.nll_sum += total
-            captures.tokens += count
-        if positions:
-            # Sample each row independently. Using the batch's shortest row as
-            # the cap silently dropped positions from longer peers, so the
-            # sample (and every metric weighting it) changed with `batch`.
-            picked_rows = []
-            for row, length in enumerate(attention_mask.sum(dim=1).tolist()):
-                index = _sample_positions(int(length), positions).to(device)
-                if index.numel() == 0:
-                    continue
-                picked_rows.append(logits[row].index_select(0, index))
-            if picked_rows:
-                picked = torch.cat(picked_rows, dim=0).unsqueeze(0)
-                captures.positions += int(picked.shape[1])
-                # Keep the dtype the model returned. Narrowing to FP16 here
-                # rounded distinct FP32 logits together - hiding a top-token
-                # flip - and turned finite BF16 logits above 65504 into
-                # infinities, so a model compared with itself reported NaN.
-                # The metrics promote to FP32 when they compute, which keeps
-                # the capture lossless without widening the stored sample.
-                captures.logits.append(picked.detach().cpu())
+        nll_sum, tokens, positions_count, picked = _capture_batch(
+            model,
+            batch,
+            device=device,
+            needs_nll=needs_nll,
+            positions=positions,
+        )
+        captures.nll_sum += nll_sum
+        captures.tokens += tokens
+        captures.positions += positions_count
+        if picked is not None:
+            captures.logits.append(picked)
     return captures
 
 
