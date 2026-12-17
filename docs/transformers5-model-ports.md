@@ -1,6 +1,6 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components and only the remaining Transformers compatibility seams.
+GPT-QModel requires `transformers>=5.26.0` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components. The only remaining Transformers imports are the scoped Accelerate isolation shim and the construction guard described in [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts).
 When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
@@ -72,7 +72,7 @@ flowchart TD
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
 | Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy, including version-selected files from the same snapshot. GGUF metadata is read by GPT-QModel's package-owned GGUF reader for all supported GGUF architectures; unsupported architectures raise `NotImplementedError`. |
-| Construct a typed config from standard JSON | The framework resolved the file and called `PreTrainedConfig.from_dict`. | GPT-QModel reads the selected metadata, applies constructor overrides, and instantiates the family config through its package-owned `from_dict`. Framework config instances remain accepted at the compatibility boundary, and unsupported-model probes retain the framework reader. |
+| Construct a typed config from standard JSON | The framework resolved the file and called `PreTrainedConfig.from_dict`. | GPT-QModel reads the selected metadata, applies constructor overrides, and instantiates the family config through its package-owned `from_dict`. Framework config instances remain accepted at the compatibility boundary. Unsupported model types have no framework reader fallback and raise a clear error. |
 | Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
@@ -112,10 +112,11 @@ its usual fold assumes the dense targets execute their module forwards.
   primitives from `gptqmodel/models/ports/runtime`: the model base, configs,
   cache classes, mask builders, attention registry, RoPE config helpers,
   output dataclasses, generation decode loop/config, and processor/tokenizer
-  bases. Remaining Transformers imports are compatibility seams (framework
-  continuous batching, the framework tokenizer base, framework
-  config/processor `isinstance` interoperability, and unsupported-model
-  probes), listed in
+  bases. Model configs, loaders, processors and tokenizers resolve through
+  package-owned registries; unsupported model types or processors fail with a
+  clear error rather than falling back to framework auto classes. The only
+  Transformers imports left are the scoped Accelerate isolation shim and the
+  construction guard, listed in
   [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md#shared-runtime-contracts)
   and pinned by `tests/test_transformers_dependency_inventory.py`. The guarded
   weight initializers live in
@@ -131,8 +132,10 @@ its usual fold assumes the dense targets execute their module forwards.
   `huggingface_hub`) or other libraries (Accelerate, torch, Triton),
   not even temporarily or scoped; this includes `AutoConfig`/`AutoModel`,
   quantizer registries and assigning onto (vendored) model classes at load
-  time. The sole exception is the model-global-state construction guard
-  (#5304, #5421): it wraps Transformers' `PreTrainedModel.get_init_context` /
+  time. The exceptions are the model-global-state construction guard
+  (#5304, #5421) and the scoped Accelerate isolation described in the
+  [weight-loader scope contract](weight-loader.md#accelerate-scope). The
+  construction guard wraps Transformers' `PreTrainedModel.get_init_context` /
   `_from_config` and the `modeling_utils.local_torch_dtype` /
   `modeling_utils.apply_patches` / `initialization.no_tie_weights` contexts so
   concurrent constructions cannot observe another thread's process-global
@@ -144,14 +147,15 @@ its usual fold assumes the dense targets execute their module forwards.
   Transformers is unsupported. `tests/test_transformers_unpatched.py` enforces
   it. Checkpoint `auto_map`,
   `trust_remote_code` and the safety bypass cannot replace a definition-owned
-  loader. Checkpoint Python for an unsupported model still needs both
-  `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`, and runs on
-  unmodified Transformers 5.26 without compatibility shims. See
+  loader. A checkpoint's configuration Python may still run when both
+  `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1` are set, but an
+  unsupported model type has no auto-model fallback and fails with a clear
+  error. See
   [implementation selection](trust-remote-code-isolation.md).
 - **Enforced.** `tests/test_model_port_policy.py` fails on a definition
   without a `LocalModelLoader`, a `transformers.models.*` import (or top-level
   model-family re-export such as `AutoConfig`) anywhere in `gptqmodel/` outside
-  its commented unsupported-model exceptions, dynamic class resolution on the
+  its tracked exceptions, dynamic class resolution on the
   `transformers` package (`getattr(transformers, <name>)`,
   `import_module("transformers.models...")`), or a stale pre-5.23 pattern in a
   port. Checkpoint-declared class names (tokenizer, processor and

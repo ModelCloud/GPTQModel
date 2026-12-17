@@ -1,8 +1,10 @@
 # Model implementation selection and checkpoint code
 
-GPT-QModel targets Transformers 5. Model definitions use native Transformers
-implementations or modeling code shipped inside `gptqmodel`. Checkpoint
-`auto_map` entries are untrusted data and cannot override a local port.
+GPT-QModel targets the Transformers 5.26 ABI. Every supported model definition
+loads through a package-owned `LocalModelLoader` whose config and modeling code
+live under `gptqmodel/models/ports`; unsupported model types raise a clear error
+instead of falling back to a Transformers auto class. Checkpoint `auto_map`
+entries are untrusted data and cannot override a local port.
 
 ## Selection policy
 
@@ -22,13 +24,9 @@ flowchart TD
     C -- yes --> D["LocalModelLoader.load_config: package config class"]
     D --> E["LocalModelLoader.from_config / from_pretrained: package model class"]
     C -- no --> F["resolve_trust_remote_code"]
-    F --> G{"Explicit trust requested?"}
-    G -- no --> I["trust_remote_code=False: native config and model"]
-    G -- yes --> H{"Native Transformers loader mapping?"}
-    H -- yes --> I["trust_remote_code=False: native config and model"]
-    H -- no --> J{"Explicit trust AND safety bypass?"}
-    J -- yes --> K["Checkpoint Python allowed"]
-    J -- no --> L["RemoteCodeSecurityError or unsupported native config"]
+    F --> G{"Explicit trust AND safety bypass?"}
+    G -- yes --> K["Checkpoint config Python allowed; model still needs a package port"]
+    G -- no --> L["RemoteCodeSecurityError or unsupported model-port error"]
     style L fill:#ffcdd2,stroke:#b71c1c
     style M fill:#ffcdd2,stroke:#b71c1c
 ```
@@ -48,7 +46,7 @@ families retain the ordinary security gate; neither checkpoint paths nor
 The existing security bypass is `GPTQ_BYPASS_SAFETY_CHECKS=1`. It is additional
 consent: it does not turn trust on. For a remote-only implementation, both that
 flag and the explicit API argument `trust_remote_code=True` are necessary.
-Local ports ignore both for model/config selection. Native implementations
+Local ports ignore both for model/config selection. Package-owned implementations
 continue to override remote trust. The package-owned Ling loader selects dense
 or MLA Bailing Hybrid layouts from `q_lora_rank`; checkpoint Python cannot
 replace either layout.
@@ -92,20 +90,20 @@ flowchart TD
     C --> D{"Definition owns local classes?"}
     D -- yes --> E["LocalModelLoader.load_config: same GGUF selection"]
     D -- no --> F["resolve_trust_remote_code: preserve gguf_file and subfolder"]
-    F --> G["AutoConfig.from_pretrained: same GGUF selection"]
-    F --> H["Unsupported selected metadata: permission gate or clear error"]
+    F --> G["Unsupported selected metadata: clear error; no AutoConfig fallback"]
+    F --> H["Checkpoint Python requires explicit trust and safety bypass"]
+    style G fill:#ffcdd2,stroke:#b71c1c
     style H fill:#ffcdd2,stroke:#b71c1c
 ```
 
 For a package-owned model, tokenizers never receive remote trust, including
 definitions that use an ordinary native tokenizer rather than declaring a
-custom package tokenizer. For other models, both explicit trust and the safety
-bypass are required. The in-tree tokenizer normalizes the selected tokenizer.
-Tokenizer construction also receives the policy-selected config as Transformers'
-`config` argument, alongside `model_config`, the shared tokenizer's normalization
-argument. This prevents AutoTokenizer from importing checkpoint `AutoConfig`
-while initializing a tokenizer for a local or native model, even when tokenizer
-trust and the bypass are both enabled.
+custom package tokenizer. Tokenizer resolution is package-owned: supported
+tokenizer classes are selected from the package registries and normalized by
+`Tokenicer`; a checkpoint tokenizer class the package does not own raises a
+clear error instead of falling back to `transformers.AutoTokenizer`. For
+remote-only tokenizers, both explicit trust and the safety bypass are
+required.
 
 ```mermaid
 flowchart TD
@@ -118,12 +116,12 @@ flowchart TD
     M --> N["Tokenicer.load: normalize selected tokenizer instance"]
     M --> O["Missing or malformed assets: propagate error; no auto fallback"]
     L -- no --> C["Tokenicer.load: model_config and config both receive selected config"]
-    C --> D["AutoTokenizer: reuse config; skip AutoConfig discovery"]
+    C --> D["Package tokenizer registry resolves declared class"]
     D --> E{"Tokenizer checkpoint Python requested?"}
-    E -- no --> F["Native tokenizer"]
+    E -- no --> F["Package-owned tokenizer"]
     E -- yes --> G{"Explicit trust AND safety bypass?"}
     G -- yes --> H["Checkpoint tokenizer allowed"]
-    G -- no --> I["Native fallback or rejection; no checkpoint Python"]
+    G -- no --> I["Rejection; no checkpoint Python"]
     style I fill:#ffcdd2,stroke:#b71c1c
     style O fill:#ffcdd2,stroke:#b71c1c
 ```
@@ -144,10 +142,8 @@ flowchart TD
     B -- yes --> D{"LocalModelLoader declares processor_class?"}
     D -- yes --> E["LocalModelLoader.load_processor: selected config, tokenizer and asset kwargs"]
     E --> F["Direct package processor; strip checkpoint code options"]
-    D -- no --> G["AutoProcessor.from_pretrained: resolved trust and same asset kwargs"]
-    G --> H["Native processor or explicitly permitted checkpoint code"]
-    G --> I["Unsupported processor: load error"]
-    style I fill:#ffcdd2,stroke:#b71c1c
+    D -- no --> G["Clear unsupported-processor error; no AutoProcessor fallback"]
+    style G fill:#ffcdd2,stroke:#b71c1c
 ```
 
 Other processor loads use the resolved model trust.
@@ -255,13 +251,13 @@ selection contract:
 | --- | --- | --- |
 | Remote-only implementation | Explicit trust alone allowed checkpoint Python (`gptqmodel/utils/hf.py:1011-1052`) | Explicit trust and the existing security bypass are both required |
 | Legacy Bailing Hybrid layout | A `q_lora_rank` marker kept remote trust (`gptqmodel/utils/hf.py:1024-1038`) | Package-owned config selects dense/MLA; checkpoint Python cannot override it |
-| Config selection | `AutoConfig.from_pretrained` selected checkpoint config classes (`gptqmodel/models/auto.py:643`, `gptqmodel/models/loader.py:1887,2440`) | Definition-owned config class first, then gated AutoConfig |
+| Config selection | `AutoConfig.from_pretrained` selected checkpoint config classes (`gptqmodel/models/auto.py:643`, `gptqmodel/models/loader.py:1887,2440`) | Definition-owned config class first; checkpoint config Python requires explicit trust and the safety bypass; unsupported model types raise instead of using AutoConfig or AutoModel fallback |
 | Missing legacy `model_type` | Only `payload.get("model_type")` could select package code (`9ebb28f07:gptqmodel/utils/hf.py:1030,1060`) | Explicit opt-in architecture metadata in the package; unique complete match or clear conflict error |
 | Re-save | Loaded config directly through AutoConfig (`gptqmodel/models/writer.py:2587`) | Uses the same local/native/security policy |
 | Remote pre-load hooks | Could import checkpoint modules on a native load (`gptqmodel/models/loader.py:917-933`) | Declared remote hooks require resolved trust and the bypass |
 | Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_hf_tokenizer` supplies the selected config through the in-tree tokenizer API |
 | Processor selection | Always entered `AutoProcessor.from_pretrained` (`464cfb05f:gptqmodel/models/base.py:1071`) | Optional definition-owned processor class receives selected config/tokenizer directly |
-| Processor asset selection | Lost subfolder/revision/cache options at wrapper construction (`8f472e139:gptqmodel/models/base.py:1080-1090`) | All four dense/quantized wrapper construction paths pass filtered HF selection kwargs to the automatic processor loader |
+| Processor asset selection | Lost subfolder/revision/cache options at wrapper construction (`8f472e139:gptqmodel/models/base.py:1080-1090`) | All four dense/quantized wrapper construction paths pass filtered selection kwargs to the definition-owned processor loader |
 | `auto_map` import at load | `prepare_remote_model_init_compat()` called `get_class_from_dynamic_module()` with no trust argument (`gptqmodel/utils/hf.py:1900-1923`) | Returns before the import unless `trust_remote_code=True` (`gptqmodel/utils/hf.py:1902`) |
 | Load call sites | `loader.py:1789` / `1801` and `1307` / `1313` did not pass the flag | Both pass `trust_remote_code=trust_remote_code` (`gptqmodel/models/loader.py:1313`, `1803`) |
 | `auto_map` compat patches | Enabled whenever `auto_map` existed (`gptqmodel/utils/hf.py:1729-1735`) | Enabled only for `trust_remote_code=True` (`gptqmodel/utils/hf.py:1723`) |

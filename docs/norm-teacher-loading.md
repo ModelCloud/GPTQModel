@@ -22,7 +22,7 @@ gate. Even native teacher families could be replaced when trust was true.
 | Mechanism | Before | Now |
 | --- | --- | --- |
 | Teacher configuration | Implicit HF discovery | `load_model_config` selects package-owned/native config |
-| Teacher implementation | Always `AutoModelForCausalLM` | Teacher's `LocalModelLoader`, otherwise HF auto class |
+| Teacher implementation | Always `AutoModelForCausalLM` | Teacher's package-owned `LocalModelLoader`; unsupported types raise |
 | Native/package-owned trust | Raw student flag | `resolve_trust_remote_code` overrides to false |
 | Unsupported checkpoint Python | HF trust flag alone | Explicit stored trust **and** existing safety bypass |
 | Model load config | Read again implicitly | Selected config supplied explicitly |
@@ -40,9 +40,8 @@ flowchart TD
     D -->|invalid or ambiguous config| X
     D --> E["local_model_loader_for_config(selected config)"]
     E -->|package-owned| L["LocalModelLoader.from_pretrained"]
-    E -->|no local binding| N["AutoModelForCausalLM.from_pretrained"]
+    E -->|no local binding| X["Raise unsupported model port error"]
     L --> P["Load on CPU with selected config and student dtype"]
-    N --> P
     P -->|missing or invalid payload| X
     P --> Q{"Combined with embedding quantization?"}
     Q -->|yes| R["Requantize embeddings after checkpoint load"]
@@ -58,10 +57,12 @@ flowchart TD
 
 For package-owned and exact native teachers, checkpoint Python never overrides
 the selected implementation, including when both consent flags are present.
-For unsupported remote teachers, `GPTQ_BYPASS_SAFETY_CHECKS=1` is necessary but
-not sufficient: the existing explicit `trust_remote_code` policy must also be
-true. Neither permission is inherited from the teacher's `auto_map`. There is
-no new environment switch or implicit student-family fallback.
+For unsupported remote teachers, checkpoint configuration Python may run only
+when `GPTQ_BYPASS_SAFETY_CHECKS=1` is set and the existing explicit
+`trust_remote_code` policy is true. Neither permission is inherited from the
+teacher's `auto_map`. The model itself still requires a package-owned model
+port: there is no `AutoModelForCausalLM` fallback and no implicit
+student-family fallback.
 
 ## Combined embedding and norm updates
 
