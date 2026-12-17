@@ -10,12 +10,12 @@ import pytest
 import torch
 from safetensors import safe_open
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
 
@@ -29,7 +29,7 @@ def _tokenizer():
         models.WordLevel(vocab={word: i for i, word in enumerate(words)}, unk_token="[UNK]")
     )
     inner.pre_tokenizer = pre_tokenizers.Whitespace()
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=inner,
         unk_token="[UNK]",
         pad_token="[PAD]",

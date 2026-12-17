@@ -18,8 +18,8 @@ from tests.test_standalone_llama import convert_sharded
 @pytest.fixture(scope="module", params=["prefix", "interspersed"])
 def checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
 
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from tests.test_hymba_local_port import tiny_model
 
     root = tmp_path_factory.mktemp("hymba")
@@ -45,7 +45,7 @@ def checkpoint(request, tmp_path_factory):
     ).half()
     dense = root / "dense"
     model.save_pretrained(dense, max_shard_size="4KB")
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(37)}, unk_token="0")),
         unk_token="0", pad_token="0", bos_token="1",
     ).save_pretrained(dense)

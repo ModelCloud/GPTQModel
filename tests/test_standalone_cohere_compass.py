@@ -14,10 +14,10 @@ from tests.test_standalone_llama import _worker, assert_greedy_decoding
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2", "calibrate_gptq_v2"], ids=["awq", "gptq-v2", "calibrated"])
 def cohere_compass_checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel.models.ports.native.cohere_compass.configuration_cohere_compass import CohereCompassTextConfig
     from gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass import CohereCompassForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     root = tmp_path_factory.mktemp("cohere_compass")
     dense, packed = root / "dense", root / "packed"
@@ -57,7 +57,7 @@ def cohere_compass_checkpoint(request, tmp_path_factory):
                 parameter.uniform_(-0.04, 0.04)
         model.save_pretrained(dense, max_shard_size="40KB")
     vocab = {str(i): i for i in range(config.vocab_size)}
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),
         unk_token="0",
         pad_token="0",

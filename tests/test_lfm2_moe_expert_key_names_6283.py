@@ -26,12 +26,12 @@ import torch
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.definitions.lfm2_moe import LFM2MoeQModel
 from gptqmodel.models.ports.native.lfm2_moe.configuration_lfm2_moe import Lfm2MoeConfig
 from gptqmodel.models.ports.native.lfm2_moe.modeling_lfm2_moe import Lfm2MoeForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT
 
 
@@ -123,7 +123,7 @@ def quantized_lfm2_moe(tmp_path_factory):
     native.mkdir()
     torch.manual_seed(6283)
     Lfm2MoeForCausalLM(_tiny_config()).eval().save_pretrained(native)
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             WordLevel({f"tok{i}": i for i in range(99)}, unk_token="tok3")
         ),
