@@ -1222,6 +1222,7 @@ def _save_module_replacement_safetensors(
     *,
     save_dir: str,
     metadata: Dict[str, str],
+    lm_head_name: Optional[str] = None,
 ) -> tuple[List[str], Dict[str, str], int, List[str]]:
     """Rewrite only checkpoint shards containing replaced modules."""
     if checkpoint_source is None or not hasattr(checkpoint_source, "weight_map") or not hasattr(checkpoint_source, "root"):
@@ -1233,7 +1234,9 @@ def _save_module_replacement_safetensors(
     config = getattr(model, "config", None)
     # The loaded model's snapshot already resolved tying from the decoder config
     # and the checkpoint (#4799); the config.json flag is only a fallback.
-    resolved_tie = lm_head_is_tied(model)
+    input_prefix = _module_name(model, model.get_input_embeddings()) if hasattr(model, "get_input_embeddings") else None
+    output_prefix = _module_name(model, model.get_output_embeddings()) if hasattr(model, "get_output_embeddings") else None
+    resolved_tie = lm_head_is_tied(model, lm_head_name or output_prefix or "lm_head")
     tie_word_embeddings = word_embeddings_tied(config)
     if resolved_tie is not None:
         tie_word_embeddings = resolved_tie
@@ -1245,8 +1248,6 @@ def _save_module_replacement_safetensors(
                     tie_word_embeddings = bool(json.load(handle).get("tie_word_embeddings", False))
             except (OSError, TypeError, ValueError):
                 pass
-    input_prefix = _module_name(model, model.get_input_embeddings()) if hasattr(model, "get_input_embeddings") else None
-    output_prefix = _module_name(model, model.get_output_embeddings()) if hasattr(model, "get_output_embeddings") else None
 
     # Untying happens before endpoint quantization. If only the input endpoint
     # was requested, the cloned output head must still be serialized because
@@ -2516,6 +2517,7 @@ def ModelWriter(cls):
             prefixes,
             save_dir=save_dir,
             metadata=metadata,
+            lm_head_name=self.lm_head,
         )
         _copy_missing_checkpoint_files(
             source_root, save_dir, include_python=preserve_remote_code,
@@ -2577,7 +2579,7 @@ def ModelWriter(cls):
             # distinct head (#4799). A packed head cannot be tied to the input
             # embedding, and the loader resolves that pair as untied, so
             # recording `true` would make the saved checkpoint unloadable.
-            resolved_tie = lm_head_is_tied(self.model)
+            resolved_tie = lm_head_is_tied(self.model, self.lm_head)
             if resolved_tie is not None:
                 tie_word_embeddings = resolved_tie
             if isinstance(output_head, BaseQuantLinear):
@@ -2697,7 +2699,7 @@ def ModelWriter(cls):
         # embedding, and the loader resolves that pair as untied, so persist
         # the resolved decision or the saved checkpoint cannot be reloaded
         # (#4799, #9666).
-        resolved_tie = lm_head_is_tied(self.model)
+        resolved_tie = lm_head_is_tied(self.model, self.lm_head)
         if resolved_tie is not None:
             config.tie_word_embeddings = resolved_tie
         output_embeddings = self.get_output_embeddings() if callable(
