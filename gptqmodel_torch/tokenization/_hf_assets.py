@@ -10,7 +10,7 @@ from tokenizers import AddedToken
 
 
 def _configure_sentencepiece_backend(extractor, options):
-    from ._framework import SpmConverter
+    from gptqmodel.models.ports.runtime.tokenization_converters import SpmConverter
 
     vocab = options.pop("vocab", None)
     options.pop("merges", None)
@@ -42,7 +42,11 @@ def _configure_sentencepiece_backend(extractor, options):
 
 
 def _sentencepiece(cls, filename, options):
-    from ._framework import SLOW_TO_FAST_CONVERTERS, SentencePieceExtractor
+    from gptqmodel.models.ports.runtime.tokenization_converters import (
+        SLOW_TO_FAST_CONVERTERS,
+        SentencePieceExtractor,
+    )
+
     from .engines.sentencepiece_model_pb2 import ModelProto
 
     extractor = SentencePieceExtractor.__new__(SentencePieceExtractor)
@@ -62,7 +66,8 @@ def _sentencepiece(cls, filename, options):
 
 
 def _rank_file(cls, filename, options):
-    from ._framework import TikTokenConverter
+    from gptqmodel.models.ports.runtime.tokenization_converters import TikTokenConverter
+
     from .engines.tiktoken import load_tiktoken_bpe
 
     ranks = load_tiktoken_bpe(filename)

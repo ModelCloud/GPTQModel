@@ -10,7 +10,6 @@ from gptqmodel_torch.tokenization import _framework
 
 
 def test_framework_seam_preserves_framework_identities():
-    from transformers import PreTrainedTokenizerBase
     from transformers.tokenization_utils_tokenizers import TokenizersBackend as FrameworkTokenizersBackend
 
     from gptqmodel.models.ports.runtime import PreTrainedTokenizerBase as PackagePreTrainedTokenizerBase
@@ -19,11 +18,11 @@ def test_framework_seam_preserves_framework_identities():
     from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
     assert _framework.PreTrainedTokenizerBase is PackagePreTrainedTokenizerBase
-    assert _framework.FrameworkPreTrainedTokenizerBase is PreTrainedTokenizerBase
     assert _framework.PythonBackend is PackagePythonBackend
     assert issubclass(_framework.PythonBackend, _framework.PreTrainedTokenizerBase)
     assert _framework.TokenizersBackend is TokenizersBackend
     assert _framework.TokenizersBackend is not FrameworkTokenizersBackend
+    assert not hasattr(_framework, "FrameworkPreTrainedTokenizerBase")
     assert tokenizer_class_from_name("PreTrainedTokenizerFast") is TokenizersBackend
     assert tokenizer_class_from_name("TokenizersBackend") is TokenizersBackend
     assert tokenizer_class_from_name("BloomTokenizer") is TokenizersBackend
@@ -37,6 +36,16 @@ def test_framework_seam_routes_auto_classes_through_package():
 
     assert _framework.AutoTokenizer is not FrameworkAutoTokenizer
     assert _framework.AutoConfig is PackageAutoConfig
+
+
+def test_framework_seam_routes_converters_through_package():
+    from gptqmodel.models.ports.runtime import tokenization_converters
+
+    assert _framework.SLOW_TO_FAST_CONVERTERS is tokenization_converters.SLOW_TO_FAST_CONVERTERS
+    assert _framework.SentencePieceExtractor is tokenization_converters.SentencePieceExtractor
+    assert _framework.SpmConverter is tokenization_converters.SpmConverter
+    assert _framework.TikTokenConverter is tokenization_converters.TikTokenConverter
+    assert not hasattr(_framework, "FrameworkPreTrainedTokenizerBase")
 
 
 def test_owned_tokenizer_registry_matches_framework():
