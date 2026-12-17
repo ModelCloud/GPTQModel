@@ -116,7 +116,7 @@ def test_definition_owns_native_layer_path_and_latent_norms():
     assert KimiK25QModel.extract_layers_node() == ["model.language_model.layers"]
     blocks = KimiK25QModel.build_layer_modules(KimiK25QModel.module_tree, include_capture_only=True)
     excluded = {name for block in blocks for name in block if ":!" in name}
-    assert {"self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "mlp.gate:!"} <= excluded
+    assert {"self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "mlp.router:!"} <= excluded
 
 
 def save_processor(path):
@@ -526,9 +526,11 @@ def test_native_ragged_video_pooling_matches_independent_clip_forwards(tail_fram
     from gptqmodel.models.ports.kimi_k25.native import Kimi_K25VisionModel as PackagedVision
 
     torch.manual_seed(109)
-    config = tiny_config().vision_config
-    reference = NativeVision(config).eval()
-    model = PackagedVision(config).eval()
+    # The port config uses the package runtime base, so build the oracle config separately.
+    port_config = tiny_config().vision_config
+    oracle_vision_config = oracle_config().vision_config
+    reference = NativeVision(oracle_vision_config).eval()
+    model = PackagedVision(port_config).eval()
     model.load_state_dict(runtime_state(model, reference.state_dict()), strict=True)
     pixels = torch.randn((4 + tail_frames) * 4, 3, 2, 2)
     grid = torch.tensor([[4, 2, 2], [tail_frames, 2, 2]])
