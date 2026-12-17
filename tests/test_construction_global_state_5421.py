@@ -52,7 +52,7 @@ def _tiny_config() -> Qwen2Config:
 
 
 def _is_tied(model) -> bool:
-    return model.lm_head.weight.data_ptr() == model.model.embed_tokens.weight.data_ptr()
+    return model.lm_head.weight.data_ptr() == model.get_input_embeddings().weight.data_ptr()
 
 
 def _wait_alive(thread: threading.Thread, seconds: float) -> bool:
@@ -338,6 +338,9 @@ def test_norm_teacher_load_takes_the_model_load_lock(monkeypatch):
 
         def get_input_embeddings(self):
             return self.model.get_input_embeddings()
+
+        def _tokenize_auto_calibration_text(self, calibration):
+            return calibration
 
         def prepare_dataset(self, **_kwargs):
             return []

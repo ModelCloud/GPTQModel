@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 
+from gptqmodel.models.ports.runtime import PreTrainedModel
 from gptqmodel.utils.structure import restore_init_owned_rotary_buffers
 
 
@@ -57,7 +57,7 @@ class _LegacyRemoteModel(nn.Module):
 
 
 class _DefaultInitModel(_LegacyRemoteModel):
-    """Native-style model: transformers' default ``_init_weights`` owns rotary."""
+    """Native-style model: the package default ``_init_weights`` owns rotary."""
 
     _init_weights = PreTrainedModel._init_weights
 
