@@ -10,8 +10,6 @@ tokenizer classes without importing the framework's auto tokenizer module.
 
 from __future__ import annotations
 
-from importlib import import_module
-
 
 def _canonical_tokenizer_name(name: str) -> str:
     if name in {"BloomTokenizer", "BloomTokenizerFast"}:
@@ -42,25 +40,12 @@ def package_tokenizer_class_from_name(name: str):
     return None
 
 
-def _framework_tokenizer_class(name: str):
-    """Resolve a tokenizer class exported by the framework package, if any."""
-    try:
-        transformers = import_module("transformers")
-    except ImportError:
-        return None
-    value = getattr(transformers, name, None)
-    return value if isinstance(value, type) else None
-
-
 def tokenizer_class_from_name(class_name: str):
     """Return the tokenizer class named ``class_name``, or ``None`` when absent."""
     if not isinstance(class_name, str) or not class_name:
         return None
     lookup_name = _canonical_tokenizer_name(class_name)
     tokenizer_class = package_tokenizer_class_from_name(lookup_name)
-    if tokenizer_class is not None:
-        return tokenizer_class
-    tokenizer_class = _framework_tokenizer_class(lookup_name)
     if tokenizer_class is not None:
         return tokenizer_class
     if lookup_name.endswith("Fast"):
