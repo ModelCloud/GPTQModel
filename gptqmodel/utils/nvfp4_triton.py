@@ -307,11 +307,15 @@ if TRITON_AVAILABLE:
         acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
         FP16: tl.constexpr = a_ptr.dtype.element_ty == tl.float16
         BF16: tl.constexpr = a_ptr.dtype.element_ty == tl.bfloat16
-        # Exponents whose decoded weights leave the activation dtype's exact
-        # finite range take the FP64 fallback below.
+        # These scale ranges keep every finite E4M3 value exact in the dot
+        # operand dtype. The upper bound also excludes the NaN byte 255.
+        MIN_SCALE: tl.constexpr = 3 if BF16 else 0
         offs_ks_scan = tl.arange(0, SCAN_K)
-        min_exponent = tl.full((1,), 255, tl.int32)
-        max_exponent = tl.zeros((1,), tl.int32)
+        if FP16:
+            min_scale = tl.full((1,), 255, tl.int32)
+            max_scale = tl.zeros((1,), tl.int32)
+        else:
+            invalid_scale = tl.full((BLOCK_N, SCAN_K), False, tl.int1)
         for block in range(0, tl.cdiv(K, 32 * SCAN_K)):
             s_mask = n_mask[:, None] & (block * SCAN_K + offs_ks_scan < K // 32)[None, :]
             exponents = tl.load(
@@ -321,35 +325,18 @@ if TRITON_AVAILABLE:
                 + offs_ks_scan[None, :],
                 mask=s_mask,
                 other=127,
-            ).to(tl.int32)
-            if FP16:
-                min_exponent = tl.minimum(min_exponent, tl.min(exponents))
-            elif BF16:
-                min_exponent = tl.minimum(min_exponent, tl.min(exponents))
-            max_exponent = tl.maximum(max_exponent, tl.max(exponents))
-
-        min_exponent = tl.min(min_exponent)
-        max_exponent = tl.max(max_exponent)
-        if FP16:
-            # These exponents keep the entire finite E4M3 range, 2**-9
-            # through 448, exact in FP16. Byte 255 encodes a NaN.
-            needs_wide = (min_exponent < 112) | (max_exponent > 134)
-        elif BF16:
-            # Byte 3 is the first exponent whose smallest E4M3 value stays
-            # a BF16 subnormal, and byte 246 is the last finite one.
-            needs_wide = (min_exponent < 3) | (max_exponent > 246)
-        else:
-            # FP32 keeps every finite E4M3 value at low exponents; bytes
-            # above 246 overflow before the dot product.
-            needs_wide = max_exponent > 246
-
-        if needs_wide:
-            _mxfp8_wide_store(
-                a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
-                stride_am, stride_bn, stride_bsn, stride_cm,
-                HAS_BIAS, BLOCK_M, BLOCK_N, WIDE_N,
             )
+            if FP16:
+                min_scale = tl.minimum(min_scale, tl.min(exponents.to(tl.int32)))
+                max_scale = tl.maximum(max_scale, tl.max(exponents.to(tl.int32)))
+            else:
+                invalid_scale |= (exponents < MIN_SCALE) | (exponents > 246)
+        if FP16:
+            needs_wide = (tl.min(min_scale) < 112) | (tl.max(max_scale) > 134)
         else:
+            needs_wide = tl.max(tl.max(invalid_scale.to(tl.int32), 1), 0) != 0
+
+        if not needs_wide:
             for block in range(0, tl.cdiv(K, BLOCK_K)):
                 a_mask = m_mask[:, None] & (block * BLOCK_K + offs_ka < K)[None, :]
                 s_mask = n_mask[:, None] & (block * (BLOCK_K // 32) + offs_ks < K // 32)[None, :]
@@ -369,9 +356,22 @@ if TRITON_AVAILABLE:
             if HAS_BIAS:
                 bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
                 acc = acc + bias[None, :]
-            output = acc.to(c_ptr.dtype.element_ty)
-            c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-            tl.store(c_ptrs, output, mask=m_mask[:, None] & n_mask[None, :])
+            output_mask = m_mask[:, None] & n_mask[None, :]
+            if not FP16:
+                # Even exactly decoded weights can overflow the FP32 dot.
+                # Retry before output rounding so later terms or bias can cancel it.
+                invalid = ~(tl.abs(acc) <= 3.4028234663852886e38) & output_mask
+                needs_wide = tl.max(tl.max(invalid.to(tl.int32), 1), 0) != 0
+            if not needs_wide:
+                c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
+                tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=output_mask)
+
+        if needs_wide:
+            _mxfp8_wide_store(
+                a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
+                stride_am, stride_bn, stride_bsn, stride_cm,
+                HAS_BIAS, BLOCK_M, BLOCK_N, WIDE_N,
+            )
 
 
 

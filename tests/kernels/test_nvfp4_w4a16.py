@@ -432,6 +432,38 @@ def test_mxfp8_wide_fallback_matches_fp64_oracle_with_bias(block_n):
 
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("rows", [1, 33])
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_mxfp8_retries_fp32_overflow_with_representable_weights(dtype, rows, with_bias):
+    device = torch.device("cuda", torch.cuda.current_device())
+    size_k = 256
+    # The first channel's weights are exact at byte 246. The second channel
+    # is a finite, non-overflowing control in the same tile.
+    weight = torch.full((2, size_k), 0x7E, dtype=torch.uint8, device=device).view(torch.float8_e4m3fn)
+    scales = torch.tensor([[246], [127]], dtype=torch.uint8, device=device).expand(-1, size_k // MXFP8_GROUP)
+    x = torch.zeros((rows, size_k), dtype=dtype, device=device)
+    bias = None
+    if with_bias:
+        x[:, 0] = 1.25
+        bias = torch.tensor([-2.0**127, 0.5], dtype=dtype, device=device)
+    else:
+        x[:, 0] = 2.0
+        x[:, size_k // 2] = -2.0
+        x[:, -1] = 0.25
+
+    dense = (448.0 * torch.exp2(scales.double() - 127)).repeat_interleave(MXFP8_GROUP, dim=1)
+    expected = x.double() @ dense.T
+    if bias is not None:
+        expected += bias.double()
+
+    actual = mxfp8_w8a16_linear(x, weight, scales, bias=bias, block_k=64)
+    assert torch.isfinite(expected).all()
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected.to(dtype), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 @pytest.mark.parametrize(
     ("dtype", "left_byte", "right_byte", "left_x", "right_x"),
     [
