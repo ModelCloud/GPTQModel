@@ -34,7 +34,7 @@ from torch import nn
 from gptqmodel import CalibrationConfig
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
-    _awq_symmetric_bounds_are_safe,
+    _awq_symmetric_bound_flags,
     _awq_symmetric_code_bound,
 )
 from gptqmodel.quantization.config import FORMAT, AWQConfig
@@ -122,29 +122,19 @@ def test_safe_predicate_accepts_ordinary_and_rejects_overflowing_weights():
         ]
     )
     ordinary = torch.randn(OUT_FEATURES, IN_FEATURES, dtype=torch.float16) * 0.02
-    assert _awq_symmetric_bounds_are_safe(
-        ordinary, candidates, torch.float16
-    )
 
     # 65504 / 7 rounds to 9360 in FP16 and 7 * 9360 overflows to inf.
     overflow = torch.full(
         (OUT_FEATURES, IN_FEATURES), 65504.0, dtype=torch.float16
     )
-    assert not _awq_symmetric_bounds_are_safe(
-        overflow, candidates, torch.float16
-    )
-
     non_finite = ordinary.clone()
     non_finite[0, 0] = float("inf")
-    assert not _awq_symmetric_bounds_are_safe(
-        non_finite, candidates, torch.float16
-    )
-    assert not _awq_symmetric_bounds_are_safe(
-        ordinary, torch.full_like(candidates, float("nan")), torch.float16
-    )
-    assert not _awq_symmetric_bounds_are_safe(
-        ordinary.new_empty((0, IN_FEATURES)), candidates, torch.float16
-    )
+    empty = ordinary.new_empty((0, IN_FEATURES))
+    entries = [(weight, torch.float16) for weight in (ordinary, overflow, non_finite, empty)]
+    assert _awq_symmetric_bound_flags(entries, candidates) == [True, False, False, False]
+    assert _awq_symmetric_bound_flags(
+        [(ordinary, torch.float16)], torch.full_like(candidates, float("nan"))
+    ) == [False]
 
 
 def test_skipping_guards_is_exact_on_a_safe_group():
@@ -157,7 +147,7 @@ def test_skipping_guards_is_exact_on_a_safe_group():
     assert torch.equal(fast, guarded)
 
     candidates = torch.stack([torch.full((IN_FEATURES,), 1.0)])
-    assert _awq_symmetric_bounds_are_safe(weight, candidates, torch.float16)
+    assert _awq_symmetric_bound_flags([(weight, torch.float16)], candidates) == [True]
 
 
 def test_skipping_guards_changes_an_overflowing_group():
@@ -173,7 +163,7 @@ def test_skipping_guards_changes_an_overflowing_group():
     assert torch.isfinite(guarded).all()
     assert not torch.equal(fast, guarded)
     candidates = torch.stack([torch.ones(IN_FEATURES)])
-    assert not _awq_symmetric_bounds_are_safe(weight, candidates, torch.float16)
+    assert _awq_symmetric_bound_flags([(weight, torch.float16)], candidates) == [False]
 
 
 def _fixture(seed):

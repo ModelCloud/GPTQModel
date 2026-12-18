@@ -2084,8 +2084,9 @@ def test_awq_best_scale_reads_loss_scalar_once(device, chunked, linear_count):
     assert recorder.scalar_reads == 1
 
 
+@pytest.mark.parametrize("at_margin", [False, True], ids=["overflow", "rounded-margin"])
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
-def test_awq_best_scale_classifies_each_linear_for_guard_skip(device):
+def test_awq_best_scale_classifies_each_linear_for_guard_skip(device, at_margin):
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA is not available for this test run.")
 
@@ -2098,10 +2099,14 @@ def test_awq_best_scale_classifies_each_linear_for_guard_skip(device):
         device=device,
         dtype=torch.float32,
     )
-    safe_linear, overflowing_linear = module.layers
+    safe_linear, guarded_linear = module.layers
+    limit = float(torch.finfo(torch.float16).max) * 0.99
+    rounded_limit = torch.tensor(limit, dtype=torch.float32)
+    below_limit = torch.nextafter(rounded_limit, torch.zeros_like(rounded_limit))
+    assert float(below_limit) < limit < float(rounded_limit)
     with torch.no_grad():
-        safe_linear.weight.fill_(0.01)
-        overflowing_linear.weight.fill_(1.0e6)
+        safe_linear.weight.fill_(float(below_limit) if at_margin else 0.01)
+        guarded_linear.weight.fill_(float(rounded_limit) if at_margin else 1.0e6)
     for linear in module.layers:
         linear.weight.requires_grad_(False)
 
@@ -2109,6 +2114,12 @@ def test_awq_best_scale_classifies_each_linear_for_guard_skip(device):
     fp16_output = module(x).detach().clone()
     w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
+
+    if at_margin:
+        # Uniform statistics give unit candidates, isolating the comparison
+        # from scaling and keeping each bound one representable step apart.
+        w_mean.fill_(1.0)
+        x_mean.fill_(1.0)
 
     skip_flags = {}
     original = processor._pseudo_quantize_tensor_into
@@ -2136,7 +2147,7 @@ def test_awq_best_scale_classifies_each_linear_for_guard_skip(device):
         del processor._pseudo_quantize_tensor_into
 
     assert skip_flags[id(safe_linear.weight)] == {True}
-    assert skip_flags[id(overflowing_linear.weight)] == {False}
+    assert skip_flags[id(guarded_linear.weight)] == {False}
 
 
 @parameterized.expand([

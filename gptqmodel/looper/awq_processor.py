@@ -813,81 +813,17 @@ def _awq_repair_symmetric_scale(
     )
 
 
-def _awq_symmetric_bounds_safe_from_column_max(
-    column_max: torch.Tensor,
-    candidate_abs: torch.Tensor,
-    decode_dtype: torch.dtype,
-    *,
-    margin: float = 0.99,
-) -> torch.Tensor:
-    limit = float(torch.finfo(decode_dtype).max) * margin
-    scaled_max = (column_max.unsqueeze(0) * candidate_abs).amax()
-    return torch.isfinite(scaled_max) & (scaled_max <= limit)
-
-
-def _awq_symmetric_bounds_safe_tensor(
-    master: torch.Tensor,
-    candidate_abs: torch.Tensor,
-    decode_dtype: torch.dtype,
-    *,
-    margin: float = 0.99,
-) -> torch.Tensor:
-    """Device-side flag for whether every candidate stays inside ``decode_dtype``.
-
-    The symmetric staging guard repairs a scale whose top code overflows the
-    checkpoint decode dtype and then clamps the codes to the largest one that
-    still decodes. A group whose largest scaled weight stays below the dtype's
-    finite maximum can do neither, so the two per-candidate passes are pure
-    overhead there.
-
-    ``|W_ij * s_j|`` peaks at ``max_i |W_ij| * |s_j|``, so one per-input-column
-    reduction of the master gives the exact scaled maximum for every candidate
-    without another pass over the weight matrix. The ``margin`` absorbs the
-    one-ulp rounding between the source-dtype product and the decode-dtype
-    store; it is far larger than a single ulp and far below the overflow point.
-
-    The result stays on ``master``'s device so callers can classify several
-    groups before paying for one host copy.
-    """
-
-    if not master.numel() or not candidate_abs.numel():
-        return torch.zeros((), dtype=torch.bool, device=master.device)
-    column_max = master.detach().abs().amax(dim=0)
-    return _awq_symmetric_bounds_safe_from_column_max(
-        column_max,
-        candidate_abs.to(device=column_max.device),
-        decode_dtype,
-        margin=margin,
-    )
-
-
-def _awq_symmetric_bounds_are_safe(
-    master: torch.Tensor,
-    candidate_abs: torch.Tensor,
-    decode_dtype: torch.dtype,
-    *,
-    margin: float = 0.99,
-) -> bool:
-    """Whether every candidate keeps its top code inside ``decode_dtype``."""
-
-    return bool(
-        _awq_symmetric_bounds_safe_tensor(
-            master, candidate_abs, decode_dtype, margin=margin
-        )
-    )
-
-
 def _awq_symmetric_bound_flags(
     entries: List[Optional[Tuple[torch.Tensor, torch.dtype]]],
     candidate_abs: Optional[torch.Tensor],
     *,
     margin: float = 0.99,
 ) -> List[bool]:
-    """Classify every linear without a per-linear host synchronization.
+    """Check whether every candidate keeps each linear inside its decode dtype.
 
-    Reductions stay on each master's device. The resulting flags are copied to
-    the host once per device, so a scaling group with several linears pays one
-    small host copy instead of one scalar read per linear.
+    A scaled column maximum well inside the decode range guarantees that the
+    symmetric staging guards have nothing to repair. The margin absorbs
+    rounding in the staged product and scale store.
     """
 
     flags = [False] * len(entries)
@@ -903,28 +839,23 @@ def _awq_symmetric_bound_flags(
         master, decode_dtype = entry
         if not master.numel():
             continue
-        column_max = master.detach().abs().amax(dim=0)
-        pending_by_device.setdefault(column_max.device, []).append(
-            (index, column_max, decode_dtype)
+        pending_by_device.setdefault(master.device, []).append(
+            (index, master, decode_dtype)
         )
 
     for device, pending in pending_by_device.items():
         candidates = candidate_abs.to(device=device)
-        device_flags = []
-        indices = []
-        for index, column_max, decode_dtype in pending:
-            device_flags.append(
-                _awq_symmetric_bounds_safe_from_column_max(
-                    column_max,
-                    candidates,
-                    decode_dtype,
-                    margin=margin,
-                )
-            )
-            indices.append(index)
-        # One small host copy per device, not one scalar read per linear.
-        for index, safe in zip(indices, torch.stack(device_flags).cpu().tolist()):
-            flags[index] = bool(safe)
+        scaled_maxima = []
+        for _, master, _ in pending:
+            column_max = master.detach().abs().amax(dim=0)
+            scaled_maxima.append((column_max.unsqueeze(0) * candidates).amax())
+
+        # Transfer one vector per device and compare in Python float precision.
+        # A tensor comparison can round the limit up to the product's dtype.
+        host_maxima = torch.stack(scaled_maxima).cpu().tolist()
+        for (index, _, decode_dtype), scaled_max in zip(pending, host_maxima, strict=True):
+            limit = float(torch.finfo(decode_dtype).max) * margin
+            flags[index] = math.isfinite(scaled_max) and scaled_max <= limit
     return flags
 
 
