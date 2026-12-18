@@ -2163,11 +2163,15 @@ class TorchQuantEmbeddings(TorchLinear):
     # writes only those rows; whole-table decode writes and rereads the complete
     # unquantized table. Both crossover points below are measured, not guessed.
     #
-    # 1. Table size. A small table is cheaper to decode whole: the fixed launch
-    #    cost of the row gather dominates. Measured FP16 single-token decode on
-    #    an independent NVIDIA and an AMD ROCm host: full-table decode is 2.5x
-    #    faster at a 32 MiB table (68.5 us vs 27.5 us), the paths cross at
-    #    64 MiB (70.4 vs 89.3 us), and row decode is 2.7x faster at 128 MiB.
+    # 1. Table size. For continuous layouts a small table is cheaper to decode
+    #    whole: the fixed launch cost of the row gather dominates. Measured FP16
+    #    single-token decode on an independent NVIDIA and an AMD ROCm host:
+    #    full-table decode is 2.5x faster at a 32 MiB table (68.5 us vs
+    #    27.5 us), the paths cross at 64 MiB (70.4 vs 89.3 us), and row decode
+    #    is 2.7x faster at 128 MiB. Planar layouts are exempt: whole-table
+    #    planar decode materializes the full int32 code table and dense table
+    #    (339 MiB transient for a 48 MiB table), while row decode reads only
+    #    the requested words (~0.03 MiB) and is faster above a few MiB.
     # 2. Query width. Every extra token adds gather + scratch traffic
     #    proportional to its rows, while whole-table decode is constant. The
     #    measured crossover is relative to the vocabulary, not an absolute
@@ -2402,13 +2406,17 @@ class TorchQuantEmbeddings(TorchLinear):
         """Cheap gate for row decode; CPU and accelerator policies differ.
 
         The accelerator gate amortizes kernel-launch cost with a measured
-        table-size minimum and keeps row decode to queries small relative to
-        the vocabulary. It is not an absolute token cap: the measured
-        full-table crossover scales with the vocabulary size. CPU gathers only
-        the queried rows, so it uses row decode whenever the query is no wider
-        than the table; whole-table decode is reserved for queries with more
-        lookups than vocabulary rows, where it decodes each row once instead
-        of repeatedly (#5772).
+        table-size minimum for continuous layouts and keeps row decode to
+        queries small relative to the vocabulary. Planar layouts skip the
+        table-size minimum because whole-table planar decode materializes the
+        full int32 code table and dense table, while row decode reads only the
+        requested packed words and keeps transient scratch bounded. The query
+        gate is not an absolute token cap: the measured full-table crossover
+        scales with the vocabulary size. CPU gathers only the queried rows, so
+        it uses row decode whenever the query is no wider than the table;
+        whole-table decode is reserved for queries with more lookups than
+        vocabulary rows, where it decodes each row once instead of repeatedly
+        (#5772).
         """
         if self.training or self.qweight is None:
             return False
@@ -2418,11 +2426,15 @@ class TorchQuantEmbeddings(TorchLinear):
             return False
         if self.qweight.device.type == "cpu":
             return input_ids.numel() <= self.in_features
+        if (
+            not self.planar
+            and self.in_features * self.out_features * self.scales.element_size()
+            < self.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES
+        ):
+            return False
         return (
             input_ids.numel() * self.EMBEDDING_ROW_DECODE_VOCAB_DIVISOR
             <= self.in_features
-            and self.in_features * self.out_features * self.scales.element_size()
-            >= self.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES
         )
 
     def _validate_embedding_input_ids(self, input_ids: torch.Tensor) -> None:
