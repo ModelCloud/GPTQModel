@@ -50,6 +50,7 @@ from gptqmodel.adapter.adapter import Adapter
 from ..models._const import DEVICE, normalize_device
 from ..nn_modules.qlinear import (
     BaseQuantLinear,
+    GPTQQuantLinear,
     PackableQuantLinear,
     PackedGroupedQuantLinear,
     new_validation_error,
@@ -1861,6 +1862,7 @@ def _shape_aware_gptq_kernel(
     auto_kernel: Type[BaseQuantLinear],
     padding_kernel: Type[BaseQuantLinear],
     group_size: int,
+    bits: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
     """Return a per-layer dispatcher for a shape-blind grouped GPTQ selection.
 
@@ -1875,8 +1877,9 @@ def _shape_aware_gptq_kernel(
 
     The dispatcher keeps the already-selected AUTO class and builds it for
     layers whose shape the kernel's declared contract accepts (a complete
-    group plus any in/out divisibility rule); only a layer that the AUTO
-    kernel cannot build is handed to the pre-selected auto-padding fallback.
+    group plus any in/out divisibility or packed-alignment rule); only a layer
+    that the AUTO kernel cannot build is handed to the pre-selected
+    auto-padding fallback.
     The per-layer decision is a few modulo tests, so kernel selection still
     runs a constant number of times per checkpoint, not once per module.
     """
@@ -1887,6 +1890,7 @@ def _shape_aware_gptq_kernel(
         _auto_kernel = auto_kernel
         _padding_kernel = padding_kernel
         _group_size = group
+        _bits = bits
 
         def __new__(cls, *args, **kwargs):
             in_features = kwargs.get("in_features")
@@ -1934,6 +1938,14 @@ def _shape_aware_gptq_kernel(
                 divisors = getattr(cls._auto_kernel, attr, None) or ()
                 if any(dim % divisor != 0 for divisor in divisors):
                     return f"`{name}={dim}` (must be divisible by {list(divisors)})"
+            if cls._bits is not None and issubclass(cls._auto_kernel, GPTQQuantLinear):
+                alignment_error = cls._auto_kernel.packed_dimension_error(
+                    bits=cls._bits,
+                    in_features=in_features,
+                    out_features=out_features,
+                )
+                if alignment_error is not None:
+                    return alignment_error
             return None
 
         @classmethod
@@ -2026,6 +2038,7 @@ def _shape_safe_gptq_selection(
         auto_kernel=kernel_cls,
         padding_kernel=padding_kernel,
         group_size=group_size,
+        bits=select_kwargs.get("bits"),
     )
 
 

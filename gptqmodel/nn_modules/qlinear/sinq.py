@@ -105,6 +105,8 @@ class SinqLinear(TorchLinear):
     SUPPORTS_TRAINING = False
     SUPPORTS_AUTO_PADDING = False
     SUPPORTS_PARTIAL_GROUPS = True
+    # 2/4/8-bit layouts accept any width; 3-bit additionally requires
+    # 32-aligned axes (`GPTQQuantLinear.packed_dimension_error`).
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
