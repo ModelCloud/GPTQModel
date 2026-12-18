@@ -340,10 +340,137 @@ def test_mxfp8_scale_covers_exactly_32_columns():
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 @pytest.mark.parametrize(
+    ("dtype", "scale_byte", "raw_byte", "x_value"),
+    [
+        # High E8M0 exponents: the decoded weight exceeds the FP32/BF16 range.
+        (torch.bfloat16, 246, 0x7E, 2.0**-100),
+        (torch.bfloat16, 247, 0x7E, 2.0**-100),
+        (torch.bfloat16, 254, 0x7E, 2.0**-100),
+        (torch.float32, 246, 0x7E, 2.0**-100),
+        (torch.float32, 247, 0x7E, 2.0**-100),
+        (torch.float32, 254, 0x7E, 2.0**-100),
+        # Low E8M0 exponents: E4M3 subnormals fall below BF16's minimum.
+        (torch.bfloat16, 0, 0x01, 2.0**120),
+        (torch.bfloat16, 1, 0x01, 2.0**120),
+        (torch.bfloat16, 2, 0x01, 2.0**120),
+        (torch.bfloat16, 3, 0x01, 2.0**120),
+        (torch.float32, 0, 0x01, 2.0**120),
+        # FP16 boundaries, including exponents outside its exact range.
+        (torch.float16, 112, 0x7E, -2.0**-19),
+        (torch.float16, 127, 0x7E, -2.0**-19),
+        (torch.float16, 134, 0x7E, -2.0**-19),
+        (torch.float16, 135, 0x7E, -2.0**-19),
+        (torch.float16, 246, 0x7E, -2.0**-19),
+        (torch.float16, 254, 0x7E, -2.0**-19),
+    ],
+)
+def test_mxfp8_e8m0_boundaries_match_fp64_oracle(dtype, scale_byte, raw_byte, x_value):
+    device = torch.device("cuda", torch.cuda.current_device())
+    size_n, size_k = 4, 64
+    raw = torch.full((size_n, size_k), raw_byte, dtype=torch.uint8, device=device)
+    weight = raw.view(torch.float8_e4m3fn)
+    scales = torch.full(
+        (size_n, size_k // MXFP8_GROUP), scale_byte, dtype=torch.uint8, device=device
+    )
+    x = torch.full((1, size_k), x_value, dtype=dtype, device=device)
+
+    # Independent FP64 oracle: decode the packed bytes, multiply in FP64,
+    # reduce the full row, then round once to the activation dtype.
+    factors = torch.pow(
+        torch.tensor(2.0, dtype=torch.float64, device=device),
+        scales.to(torch.float64) - 127.0,
+    ).repeat_interleave(MXFP8_GROUP, dim=1)
+    dense = weight.to(torch.float64) * factors
+    expected = (x.to(torch.float64) @ dense.T).to(dtype)
+
+    actual = mxfp8_w8a16_linear(x, weight, scales)
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0, equal_nan=True)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("scale_byte", [247, 254])
+def test_mxfp8_high_e8m0_exponent_keeps_zero_rows_finite(dtype, scale_byte):
+    device = torch.device("cuda", torch.cuda.current_device())
+    size_n, size_k = 4, 64
+    raw = torch.full((size_n, size_k), 0x7E, dtype=torch.uint8, device=device)
+    weight = raw.view(torch.float8_e4m3fn)
+    scales = torch.full(
+        (size_n, size_k // MXFP8_GROUP), scale_byte, dtype=torch.uint8, device=device
+    )
+    x = torch.zeros((2, size_k), dtype=dtype, device=device)
+
+    actual = mxfp8_w8a16_linear(x, weight, scales)
+    assert torch.isfinite(actual).all()
+    assert torch.equal(actual, torch.zeros_like(actual))
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize("block_n", [4, 64])
+def test_mxfp8_wide_fallback_matches_fp64_oracle_with_bias(block_n):
+    device = torch.device("cuda", torch.cuda.current_device())
+    size_n, size_k = 10, 64
+    raw = torch.full((size_n, size_k), 0x7E, dtype=torch.uint8, device=device)
+    weight = raw.view(torch.float8_e4m3fn)
+    scales = torch.full(
+        (size_n, size_k // MXFP8_GROUP), 247, dtype=torch.uint8, device=device
+    )
+    x = torch.full((3, size_k), 2.0**-133, dtype=torch.bfloat16, device=device)
+    bias = torch.arange(size_n, dtype=torch.bfloat16, device=device) * 0.25
+
+    factors = torch.pow(
+        torch.tensor(2.0, dtype=torch.float64, device=device),
+        scales.to(torch.float64) - 127.0,
+    ).repeat_interleave(MXFP8_GROUP, dim=1)
+    dense = weight.to(torch.float64) * factors
+    expected = (x.to(torch.float64) @ dense.T + bias.to(torch.float64)).to(torch.bfloat16)
+
+    actual = mxfp8_w8a16_linear(x, weight, scales, bias=bias, block_n=block_n)
+    assert actual.dtype == torch.bfloat16
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("rows", [1, 33])
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_mxfp8_retries_fp32_overflow_with_representable_weights(dtype, rows, with_bias):
+    device = torch.device("cuda", torch.cuda.current_device())
+    size_k = 256
+    # The first channel's weights are exact at byte 246. The second channel
+    # is a finite, non-overflowing control in the same tile.
+    weight = torch.full((2, size_k), 0x7E, dtype=torch.uint8, device=device).view(torch.float8_e4m3fn)
+    scales = torch.tensor([[246], [127]], dtype=torch.uint8, device=device).expand(-1, size_k // MXFP8_GROUP)
+    x = torch.zeros((rows, size_k), dtype=dtype, device=device)
+    bias = None
+    if with_bias:
+        x[:, 0] = 1.25
+        bias = torch.tensor([-2.0**127, 0.5], dtype=dtype, device=device)
+    else:
+        x[:, 0] = 2.0
+        x[:, size_k // 2] = -2.0
+        x[:, -1] = 0.25
+
+    dense = (448.0 * torch.exp2(scales.double() - 127)).repeat_interleave(MXFP8_GROUP, dim=1)
+    expected = x.double() @ dense.T
+    if bias is not None:
+        expected += bias.double()
+
+    actual = mxfp8_w8a16_linear(x, weight, scales, bias=bias, block_k=64)
+    assert torch.isfinite(expected).all()
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected.to(dtype), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize(
     ("dtype", "left_byte", "right_byte", "left_x", "right_x"),
     [
         (torch.bfloat16, 0, 1, 2.0 ** 120, -2.0 ** 119),
         (torch.float32, 0, 1, 2.0 ** 120, -2.0 ** 119),
+        (torch.bfloat16, 254, 246, 2.0 ** -100, -2.0 ** -100),
+        (torch.float32, 247, 254, 2.0 ** -100, -2.0 ** -100),
         (torch.float16, 143, 127, 0.25, -2.0),
         (torch.float16, 102, 127, 32768.0, 0.0),
         (torch.float16, 126, 128, 2.0, -3.0),

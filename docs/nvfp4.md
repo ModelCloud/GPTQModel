@@ -220,27 +220,42 @@ projections that already called the shared scaled-WxA16 GEMM.
 `Inkling2LoopPackedExpertLinear` calls `mxfp8_w8a16_linear` on supported
 Triton devices. Previously the native path decoded E8M0 with the approximate
 FP32 exponential and passed every reconstructed weight through the activation
-dtype. The minimum E8M0 value was flushed to zero. FP16 reconstruction could
-also overflow or round a coefficient to zero before multiplying by the
-activation.
+dtype. The minimum E8M0 value was flushed to zero. Reconstruction could also
+overflow or round a coefficient to zero before multiplying by the activation.
+That range check now covers every supported activation dtype, and an
+out-of-range tile skips the FP32 dot and is recomputed in FP64.
+If the BF16 or FP32 dot and bias produce a nonfinite FP32 accumulator in a
+valid output lane, the kernel also retries the tile in FP64. An exactly
+decoded weight can still overflow during multiplication or accumulation,
+before a later term or the bias brings the result back into range.
 
 ```mermaid
 flowchart TD
     A["Inkling2LoopPackedExpertLinear.forward"] --> B["mxfp8_w8a16_linear"]
-    B --> C["_mxfp8_w8a16_kernel decodes E8M0 with _decode_e8m0"]
-    C --> D{"FP16 tile has a finite scale outside bytes 112 through 134"}
+    B --> C["_mxfp8_w8a16_kernel scans the E8M0 scale bytes"]
+    C --> D{"Tile has an exponent outside its activation dtype's exact range"}
     D -->|no| F["Use FP32 tensor-core accumulation and bias"]
-    D -->|yes| E["_mxfp8_wide_tile recomputes packed products and bias in FP64"]
+    D -->|yes| E["_mxfp8_wide_store recomputes packed products and bias in FP64"]
     E --> G["Round once to the output dtype"]
-    F --> G
+    F --> H{"BF16 or FP32 tile has a nonfinite result before output rounding"}
+    H -->|yes| E
+    H -->|no| G
     classDef exceptional fill:#fff4df,stroke:#b55d00,color:#2b1b03
     class E exceptional
 ```
 
 E8M0 byte 0 encodes the exact value 2⁻¹²⁷. Byte 255 retains its NaN
-meaning. The ordinary FP16 scale interval follows from the smallest nonzero
-E4M3 code (2⁻⁹), its largest finite value (448), and the finite FP16 range.
-The retry reads canonical packed bytes inside its tile and has no dense
+meaning and takes the FP64 fallback so NaN propagates. The exact scale
+intervals follow from the smallest nonzero E4M3 code (2⁻⁹), its largest finite
+value (448), and each activation dtype's finite range:
+
+| Activation dtype | Exact E8M0 byte range | Fallback trigger before the dot |
+| --- | --- | --- |
+| FP16 | 112 through 134 | Below 112, above 134, or NaN byte 255 |
+| BF16 | 3 through 246 | Below 3, above 246, or NaN byte 255 |
+| FP32 | 0 through 246 | Above 246 or NaN byte 255 |
+
+The FP64 retry reads canonical packed bytes inside its tile and has no dense
 weight or reduction buffer in device memory.
 
 ### Measured throughput
