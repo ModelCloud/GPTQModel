@@ -666,21 +666,31 @@ def schur_replay_group(
     return selected, old_scores, selected_scores
 
 
-def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.Tensor:
-    """Return ``U = chol((H + damping)^-1, upper=True)``."""
+def _read_diagonal_stats(
+    diagonal: torch.Tensor,
+    mean: torch.Tensor,
+    peak: Optional[torch.Tensor] = None,
+) -> list[float]:
+    """Read the diagonal guard values with one device-to-host transfer."""
 
-    hessian = hessian.to(torch.float32)
-    hessian = (hessian + hessian.transpose(-1, -2)) * 0.5
-    diagonal = hessian.diagonal()
-    if not bool(torch.isfinite(diagonal).all()) or float(diagonal.mean()) <= 0.0:
-        raise ValueError("NVFP4 Hessian must be finite and have a positive diagonal mean")
+    values = [
+        torch.where(torch.isfinite(diagonal).all(), 1.0, 0.0),
+        mean,
+    ]
+    if peak is not None:
+        values.append(peak)
+    return torch.stack(values).tolist()
 
+
+def _invert_damped_hessian(
+    hessian: torch.Tensor, mean: torch.Tensor, damp_percent: float
+) -> torch.Tensor:
     damping = float(damp_percent)
     attempts = (damping, max(damping * 10.0, 0.1), max(damping * 100.0, 1.0))
     last_error: Optional[BaseException] = None
     for value in attempts:
         work = hessian.clone()
-        work.diagonal().add_(value * diagonal.mean())
+        work.diagonal().add_(value * mean)
         try:
             from ..utils import mlx_linalg
 
@@ -694,17 +704,38 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
     raise RuntimeError("NVFP4 Hessian inverse failed after increasing damping") from last_error
 
 
+def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.Tensor:
+    """Return ``U = chol((H + damping)^-1, upper=True)``."""
+
+    hessian = hessian.to(torch.float32)
+    hessian = (hessian + hessian.transpose(-1, -2)) * 0.5
+    diagonal = hessian.diagonal()
+    mean = diagonal.mean()
+    finite, mean_value = _read_diagonal_stats(diagonal, mean)
+    if not finite or mean_value <= 0.0:
+        raise ValueError("NVFP4 Hessian must be finite and have a positive diagonal mean")
+    return _invert_damped_hessian(hessian, mean, damp_percent)
+
+
 def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Tensor, float]:
     # A covariance's off-diagonal magnitude is bounded by its largest
     # diagonal. Leave ordinary solves bit-identical. Extreme covariances
     # need headroom for symmetrization, damping, inversion and Schur products.
-    peak = float(hessian.diagonal().amax())
+    symmetric = hessian.to(torch.float32)
+    symmetric = (symmetric + symmetric.transpose(-1, -2)) * 0.5
+    diagonal = symmetric.diagonal()
+    mean = diagonal.mean()
+    finite, mean_value, peak = _read_diagonal_stats(
+        diagonal, mean, hessian.diagonal().amax()
+    )
     if math.isfinite(peak) and peak > 0 and not 2.0**-120 <= peak <= 2.0**120:
         factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
-        hessian = (hessian.double() / factor).float()
-    else:
-        factor = 1.0
-    return _damped_inverse_factor(hessian, damp_percent), factor
+        return _damped_inverse_factor(
+            (hessian.double() / factor).float(), damp_percent
+        ), factor
+    if not finite or mean_value <= 0.0:
+        raise ValueError("NVFP4 Hessian must be finite and have a positive diagonal mean")
+    return _invert_damped_hessian(symmetric, mean, damp_percent), 1.0
 
 
 @torch.no_grad()

@@ -23,6 +23,7 @@ from gptqmodel.quantization.nvfp4 import (
     _e2m1_values_finite,
     _initialize_scale_grid,
     _quantize_rtn,
+    _solve_factor,
     e4m3_positive_values,
     gptq_nvfp4_quantize,
     max_scale_per_block,
@@ -220,6 +221,73 @@ def test_scale_grid_initialization_keeps_the_peak_on_device(device):
     zero_global, _, _, zero_peak = _initialize_scale_grid(torch.zeros_like(block_amax))
     assert zero_peak.item() == 0.0
     assert zero_global.item() == 1.0
+
+
+@pytest.mark.parametrize("size", (32, 48))
+@pytest.mark.parametrize("entry", ("damped", "solve"))
+def test_nvfp4_factorization_reads_diagonal_stats_once(size, entry):
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA or ROCm device")
+    from gptqmodel_torch.linalg import _gpu_cholesky, _gpu_cholesky_inverse
+
+    hessian = _spd_hessian(size, seed=size).to("cuda")
+    work = (hessian + hessian.T) * 0.5
+    if not (
+        _gpu_cholesky.cholesky_supported(work, upper=False)
+        and _gpu_cholesky.cholesky_supported(work, upper=True)
+        and _gpu_cholesky_inverse.cholesky_inverse_supported(work)
+    ):
+        pytest.skip("native Cholesky kernels are unavailable for this device")
+
+    fn = _damped_inverse_factor if entry == "damped" else _solve_factor
+    fn(hessian, 0.01)
+    torch.cuda.synchronize()
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU]
+    ) as profile:
+        fn(hessian, 0.01)
+        torch.cuda.synchronize()
+
+    reads = sum(
+        event.count
+        for event in profile.key_averages()
+        if event.key in ("aten::_local_scalar_dense", "aten::_to_copy")
+    )
+    assert reads == 1
+
+
+@pytest.mark.parametrize("entry", ("damped", "solve"))
+def test_nvfp4_factorization_matches_explicit_torch_sequence(entry):
+    hessian = _spd_hessian(48, seed=7)
+    damping = 0.01
+    symmetric = (hessian + hessian.T) * 0.5
+    damped = symmetric.clone()
+    damped.diagonal().add_(damping * symmetric.diagonal().mean())
+    expected = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(damped)), upper=True
+    )
+
+    if entry == "damped":
+        actual = _damped_inverse_factor(hessian, damping)
+    else:
+        actual, factor = _solve_factor(hessian, damping)
+        assert factor == 1.0
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("entry", ("damped", "solve"))
+@pytest.mark.parametrize("bad", ["nan", "inf", "negative_mean"])
+def test_nvfp4_factorization_rejects_invalid_diagonal(entry, bad):
+    if bad == "negative_mean":
+        hessian = -torch.eye(8)
+    else:
+        hessian = torch.eye(8)
+        hessian[0, 0] = float(bad)
+    fn = _damped_inverse_factor if entry == "damped" else _solve_factor
+    with pytest.raises(
+        ValueError, match="finite and have a positive diagonal mean"
+    ):
+        fn(hessian, 0.01)
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
@@ -529,6 +597,7 @@ def test_rtn_fallback_skips_hessian_allocation_and_factorization(device, monkeyp
         pytest.fail("known RTN fallback must neither materialize nor factor a Hessian")
 
     monkeypatch.setattr(NVFP4Task, "materialize_hessian", forbidden)
+    monkeypatch.setattr("gptqmodel.quantization.nvfp4._solve_factor", forbidden)
     monkeypatch.setattr("gptqmodel.quantization.nvfp4._damped_inverse_factor", forbidden)
     config = NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False)
     task = NVFP4Task(layer, config)
