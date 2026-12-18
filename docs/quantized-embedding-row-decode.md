@@ -22,7 +22,7 @@ flowchart TD
     B -->|"metadata"| C{"row path eligible"}
     C -->|"training mode"| F
     C -->|"numel * EMBEDDING_ROW_DECODE_VOCAB_DIVISOR above in_features"| F
-    C -->|"token table below EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES"| F
+    C -->|"continuous layout and table below EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES"| F
     C -->|"index dtype not int32/int64"| F
     C -->|"ids on a different device than qweight"| F
     C -->|"yes"| D["_dequantize_embedding_rows(input_ids)"]
@@ -72,6 +72,25 @@ single-token decode, independent NVIDIA and AMD ROCm hosts:
 `EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES` is therefore 64 MiB
 (`in_features * out_features * scales.element_size()`); below it the module
 keeps whole-table decode, which is never slower there.
+
+The table-size minimum applies to continuous layouts only; single-plane
+`gptq_p` 2/4/8-bit words are bit-identical to continuous and keep the same
+floor. A split-plane planar (`self.planar`: 3-bit `gptq_p`, 5/6/7-bit)
+whole-table decode calls `planar_unpack_rows`, which materializes the full
+int32 code table and then the dense table. On a 48 MiB table the whole-table
+path peaks at 339 MiB of incremental allocation for a single token, while
+`planar_decode_rows` reads only the requested words and stays at 0.03 MiB.
+Row decode is therefore used at every split-plane table size, and the gate
+skips the 64 MiB floor for those layouts. The fixed gather cost can make row
+decode a few tens of microseconds slower than whole-table decode on very small
+planar tables, but it bounds transient scratch at every size. Measured
+single-token public forward on a 32768 x 768 FP16 table:
+
+| Bits | Whole-table peak | Row peak | Whole-table latency (NVIDIA / ROCm) | Row latency (NVIDIA / ROCm) |
+| --- | ---: | ---: | ---: | ---: |
+| 5 | 339 MiB | 0.03 MiB | 1505 / 2692 us | 192 / 252 us |
+| 6 | 339 MiB | 0.03 MiB | 1562 / 2739 us | 188 / 249 us |
+| 7 | 339 MiB | 0.03 MiB | 1799 / 3556 us | 235 / 304 us |
 
 **Query width.** Each extra token adds gather and scratch traffic proportional
 to its rows, while whole-table decode is constant. The crossover is therefore
@@ -176,6 +195,12 @@ repeated forwards, and confirms a `qweight.zero_()` mutation changes the output.
   `in_features / 12` uses whole-table), GPU peak allocation stays below half
   the 128 MiB table at 1025 and 2048 tokens, bounded chunks match whole-table
   decode, and a CPU-only meta-device gate test runs without a device.
+- `tests/test_planar_embedding_row_decode_10291.py` — planar 3/5/6/7-bit
+  layouts below the continuous 64 MiB floor use row decode for small queries,
+  keep the query-width gate, and bound accelerator peak allocation below
+  24 MiB on a 48 MiB table; continuous and single-plane `gptq_p` layouts keep
+  the 64 MiB floor. Outputs are compared with an independent bit-level planar
+  oracle.
 - `tests/test_planar_bits_567.py` — `planar_decode_rows` equals
   `planar_unpack_rows(...).index_select(0, rows)` for all rows, shuffled and
   repeated subsets, and an empty selection.
