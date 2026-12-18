@@ -147,20 +147,6 @@ if TRITON_AVAILABLE:
                 + (abs_scaled >= 3.5) + (abs_scaled >= 5.0))
 
     @triton_jit
-    def _scale_pow2(value, exponent):
-        """Return ``value * 2**exponent`` using two normal power-of-two factors.
-
-        ``libdevice.ldexp`` flushes subnormal inputs on CUDA, and a single
-        bit-built factor cannot represent ``2**-127``. Splitting the shift
-        keeps both factors normal over the whole E8M0 exponent range.
-        """
-        low = tl.maximum(tl.minimum(exponent, 126), -126)
-        high = exponent - low
-        low_factor = ((low + 127) << 23).to(tl.float32, bitcast=True)
-        high_factor = ((high + 127) << 23).to(tl.float32, bitcast=True)
-        return (value * low_factor) * high_factor
-
-    @triton_jit
     def _pack_e2m1_pairs(lo, hi, amax, RNE: tl.constexpr):
         if RNE:
             # Extract floor(log2(amax)) exactly for normal FP32 peaks.
@@ -173,13 +159,16 @@ if TRITON_AVAILABLE:
             # Keep the reference path's historical zero-block scale (#5627).
             amax = tl.where(amax == 0.0, 1e-20, amax)
             exponent = tl.floor(tl.log2(amax)) - 2.0
-            exponent = tl.minimum(tl.maximum(exponent, -127.0), 127.0)
+            # log2 of a finite FP32 peak can round up to 128. The packed
+            # scale for a non-finite block is replaced by byte 255.
+            exponent = tl.minimum(tl.maximum(exponent, -127.0), 126.0)
             exponent = exponent.to(tl.int32)
-        # Scale by an integer power of two instead of dividing by a
-        # subnormal FP32 scale or calling ldexp on a subnormal input.
-        inv_exponent = -exponent[:, None]
-        abs_lo = _scale_pow2(tl.abs(lo), inv_exponent)
-        abs_hi = _scale_pow2(tl.abs(hi), inv_exponent)
+        # The inverse of every reachable scale is a normal FP32 number,
+        # including 2**127 at the E8M0 floor. Build it directly so the
+        # multiply preserves subnormal inputs without using ldexp.
+        inv_scale = ((127 - exponent) << 23).to(tl.float32, bitcast=True)[:, None]
+        abs_lo = tl.abs(lo) * inv_scale
+        abs_hi = tl.abs(hi) * inv_scale
 
         code_lo = _e2m1_magnitude(abs_lo, RNE)
         code_hi = _e2m1_magnitude(abs_hi, RNE)
