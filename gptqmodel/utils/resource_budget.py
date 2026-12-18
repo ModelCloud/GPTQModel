@@ -271,13 +271,14 @@ class ResourceBudget:
         other device has plenty. A device that owns only recurrent layers
         constrains the batch (its state is constant per sequence) but not the
         context length, so a shard whose state fits the budget is skipped here;
-        one whose state does not fit still reports 0 and binds (#5658). An
-        unknown context (``max_context_tokens`` returned ``None``) or an
-        unmeasured budget leaves the answer unknown: planning around either
-        would assume room the snapshot never reported.
+        one whose state does not fit still reports 0 and binds (#5658). A shard
+        whose sliding windows already saturate inside the budget likewise does
+        not cap the context. An unmeasured budget leaves the answer unknown:
+        planning around it would assume room the snapshot never reported.
 
-        An empty mapping means no device bounds the context at all (a stack of
-        recurrent layers whose state fits), so only the model's own limit does.
+        An empty mapping means no device bounds the context at all (recurrent
+        layers whose state fits, or sliding layers already saturated inside
+        their budgets), so only the model's own limit does.
         """
 
         subsets = self._cache_device_subsets()
@@ -291,7 +292,10 @@ class ResourceBudget:
                 return None
             context = subset.max_context_tokens(budget, batch_size=batch_size)
             if context is None:
-                return None
+                # With a known budget, None means this shard has no finite
+                # budget-derived context cap (no growth, or saturated sliding
+                # windows). Another shard may still bind.
+                continue
             if subset.growing_layers == 0 and context > 0:
                 # Recurrent state is a per-sequence cost, not a per-token one:
                 # it binds the batch count, not the context length (#5658).
