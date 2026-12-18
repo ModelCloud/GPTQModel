@@ -170,12 +170,13 @@ def _invalid_llvq_word_kind(words, gain_count):
 
 def _validate_llvq_words(words, gain_count):
     if dynamo_is_compiling():
-        # Dynamo cannot branch on a device scalar. Keep the check in the
-        # compiled graph as a host assertion before the decoder launches.
         shape = words & (GAIN_BIT - 1)
         gain = words >> 47
-        torch._check_tensor_all(
-            (shape < SHAPE_COUNT) & (gain >= 0) & (gain < gain_count),
+        valid = (shape < SHAPE_COUNT) & (gain >= 0) & (gain < gain_count)
+        # Keep a tensor assertion in the graph so Dynamo preserves the message.
+        # Check the reduced flag on the host before launching the decoder.
+        torch._assert_async(
+            valid.all().cpu(),
             "LLVQ decode received an invalid shell or gain index.",
         )
         return

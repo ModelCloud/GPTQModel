@@ -55,8 +55,7 @@ def test_llvq_shell_indices(device):
     assert (blocks - decoded).square().sum() < 0.3 * blocks.square().sum()
 
 
-@pytest.mark.parametrize("device", DEVICES)
-def test_llvq_packed_forward(device):
+def _packed_llvq_layer(device):
     layer = LLVQLinear(bits=2, in_features=32, out_features=2, bias=True)
     layer.codes[1, 0, -1] = GAIN_BIT >> 40
     layer.row_scales.copy_(torch.tensor([0.5, 2.0]))
@@ -64,7 +63,12 @@ def test_llvq_packed_forward(device):
     layer.bias.copy_(torch.tensor([0.375, -0.25]))
     layer = layer.to(device).eval()
     layer.post_init()
+    return layer
 
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_packed_forward(device):
+    layer = _packed_llvq_layer(device)
     x = torch.zeros((2, 32), device=device, dtype=torch.float16)
     x[:, 0] = x.new_tensor([1.0, -2.0])
     # Shape zero decodes to (-12, -4, -4, -4, 0, ...). A basis input
@@ -79,37 +83,34 @@ def test_llvq_packed_forward(device):
             torch.testing.assert_close(layer(x), expected, atol=0, rtol=0)
 
 
-def _packed_llvq_layer(device):
-    layer = LLVQLinear(bits=2, in_features=32, out_features=2, bias=True)
-    layer.codes[1, 0, -1] = GAIN_BIT >> 40
-    layer.row_scales.copy_(torch.tensor([0.5, 2.0]))
-    layer.gain_centroids.copy_(torch.tensor([0.5, 1.5]))
-    layer.bias.copy_(torch.tensor([0.375, -0.25]))
-    layer = layer.to(device).eval()
-    layer.post_init()
-    return layer
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/ROCm unavailable")
 def test_llvq_packed_forward_fullgraph():
     layer = _packed_llvq_layer("cuda")
     x = torch.linspace(-1, 1, 64, device="cuda").reshape(2, 32).to(torch.float16)
     with torch.inference_mode():
-        eager = layer(x)
         compiled = torch.compile(layer, backend="eager", fullgraph=True)
-        torch.testing.assert_close(compiled(x), eager, atol=0, rtol=0)
+        torch.testing.assert_close(compiled(x), layer(x), atol=0, rtol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/ROCm unavailable")
-def test_llvq_packed_forward_fullgraph_rejects_invalid_words():
-    layer = _packed_llvq_layer("cuda")
-    x = torch.ones((2, 32), device="cuda", dtype=torch.float16)
-    with torch.inference_mode():
-        compiled = torch.compile(layer, backend="eager", fullgraph=True)
-        compiled(x)
-        layer.shell_codes.fill_(0xFF)
-        with pytest.raises(RuntimeError):
-            compiled(x)
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_decode_fullgraph_rejects_invalid_words(device):
+    last_valid_word = (SHAPE_COUNT - 1) | GAIN_BIT
+    words = torch.tensor([0, last_valid_word], dtype=torch.int64, device=device)
+    scales = torch.ones(2, dtype=torch.float32, device=device)
+    gains = torch.tensor([0.5, 1.5], dtype=torch.float32, device=device)
+    tables = llvq_tables(device)
+    expected = llvq_decode_words(words, scales, gains, tables)
+    compiled = torch.compile(llvq_decode_words, backend="eager", fullgraph=True)
+    torch.testing.assert_close(compiled(words, scales, gains, tables), expected, atol=0, rtol=0)
+
+    # Keep the first word valid and reuse the compiled graph for each bad word.
+    for word in (SHAPE_COUNT | GAIN_BIT, 1 << 48, -(1 << 63)):
+        words[1] = word
+        with pytest.raises(RuntimeError, match="LLVQ decode received an invalid shell or gain index"):
+            compiled(words, scales, gains, tables)
+
+    words[1] = last_valid_word
+    torch.testing.assert_close(compiled(words, scales, gains, tables), expected, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("device", DEVICES)

@@ -282,7 +282,8 @@ valid neighbor so the guard does not reject legal words. Test the dispatch path
 so an invalid word fails before a kernel runs. Keep the validation traceable at
 the kernel's declared compile level: a Python branch on a device value breaks
 fullgraph tracing, so cover valid fullgraph execution and malformed-word
-rejection together.
+rejection together. Match the codec's diagnostic so a generic compiler
+assertion or a decoder failure cannot satisfy the regression.
 
 For a zero scale, check the format's encoded zero (the midpoint for biased
 unsigned codes). Pack an all-zero group and a distinguishable active neighbor,
