@@ -92,6 +92,26 @@ def test_packed_cache_matches_cpu(key_bits, value_bits, dtype):
     assert gpu_cache.storage_bytes() == cpu_cache.storage_bytes()
 
 
+@pytest.mark.parametrize(
+    ("non_finite", "check"),
+    [
+        (float("inf"), torch.isposinf),
+        (float("-inf"), torch.isneginf),
+        (float("nan"), torch.isnan),
+    ],
+)
+def test_channel_mean_preserves_non_finite_on_device(non_finite, check):
+    from gptqmodel.utils.turboquant import _channel_mean
+
+    device = torch.device("cuda:0")
+    x = torch.tensor(
+        [[non_finite, 1.0], [2.0, 3.0]], dtype=torch.float32, device=device
+    ).reshape(1, 1, 2, 2)
+    mean = _channel_mean(x)
+    assert check(mean[0, 0, 0])
+    torch.testing.assert_close(mean[0, 0, 1], torch.tensor(2.0, device=device))
+
+
 def test_gpu_model_forward_parity():
     torch.manual_seed(41)
     config = PortLlamaConfig(

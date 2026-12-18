@@ -293,7 +293,8 @@ def _channel_mean(x: torch.Tensor) -> torch.Tensor:
 
     Scale channels that could overflow the FP32 sum by a power of two based
     on the token count. This keeps small contributions representable when
-    much larger values cancel.
+    much larger values cancel. Only finite channels are saturated to the FP32
+    range; non-finite inputs propagate instead of becoming finite values.
     """
 
     values = x.float()
@@ -304,7 +305,10 @@ def _channel_mean(x: torch.Tensor) -> torch.Tensor:
         math.ldexp(0.5, -length.bit_length()),
     )
     mean = (values * scale).mean(dim=-2).div_(scale.squeeze(-2))
-    return mean.clamp_(-_FLOAT32_MAX, _FLOAT32_MAX)
+    clamped = mean.clamp(-_FLOAT32_MAX, _FLOAT32_MAX)
+    # ``amax`` propagates NaN and Inf, so a finite maximum means every token
+    # in the channel is finite. Preserve non-finite means for callers.
+    return torch.where(torch.isfinite(maximum).squeeze(-2), clamped, mean)
 
 
 def _quantize_mse(
