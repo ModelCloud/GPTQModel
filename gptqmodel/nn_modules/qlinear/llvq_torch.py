@@ -3,7 +3,7 @@
 
 from ...models._const import DEVICE
 from ...quantization.config import FORMAT, METHOD
-from ...quantization.llvq_codec import GAIN_BIT, MAX_COLUMN_SCALE, SHAPE_COUNT, llvq_decode_words, llvq_tables
+from ...quantization.llvq_codec import MAX_COLUMN_SCALE, _invalid_llvq_word_kind, llvq_decode_words, llvq_tables
 from ...utils.backend import BACKEND
 from ._compile_support import COMPILE_LEVEL
 from .tetra_torch import TetraLinear
@@ -49,6 +49,8 @@ class LLVQLinear(TetraLinear):
 
     def _validate_loaded_state(self):
         super()._validate_loaded_state()
+        gain_count = self.gain_centroids.numel()
         for tile in self.codes.split(32):
-            if ((self._unpack_words(tile) & (GAIN_BIT - 1)) >= SHAPE_COUNT).any():
-                raise ValueError("LLVQ checkpoint contains an invalid shell index.")
+            invalid = _invalid_llvq_word_kind(self._unpack_words(tile), gain_count)
+            if invalid is not None:
+                raise ValueError(f"LLVQ checkpoint contains an invalid {invalid} index.")

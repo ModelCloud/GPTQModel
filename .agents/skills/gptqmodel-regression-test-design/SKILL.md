@@ -245,6 +245,13 @@ the production initialization path. Passing an invalid argument to the packer
 only exercises the writer. Calling a private validator directly can also pass
 when the loader never calls it.
 
+**Packed index fields.** When a codec decodes integer words into table indices,
+validate every field against its table size at the public decoder entry before
+table gathers or kernel launches, and mirror the same checks in the loader's
+state validation. Reject reserved, sign-extended and high-bit values; include a
+valid neighbor so the guard does not reject legal words. Test the dispatch path
+so an invalid word fails before a kernel runs.
+
 For a zero scale, check the format's encoded zero (the midpoint for biased
 unsigned codes). Pack an all-zero group and a distinguishable active neighbor,
 then check their stored codes and decoded values at their logical coordinates.
