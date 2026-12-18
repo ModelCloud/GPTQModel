@@ -957,10 +957,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         bias = getattr(self, "bias", None)
         if self.input_rows(x) == 0:
-            out = self.empty_linear_output(x)
-            if self.adapter is not None:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            return self.empty_linear_output(x)
 
         # Round the FP32 codebook reduction once, to a dtype that can hold it.
         # An FP16 checkpoint whose two finite codebooks sum above 65504 must

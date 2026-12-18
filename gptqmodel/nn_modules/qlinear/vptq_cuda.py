@@ -216,10 +216,7 @@ class VPTQCudaLinear(VPTQLinear):
         bias = getattr(self, "bias", None)
         rows = self.input_rows(x)
         if rows == 0:
-            out = self.empty_linear_output(x)
-            if self.adapter is not None:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            return self.empty_linear_output(x)
 
         if not x.is_cuda:
             raise RuntimeError("VPTQ_CUDA requires CUDA activations; select VPTQ_TORCH for CPU inference.")
