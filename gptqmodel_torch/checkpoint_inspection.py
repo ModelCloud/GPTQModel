@@ -19,6 +19,12 @@ _FAMILIES = {key.casefold(): (key, source) for source, keys in CONFIG_FAMILIES.i
 # The VLM variant uses the Nemotron-Labs decoder configuration and retains its
 # nested Pixtral settings at the standalone boundary.
 _FAMILIES["nemotron_labs_diffusion_vlm"] = ("nemotron_labs_diffusion_vlm", _FAMILIES["nemotron_labs_diffusion"][1])
+_SENSENOVA_EMBEDDING_NAMES = frozenset({
+    "model.language_model.token_embedding",
+    "model.token_embedding",
+    "model.language_model.embed_tokens",
+    "model.embed_tokens",
+})
 
 
 @dataclass(frozen=True)
@@ -170,7 +176,7 @@ def inspect_checkpoint(directory):
     for name, parts in projections.items():
         if f"{name}.weight" in refs:
             raise ValueError(f"{name}: both packed and dense weights are present")
-        if (selected.model_type == "sensenova_loop" and name in ("model.language_model.embed_tokens", "model.embed_tokens")
+        if (selected.model_type == "sensenova_loop" and name in _SENSENOVA_EMBEDDING_NAMES
                 and method == "awq" and quant.get("embedding") is not None):
             count += _sensenova_embedding_shape(name, parts, selected.config, quant)
         else:

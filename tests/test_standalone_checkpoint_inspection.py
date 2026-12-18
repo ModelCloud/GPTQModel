@@ -118,3 +118,49 @@ def test_config_only_precedence_and_duplicate_json(tmp_path):
     config.write_text('{"model_type":"mamba","model_type":"llama"}')
     with pytest.raises(ValueError, match="Duplicate"):
         read_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "model.language_model.token_embedding",
+        "model.token_embedding",
+        "model.language_model.embed_tokens",
+        "model.embed_tokens",
+    ],
+)
+def test_sensenova_row_major_awq_embedding_inspection_accepts_canonical_and_released_names(tmp_path, name):
+    width, vocab, group_size = 64, 8, 16
+    config = {
+        "model_type": "sensenova_loop",
+        "text_config": {"hidden_size": width, "vocab_size": vocab},
+        "quantization_config": {
+            "quant_method": "awq",
+            "bits": 4,
+            "group_size": group_size,
+            "zero_point": True,
+            "checkpoint_format": "gemm",
+            "embedding": {
+                "bits": 4,
+                "group_size": group_size,
+                "layout": "row_major",
+                "zero_point": True,
+            },
+        },
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    parts = {
+        f"{name}.qweight": torch.zeros((vocab, width // 8), dtype=torch.int32),
+        f"{name}.qzeros": torch.zeros((vocab, (width // group_size + 7) // 8), dtype=torch.int32),
+        f"{name}.scales": torch.ones((vocab, width // group_size), dtype=torch.float16),
+    }
+    save_file(parts, tmp_path / "model.safetensors")
+
+    report = inspect_checkpoint(tmp_path)
+    assert report.model_type == "sensenova_loop"
+    assert (report.packed_projections, report.packed_parameters) == (1, width * vocab)
+
+    parts[f"{name}.qzeros"] = torch.zeros((vocab, 2), dtype=torch.int32)
+    save_file(parts, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="incompatible row-major AWQ embedding header"):
+        inspect_checkpoint(tmp_path)
