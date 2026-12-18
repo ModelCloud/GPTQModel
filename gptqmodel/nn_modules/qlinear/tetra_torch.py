@@ -464,10 +464,7 @@ class TetraLinear(WeightOnlyQuantLinear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
-            out = self.empty_linear_output(x)
-            if self.adapter is not None:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            return self.empty_linear_output(x)
 
         dtype = x.dtype
         with fp32_epilogue_context(x.device.type):

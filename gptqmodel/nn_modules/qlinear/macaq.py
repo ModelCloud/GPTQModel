@@ -600,8 +600,8 @@ class MacaqLinear(WeightOnlyQuantLinear):
         x_flat = x.reshape(-1, x.shape[-1])
 
         if x_flat.shape[0] == 0:
-            output = self.empty_linear_output(x_flat)
-        elif self._can_use_triton(x_flat):
+            return self.empty_linear_output(x_flat).reshape(original_shape)
+        if self._can_use_triton(x_flat):
             try:
                 output = self._forward_triton(x_flat)
             except Exception as exc:
