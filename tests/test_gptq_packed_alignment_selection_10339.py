@@ -5,9 +5,8 @@
 
 3-bit and planar (5/6/7-bit) GPTQ packing consumes whole 32-code blocks, so
 ``GPTQQuantLinear._validate`` rejects either dimension when it is not
-divisible by 32. The shape-aware AUTO dispatcher must apply the same rule
-instead of relying only on the bit-independent ``SUPPORTS_*_DIVISIBLE_BY``
-lists, otherwise it selects the AUTO kernel for a layer that cannot be built.
+divisible by 32. The same layout goes to both AUTO and its Torch fallback,
+so the dispatcher must reject these widths before returning either kernel.
 """
 
 from __future__ import annotations
@@ -76,18 +75,22 @@ def _select_shape_blind(bits: int):
 @pytest.mark.parametrize("bits", [3, 5, 6, 7])
 @pytest.mark.parametrize(
     ("in_features", "out_features"),
-    [(48, 64), (64, 48), (48, 48)],
-    ids=["in_tail", "out_tail", "both_tails"],
+    [(48, 64), (64, 48), (48, 48), (49, 64), (None, 48)],
+    ids=["in_tail", "out_tail", "both_tails", "partial_group", "unknown_input"],
 )
-def test_auto_dispatch_routes_misaligned_packed_widths_to_fallback(
+def test_auto_dispatch_rejects_misaligned_packed_widths(
     auto_kernel_registry, bits, in_features, out_features
 ):
     selected = _select_shape_blind(bits)
 
-    error = selected._auto_kernel_shape_error(in_features, out_features)
-    assert error is not None
-    assert "divisible by 32" in error
-    assert selected.kernel_for_width(in_features, out_features) is TorchLinear
+    dim_name = "out_features" if in_features in (None, 64) else "in_features"
+    with pytest.raises(NotImplementedError) as exc_info:
+        selected.kernel_for_width(in_features, out_features)
+    assert f"`{dim_name}` divisible by 32" in str(exc_info.value)
+    if in_features is not None:
+        with pytest.raises(NotImplementedError) as construct_exc:
+            selected(bits, 16, False, True, in_features, out_features, False)
+        assert f"`{dim_name}` divisible by 32" in str(construct_exc.value)
 
 
 @pytest.mark.parametrize("bits", [3, 5, 6, 7])
@@ -96,8 +99,8 @@ def test_auto_dispatch_keeps_auto_kernel_for_32_aligned_packed_widths(
 ):
     selected = _select_shape_blind(bits)
 
-    assert selected._auto_kernel_shape_error(64, 64) is None
-    assert selected.kernel_for_width(64, 64) is _AutoKernel
+    module = selected(bits, 16, False, True, 64, 64, False)
+    assert type(module) is _AutoKernel
 
 
 @pytest.mark.parametrize("bits", [2, 4, 8])
@@ -106,8 +109,11 @@ def test_auto_dispatch_keeps_non_packed_widths_unconstrained(
 ):
     selected = _select_shape_blind(bits)
 
-    assert selected._auto_kernel_shape_error(48, 48) is None
-    assert selected.kernel_for_width(48, 48) is _AutoKernel
+    module = selected(bits, 16, False, True, 48, 48, False)
+    assert type(module) is _AutoKernel
+
+    padded_module = selected(bits, 16, False, True, 49, 48, False)
+    assert type(padded_module) is TorchLinear
 
 
 @pytest.mark.parametrize(

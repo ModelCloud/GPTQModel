@@ -1877,9 +1877,9 @@ def _shape_aware_gptq_kernel(
 
     The dispatcher keeps the already-selected AUTO class and builds it for
     layers whose shape the kernel's declared contract accepts (a complete
-    group plus any in/out divisibility or packed-alignment rule); only a layer
-    that the AUTO kernel cannot build is handed to the pre-selected
-    auto-padding fallback.
+    group plus any in/out divisibility or packed-alignment rule). A layer can
+    use the pre-selected auto-padding fallback only if that kernel can represent
+    its packed dimensions.
     The per-layer decision is a few modulo tests, so kernel selection still
     runs a constant number of times per checkpoint, not once per module.
     """
@@ -1956,22 +1956,32 @@ def _shape_aware_gptq_kernel(
         ) -> Type[BaseQuantLinear]:
             """Concrete kernel class for one layer width (no selection work).
 
-            A missing width keeps the shape-safe fallback: the caller cannot
-            prove the group is complete, so the padding kernel is the only
-            class that always builds. A missing ``out_features`` skips only
-            that divisibility check; the caller's kernel constructor still
-            validates it.
+            A missing input width uses the padding kernel because group
+            completeness is unknown. Check packed alignment on every known
+            dimension before returning the fallback. The constructor still
+            validates dimensions that were unavailable here.
             """
 
-            if in_features is None:
-                return cls._padding_kernel
-            error = cls._auto_kernel_shape_error(in_features, out_features)
-            if error is None:
-                return cls._auto_kernel
-            log.info.once(
-                f"Kernel: `{cls._auto_kernel.__name__}` cannot build {error}; "
-                f"using `{cls._padding_kernel.__name__}` for that layer."
-            )
+            error = None
+            if in_features is not None:
+                error = cls._auto_kernel_shape_error(in_features, out_features)
+                if error is None:
+                    return cls._auto_kernel
+
+            if cls._bits is not None and issubclass(cls._padding_kernel, GPTQQuantLinear):
+                alignment_error = cls._padding_kernel.packed_dimension_error(
+                    bits=cls._bits,
+                    in_features=in_features,
+                    out_features=out_features,
+                )
+                if alignment_error is not None:
+                    raise NotImplementedError(f"{cls._padding_kernel}: {alignment_error}")
+
+            if error is not None:
+                log.info.once(
+                    f"Kernel: `{cls._auto_kernel.__name__}` cannot build {error}; "
+                    f"using `{cls._padding_kernel.__name__}` for that layer."
+                )
             return cls._padding_kernel
 
     _ShapeAwareKernel.__name__ = f"ShapeAware{auto_kernel.__name__}"
