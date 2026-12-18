@@ -180,6 +180,30 @@ def test_triangular_matches_dense_solve(dtype, upper, unit):
     assert torch.allclose(got, expected, rtol=tol, atol=tol)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("upper", [False, True])
+def test_triangular_retains_fused_multiply_add_residual(dtype, upper):
+    n = 16
+    epsilon = torch.finfo(dtype).eps
+    system = torch.eye(n, device="cuda", dtype=dtype)
+    rhs = torch.zeros((n, 1), device="cuda", dtype=dtype)
+    row, first, second = (0, 2, 1) if upper else (2, 0, 1)
+    system[row, first] = -1
+    system[row, second] = 1 + epsilon
+    rhs[first] = 1
+    rhs[second] = 1 - epsilon
+    # The exact dot product is -eps**2. Rounding the product before adding -1 loses it.
+    expected = rhs.clone()
+    expected[row] = epsilon**2
+
+    codec, _, _ = _codec(dtype)
+    packed, escapes, exp_base = codec.encode(system)
+    op = nfx_hip.load().triangular28 if dtype == torch.float32 else nfx_hip.load().triangular57
+    result = op(packed, escapes, int(exp_base), rhs, upper, False)
+
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
 def test_triangular_bf16_matches_float64_oracle():
     from gptqmodel_nfx import nf12
 
