@@ -44,19 +44,26 @@ def _is_framework_cache_class(candidate, package_cls) -> bool:
 
 
 def _framework_counterpart(instance):
-    """Return the framework cache class matching ``instance`` when it is loaded.
+    """Return the nearest framework cache base class for ``instance``.
 
     Framework generation code checks ``isinstance(cache, Cache)`` and
     ``isinstance(cache, EncoderDecoderCache)``. Exposing the framework class
-    through ``__class__`` keeps package cache instances accepted there without
+    from the package class MRO through ``__class__`` keeps package cache
+    instances, including model-specific subclasses, accepted there without
     importing Transformers eagerly.
     """
     import sys
 
+    instance_cls = type(instance)
     module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
     if module is None:
-        return type(instance)
-    return getattr(module, type(instance).__name__, type(instance))
+        return instance_cls
+    framework_classes = vars(module)
+    for base in instance_cls.__mro__:
+        counterpart = framework_classes.get(base.__name__)
+        if isinstance(counterpart, type) and counterpart.__module__ == _FRAMEWORK_CACHE_MODULE:
+            return counterpart
+    return instance_cls
 
 
 class _FrameworkCacheCompat:
