@@ -748,7 +748,10 @@ class SinqLinear(TorchLinear):
             output = output.reshape(out_shape)
             if bias is not None:
                 output = output + bias.to(device=output.device, dtype=compute_dtype)
-            return output.to(x.dtype)
+            output = output.to(x.dtype)
+            if self.adapter:
+                output = self.adapter.apply(x=x, out=output)
+            return output
 
     def _should_use_streaming(self, x: torch.Tensor) -> bool:
         if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
