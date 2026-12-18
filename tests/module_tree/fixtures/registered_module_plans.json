@@ -2605,7 +2605,7 @@
         ["linear_attn:!"],
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
-        ["linear_attn.out"],
+        ["linear_attn.out_proj"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
@@ -4001,7 +4001,7 @@
         ["linear_attn:!"],
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
-        ["linear_attn.out"],
+        ["linear_attn.out_proj"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
