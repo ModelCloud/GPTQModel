@@ -25,9 +25,9 @@ import torch
 from torch import nn
 
 from gptqmodel.models.base import BaseQModel
-from gptqmodel.utils import host as host_utils
 from gptqmodel.utils import model as model_utils
 from gptqmodel.utils.model import move_module_to_cpu_pinned
+from gptqmodel_torch import host as host_impl
 
 
 def _bitwise_equal(left: torch.Tensor, right: torch.Tensor) -> bool:
@@ -48,7 +48,7 @@ def _stage_cpu_tensors(monkeypatch) -> None:
     """
 
     monkeypatch.setattr(
-        host_utils, "_PINNED_STAGING_DEVICE_TYPES", frozenset({"cpu"})
+        host_impl, "_PINNED_STAGING_DEVICE_TYPES", frozenset({"cpu"})
     )
 
 
