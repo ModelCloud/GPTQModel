@@ -398,7 +398,9 @@ import torch
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.quantization import FORMAT
 
-mode = sys.argv[1]
+mode, width, dtype, invalid_id = sys.argv[1:]
+width = int(width)
+dtype = getattr(torch, dtype)
 device = torch.device("cuda:0")
 module = TorchQuantEmbeddings(
     bits=4,
@@ -406,7 +408,7 @@ module = TorchQuantEmbeddings(
     sym=False,
     desc_act=False,
     in_features=512,
-    out_features=64,
+    out_features=width,
     bias=False,
     format=FORMAT.GPTQ_V2,
     compile=False,
@@ -418,30 +420,49 @@ with torch.no_grad():
 module.post_init()
 module._triton_dequant_enabled = False
 module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0 if mode == "row" else 1 << 60
+with torch.no_grad():
+    output = module(torch.tensor([0, 511, 1], dtype=dtype, device=device))
+torch.cuda.synchronize()
+assert output.shape == (3, width)
+assert output.dtype == module.scales.dtype
 print("READY", flush=True)
 with torch.no_grad():
-    module(torch.tensor([0, 2**32, 1], dtype=torch.int64, device=device))
+    module(torch.tensor([0, int(invalid_id), 1], dtype=dtype, device=device))
 torch.cuda.synchronize()
 print("UNEXPECTED_SUCCESS", flush=True)
 """
 
 
 @requires_accelerator
-@pytest.mark.parametrize("mode", ["row", "table"])
-def test_embedding_accelerator_rejects_out_of_range_ids(mode):
+@pytest.mark.parametrize(
+    ("mode", "width", "dtype", "invalid_id"),
+    [
+        ("row", 64, "int64", 2**32),
+        ("table", 64, "int64", 2**32),
+        ("table", 0, "int32", 512),
+        ("table", 0, "int64", 2**32),
+    ],
+)
+def test_embedding_accelerator_rejects_out_of_range_ids(mode, width, dtype, invalid_id):
     # The device-side bounds check poisons the accelerator context, so run
     # the invalid lookup in a child process instead of the pytest worker.
     result = subprocess.run(
-        [sys.executable, "-c", _ACCELERATOR_REJECTION_SCRIPT, mode],
+        [
+            sys.executable, "-c", _ACCELERATOR_REJECTION_SCRIPT,
+            mode, str(width), dtype, str(invalid_id),
+        ],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,
         timeout=300,
     )
 
-    assert "READY" in result.stdout
+    assert "READY" in result.stdout, result.stderr
     assert "UNEXPECTED_SUCCESS" not in result.stdout
-    assert result.returncode != 0
+    assert result.returncode != 0, result.stderr
+    assert (
+        "device-side assert" in result.stderr or "unspecified launch failure" in result.stderr
+    ), result.stderr
 
 
 @requires_accelerator

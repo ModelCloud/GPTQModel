@@ -2456,14 +2456,14 @@ class TorchQuantEmbeddings(TorchLinear):
 
         CUDA ``index_select`` narrows int64 indices to int32 in its small-index
         path, so an ID such as ``2**32`` would otherwise alias a valid row.
-        Eager CUDA forwards instead bounds-check through ``torch.gather``,
-        which preserves the original int64 indices without a host
-        synchronization; compiled CUDA keeps this assertion in the graph.
+        Eager CUDA normally bounds-checks int64 IDs through ``torch.gather``.
+        A zero-width table has no column to gather, so it uses the async
+        assertion shared with compiled forwards.
         """
         if input_ids.dtype not in (torch.int32, torch.int64):
             return
         invalid = (input_ids < 0) | (input_ids >= self.in_features)
-        if dynamo_is_compiling():
+        if input_ids.is_cuda or dynamo_is_compiling():
             # `_check_tensor_all` reads a scalar and breaks the graph; the
             # async assert stays in the compiled graph.
             torch._assert_async(invalid.logical_not().all(), "index out of range in self")
@@ -2478,10 +2478,10 @@ class TorchQuantEmbeddings(TorchLinear):
                 dtype=output_dtype,
                 device=self.scales.device,
             )
-        # Eager CUDA validates the original int64 IDs in the gathers below,
-        # without a host synchronization. Compiled graphs keep the async
-        # assertion so the check cannot be removed as dead code.
-        if not input_ids.is_cuda or dynamo_is_compiling():
+        # Eager CUDA normally checks bounds during indexing. An empty table
+        # width can skip those checks, so validate IDs explicitly in that case
+        # and in compiled forwards.
+        if not input_ids.is_cuda or self.out_features == 0 or dynamo_is_compiling():
             self._validate_embedding_input_ids(input_ids)
         # Preserve the stored scale while allowing a single round to the
         # embedding's output dtype when storage and compute precision differ.
@@ -2493,7 +2493,7 @@ class TorchQuantEmbeddings(TorchLinear):
             rows = self._dequantize_embedding_rows(input_ids, decode_dtype)
             return rows.to(output_dtype).reshape(*input_ids.shape, self.out_features)
         weight = self.dequantize_weight(dtype=decode_dtype)
-        if input_ids.dtype == torch.int64 and input_ids.is_cuda:
+        if input_ids.dtype == torch.int64 and input_ids.is_cuda and weight.shape[1] != 0:
             # ``F.embedding`` reaches ``index_select``, which narrows int64
             # indices to int32 on CUDA. Gather one column first so the
             # original IDs are bounds-checked without a host sync.
