@@ -3386,13 +3386,14 @@ class PackableQuantLinear(GPTQQuantLinear):
         MASK32 = (1 << 32) - 1
         mask_tensor = t.tensor(MASK32, dtype=t.int64, device=target_device)
 
-        weight = linear.weight.detach().to(device=target_device, copy=True)
-        # weight = linear.weight.detach()
+        # Reuse a weight already resident on the target device. The packer
+        # only reads it, so a full-device duplicate is unnecessary and would
+        # double the layer footprint before the bounded block loop starts.
+        weight = linear.weight.detach().to(device=target_device)
         if isinstance(linear, _ConvNd):
             weight = weight.flatten(1)
         if is_transformers_conv1d(linear):
             weight = weight.T
-        # weight = weight.to(device=target_device, copy=True)
         out_features, in_features = weight.shape
 
         if g_idx is None:
