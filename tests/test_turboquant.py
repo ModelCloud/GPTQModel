@@ -22,6 +22,7 @@ from gptqmodel.utils.turboquant import (
     TurboQuantDynamicCache,
     TurboQuantLayer,
     _beta_pdf,
+    _channel_mean,
     _dequantize_mse,
     _dequantize_prod,
     _hadamard,
@@ -484,6 +485,62 @@ def test_cache_preserves_scale_for_large_and_small_vectors(dtype, large, small):
         torch.testing.assert_close(
             cache.layers[0]._chunks[0][field].double(), expected_rms, atol=0, rtol=1e-6
         )
+
+
+@pytest.mark.parametrize(
+    ("non_finite", "check"),
+    [
+        (float("inf"), torch.isposinf),
+        (float("-inf"), torch.isneginf),
+        (float("nan"), torch.isnan),
+    ],
+)
+def test_channel_mean_preserves_non_finite_values(non_finite, check):
+    # Channel 0 contains a non-finite token; channel 1 stays finite and is
+    # unaffected by the per-channel guard.
+    x = torch.tensor(
+        [[non_finite, 1.0], [2.0, 3.0]], dtype=torch.float32
+    ).reshape(1, 1, 2, 2)
+    mean = _channel_mean(x)
+    assert check(mean[0, 0, 0])
+    assert torch.isfinite(mean[0, 0, 1])
+    torch.testing.assert_close(mean[0, 0, 1], torch.tensor(2.0))
+
+
+def test_channel_mean_keeps_finite_values_finite():
+    limit = torch.finfo(torch.float32).max
+    x = torch.full((1, 1, 16, 1), limit, dtype=torch.float32)
+    mean = _channel_mean(x)
+    assert torch.isfinite(mean).all()
+    assert float(mean.item()) == limit
+
+
+@pytest.mark.parametrize(
+    ("non_finite", "check"),
+    [
+        (float("inf"), torch.isposinf),
+        (float("-inf"), torch.isneginf),
+        (float("nan"), torch.isnan),
+    ],
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_cache_key_mean_does_not_clamp_non_finite_values(dtype, non_finite, check):
+    key = torch.ones((1, 1, 16, 8), dtype=dtype)
+    key[0, 0, 0, 0] = non_finite
+    value = torch.zeros_like(key)
+    cache = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=4, center_min_tokens=1)
+    )
+    keys, values = _materialize(cache, key, value)
+
+    mu_k = cache.layers[0]._mu_k
+    assert mu_k is not None
+    assert check(mu_k[0, 0, 0])
+    assert torch.isfinite(mu_k[0, 0, 1:]).all()
+    # A non-finite mean must reach every token in the channel instead of being
+    # saturated to a finite value and producing finite garbage for the rest.
+    assert torch.isnan(keys[:, :, 1:, :]).all()
+    assert torch.isfinite(values).all()
 
 
 @pytest.mark.parametrize(

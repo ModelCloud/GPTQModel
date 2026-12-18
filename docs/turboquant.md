@@ -250,7 +250,8 @@ The implementation fails closed instead of silently degrading:
   work on packed data.
 - `use_cache=False` skips TurboQuant cache creation.
 - Keys and values use matching shapes, devices and FP16, BF16 or FP32 dtypes.
-  Readout saturates within the output dtype's finite range.
+  Readout saturates finite values within the output dtype's finite range;
+  non-finite inputs propagate instead of being clamped to finite values.
 - Key-mean centering is on by default and is frozen from the first non-empty
   chunk. A first chunk shorter than `center_min_tokens` disables it for that
   cache. Beam reorder, batch selection and batch repeats move the frozen mean
@@ -274,7 +275,8 @@ prefill/decode/batch/reorder/reset transitions and every rejection path. It
 also checks that centering reduces the reconstruction error of keys with a
 large per-channel offset, that the mean is frozen after the first chunk, that
 a short first chunk falls back to no centering, that finite keys stay finite
-near the dtype range, and that rollback restores the previous mean.
+near the dtype range, that non-finite keys are not clamped to finite values,
+and that rollback restores the previous mean.
 `test_turboquant_gpu.py` requires a CUDA or ROCm device and compares the packed
 codes and reconstruction with the CPU cache. The model test loads a tiny
 Llama port through `GPTQModel.load` and checks dense/quantized logits and
