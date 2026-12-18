@@ -797,6 +797,7 @@ def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expe
         state_dict=state_dict,
         load_config=load_config,
         disk_offload_index=None,
+        ordered_converters=extra_converters,
     )
     return loading_info, disk_offload_index
 

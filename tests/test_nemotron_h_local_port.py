@@ -214,7 +214,8 @@ def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path,
         torch.testing.assert_close(actual.model.state_dict()[name], value, atol=0, rtol=0)
 
 
-def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path):
+@pytest.mark.parametrize("mixed_prefixes", [False, True], ids=["released", "mixed"])
+def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_prefixes):
     from safetensors.torch import save_file
 
     model = native()
@@ -223,6 +224,16 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path):
         name.replace("model.", "backbone.", 1) if name.startswith("model.") else name: value.contiguous()
         for name, value in model.state_dict().items()
     }
+    expected_banks = {
+        bank: torch.stack([state[f"backbone.layers.3.mixer.experts.{index}.{bank}.weight"] for index in range(4)])
+        for bank in ("up", "down")
+    }
+    if mixed_prefixes:
+        # The up and down leaves need to keep the same expert order even
+        # when each projection uses a different mix of root prefixes.
+        for index, bank in ((0, "up"), (2, "up"), (1, "down"), (3, "down")):
+            leaf = f"layers.3.mixer.experts.{index}.{bank}.weight"
+            state[f"model.{leaf}"] = state.pop(f"backbone.{leaf}")
     released = tmp_path / "released"
     model.config.save_pretrained(released)
     save_file(state, str(released / "model.safetensors"), metadata={"format": "pt"})
@@ -232,10 +243,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path):
     )
     assert not info["missing_keys"], info["missing_keys"]
     assert not info["unexpected_keys"], info["unexpected_keys"]
-    for bank in ("up", "down"):
-        expected = torch.stack(
-            [state[f"backbone.layers.3.mixer.experts.{index}.{bank}.weight"] for index in range(4)]
-        )
+    for bank, expected in expected_banks.items():
         torch.testing.assert_close(
             loaded.state_dict()[f"model.layers.3.mixer.experts.{bank}"], expected, atol=0, rtol=0
         )
@@ -255,6 +263,10 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path):
     assert "model.layers.3.mixer.experts.down" in incomplete_info["missing_keys"]
 
     fused = native()
+    ids = torch.tensor([[1, 8, 3, 7, 11]])
+    with torch.inference_mode():
+        torch.testing.assert_close(loaded(ids).logits, fused(ids).logits, atol=0, rtol=0)
+
     fused_state = {
         name.replace("model.", "backbone.", 1) if name.startswith("model.") else name: value.contiguous()
         for name, value in fused.state_dict().items()

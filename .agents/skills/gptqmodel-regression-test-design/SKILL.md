@@ -161,6 +161,10 @@ keys silently leaves the fused bank missing while every split tensor is
 reported unexpected. Assert the fused bank equals the stacked source tensors
 and that the load report has no missing or unexpected keys. Keep an incomplete
 split checkpoint as the control that still reports the fused bank missing.
+Mix prefixes across expert indices in one bank to check the row order.
+Derive expected rows by normalized expert index and check that same order
+before assigning shard slices. The order of raw checkpoint keys can differ
+between projections of the same expert.
 
 **Flat fields at the consumer.** When checkpoint fields move into a typed
 group, pass a literal flat dictionary to the entry point that accepts it.
