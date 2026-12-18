@@ -309,6 +309,15 @@ class KVCacheEstimate:
                 total += layer.state_bytes
         return total * batch
 
+    def _has_unbounded_growth(self) -> bool:
+        """Whether any layer keeps growing past a finite sliding window."""
+
+        return any(
+            (layer.dims > 0 and not layer.window)
+            or (layer.compress_rate and layer.compressed_dims)
+            for layer in self.layers
+        )
+
     def max_context_tokens(self, kv_budget_bytes: int, *, batch_size: int = 1) -> Optional[int]:
         """Largest usable context for ``budget_bytes`` at ``batch_size``.
 
@@ -316,10 +325,12 @@ class KVCacheEstimate:
         tokens is still only usable up to ``max_position_embeddings``, and
         answering past it would be a planning error, not a rounding one.
 
-        ``None`` means the answer is unknown. A cache with no per-token growth
-        is not capped by the budget at all: when the model also declares no
-        context limit, the answer is unknown rather than the ``1 << 20`` bound
-        used to search a growing cache.
+        ``None`` means the answer is unknown or unbounded by the budget. A
+        cache with no per-token growth, or whose sliding windows have already
+        saturated within the budget, is not capped by the budget at all: when
+        the model also declares no context limit, the answer is unknown rather
+        than a fabricated search bound. Growing caches use a budget-derived or
+        expanding search bound.
         """
 
         budget = max(0, int(kv_budget_bytes)) // max(1, int(batch_size))
@@ -334,13 +345,38 @@ class KVCacheEstimate:
             # Nothing per-token to count: only the model's own limit caps it,
             # and an undeclared limit is unknown, not the search sentinel.
             return self.context_limit
-        low, high = 0, self.context_limit or (1 << 20)
-        while low < high:
-            mid = (low + high + 1) // 2
+        if self.context_limit is not None:
+            if self.context_limit <= 0:
+                return 0
+            if self.kv_bytes_for(self.context_limit) <= budget:
+                return self.context_limit
+            high = self.context_limit
+        elif not self._has_unbounded_growth():
+            windows = [
+                layer.window for layer in self.layers
+                if layer.dims > 0 and layer.window
+            ]
+            if not windows:
+                return self.context_limit
+            plateau = max(windows)
+            if self.kv_bytes_for(plateau) <= budget:
+                # Every context at or beyond the plateau costs the same, so the
+                # budget cannot pick a finite maximum.
+                return None
+            high = plateau
+        else:
+            slope = self.kv_bytes_per_token
+            high = max(1, budget // slope + 1) if slope > 0 else 1
+            while self.kv_bytes_for(high) <= budget:
+                high *= 2
+
+        low = 0
+        while low + 1 < high:
+            mid = (low + high) // 2
             if self.kv_bytes_for(mid) <= budget:
                 low = mid
             else:
-                high = mid - 1
+                high = mid
         return low
 
     def max_sequences(self, kv_budget_bytes: int, context_tokens: int) -> int:
