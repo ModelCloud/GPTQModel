@@ -94,6 +94,23 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
     return payload, F.pad(scales, (0, -rows % 16)), kind, delta
 
 
+def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands=None):
+    tile_cols = padded_cols // 16
+    if bands is None:
+        tiles_per_chunk = _BANDS_PER_CHUNK * tile_cols
+        packed_tiles = payload.reshape(-1, 4 * rate)
+        chunks = ((part, rate, fine_delta) for part in packed_tiles.split(tiles_per_chunk))
+    else:
+        chunks = ((payload[start:end].view(-1, 4 * rate), rate, delta) for start, end, rate, delta in bands)
+    row = 0
+    for tiles, chunk_rate, delta in chunks:
+        weights = _decode_tiles(tiles, chunk_rate, delta or _DEFAULT_FINE_DELTA[_rate_layout(chunk_rate)[1]], lut)
+        weights = weights.reshape(-1, tile_cols, 16, 16).transpose(1, 2).reshape(-1, padded_cols)
+        end = row + weights.shape[0]
+        yield weights * scales[row:end, None].float()
+        row = end
+
+
 class _FTQExecution:
     @property
     def scales(self) -> torch.Tensor:
@@ -105,21 +122,15 @@ class _FTQExecution:
         return self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
 
     def _stored_rows(self):
-        tile_cols = self._padded_cols // 16
-        records = self._bands
-        if records is None:
-            tiles_per_chunk = _BANDS_PER_CHUNK * tile_cols
-            packed_tiles = self.payload.reshape(-1, 4 * self._rate)
-            chunks = ((part, self._rate, self._fine_delta) for part in packed_tiles.split(tiles_per_chunk))
-        else:
-            chunks = ((self.payload[start:end].view(-1, 4 * rate), rate, delta) for start, end, rate, delta in records)
-        row = 0
-        for tiles, rate, delta in chunks:
-            weights = _decode_tiles(tiles, rate, delta or _DEFAULT_FINE_DELTA[_rate_layout(rate)[1]], self.lut)
-            weights = weights.reshape(-1, tile_cols, 16, 16).transpose(1, 2).reshape(-1, self._padded_cols)
-            end = row + weights.shape[0]
-            yield weights * self.scales[row:end, None].float()
-            row = end
+        return _iter_stored_rows(
+            self.payload,
+            self.scales,
+            self.lut,
+            self._rate,
+            self._fine_delta,
+            self._padded_cols,
+            self._bands,
+        )
 
     @torch.no_grad()
     def dequantize_weight(self) -> torch.Tensor:
@@ -533,7 +544,16 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
             raise ValueError("FTQ grouped banks must have the same nonzero expert count")
         all_experts = tuple(experts) + (() if up is None else tuple(up))
         first = all_experts[0]
-        fields = ("in_features", "out_features", "_rate", "_fine_delta", "_lut_kind", "_scale_kind")
+        fields = (
+            "in_features",
+            "out_features",
+            "_padded_rows",
+            "_padded_cols",
+            "_rate",
+            "_fine_delta",
+            "_lut_kind",
+            "_scale_kind",
+        )
         reference = tuple(getattr(first, field) for field in fields)
         for linear in all_experts:
             if (
@@ -571,6 +591,53 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                 ]
             )
         self.register_buffer("bias", bias)
+
+        count = len(all_experts)
+        expected_bytes = (self._padded_rows // 16) * (self._padded_cols // 16) * 4 * self._rate
+        if self.payload.dtype != torch.uint8 or self.payload.shape != (count, expected_bytes):
+            raise ValueError("FTQ grouped payload must contain one fixed-rate bank per expert")
+        scales = self._scales_wire.view((torch.float16, torch.float32)[self._scale_kind])
+        if scales.shape != (count, self._padded_rows):
+            raise ValueError("FTQ grouped scales must match the expert rows and scale width")
+        if not torch.isfinite(scales).all() or (scales < 0).any():
+            raise ValueError("FTQ grouped scales must be finite and nonnegative")
+        lut = self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
+        expected_lut_shape = (count, 512 if self._lut_kind & 1 else 1024, 2)
+        if lut.shape != expected_lut_shape:
+            raise ValueError("FTQ grouped codebook must match the expert codebook layout")
+        if not torch.isfinite(lut).all() or (lut < 0).any():
+            raise ValueError("FTQ grouped codebook magnitudes must be finite and nonnegative")
+        if self.bias is not None and (
+            self.bias.shape != (count, self.out_features) or self.bias.dtype not in _FLOAT_DTYPES
+        ):
+            raise ValueError("FTQ grouped bias must match the expert outputs and use a floating dtype")
+        if any(
+            tensor is not None and tensor.device != self.payload.device
+            for tensor in (self.signs_in, self._scales_wire, self._lut_wire, self.bias)
+        ):
+            raise ValueError("All FTQ grouped buffers must reside on the same device")
+
+    def _project_fallback(self, bank, tokens, scales, lut):
+        with fp32_epilogue_context(tokens.device.type):
+            activation = F.pad(tokens, (0, self._padded_cols - tokens.shape[-1]))
+            output = torch.cat(
+                [
+                    F.linear(activation, rows)
+                    for rows in _iter_stored_rows(
+                        self.payload[bank],
+                        scales[bank],
+                        lut[bank],
+                        self._rate,
+                        self._fine_delta,
+                        self._padded_cols,
+                    )
+                ],
+                dim=-1,
+            )
+            output = output[..., : self.out_features]
+            if self.bias is not None:
+                output = output + self.bias[bank].float()
+        return output
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor, tokens_per_expert: Sequence[int]) -> torch.Tensor:
@@ -614,27 +681,12 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                 gated=self._gated,
             )
 
-        def project(bank, tokens):
-            linear = FTQLinear(
-                shape=(self.out_features, activation.shape[-1]),
-                rate_q3=self._rate,
-                payload=self.payload[bank],
-                scales=scales[bank],
-                lut_kind=self._lut_kind,
-                fine_delta=self._fine_delta,
-                lut=lut[bank],
-                flags=_CUSTOM_LUT,
-                bias=None if self.bias is None else self.bias[bank],
-                backend="torch",
-            )
-            return linear(tokens)
-
         result = []
         for expert, tokens in enumerate(activation.split(counts)):
             if tokens.shape[0]:
                 wide = tokens.float()
-                gate = project(expert, wide)
+                gate = self._project_fallback(expert, wide, scales, lut)
                 if self._gated:
-                    gate = F.silu(gate) * project(expert + self._experts, wide)
+                    gate = F.silu(gate) * self._project_fallback(expert + self._experts, wide, scales, lut)
                 result.append(gate)
         return torch.cat(result).to(x.dtype)

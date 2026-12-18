@@ -8,7 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel import FTQLinear
+from gptqmodel import FTQGroupedLinear, FTQLinear
+from gptqmodel.nn_modules.qlinear.ftq import FTQModelLinear
 
 
 @pytest.mark.parametrize("rate", [9, 24, 35, 46, 53, 63, 64])
@@ -132,3 +133,123 @@ def test_ftq_variable_rates_and_rotation():
     row_meta[1, 0] ^= 1
     with pytest.raises(ValueError, match="row_meta"):
         FTQLinear(**arguments)
+
+
+def _build_ftq_grouped_banks(device, *, rotated, gated):
+    banks = []
+    for _ in range(2 if gated else 1):
+        experts = []
+        for expert in range(3):
+            bias = expert != 1
+            source = nn.Linear(65, 35, bias=bias, device=device)
+            if rotated:
+                layer = FTQModelLinear(4, 65, 35, bias=bias, register_buffers=False)
+                layer.pack_original(source)
+                layer = layer.to(device)
+            else:
+                layer = FTQLinear.from_linear(source, bits=3.125, backend="torch")
+            experts.append(layer)
+        banks.append(experts)
+    return banks
+
+
+def _ftq_grouped_reference(x, counts, banks, gated):
+    outputs = []
+    start = 0
+    for expert, count in enumerate(counts):
+        if count:
+            tokens = x[start : start + count].float()
+            output = banks[0][expert](tokens)
+            if gated:
+                output = F.silu(output) * banks[1][expert](tokens)
+            outputs.append(output)
+        start += count
+    return torch.cat(outputs).to(x.dtype)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize("rotated", [False, True])
+def test_ftq_grouped_portable_matches_experts(device, gated, rotated):
+    torch.manual_seed(10373)
+    banks = _build_ftq_grouped_banks(device, rotated=rotated, gated=gated)
+    counts = (3, 0, 5)
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        x = torch.randn(sum(counts), 65, device=device, dtype=dtype)
+        grouped = FTQGroupedLinear(banks[0], up=banks[1] if gated else None, backend="torch")
+        expected = _ftq_grouped_reference(x, counts, banks, gated)
+        torch.testing.assert_close(grouped(x, counts), expected, rtol=1e-4, atol=1e-4)
+    empty = torch.empty(0, 65, device=device, dtype=torch.float32)
+    assert grouped(empty, (0, 0, 0)).shape == (0, 35)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize("gated", [False, True])
+def test_ftq_grouped_portable_does_not_rebuild_experts(device, gated, monkeypatch):
+    torch.manual_seed(10373)
+    banks = _build_ftq_grouped_banks(device, rotated=False, gated=gated)
+    grouped = FTQGroupedLinear(banks[0], up=banks[1] if gated else None, backend="torch")
+    counts = (4, 0, 4)
+    x = torch.randn(sum(counts), 65, device=device, dtype=torch.bfloat16)
+    expected = _ftq_grouped_reference(x, counts, banks, gated)
+
+    constructions = []
+    original_init = FTQLinear.__init__
+
+    def tracked_init(self, *args, **kwargs):
+        constructions.append(1)
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(FTQLinear, "__init__", tracked_init)
+    for _ in range(2):
+        torch.testing.assert_close(grouped(x, counts), expected, rtol=1e-4, atol=1e-4)
+    assert constructions == []
+
+
+def test_ftq_grouped_portable_coarse_codebook():
+    torch.manual_seed(10373)
+    experts = [
+        FTQLinear.from_linear(nn.Linear(65, 35, bias=expert != 1), bits=2.0, backend="torch") for expert in range(2)
+    ]
+    assert experts[0]._lut_kind == 0
+    assert experts[0].lut.dtype == torch.int8
+    grouped = FTQGroupedLinear(experts, backend="torch")
+    x = torch.randn(6, 65, dtype=torch.float16)
+    expected = _ftq_grouped_reference(x, (2, 4), [experts], False)
+    torch.testing.assert_close(grouped(x, (2, 4)), expected, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("field", "match"),
+    [
+        ("scales", "scales"),
+        ("lut", "codebook"),
+    ],
+)
+def test_ftq_grouped_validates_packed_buffers_at_construction(field, match):
+    torch.manual_seed(10373)
+    experts = [
+        FTQLinear.from_linear(nn.Linear(65, 35, bias=expert != 1), bits=4.125, backend="torch") for expert in range(2)
+    ]
+    if field == "scales":
+        experts[0]._scales_wire.view(torch.float32)[0] = float("nan")
+    else:
+        experts[0]._lut_wire.view(torch.float16)[0, 0] = -1.0
+    with pytest.raises(ValueError, match=match):
+        FTQGroupedLinear(experts, backend="torch")
