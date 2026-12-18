@@ -1230,7 +1230,7 @@ def test_lazy_turtle_resolves_deepseek_v4_compressor_indexer_projection_aliases(
         == "model.layers.0.self_attn.compressor.wkv.weight"
     )
     assert (
-        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.gate_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.gate.weight")
         == "model.layers.0.self_attn.compressor.wgate.weight"
     )
     assert (
@@ -1238,7 +1238,7 @@ def test_lazy_turtle_resolves_deepseek_v4_compressor_indexer_projection_aliases(
         == "model.layers.0.self_attn.indexer.compressor.wkv.weight"
     )
     assert (
-        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.gate_proj.weight")
+        turtle.translator._resolve_checkpoint_tensor_name(module_path, "compressor.indexer.gate.weight")
         == "model.layers.0.self_attn.indexer.compressor.wgate.weight"
     )
     assert (

@@ -206,6 +206,32 @@ def test_public_load_ignores_checkpoint_python(checkpoint, monkeypatch, trust, b
 
 @pytest.mark.parametrize("attention", ATTENTION_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
+def test_released_checkpoint_keys_convert_to_runtime_names(attention, mlp):
+    from gptqmodel.models.loader import _checkpoint_key_converter
+
+    model = native_model(attention, mlp)
+    runtime = set(model.state_dict())
+    released = source_checkpoint(model)
+    convert = _checkpoint_key_converter(DeepSeekV4QModel, model, to_runtime=True)
+
+    def is_fused_expert(key):
+        return ".experts." in key and key.endswith((".w1.weight", ".w2.weight", ".w3.weight"))
+
+    for prefix in ("", "model."):
+        unmapped = []
+        for key in released:
+            if is_fused_expert(key):
+                continue
+            source_key = key if key.startswith(("lm_head.", "model.")) else prefix + key
+            converted = convert(source_key)
+            if converted not in runtime:
+                unmapped.append((source_key, converted))
+        assert unmapped == []
+    assert all(convert(name) == name for name in runtime)
+
+
+@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, mlp):
     reference = native_model(attention, mlp)
     source = tmp_path / "source"
@@ -252,9 +278,11 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     second = tmp_path / "again"
-    reloaded.save_pretrained(second, safe_serialization=True)
-    final = DeepSeekV4QModel.loader.from_pretrained(second).eval()
-    for key, value in reloaded.state_dict().items():
+    converted.save_pretrained(second, safe_serialization=True, save_original_format=True)
+    final, info = DeepSeekV4QModel.loader.from_pretrained(second, output_loading_info=True)
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    final.eval()
+    for key, value in reference.state_dict().items():
         torch.testing.assert_close(final.state_dict()[key], value, rtol=0, atol=0)
     with torch.inference_mode():
         torch.testing.assert_close(final(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)

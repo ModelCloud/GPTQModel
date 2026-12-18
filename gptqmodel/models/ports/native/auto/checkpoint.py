@@ -213,7 +213,11 @@ def canonical_checkpoint_load_config(
         apply_renamings(key, renamings)
         for key in _checkpoint_keys(state_dict, checkpoint_files)
     }
-    names = native_checkpoint_key_mapping(runtime, structural_keys - runtime)
+    names = native_checkpoint_key_mapping(
+        runtime,
+        structural_keys - runtime,
+        base_model_prefix=getattr(model, "base_model_prefix", None),
+    )
     # Keep the rename reversible: ``save_pretrained`` swaps the patterns, so
     # anchored regex spellings would be written back as literal key suffixes.
     conversions.extend(WeightRenaming(source, target) for source, target in sorted(names.items()))
