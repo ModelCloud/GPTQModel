@@ -117,6 +117,15 @@ def test_no_stdlib_or_regex_imports():
     assert not violations, "Non-PyPcre regex imports:\n" + "\n".join(violations)
 
 
+def test_python_sources_have_no_utf8_bom():
+    bom_files = [
+        str(path.relative_to(REPO))
+        for path in _python_files()
+        if path.read_bytes().startswith(b"\xef\xbb\xbf")
+    ]
+    assert not bom_files, "UTF-8 BOM found in Python sources:\n" + "\n".join(bom_files)
+
+
 def test_pypcre_exposes_the_re_compatible_surface():
     pattern = pcre.compile(r"(?P<word>\w+)", pcre.IGNORECASE)
     match = pattern.search("hello")

@@ -1,4 +1,4 @@
-﻿# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Grouped (`group_size` != -1) AllSpark W8A16 CUDA coverage.
 
