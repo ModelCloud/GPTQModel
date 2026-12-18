@@ -66,6 +66,14 @@ RAW_TOPK_ALLOWED = {
         "kernel warmup; the result is discarded",
 }
 
+# (file, enclosing function, receiver) -> why a bare .sort() is a Python list sort.
+PYTHON_LIST_SORT_ALLOWED = {
+    ("gptqmodel/utils/packing.py", "hf_check_best_packing_format", "ranked"):
+        "ranked is a list of (priority, format, format) tuples",
+    ("gptqmodel/utils/threadx.py", "_rebuild_family_keys", "keys"):
+        "keys is a list of device-family key strings",
+}
+
 SORTS = {"sort", "argsort", "msort"}
 
 
@@ -78,30 +86,35 @@ def _scan():
     for scope in SCOPES:
         for path in sorted((REPO / scope).rglob("*.py")):
             rel = path.relative_to(REPO).as_posix()
-            tree = ast.parse(path.read_text(), rel)
-            parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-            for node in ast.walk(tree):
-                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
-                    continue
-                name = node.func.attr
-                if name not in SORTS | {"topk"}:
-                    continue
-                keywords = {kw.arg: kw.value for kw in node.keywords}
-                base = ast.unparse(node.func.value)
-                if name == "sort" and (base == "list" or "key" in keywords or "reverse" in keywords):
-                    continue  # Python list.sort is stable
-                if name == "sort" and not node.args and not keywords:
-                    continue  # Python list.sort() with no arguments
-                if base in {"np", "numpy", "mx"}:
-                    continue  # covered by the NumPy/MLX rule in the skill, not torch
-                function = None
-                cursor = node
-                while cursor in parents:
-                    cursor = parents[cursor]
-                    if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        function = cursor.name
-                        break
-                yield rel, function, name, node, keywords
+            yield from _scan_source(rel, path.read_text())
+
+
+def _scan_source(rel, source):
+    tree = ast.parse(source, rel)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        name = node.func.attr
+        if name not in SORTS | {"topk"}:
+            continue
+        keywords = {kw.arg: kw.value for kw in node.keywords}
+        base = ast.unparse(node.func.value)
+        if base in {"np", "numpy", "mx"}:
+            continue  # covered by the NumPy/MLX rule in the skill, not torch
+        function = None
+        cursor = node
+        while cursor in parents:
+            cursor = parents[cursor]
+            if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function = cursor.name
+                break
+        if name == "sort" and (base == "list" or "key" in keywords or "reverse" in keywords):
+            continue  # Python list.sort is stable
+        if name == "sort" and not node.args and not keywords:
+            if (rel, function, base) in PYTHON_LIST_SORT_ALLOWED:
+                continue  # reviewed Python list.sort() with no arguments
+        yield rel, function, name, node, keywords
 
 
 def test_scanner_sees_the_known_sites():
@@ -109,6 +122,49 @@ def test_scanner_sees_the_known_sites():
 
     assert ("gptqmodel/quantization/gar.py", "sort") in calls
     assert ("gptqmodel/exllamav3/r4nx.py", "topk") in calls
+
+
+def test_scanner_flags_bare_tensor_sort():
+    source = "def f(values):\n    return values.sort()\n"
+
+    calls = [
+        (name, ast.unparse(node))
+        for _, _, name, node, _ in _scan_source("synthetic.py", source)
+    ]
+
+    assert calls == [("sort", "values.sort()")]
+
+
+def test_scanner_skips_reviewed_python_list_sort():
+    source = "def _rebuild_family_keys(self):\n    keys.sort()\n"
+
+    calls = list(_scan_source("gptqmodel/utils/threadx.py", source))
+
+    assert calls == []
+
+
+def test_python_list_sort_allowance_is_receiver_specific():
+    source = "def _rebuild_family_keys(self, values):\n    values.sort()\n"
+
+    calls = [
+        (name, ast.unparse(node))
+        for _, _, name, node, _ in _scan_source("gptqmodel/utils/threadx.py", source)
+    ]
+
+    assert calls == [("sort", "values.sort()")]
+
+
+def test_g_idx_sorts_are_scanned_and_stable():
+    sites = {
+        ast.unparse(node)
+        for rel, _, name, node, _ in _ordering_calls()
+        if rel == "gptqmodel/nn_modules/qlinear/_g_idx.py" and name == "sort"
+    }
+
+    assert sites == {
+        "values.reshape(-1).sort(stable=True)",
+        "expected.sort(stable=True)",
+    }
 
 
 def test_every_sort_is_stable():

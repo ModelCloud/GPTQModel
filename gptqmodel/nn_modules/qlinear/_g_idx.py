@@ -68,7 +68,10 @@ def has_group_layout(
         return False
 
     expected = canonical_g_idx(in_features, group, device=values.device, dtype=torch.long)
-    return torch.equal(values.reshape(-1).sort().values, expected.sort().values)
+    return torch.equal(
+        values.reshape(-1).sort(stable=True).values,
+        expected.sort(stable=True).values,
+    )
 
 
 def validate_g_idx_bounds(
