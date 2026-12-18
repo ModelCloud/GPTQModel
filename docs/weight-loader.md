@@ -403,6 +403,13 @@ separate weights. GPT-QModel resolves these destinations against the
 instantiated model. A direct parameter bank remains a single parameter
 through this name translation.
 
+The shared loader discovers split expert banks in the renamed key space.
+Previously, raw keys also determined the row order during collection, so
+mixing root prefixes could permute experts within a bank. The loader now
+applies renamings in raw key order, then collects inputs to the discovered
+expert converters in renamed key order before assigning shard slices and
+stacking rows.
+
 | Mapping stage | Previous behavior | Current behavior |
 | --- | --- | --- |
 | Prefix and container renames | Match input names directly against the runtime tree before conversion | Match structural rename results against the runtime tree |
@@ -417,7 +424,9 @@ flowchart TD
     C --> T["_canonical_converter_targets resolves expert bank destinations"]
     S --> M["native_checkpoint_key_mapping checks the runtime tree"]
     T --> M
-    M --> V["Framework loader executes tensor assignments and conversions"]
+    M --> E["_split_expert_weight_converters discovers complete split banks"]
+    E --> A["_checkpoint_load_entries orders discovered expert rows"]
+    A --> V["Conversion engine executes tensor assignments and conversions"]
     V -->|No matching destination| R["Load report"]
     V -->|Match| W["Canonical parameters"]
 ```

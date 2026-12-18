@@ -24,7 +24,7 @@ import pcre
 import torch
 
 from .conversion_ops import ConversionOps
-from .conversion_utils import build_glob_alternation, dot_natural_key
+from .conversion_utils import apply_converters, apply_renamings, build_glob_alternation, dot_natural_key
 from .logging import get_logger
 from .sharding import DtensorShardOperation, _dtensor_from_local_like
 
@@ -628,8 +628,6 @@ def rename_source_key(
     meta_state_dict: dict | None = None,
     reverse: bool = False,
 ) -> tuple[str, str | None]:
-    from .conversion_utils import apply_converters, apply_renamings
-
     if not reverse:
         renamed_key = apply_renamings(source_key, weight_renamings)
         renamed_key, converter_source_pattern = apply_converters(renamed_key, weight_converters)
@@ -664,8 +662,36 @@ def _add_unmatched_checkpoint_key(key: str, model, loading_info) -> None:
         loading_info.unexpected_keys.add(key)
 
 
-def convert_and_load_state_dict_in_model(model, state_dict, load_config, disk_offload_index=None):
-    """Load ``state_dict`` into ``model`` applying ``load_config.weight_mapping``."""
+def _checkpoint_load_entries(
+    state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
+):
+    ordered_entries = []
+    for original_key, tensor in sorted(state_dict.items(), key=lambda item: dot_natural_key(item[0])):
+        # Stateful renamings still see the checkpoint's original key order.
+        source_key = apply_renamings(original_key, renamings)
+        target_key, source_pattern = rename_source_key(
+            source_key, (), converters, base_model_prefix, meta_state_dict
+        )
+        if target_key not in meta_state_dict and original_key in meta_state_dict:
+            target_key, source_pattern = rename_source_key(
+                original_key, (), (), base_model_prefix, meta_state_dict
+            )
+
+        entry = original_key, target_key, source_pattern, tensor
+        if source_pattern in ordered_source_patterns:
+            ordered_entries.append((source_key, entry))
+        else:
+            yield entry
+
+    # The collection order determines both the stacked row and its shard.
+    for _, entry in sorted(ordered_entries, key=lambda item: dot_natural_key(item[0])):
+        yield entry
+
+
+def convert_and_load_state_dict_in_model(
+    model, state_dict, load_config, disk_offload_index=None, *, ordered_converters=()
+):
+    """Load with ``weight_mapping``, collecting inputs to ``ordered_converters`` in renamed key order."""
     base_model_prefix = model.base_model_prefix
     device_map = load_config.device_map or {"": "cpu"}
     hf_quantizer = load_config.hf_quantizer
@@ -706,16 +732,11 @@ def convert_and_load_state_dict_in_model(model, state_dict, load_config, disk_of
 
     pattern_to_converter = {k: converter for converter in converters for k in converter.source_patterns}
 
-    state_dict = sorted(state_dict.items(), key=lambda kv: dot_natural_key(kv[0]))
-    for original_key, tensor in state_dict:
-        renamed_key, source_pattern = rename_source_key(
-            original_key, renamings, converters, base_model_prefix, meta_model_state_dict
-        )
-        if renamed_key not in meta_model_state_dict and original_key in meta_model_state_dict:
-            renamed_key, source_pattern = rename_source_key(
-                original_key, [], [], base_model_prefix=base_model_prefix, meta_state_dict=meta_model_state_dict
-            )
-
+    ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
+    load_entries = _checkpoint_load_entries(
+        state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
+    )
+    for original_key, renamed_key, source_pattern, tensor in load_entries:
         if renamed_key in meta_model_state_dict:
             empty_param = meta_model_state_dict.get(renamed_key)
             if source_pattern is not None:
