@@ -213,7 +213,7 @@ _ADMMQ_META_TAIL = (
             MacaqConfig,
             {},
             "sym block_size had_block do_flip n_flip_iters fast_flip compile_flip ridge pre_mode pre_alpha exp_screen "
-            "exp_offsets activation_precision macaq_rotation",
+            "exp_offsets rounding activation_precision macaq_rotation",
         ),
         (
             FP8Config,

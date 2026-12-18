@@ -171,6 +171,12 @@ and decoded values against the stored scale. Use the [paired FP16 scale
 fixtures](../gptqmodel-regression-test-design/SKILL.md#asymmetric-gptq-scale-storage)
 to catch both a missed overflow and a scale lowered for an unreachable code.
 
+For a power-of-two block scale, test adjacent peaks across an exponent
+boundary as well as across a code midpoint. Include the minimum encoded scale
+and compare packed bytes for a small nonzero block and a power-of-two-rescaled
+control. A rounded logarithm can pick the next exponent, and reciprocal-based
+normalization can lose a representable scale when it is subnormal.
+
 Compare complete packed bytes or codes with the independent Torch oracle.
 Reproduce any *specified* format precision and tie rule exactly: a packer with
 defined bytes cannot claim a rounding exception. For iterative quantizers that

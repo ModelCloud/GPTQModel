@@ -21,7 +21,8 @@
 #   1. activation-aware diagonal pre-scale D1
 #        p_j = w_std_j^alpha / act_rms_j^(1 - alpha)
 #   2. block-Hadamard rotation (32-wide blocks, the MXFP4 group)
-#   3. OCP MXFP4 round-to-nearest (E2M1 values, one E8M0 scale per 32 values)
+#   3. OCP MXFP4 round-to-nearest (E2M1 values, one E8M0 scale per 32 values;
+#      reference tie behavior by default, `rounding="rne"` for OCP RNE)
 #   4. Hessian-weighted per-(row, block) E8M0 exponent screen
 #   5. greedy single-level "flip" refinement in the fixed Hessian metric
 #
@@ -214,14 +215,23 @@ def balance_pre_scale(
 # OCP MXFP4 round-to-nearest (E2M1 + E8M0)
 # ---------------------------------------------------------------------------
 _E2M1_CODE_THRESHOLDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
+MACAQ_ROUNDING_MODES = ("reference", "rne")
 
 
-def _e2m1_code_from_scaled(abs_scaled: torch.Tensor, *, tie_high: bool = False) -> torch.Tensor:
+def _e2m1_code_from_scaled(
+    abs_scaled: torch.Tensor,
+    *,
+    tie_high: bool = False,
+    rounding: str = "reference",
+) -> torch.Tensor:
     """Nearest E2M1 magnitude code (0..7) for values already divided by the scale.
 
-    ``tie_high=False`` uses strict ``>`` comparisons, matching the MACaQ weight
-    quantizer.  The MACaQ activation kernels compare with ``>=``; pass
-    ``tie_high=True`` to reproduce that tie behavior bit-for-bit.
+    ``rounding="reference"`` preserves the MACaQ reference tie behavior:
+    ``tie_high=False`` uses strict ``>`` comparisons for weights, while the
+    activation kernels compare with ``>=`` and pass ``tie_high=True``.
+    ``rounding="rne"`` uses the OCP MXFP4 round-to-nearest-even rule at exact
+    midpoints (the even encoded magnitude code wins) for both weights and
+    activations.
 
     The codes fit in four bits, so they accumulate in ``uint8``.  A nested
     ``torch.where`` tree ending in ``.long()`` materialized an int64 plane per
@@ -230,7 +240,19 @@ def _e2m1_code_from_scaled(abs_scaled: torch.Tensor, *, tie_high: bool = False) 
     as an index.
     """
 
+    if rounding not in MACAQ_ROUNDING_MODES:
+        raise ValueError(
+            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
+        )
     code = torch.zeros(abs_scaled.shape, dtype=torch.uint8, device=abs_scaled.device)
+    if rounding == "rne":
+        # Exact midpoints select the even encoded magnitude code. The thresholds
+        # are indexed by the upper code (1..7), so an odd upper code rounds down
+        # at a tie and an even upper code rounds up.
+        for level, threshold in enumerate(_E2M1_CODE_THRESHOLDS, start=1):
+            above = abs_scaled >= threshold if level % 2 == 0 else abs_scaled > threshold
+            code += above.to(torch.uint8)
+        return code
     for threshold in _E2M1_CODE_THRESHOLDS:
         above = abs_scaled >= threshold if tie_high else abs_scaled > threshold
         code += above.to(torch.uint8)
@@ -244,6 +266,7 @@ def mxfp4_rtn_signed_index(
     exp_offset: int = 0,
     *,
     tie_high: bool = False,
+    rounding: str = "reference",
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """RTN a ``[out, in]`` matrix to OCP MXFP4 signed-grid indices.
 
@@ -252,7 +275,8 @@ def mxfp4_rtn_signed_index(
     ``[out, in // block]`` and ``scale_element`` is the broadcast
     ``[out, in]`` power-of-two scale.  The E8M0 exponent is
     ``floor(log2(amax)) - 2 + exp_offset`` (``-2`` is the exponent of the
-    largest E2M1 magnitude, ``6 = 1.5 * 2^2``).
+    largest E2M1 magnitude, ``6 = 1.5 * 2^2``). ``rounding`` selects the
+    MACaQ reference tie behavior (default) or OCP round-to-nearest-even.
     """
 
     out_features, in_features = weight.shape
@@ -270,7 +294,13 @@ def mxfp4_rtn_signed_index(
     # blocks like a constant 2**-50 that are exactly representable as
     # 4 * 2**-52 (#5627).
     amax = torch.where(amax == 0, torch.full_like(amax, 1e-12), amax)
-    log2_scale = torch.floor(torch.log2(amax)) - 2.0 + float(exp_offset)
+    if rounding == "rne":
+        # A rounded log2 can promote the float immediately below a power of two.
+        _, exponent = torch.frexp(amax)
+        peak_exponent = torch.where(torch.isfinite(amax), exponent.to(amax.dtype) - 1.0, amax)
+    else:
+        peak_exponent = torch.floor(torch.log2(amax))
+    log2_scale = peak_exponent - 2.0 + float(exp_offset)
     # Clamp the finite exponent to E8M0's actual range *before* the codes are
     # computed.  Inf/NaN are left alone so the packer can still emit 0xFF.
     log2_scale = torch.where(
@@ -285,7 +315,7 @@ def mxfp4_rtn_signed_index(
     scale = torch.pow(2.0, log2_scale)
 
     abs_scaled = (grouped / scale).abs()
-    code = _e2m1_code_from_scaled(abs_scaled, tie_high=tie_high)
+    code = _e2m1_code_from_scaled(abs_scaled, tie_high=tie_high, rounding=rounding)
     negative = grouped < 0
     # Build the signed grid in uint8 (values 0..14) and widen once.  int32 is
     # the narrowest dtype PyTorch accepts as a gather index; int64 doubled
@@ -321,6 +351,8 @@ def screen_block_exponents(
     hessian_diagonal: torch.Tensor,
     block_size: int = MXFP4_BLOCK,
     offsets: Tuple[int, ...] = (1, 0, -1),
+    *,
+    rounding: str = "reference",
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Pick the H-weighted best E8M0 exponent per ``(row, block)``.
 
@@ -346,6 +378,7 @@ def screen_block_exponents(
     weighted sum. Such a layer scores in FP64 with the same diagonal entries.
     Dividing the diagonal by its maximum in FP32 can discard a tiny entry
     that decides the winner when the dominant column has zero residual.
+    ``rounding`` is forwarded to every candidate's E2M1 RTN step.
     """
 
     out_features, in_features = weight.shape
@@ -378,7 +411,9 @@ def screen_block_exponents(
     best_error = best_index = best_log2 = best_scale = None
     with tensor_device_context(work):
         for offset in offsets:
-            signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(weight, block_size, offset)
+            signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(
+                weight, block_size, offset, rounding=rounding
+            )
             dequant = (grid[signed_index] * scale_element).view(out_features, groups, block_size)
             residual = torch.ldexp(work - dequant, -residual_exp).to(hdiag.dtype)
             error = (residual * residual * hdiag).sum(-1)
@@ -727,6 +762,7 @@ def macaq_quantize_weight(
     pre_alpha: float = 0.75,
     exp_screen: bool = True,
     exp_offsets: Tuple[int, ...] = (1, 0, -1),
+    rounding: str = "reference",
     fast_flip: bool = True,
     compile_flip: bool = True,
     return_dequantized: bool = False,
@@ -739,6 +775,8 @@ def macaq_quantize_weight(
     trades accuracy for faster inference: no online activation rotation is
     needed, but quantization error is higher than with ``rotation="hadamard"``
     (the default).
+    ``rounding="rne"`` uses OCP MXFP4 round-to-nearest-even at E2M1 midpoints;
+    the default ``"reference"`` preserves the upstream MACaQ tie behavior.
     """
 
     # The D1 pre-scale rejects non-finite statistics, but ``pre_mode="none"``
@@ -747,6 +785,10 @@ def macaq_quantize_weight(
     # ``MacaqLinear._validate_loaded_state`` then refuses to load (#6822).
     if not bool(torch.isfinite(weight).all()):
         raise ValueError("MACaQ: source weight contains non-finite values")
+    if rounding not in MACAQ_ROUNDING_MODES:
+        raise ValueError(
+            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
+        )
 
     device = weight.device
     weight = weight.float()
@@ -818,14 +860,15 @@ def macaq_quantize_weight(
 
     if exp_screen and flip_hessian is not None and len(exp_offsets) > 1:
         signed_index, log2_scale, scale_element = screen_block_exponents(
-            rotated_weight, flip_hessian.diagonal(), block_size, exp_offsets
+            rotated_weight, flip_hessian.diagonal(), block_size, exp_offsets,
+            rounding=rounding,
         )
     else:
         # A single configured offset is still an exponent choice; passing the
         # one-element tuple through here silently used offset 0 instead.
         single_offset = exp_offsets[0] if len(exp_offsets) == 1 else 0
         signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(
-            rotated_weight, block_size, single_offset
+            rotated_weight, block_size, single_offset, rounding=rounding
         )
 
     if do_flip:
@@ -855,12 +898,15 @@ def macaq_quantize_activations(
     pre_scale: Optional[torch.Tensor] = None,
     bh: Optional[torch.Tensor] = None,
     block_size: int = MXFP4_BLOCK,
+    *,
+    rounding: str = "reference",
 ) -> torch.Tensor:
     """Torch reference W4A4 activation path: ``MXFP4((x * p) @ blkdiag(BH))``.
 
     Returns the dequantized activation, matching the Triton fused kernel's
     numerical contract closely enough for parity tests (the kernel rounds the
-    rotated value through bfloat16).
+    rotated value through bfloat16). ``rounding`` selects the reference
+    activation tie rule (default) or OCP round-to-nearest-even.
     """
 
     lead = x.shape[:-1]
@@ -874,7 +920,12 @@ def macaq_quantize_activations(
     if bh is not None:
         rotated = rotate_blocks(work.to(torch.bfloat16).float(), bh.float())
         work = rotated.to(torch.bfloat16).float()
-    signed_index, log2_scale, _ = mxfp4_rtn_signed_index(work, block_size, tie_high=True)
+    signed_index, log2_scale, _ = mxfp4_rtn_signed_index(
+        work,
+        block_size,
+        tie_high=(rounding == "reference"),
+        rounding=rounding,
+    )
     packed, scales = pack_mxfp4_from_signed_index(signed_index, log2_scale, block_size)
     return dequantize_mxfp4(packed, scales, k, dtype=x.dtype).reshape(*lead, k)
 
@@ -1086,6 +1137,7 @@ class Macaq:
             pre_alpha=float(self.qcfg.pre_alpha),
             exp_screen=bool(self.qcfg.exp_screen),
             exp_offsets=tuple(self.qcfg.exp_offsets),
+            rounding=str(getattr(self.qcfg, "rounding", "reference")),
             fast_flip=bool(self.qcfg.fast_flip),
             compile_flip=bool(self.qcfg.compile_flip),
             return_dequantized=True,

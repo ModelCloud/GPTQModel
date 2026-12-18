@@ -5,6 +5,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 #
 # Triton kernels for MACaQ W4A4 / W4A16 MXFP4 Linear layers.
+# Activation packing contract: docs/macaq.md#w4a4-activation-packing
 #
 # These kernels are a port of Huawei CSL's MACaQ reference kernels:
 #   https://github.com/huawei-csl/MACaQ        (Apache License 2.0)
@@ -44,6 +45,7 @@ log = setup_logger()
 try:  # pragma: no cover - import availability is environment dependent
     import triton
     import triton.language as tl
+    from triton.language.extra import libdevice
 
     from .triton_jit import jit as triton_jit
     TRITON_AVAILABLE = True
@@ -136,9 +138,48 @@ def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
 if TRITON_AVAILABLE:
 
     @triton_jit
+    def _e2m1_magnitude(abs_scaled, RNE: tl.constexpr):
+        if RNE:
+            return ((abs_scaled > 0.25).to(tl.int32) + (abs_scaled >= 0.75)
+                    + (abs_scaled > 1.25) + (abs_scaled >= 1.75) + (abs_scaled > 2.5)
+                    + (abs_scaled >= 3.5) + (abs_scaled > 5.0))
+        return ((abs_scaled >= 0.25).to(tl.int32) + (abs_scaled >= 0.75)
+                + (abs_scaled >= 1.25) + (abs_scaled >= 1.75) + (abs_scaled >= 2.5)
+                + (abs_scaled >= 3.5) + (abs_scaled >= 5.0))
+
+    @triton_jit
+    def _pack_e2m1_pairs(lo, hi, amax, RNE: tl.constexpr):
+        if RNE:
+            # Extract floor(log2(amax)) exactly for normal FP32 peaks.
+            # Subnormal peaks always clamp to the smallest E8M0 exponent.
+            peak_bits = amax.to(tl.int32, bitcast=True)
+            exponent = (peak_bits >> 23) - 127 - 2
+            # For an all-zero block use the Torch path's scale, 2**-42.
+            exponent = tl.where(peak_bits == 0, -42, tl.maximum(exponent, -127))
+            # Scaling by an integer power of two avoids the reciprocal of a
+            # subnormal FP32 scale, which can corrupt the FP4 codes.
+            abs_lo = libdevice.ldexp(tl.abs(lo), -exponent[:, None])
+            abs_hi = libdevice.ldexp(tl.abs(hi), -exponent[:, None])
+        else:
+            # Keep the reference path's historical zero-block scale (#5627).
+            amax = tl.where(amax == 0.0, 1e-20, amax)
+            exponent = tl.floor(tl.log2(amax)) - 2.0
+            exponent = tl.minimum(tl.maximum(exponent, -127.0), 127.0)
+            scale = tl.exp2(exponent)[:, None]
+            abs_lo = tl.abs(lo) / scale
+            abs_hi = tl.abs(hi) / scale
+
+        code_lo = _e2m1_magnitude(abs_lo, RNE)
+        code_hi = _e2m1_magnitude(abs_hi, RNE)
+        nibble_lo = ((lo < 0).to(tl.int32) << 3) | code_lo
+        nibble_hi = ((hi < 0).to(tl.int32) << 3) | code_hi
+        return (nibble_lo | (nibble_hi << 4)).to(tl.uint8), exponent
+
+
+    @triton_jit
     def _quant_mxfp4_kernel(x_ptr, pk_ptr, sc_ptr, K,
                             stride_xr, stride_pr, stride_sr,
-                            BLOCK_G: tl.constexpr):
+                            BLOCK_G: tl.constexpr, RNE: tl.constexpr = False):
         """One program = ``BLOCK_G`` scale groups (of 32) of one row."""
 
         # rows * K can exceed 2^31 for one large prefill batch; a 32-bit row
@@ -160,24 +201,7 @@ if TRITON_AVAILABLE:
         nonfinite = (tl.max(((xl != xl) | (xh != xh)).to(tl.int32), axis=1) > 0) | (
             amax == float("inf")
         )
-        # Only an exact-zero block needs the historical floor (keeps its packed
-        # byte stable).  Any nonzero peak goes straight to `floor(log2(amax))`:
-        # E8M0 reaches down to 2**-127, so a `max(amax, 1e-20)` erased blocks
-        # whose peak is below 1e-20 but still representable (#5627).
-        amax = tl.where(amax == 0.0, 1e-20, amax)
-        e = tl.floor(tl.log2(amax)) - 2.0
-        e = tl.minimum(tl.maximum(e, -127.0), 127.0)
-        scale = tl.exp2(e)[:, None]
-
-        al = tl.abs(xl) / scale
-        clo = ((al >= 0.25).to(tl.int32) + (al >= 0.75) + (al >= 1.25) + (al >= 1.75)
-               + (al >= 2.5) + (al >= 3.5) + (al >= 5.0))
-        nlo = ((xl < 0).to(tl.int32) << 3) | clo
-        ah = tl.abs(xh) / scale
-        chi = ((ah >= 0.25).to(tl.int32) + (ah >= 0.75) + (ah >= 1.25) + (ah >= 1.75)
-               + (ah >= 2.5) + (ah >= 3.5) + (ah >= 5.0))
-        nhi = ((xh < 0).to(tl.int32) << 3) | chi
-        packed = (nlo | (nhi << 4)).to(tl.uint8)
+        packed, e = _pack_e2m1_pairs(xl, xh, amax, RNE)
 
         pk_off = row * stride_pr + gid[:, None] * 16 + half[None, :]
         tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
@@ -187,7 +211,7 @@ if TRITON_AVAILABLE:
     @triton_jit
     def _rot_scale_quant_kernel(x_ptr, ps_ptr, bh_ptr, pk_ptr, sc_ptr, K,
                                 stride_xr, stride_pr, stride_sr,
-                                BLOCK_G: tl.constexpr):
+                                BLOCK_G: tl.constexpr, RNE: tl.constexpr = False):
         """Fused ``(x * pre_scale) @ blkdiag(BH)`` then MXFP4 RTN."""
 
         row = tl.program_id(0).to(tl.int64)
@@ -208,20 +232,7 @@ if TRITON_AVAILABLE:
         nonfinite = (tl.max(((rl != rl) | (rh != rh)).to(tl.int32), axis=1) > 0) | (
             amax == float("inf")
         )
-        # Same zero-only floor as `_quant_mxfp4_kernel` (#5627).
-        amax = tl.where(amax == 0.0, 1e-20, amax)
-        e = tl.floor(tl.log2(amax)) - 2.0
-        e = tl.minimum(tl.maximum(e, -127.0), 127.0)
-        scale = tl.exp2(e)[:, None]
-        al = tl.abs(rl) / scale
-        clo = ((al >= 0.25).to(tl.int32) + (al >= 0.75) + (al >= 1.25) + (al >= 1.75)
-               + (al >= 2.5) + (al >= 3.5) + (al >= 5.0))
-        nlo = ((rl < 0).to(tl.int32) << 3) | clo
-        ah = tl.abs(rh) / scale
-        chi = ((ah >= 0.25).to(tl.int32) + (ah >= 0.75) + (ah >= 1.25) + (ah >= 1.75)
-               + (ah >= 2.5) + (ah >= 3.5) + (ah >= 5.0))
-        nhi = ((rh < 0).to(tl.int32) << 3) | chi
-        packed = (nlo | (nhi << 4)).to(tl.uint8)
+        packed, e = _pack_e2m1_pairs(rl, rh, amax, RNE)
         half = tl.arange(0, 16)
         pk_off = row * stride_pr + gid[:, None] * 16 + half[None, :]
         tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
@@ -327,11 +338,22 @@ if TRITON_AVAILABLE:
         tl.store(base + 1, vhi, mask=mask)
 
 
-def quantize_mxfp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _validate_rounding(rounding: str) -> str:
+    if rounding not in ("reference", "rne"):
+        raise ValueError(
+            f"MACaQ: `rounding` must be `reference` or `rne`, got {rounding!r}."
+        )
+    return rounding
+
+
+def quantize_mxfp4(
+    x: torch.Tensor, *, rounding: str = "reference"
+) -> tuple[torch.Tensor, torch.Tensor]:
     """MXFP4-quantize a 2-D activation matrix with the ported Triton kernel."""
 
     if not TRITON_AVAILABLE:
         raise RuntimeError("MACaQ: Triton is not available.")
+    _validate_rounding(rounding)
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
         raise ValueError("MACaQ: activation quantization expects [rows, K] with K divisible by 32.")
     rows, k = x.shape
@@ -344,7 +366,7 @@ def quantize_mxfp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         _quant_mxfp4_kernel[grid](
             x, packed, e8m0, k,
             x.stride(0), packed.stride(0), e8m0.stride(0),
-            BLOCK_G=block_groups,
+            BLOCK_G=block_groups, RNE=rounding == "rne",
         )
     return packed, e8m0
 
@@ -353,11 +375,14 @@ def rot_scale_quantize_mxfp4(
     x: torch.Tensor,
     pre_scale: Optional[torch.Tensor] = None,
     bh: Optional[torch.Tensor] = None,
+    *,
+    rounding: str = "reference",
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused ``(x * pre_scale) @ blkdiag(BH)`` then MXFP4 quantization."""
 
     if not TRITON_AVAILABLE:
         raise RuntimeError("MACaQ: Triton is not available.")
+    _validate_rounding(rounding)
     if bh is None or bh.shape[0] != MXFP4_BLOCK:
         raise ValueError("MACaQ: the fused kernel requires a 32x32 block-Hadamard.")
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
@@ -377,7 +402,7 @@ def rot_scale_quantize_mxfp4(
         _rot_scale_quant_kernel[grid](
             x, scale, bh.contiguous(), packed, e8m0, k,
             x.stride(0), packed.stride(0), e8m0.stride(0),
-            BLOCK_G=block_groups,
+            BLOCK_G=block_groups, RNE=rounding == "rne",
         )
     return packed, e8m0
 
@@ -468,19 +493,23 @@ def mxfp4_w4a4_linear(
     block_k: Optional[int] = None,
     num_warps: Optional[int] = None,
     num_stages: Optional[int] = None,
+    rounding: str = "reference",
 ) -> torch.Tensor:
     """Packed MXFP4 weights x MXFP4 activations (native block-scaled GEMM)."""
 
     if not triton_mxfp4_available(x.device):
         raise RuntimeError("MACaQ: Triton MXFP4 requires NVIDIA CUDA or ROCm gfx1201.")
+    _validate_rounding(rounding)
     lead = x.shape[:-1]
     k = x.shape[-1]
     x2 = x.reshape(-1, k).contiguous()
     if bh is None and pre_scale is None:
         # The activation grid is BF16 even when the caller supplies FP16.
-        a_packed, a_scales = quantize_mxfp4(x2.to(torch.bfloat16))
+        a_packed, a_scales = quantize_mxfp4(x2.to(torch.bfloat16), rounding=rounding)
     elif bh is not None and bh.shape[0] == MXFP4_BLOCK:
-        a_packed, a_scales = rot_scale_quantize_mxfp4(x2, pre_scale, bh)
+        a_packed, a_scales = rot_scale_quantize_mxfp4(
+            x2, pre_scale, bh, rounding=rounding
+        )
     else:
         work = x2.float()
         if pre_scale is not None:
@@ -488,7 +517,7 @@ def mxfp4_w4a4_linear(
         work = work.to(torch.bfloat16).float()
         if bh is not None:
             work = rotate_blocks(work, bh.float()).to(torch.bfloat16).float()
-        a_packed, a_scales = quantize_mxfp4(work.contiguous())
+        a_packed, a_scales = quantize_mxfp4(work.contiguous(), rounding=rounding)
 
     rows = x2.shape[0]
     n = w_packed.shape[0]

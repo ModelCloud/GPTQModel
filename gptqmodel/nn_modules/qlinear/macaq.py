@@ -198,6 +198,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         pre_mode: str = "balance",
         pre_alpha: float = 0.5,
         rotation: str = "hadamard",
+        rounding: str = "reference",
         dtype: Optional[torch.dtype] = None,
         **kwargs,
     ):
@@ -220,6 +221,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         self.pre_mode = str(pre_mode).strip().lower()
         self.pre_alpha = float(pre_alpha)
         self.rotation = str(rotation).strip().lower()
+        self.rounding = "reference" if rounding is None else str(rounding).strip().lower()
         if self.block_size != macaq_core.MXFP4_BLOCK:
             raise ValueError("MacaqLinear: OCP MXFP4 requires `block_size=32`.")
         if self.had_block < 32 or self.had_block & (self.had_block - 1):
@@ -235,6 +237,8 @@ class MacaqLinear(WeightOnlyQuantLinear):
             raise ValueError("MacaqLinear: `rotation` must be `hadamard` or `none`.")
         if self.pre_mode not in ("balance", "none"):
             raise ValueError("MacaqLinear: `pre_mode` must be `balance` or `none`.")
+        if self.rounding not in macaq_core.MACAQ_ROUNDING_MODES:
+            raise ValueError("MacaqLinear: `rounding` must be `reference` or `rne`.")
 
         self.compute_dtype = (
             dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.bfloat16
@@ -529,7 +533,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         pre_scale, bh = self.pre_scale, self.BH
         if self.activation_precision == "w4a4":
             xb = macaq_core.macaq_quantize_activations(
-                x_flat, pre_scale, bh, self.block_size
+                x_flat, pre_scale, bh, self.block_size, rounding=self.rounding
             ).to(dtype)
         else:
             xb = x_flat.to(dtype)
@@ -569,6 +573,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 pre_scale=self.pre_scale,
                 bh=bh,
                 bias=self.bias,
+                rounding=self.rounding,
             )
         return mxfp4_w4a16_linear(
             x_flat,
