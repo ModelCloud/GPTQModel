@@ -809,7 +809,10 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"\.wq_a\.", target_patterns=r".q_a_proj."),
             WeightRenaming(source_patterns=r"\.self_attn\.wq_b\.", target_patterns=r"\.self_attn\.q_b_proj\."),
             WeightRenaming(source_patterns=r"\.wkv\.", target_patterns=r".kv_proj."),
-            WeightRenaming(source_patterns=r"\.wgate\.", target_patterns=r".gate."),
+            WeightRenaming(source_patterns=r"\.compressor\.wgate\.", target_patterns=r"\.compressor\.gate\."),
+            WeightRenaming(
+                source_patterns=r"\.compressor\.indexer\.wgate\.", target_patterns=r"\.compressor\.indexer\.gate\.",
+            ),
             WeightRenaming(source_patterns=r"\.wo_a\.", target_patterns=r".o_a_proj."),
             WeightRenaming(source_patterns=r"\.wo_b\.", target_patterns=r".o_b_proj."),
             WeightRenaming(source_patterns=r"\.q_norm\.", target_patterns=r".q_a_norm."),
@@ -822,12 +825,14 @@ def _build_checkpoint_conversion_mapping():
                     r"\.experts.*.w1.weight",
                     r"\.experts.*.w3.weight",
                 ],
-                target_patterns=r"\.experts.gate_up_proj",
+                target_patterns=r"\.experts\.gate_up_proj",
                 operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
             ),
             WeightConverter(
                 source_patterns=r"\.experts.*.w2.weight",
-                target_patterns=r"\.experts.down_proj",
+                # The reverse converter must match the routed bank, including
+                # the literal separator before `experts`.
+                target_patterns=r"\.experts\.down",
                 operations=[MergeModulelist(dim=0)],
             ),
         ],

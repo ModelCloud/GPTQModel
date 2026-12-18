@@ -278,9 +278,11 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     second = tmp_path / "again"
-    reloaded.save_pretrained(second, safe_serialization=True)
-    final = DeepSeekV4QModel.loader.from_pretrained(second).eval()
-    for key, value in reloaded.state_dict().items():
+    converted.save_pretrained(second, safe_serialization=True, save_original_format=True)
+    final, info = DeepSeekV4QModel.loader.from_pretrained(second, output_loading_info=True)
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    final.eval()
+    for key, value in reference.state_dict().items():
         torch.testing.assert_close(final.state_dict()[key], value, rtol=0, atol=0)
     with torch.inference_mode():
         torch.testing.assert_close(final(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
