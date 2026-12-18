@@ -167,6 +167,30 @@ def _ftq_grouped_reference(x, counts, banks, gated):
     return torch.cat(outputs).to(x.dtype)
 
 
+def test_ftq_encode_batches_tiles(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+
+    generator = torch.Generator().manual_seed(10374)
+    weight = torch.randn((512, 512), generator=generator)
+    rate = 8
+    batches = []
+
+    def fake_encode_tiles(tiles, *args, **kwargs):
+        batches.append(tiles.shape[0])
+        return torch.zeros((tiles.shape[0], 4 * rate), dtype=torch.uint8, device=tiles.device)
+
+    monkeypatch.setattr(linear_ftq, "_encode_tiles", fake_encode_tiles)
+
+    payload, scales, kind, delta = linear_ftq._encode_weight(weight, rate, "torch")
+
+    assert sum(batches) == 1024
+    assert len(batches) <= 2
+    assert payload.numel() == 1024 * 4 * rate
+    assert scales.shape == (512,)
+    assert kind == 0
+    assert delta == 0.0
+
+
 @pytest.mark.parametrize(
     "device",
     [
@@ -189,6 +213,56 @@ def test_ftq_grouped_portable_matches_experts(device, gated, rotated):
         torch.testing.assert_close(grouped(x, counts), expected, rtol=1e-4, atol=1e-4)
     empty = torch.empty(0, 65, device=device, dtype=torch.float32)
     assert grouped(empty, (0, 0, 0)).shape == (0, 35)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+def test_ftq_encode_reuses_emission_table_across_batches(monkeypatch, device):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+    from gptqmodel.quantization import ftq as codec_ftq
+
+    generator = torch.Generator().manual_seed(10374)
+    weight = torch.randn((128, 256), generator=generator).to(device)
+    rate = 24
+    _, fine_bits = codec_ftq._rate_layout(rate)
+    assert fine_bits
+    monkeypatch.setattr(linear_ftq, "_ENCODE_BATCH", 32)
+
+    batches = []
+    original_encode_tiles = linear_ftq._encode_tiles
+
+    def tracking_encode_tiles(tiles, *args, **kwargs):
+        batches.append(tiles.shape[0])
+        return original_encode_tiles(tiles, *args, **kwargs)
+
+    monkeypatch.setattr(linear_ftq, "_encode_tiles", tracking_encode_tiles)
+
+    full_table_emits = []
+    original_emit = codec_ftq._emit
+
+    def tracking_emit(states, lut):
+        if states.numel() == 1 << 16:
+            full_table_emits.append(states.numel())
+        return original_emit(states, lut)
+
+    monkeypatch.setattr(codec_ftq, "_emit", tracking_emit)
+
+    payload, scales, kind, delta = linear_ftq._encode_weight(weight, rate, "torch")
+
+    assert sum(batches) == 128
+    assert batches == [32, 32, 32, 32]
+    assert len(full_table_emits) == 1
+    assert payload.numel() == 128 * 4 * rate
+    assert scales.shape == (128,)
+    assert kind == 2
+    assert delta == 0.5
 
 
 @pytest.mark.parametrize(
@@ -253,3 +327,32 @@ def test_ftq_grouped_validates_packed_buffers_at_construction(field, match):
         experts[0]._lut_wire.view(torch.float16)[0, 0] = -1.0
     with pytest.raises(ValueError, match=match):
         FTQGroupedLinear(experts, backend="torch")
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize("rate", [8, 24, 63])
+def test_ftq_encode_tiles_are_batch_invariant(device, rate):
+    from gptqmodel.quantization import ftq as codec_ftq
+
+    generator = torch.Generator().manual_seed(10374)
+    tiles = torch.randn((6, 16, 16), generator=generator).to(device)
+    _, fine_bits = codec_ftq._rate_layout(rate)
+    lut = codec_ftq._builtin_lut(2 if fine_bits else 0, tiles.device)
+    delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+
+    expected = codec_ftq._encode_tiles(tiles, rate, delta, lut)
+    actual = torch.cat(
+        [
+            codec_ftq._encode_tiles(tiles[:2], rate, delta, lut),
+            codec_ftq._encode_tiles(tiles[2:], rate, delta, lut),
+        ]
+    )
+    assert torch.equal(actual, expected)

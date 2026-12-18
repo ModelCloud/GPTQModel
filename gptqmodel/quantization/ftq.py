@@ -61,7 +61,18 @@ def _emit(states: torch.Tensor, lut: torch.Tensor) -> torch.Tensor:
     return torch.where(signs.bool(), -values, values)
 
 
-def _decode_tiles(payload: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> torch.Tensor:
+def _emission_table(lut: torch.Tensor) -> torch.Tensor:
+    return _emit(torch.arange(_STATE_MASK + 1, device=lut.device), lut)
+
+
+def _decode_tiles(
+    payload: torch.Tensor,
+    rate: int,
+    delta: float,
+    lut: torch.Tensor,
+    *,
+    emissions: torch.Tensor | None = None,
+) -> torch.Tensor:
     coarse_bytes, fine_bits = _rate_layout(rate)
     # Reverse the bytes of each little-endian coarse word to get stream order.
     ring = payload[:, : 2 * coarse_bytes].reshape(-1, coarse_bytes // 2, 4).flip((-1,)).flatten(1)
@@ -70,7 +81,7 @@ def _decode_tiles(payload: torch.Tensor, rate: int, delta: float, lut: torch.Ten
     offsets = (starts[:, None] // 8 + torch.arange(3, device=payload.device)) % ring.shape[1]
     window = (ring[:, offsets].long() << torch.tensor([16, 8, 0], device=payload.device)).sum(-1)
     states = (window >> (8 - starts % 8)) & _STATE_MASK
-    coarse = _emit(states, lut).reshape(-1, 16, 16)
+    coarse = (emissions[states] if emissions is not None else _emit(states, lut)).reshape(-1, 16, 16)
     if not fine_bits:
         return coarse
 
@@ -90,14 +101,22 @@ def _fine_codes(target: torch.Tensor, coarse: torch.Tensor, delta: float, levels
     return ((target - coarse) / delta + levels / 2).round().clamp_(0, levels).long()
 
 
-def _search_closed_path(target: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> torch.Tensor:
+def _search_closed_path(
+    target: torch.Tensor,
+    rate: int,
+    delta: float,
+    lut: torch.Tensor,
+    *,
+    emissions: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Find a ring by choosing a boundary, then running a beam constrained to close."""
     coarse_bytes, fine_bits = _rate_layout(rate)
     levels = (1 << fine_bits) - 1
     device = target.device
     ends = [step * coarse_bytes // 8 for step in range(129)]
     alphabet = torch.arange(1 << max(b - a for a, b in zip(ends, ends[1:])), device=device)
-    emissions = _emit(torch.arange(_STATE_MASK + 1, device=device), lut)
+    if emissions is None:
+        emissions = _emission_table(lut)
     boundary = torch.zeros((target.shape[0], 1), dtype=torch.int64, device=device)
 
     for close in (False, True):
@@ -134,7 +153,13 @@ def _search_closed_path(target: torch.Tensor, rate: int, delta: float, lut: torc
 
 
 def _encode_tiles(
-    tiles: torch.Tensor, rate: int, delta: float, lut: torch.Tensor, *, gb10: bool = False
+    tiles: torch.Tensor,
+    rate: int,
+    delta: float,
+    lut: torch.Tensor,
+    *,
+    gb10: bool = False,
+    emissions: torch.Tensor | None = None,
 ) -> torch.Tensor:
     coarse_bytes, fine_bits = _rate_layout(rate)
     if gb10:
@@ -142,7 +167,9 @@ def _encode_tiles(
 
         symbols = search(tiles, rate, delta, lut)
     else:
-        symbols = _search_closed_path(tiles.reshape(-1, 128, 2), rate, delta, lut)
+        if emissions is None:
+            emissions = _emission_table(lut)
+        symbols = _search_closed_path(tiles.reshape(-1, 128, 2), rate, delta, lut, emissions=emissions)
     ends = [step * coarse_bytes // 8 for step in range(129)]
     shifts = torch.tensor(
         [shift for start, end in zip(ends, ends[1:]) for shift in range(end - start - 1, -1, -1)],
@@ -155,7 +182,7 @@ def _encode_tiles(
     if not fine_bits:
         return ring
 
-    coarse = _decode_tiles(torch.nn.functional.pad(ring, (0, 32 * fine_bits)), rate, 0, lut)
+    coarse = _decode_tiles(torch.nn.functional.pad(ring, (0, 32 * fine_bits)), rate, 0, lut, emissions=emissions)
     fine = _fine_codes(tiles, coarse, delta, (1 << fine_bits) - 1)
     sections = [ring]
     for width, col, count, significance in _FINE_PLANES[fine_bits]:
