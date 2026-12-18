@@ -673,10 +673,7 @@ def _read_diagonal_stats(
 ) -> list[float]:
     """Read the diagonal guard values with one device-to-host transfer."""
 
-    values = [
-        torch.where(torch.isfinite(diagonal).all(), 1.0, 0.0),
-        mean,
-    ]
+    values = [torch.isfinite(diagonal).all(), mean]
     if peak is not None:
         values.append(peak)
     return torch.stack(values).tolist()
@@ -730,6 +727,8 @@ def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Ten
     )
     if math.isfinite(peak) and peak > 0 and not 2.0**-120 <= peak <= 2.0**120:
         factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
+        # Release both owners of the unscaled workspace before the wide cast.
+        del diagonal, symmetric
         return _damped_inverse_factor(
             (hessian.double() / factor).float(), damp_percent
         ), factor

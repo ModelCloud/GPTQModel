@@ -275,6 +275,42 @@ def test_nvfp4_factorization_matches_explicit_torch_sequence(entry):
     assert torch.equal(actual, expected)
 
 
+def test_nvfp4_extreme_factorization_releases_unscaled_workspace():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    normalized = torch.eye(48, dtype=torch.float32)
+    normalized[0, 0] = 1.5
+    normalized[0, 1] = normalized[1, 0] = 0.25
+    scale = 2.0**127
+    hessian = normalized * scale
+    workspace_refs = []
+    live_at_rescale = []
+
+    class TrackWorkspace(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            if (
+                func == torch.ops.aten._to_copy.default
+                and args[0] is hessian
+                and kwargs.get("dtype") == torch.float64
+            ):
+                live_at_rescale.append(sum(ref() is not None for ref in workspace_refs))
+            result = func(*args, **kwargs)
+            if isinstance(result, torch.Tensor) and result.shape == hessian.shape:
+                workspace_refs.append(weakref.ref(result))
+            return result
+
+    with TrackWorkspace():
+        actual, factor = _solve_factor(hessian, 0.01)
+
+    damped = normalized.double()
+    damped.diagonal().add_(0.01 * damped.diagonal().mean())
+    expected = torch.linalg.cholesky(torch.linalg.inv(damped), upper=True)
+    assert factor == scale
+    torch.testing.assert_close(actual.double(), expected, rtol=1e-6, atol=1e-7)
+    assert live_at_rescale == [0]
+
+
 @pytest.mark.parametrize("entry", ("damped", "solve"))
 @pytest.mark.parametrize("bad", ["nan", "inf", "negative_mean"])
 def test_nvfp4_factorization_rejects_invalid_diagonal(entry, bad):
